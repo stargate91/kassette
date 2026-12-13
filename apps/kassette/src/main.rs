@@ -1,7 +1,10 @@
+mod ipc;
+
 use directories::ProjectDirs;
 use eframe::egui;
 use rb_ui::RustbarApp;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
@@ -99,6 +102,18 @@ fn main() -> eframe::Result {
         migrate_legacy_db(&db_path);
     }
 
+    let ipc_port_file = data_dir.join("instance.port");
+    if ipc::try_send_to_existing_instance(&ipc_port_file, &startup_paths) {
+        tracing::info!("Forwarded startup arguments to running Kassette instance.");
+        return Ok(());
+    }
+    let wake_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let ipc_res = ipc::start_ipc_listener(ipc_port_file, Arc::clone(&wake_slot));
+    let (_ipc_guard, ipc_rx) = match ipc_res {
+        Some((g, rx)) => (Some(g), Some(rx)),
+        None => (None, None),
+    };
+
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
@@ -115,11 +130,15 @@ fn main() -> eframe::Result {
         "Kassette",
         native_options,
         Box::new(move |cc| {
-            Ok(Box::new(RustbarApp::new_with_startup(
+            if let Ok(mut guard) = wake_slot.lock() {
+                *guard = Some(cc.egui_ctx.clone());
+            }
+            Ok(Box::new(RustbarApp::new_with_ipc(
                 cc,
                 db_path,
                 startup_paths,
                 portable_mode,
+                ipc_rx,
             )))
         }),
     )

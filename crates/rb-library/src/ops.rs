@@ -216,16 +216,18 @@ pub enum ConverterFormat {
     Flac,
     Mp3Lame,
     Opus,
+    AacM4a,
     Wav,
 }
 
 impl ConverterFormat {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Flac => "FLAC (flac CLI)",
-            Self::Mp3Lame => "MP3 V0 (lame CLI)",
-            Self::Opus => "Opus 160kbps (opusenc CLI)",
-            Self::Wav => "WAV (built-in PCM)",
+            Self::Flac => "FLAC (Lossless)",
+            Self::Mp3Lame => "MP3 V0 (ffmpeg)",
+            Self::Opus => "Opus 160kbps (ffmpeg)",
+            Self::AacM4a => "AAC 256kbps (ffmpeg)",
+            Self::Wav => "WAV (PCM)",
         }
     }
 
@@ -234,14 +236,89 @@ impl ConverterFormat {
             Self::Flac => "flac",
             Self::Mp3Lame => "mp3",
             Self::Opus => "opus",
+            Self::AacM4a => "m4a",
             Self::Wav => "wav",
         }
     }
 }
 
-/// Converts `src` into `dest` either directly (WAV) or by streaming decoded WAV PCM to an external CLI encoder.
+pub fn build_ffmpeg_convert_args(
+    src: &Path,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
+    dest: &Path,
+    fmt: ConverterFormat,
+) -> Vec<String> {
+    let mut args = vec![
+        "-y".to_string(),
+        "-v".to_string(),
+        "error".to_string(),
+        "-nostdin".to_string(),
+    ];
+    if let Some(start) = start_ms
+        && start > 0
+    {
+        args.push("-ss".to_string());
+        args.push(format!("{:.3}", start as f64 / 1000.0));
+    }
+    args.push("-i".to_string());
+    args.push(src.to_string_lossy().into_owned());
+    if let Some(end) = end_ms {
+        let start = start_ms.unwrap_or(0);
+        if end > start {
+            args.push("-t".to_string());
+            args.push(format!("{:.3}", (end - start) as f64 / 1000.0));
+        }
+    }
+    args.extend([
+        "-vn".to_string(),
+        "-sn".to_string(),
+        "-dn".to_string(),
+        "-map_metadata".to_string(),
+        "0".to_string(),
+    ]);
+    match fmt {
+        ConverterFormat::Flac => {
+            args.extend(["-c:a".into(), "flac".into(), "-compression_level".into(), "5".into()]);
+        }
+        ConverterFormat::Mp3Lame => {
+            args.extend(["-c:a".into(), "libmp3lame".into(), "-q:a".into(), "0".into()]);
+        }
+        ConverterFormat::Opus => {
+            args.extend(["-c:a".into(), "libopus".into(), "-b:a".into(), "160k".into()]);
+        }
+        ConverterFormat::AacM4a => {
+            args.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "256k".into(),
+                "-movflags".into(),
+                "+faststart".into(),
+            ]);
+        }
+        ConverterFormat::Wav => {
+            args.extend(["-c:a".into(), "pcm_s16le".into()]);
+        }
+    }
+    args.push(dest.to_string_lossy().into_owned());
+    args
+}
+
+/// Converts a single file into `dest` using built-in WAV or `ffmpeg`.
 pub fn convert_track(
     src: &Path,
+    dest: &Path,
+    fmt: ConverterFormat,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    convert_track_range(src, None, None, dest, fmt)
+}
+
+/// Converts `src` (with optional CUE `start_ms`/`end_ms` bounds) into `dest`.
+pub fn convert_track_range(
+    src: &Path,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
     dest: &Path,
     fmt: ConverterFormat,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -249,65 +326,32 @@ pub fn convert_track(
         std::fs::create_dir_all(parent)?;
     }
 
-    if fmt == ConverterFormat::Wav {
+    if fmt == ConverterFormat::Wav && start_ms.is_none() && end_ms.is_none() {
         let file = std::fs::File::create(dest)?;
         let mut writer = BufWriter::new(file);
         stream_as_wav(src, &mut writer)?;
         return Ok(());
     }
 
-    let (exe, args): (&str, Vec<String>) = match fmt {
-        ConverterFormat::Flac => (
-            "flac",
-            vec![
-                "--silent".into(),
-                "--force".into(),
-                "-5".into(),
-                "-o".into(),
-                dest.to_string_lossy().into_owned(),
-                "-".into(),
-            ],
-        ),
-        ConverterFormat::Mp3Lame => (
-            "lame",
-            vec![
-                "--silent".into(),
-                "-V".into(),
-                "0".into(),
-                "-".into(),
-                dest.to_string_lossy().into_owned(),
-            ],
-        ),
-        ConverterFormat::Opus => (
-            "opusenc",
-            vec![
-                "--quiet".into(),
-                "--bitrate".into(),
-                "160".into(),
-                "-".into(),
-                dest.to_string_lossy().into_owned(),
-            ],
-        ),
-        ConverterFormat::Wav => unreachable!(),
-    };
-
-    let mut child = Command::new(exe)
+    let args = build_ffmpeg_convert_args(src, start_ms, end_ms, dest, fmt);
+    let mut cmd = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
         .args(&args)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to launch '{exe}' (is it in PATH?): {e}"))?;
+        .output()
+        .map_err(|e| format!("failed to launch 'ffmpeg' (is it on PATH?): {e}"))?;
 
-    if let Some(stdin) = child.stdin.take() {
-        let mut writer = BufWriter::new(stdin);
-        stream_as_wav(src, &mut writer)?;
-    }
-
-    let output = child.wait_with_output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("'{exe}' failed ({}): {stderr}", output.status).into());
+        return Err(format!("ffmpeg failed ({}): {}", output.status, stderr.trim()).into());
     }
     Ok(())
 }
@@ -345,6 +389,21 @@ mod tests {
         let s = dest.to_string_lossy();
         assert!(s.ends_with(".flac"));
         assert!(!s.contains('?'));
+    }
+
+    #[test]
+    fn build_ffmpeg_convert_args_handles_cue_range_and_aac() {
+        let args = build_ffmpeg_convert_args(
+            Path::new("/music/album.flac"),
+            Some(12_500),
+            Some(45_000),
+            Path::new("/out/02.m4a"),
+            ConverterFormat::AacM4a,
+        );
+        assert!(args.windows(2).any(|w| w == ["-ss", "12.500"]));
+        assert!(args.windows(2).any(|w| w == ["-t", "32.500"]));
+        assert!(args.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert_eq!(args.last().map(String::as_str), Some("/out/02.m4a"));
     }
 }
 

@@ -1,11 +1,15 @@
 use crate::RustbarApp;
+use crate::extra_panes::VuMeterStyle;
 use crate::panes::PaneKind;
+use crate::panes::visuals::SpectrumStyle;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use crate::theme::ThemeConfig;
 use egui_tiles::Tree;
 use rb_audio::AudioCommand;
 use rb_audio::OutputMode;
-use rb_audio::dsp::{CrossfeedConfig, DownmixMode, DspKind, EqConfig, SkipSilenceConfig};
+use rb_audio::dsp::{
+    CrossfeedConfig, DownmixMode, DspKind, EqConfig, SkipSilenceConfig, TrackCrossfadeConfig,
+};
 use rb_core::{PlaybackOrder, Playlist, PlaylistId, ReplayGainMode, TagMap, Track, TrackId};
 use rb_titlefmt::{QueryExpr, StyledSpan, TitleFormat};
 use serde::{Deserialize, Serialize};
@@ -88,6 +92,8 @@ pub(crate) struct PersistedUiState {
     #[serde(default)]
     pub(crate) limiter_enabled: bool,
     #[serde(default)]
+    pub(crate) track_crossfade: TrackCrossfadeConfig,
+    #[serde(default)]
     pub(crate) output_device: Option<String>,
     #[serde(default)]
     pub(crate) output_mode: OutputMode,
@@ -101,6 +107,12 @@ pub(crate) struct PersistedUiState {
     pub(crate) collapsed_album_groups: BTreeSet<String>,
     #[serde(default)]
     pub(crate) album_grid_sort: AlbumSortMode,
+    #[serde(default)]
+    pub(crate) spectrum_style: SpectrumStyle,
+    #[serde(default)]
+    pub(crate) vu_meter_style: VuMeterStyle,
+    #[serde(default)]
+    pub(crate) lyrics_backdrop: bool,
     #[serde(default = "default_facet_patterns")]
     pub(crate) facet_patterns: Vec<String>,
     #[serde(default = "default_shortcuts")]
@@ -233,6 +245,14 @@ fn compile_facet_patterns(patterns: &[String]) -> Vec<Option<TitleFormat>> {
         .iter()
         .map(|p| TitleFormat::compile(p).ok())
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaylistSortField {
+    Artist,
+    Album,
+    Title,
+    Randomize,
 }
 
 pub(crate) fn compute_display_row_offsets(rows: &[PlaylistDisplayRow], row_height: f32) -> Vec<f32> {
@@ -954,6 +974,25 @@ impl RustbarApp {
         if col_nr == 0 {
             return;
         }
+        let is_rating_stars = self
+            .columns
+            .get(col_nr)
+            .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
+        if is_rating_stars {
+            let mut keyed: Vec<(TrackId, u8)> = self
+                .visible_track_ids
+                .iter()
+                .filter_map(|&tid| self.get_track(tid).map(|t| (tid, t.rating.unwrap_or(0))))
+                .collect();
+            keyed.sort_by(|a, b| {
+                let ord = a.1.cmp(&b.1);
+                if asc { ord } else { ord.reverse() }
+            });
+            self.visible_track_ids = keyed.into_iter().map(|(id, _)| id).collect();
+            self.rebuild_display_rows();
+            self.sync_playing_row_idx();
+            return;
+        }
         let Some(Some(tf)) = self.compiled_cols.get(col_nr) else {
             return;
         };
@@ -970,6 +1009,115 @@ impl RustbarApp {
         self.visible_track_ids = keyed.into_iter().map(|(id, _)| id).collect();
         self.rebuild_display_rows();
         self.sync_playing_row_idx();
+    }
+
+    pub(crate) fn duplicate_playlist(&mut self, idx: usize) {
+        let Some(src) = self.playlists.get(idx) else {
+            return;
+        };
+        let tracks = if idx == self.active_playlist_idx && !self.visible_track_ids.is_empty() {
+            self.visible_track_ids.clone()
+        } else {
+            src.tracks.clone()
+        };
+        let mut pl = Playlist {
+            id: PlaylistId(0),
+            name: format!("{} (Copy)", src.name),
+            tracks,
+            active_index: None,
+            auto_query: None,
+        };
+        if let Ok(pid) = self.db.save_playlist(&pl) {
+            pl.id = pid;
+        }
+        self.playlists.push(pl);
+        self.active_playlist_idx = self.playlists.len() - 1;
+        self.selected_rows.clear();
+        self.primary_row = None;
+        self.rebuild_visible_rows();
+    }
+
+    pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
+        if from == 0 || to == 0 || from == to || from >= self.playlists.len() || to >= self.playlists.len() {
+            return;
+        }
+        let moved = self.playlists.remove(from);
+        self.playlists.insert(to, moved);
+        if self.active_playlist_idx == from {
+            self.active_playlist_idx = to;
+        } else if from < self.active_playlist_idx && self.active_playlist_idx <= to {
+            self.active_playlist_idx -= 1;
+        } else if to <= self.active_playlist_idx && self.active_playlist_idx < from {
+            self.active_playlist_idx += 1;
+        }
+    }
+
+    pub(crate) fn sort_manual_playlist(&mut self, idx: usize, field: PlaylistSortField) {
+        let Some(pl) = self.playlists.get(idx) else {
+            return;
+        };
+        if idx == 0 || pl.auto_query.is_some() || pl.tracks.len() < 2 {
+            return;
+        }
+        let mut new_tracks = pl.tracks.clone();
+        self.undo_stack.push(PlaylistSnapshot {
+            playlist_idx: idx,
+            tracks: new_tracks.clone(),
+        });
+        if self.undo_stack.len() > 50 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        match field {
+            PlaylistSortField::Randomize => {
+                self.random_seed = mix_seed(self.random_seed ^ (idx as u64 + 1));
+                fisher_yates(&mut new_tracks, self.random_seed);
+            }
+            PlaylistSortField::Artist | PlaylistSortField::Album | PlaylistSortField::Title => {
+                let mut keyed: Vec<(TrackId, String, String, u32)> = new_tracks
+                    .iter()
+                    .map(|&tid| {
+                        let (k1, k2, trk) = self
+                            .get_track(tid)
+                            .map(|t| {
+                                let art = rb_titlefmt::resolve_field("album artist", t)
+                                    .text
+                                    .to_ascii_lowercase();
+                                let alb = rb_titlefmt::resolve_field("album", t)
+                                    .text
+                                    .to_ascii_lowercase();
+                                let tit = rb_titlefmt::resolve_field("title", t)
+                                    .text
+                                    .to_ascii_lowercase();
+                                let trk_no = t
+                                    .tags
+                                    .get_first("TRACKNUMBER")
+                                    .and_then(|s| s.split('/').next())
+                                    .and_then(|s| s.trim().parse::<u32>().ok())
+                                    .unwrap_or(0);
+                                match field {
+                                    PlaylistSortField::Artist => (art, alb, trk_no),
+                                    PlaylistSortField::Album => (alb, art, trk_no),
+                                    PlaylistSortField::Title => (tit, art, trk_no),
+                                    PlaylistSortField::Randomize => unreachable!(),
+                                }
+                            })
+                            .unwrap_or_default();
+                        (tid, k1, k2, trk)
+                    })
+                    .collect();
+                keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.3.cmp(&b.3)));
+                new_tracks = keyed.into_iter().map(|(id, _, _, _)| id).collect();
+            }
+        }
+        if let Some(pl) = self.playlists.get_mut(idx) {
+            pl.tracks = new_tracks;
+        }
+        self.save_playlist_persist(idx);
+        if idx == self.active_playlist_idx {
+            self.rebuild_visible_rows();
+            self.queue_next_track();
+        }
     }
 
     pub(crate) fn rebuild_shuffle_deck(&mut self) {

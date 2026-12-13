@@ -7,7 +7,11 @@ pub mod visuals;
 use crate::RustbarApp;
 use crate::extra_panes::{show_facets_pane, show_lyrics_pane, show_queue_pane, show_vumeter_pane};
 use crate::jobs::BgJobMsg;
-use crate::state::{TagEditDraft, eval_facet_value, reorder_manual_track};
+use crate::modals::PrefTab;
+use crate::state::{
+    ColumnSpec, PlaylistSortField, TagEditDraft, compile_columns, eval_facet_value,
+    reorder_manual_track,
+};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::WidgetText;
@@ -84,12 +88,73 @@ pub(crate) struct PendingAction {
     pub(crate) seek_ms: Option<u64>,
     pub(crate) sync_col_widths: Option<Vec<(usize, f32)>>,
     pub(crate) set_playlist_table_id: Option<egui::Id>,
+    pub(crate) duplicate_playlist: Option<usize>,
+    pub(crate) sort_playlist: Option<(usize, PlaylistSortField)>,
+    pub(crate) set_dragging_tab: Option<Option<usize>>,
+    pub(crate) reorder_playlist_tab: Option<(usize, usize)>,
+    pub(crate) toggle_preset_column: Option<(&'static str, &'static str, f32)>,
+    pub(crate) reset_default_columns: bool,
+    pub(crate) open_prefs_tab: Option<PrefTab>,
+    pub(crate) save_filter_as_autoplaylist: Option<String>,
+    pub(crate) fetch_lyrics: Option<TrackId>,
 }
 
 impl PendingAction {
-    pub(crate) fn apply(self, app: &mut RustbarApp) {
+    pub(crate) fn apply(self, app: &mut RustbarApp, ctx: &egui::Context) {
         if let Some(tid) = self.set_playlist_table_id {
             app.playlist_table_id = Some(tid);
+        }
+        if let Some(dragging) = self.set_dragging_tab {
+            app.dragging_tab = dragging;
+        }
+        if let Some((from, to)) = self.reorder_playlist_tab {
+            app.reorder_playlist_tab(from, to);
+            app.dragging_tab = None;
+        }
+        if let Some(idx) = self.duplicate_playlist {
+            app.duplicate_playlist(idx);
+        }
+        if let Some((idx, field)) = self.sort_playlist {
+            app.sort_manual_playlist(idx, field);
+        }
+        if let Some((title, pattern, width)) = self.toggle_preset_column {
+            if let Some(pos) = app
+                .columns
+                .iter()
+                .position(|c| c.pattern.eq_ignore_ascii_case(pattern) || c.title.eq_ignore_ascii_case(title))
+                && pos > 0
+            {
+                app.columns.remove(pos);
+            } else {
+                app.columns.push(ColumnSpec {
+                    title: title.into(),
+                    pattern: pattern.into(),
+                    width,
+                });
+            }
+            app.compiled_cols = compile_columns(&app.columns);
+            app.cell_cache.borrow_mut().clear();
+            if let Some(tid) = app.playlist_table_id {
+                egui_table::TableState::reset(ctx, tid);
+            }
+        }
+        if self.reset_default_columns {
+            app.columns = ColumnSpec::defaults();
+            app.compiled_cols = compile_columns(&app.columns);
+            app.cell_cache.borrow_mut().clear();
+            if let Some(tid) = app.playlist_table_id {
+                egui_table::TableState::reset(ctx, tid);
+            }
+        }
+        if let Some(tab) = self.open_prefs_tab {
+            app.prefs_state.tab = tab;
+            app.prefs_state.open = true;
+        }
+        if let Some(query) = self.save_filter_as_autoplaylist {
+            app.autoplaylist_dlg.editing_playlist_idx = None;
+            app.autoplaylist_dlg.name = format!("Auto: {}", query.trim());
+            app.autoplaylist_dlg.query = query.trim().to_string();
+            app.autoplaylist_dlg.open = true;
         }
         if let Some(widths) = self.sync_col_widths {
             for (idx, w) in widths {
@@ -557,6 +622,26 @@ impl PendingAction {
         }
         if let Some((a, b)) = self.open_abx {
             app.abx_state.open_with_tracks(a, b);
+        }
+        if let Some(tid) = self.fetch_lyrics
+            && app.lyrics_fetching != Some(tid)
+            && let Some(t) = app.get_track(tid).cloned()
+        {
+            app.lyrics_fetching = Some(tid);
+            app.active_bg_jobs += 1;
+            let tx = app.bg_tx.clone();
+            let artist = rb_titlefmt::resolve_field("artist", &t).text;
+            let title = rb_titlefmt::resolve_field("title", &t).text;
+            let album = rb_titlefmt::resolve_field("album", &t).text;
+            let dur_secs = t.effective_duration_ms() / 1000;
+            app.log(format!("Looking up lyrics on LRCLIB for {artist} — {title}..."));
+            std::thread::spawn(move || {
+                let result = crate::lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
+                let _ = tx.send(BgJobMsg::LyricsFetched {
+                    track_id: tid,
+                    result,
+                });
+            });
         }
     }
 }

@@ -1,12 +1,14 @@
 use crate::dsp::DspRack;
 use crate::{AudioError, opus_codec};
+use crossbeam_channel::{Receiver, unbounded};
 use rb_core::Track;
 use rubato::audioadapter_buffers::owned::InterleavedOwned;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -37,7 +39,9 @@ enum DecoderBackend {
     Ffmpeg {
         proc: FfmpegProcess,
         stdout: BufReader<ChildStdout>,
-        stderr: Option<ChildStderr>,
+        stderr_tail: Arc<Mutex<Vec<String>>>,
+        icy_rx: Option<Receiver<String>>,
+        last_icy_title: Option<String>,
         byte_buf: Vec<u8>,
         read_chunk: Vec<u8>,
         produced_any: bool,
@@ -55,17 +59,59 @@ pub(crate) struct OpenedDecoder {
     pcm_scratch: Vec<f32>,
     stereo_scratch: Vec<f32>,
     resample_chunk_scratch: Vec<f32>,
+    resample_out_scratch: Vec<f32>,
     pub(crate) out_pending: Vec<f32>,
     pub(crate) out_pending_pos: usize,
     frames_decoded: u64,
     start_offset_ms: u64,
 }
 
+pub(crate) fn parse_icy_stream_title(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let raw_val = if let Some(idx) = lower.find("metadata update for streamtitle:") {
+        &trimmed[idx + "metadata update for streamtitle:".len()..]
+    } else if let Some(idx) = lower.find("streamtitle") {
+        let rest = &trimmed[idx + "streamtitle".len()..];
+        let rest_trim = rest.trim_start();
+        rest_trim.strip_prefix(':')?
+    } else {
+        let idx = lower.find("icy-title")?;
+        let rest = &trimmed[idx + "icy-title".len()..];
+        let rest_trim = rest.trim_start();
+        rest_trim.strip_prefix(':')?
+    };
+
+    let mut clean = raw_val.trim();
+    if clean.len() >= 2
+        && ((clean.starts_with('\'') && clean.ends_with('\''))
+            || (clean.starts_with('"') && clean.ends_with('"')))
+    {
+        clean = &clean[1..clean.len() - 1];
+    }
+    let clean = clean.trim();
+    if clean.is_empty() || clean == "-" || clean == " - " {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+struct FfmpegSpawnOutput {
+    proc: FfmpegProcess,
+    stdout: BufReader<ChildStdout>,
+    stderr_tail: Arc<Mutex<Vec<String>>>,
+    icy_rx: Option<Receiver<String>>,
+}
+
 fn spawn_ffmpeg_stream(
     path: &Path,
     start_ms: u64,
     sample_rate: u32,
-) -> Result<(FfmpegProcess, BufReader<ChildStdout>, Option<ChildStderr>), AudioError> {
+) -> Result<FfmpegSpawnOutput, AudioError> {
     let mut cmd = Command::new("ffmpeg");
     #[cfg(windows)]
     {
@@ -82,11 +128,12 @@ fn spawn_ffmpeg_stream(
     if is_http {
         cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"]);
     }
+    let log_level = if is_http { "info" } else { "error" };
     cmd.arg("-i")
         .arg(path)
         .args(["-vn", "-sn", "-dn", "-ac", "2", "-ar"])
         .arg(sample_rate.to_string())
-        .args(["-f", "f32le", "-acodec", "pcm_f32le", "-v", "error", "pipe:1"])
+        .args(["-f", "f32le", "-acodec", "pcm_f32le", "-v", log_level, "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -98,8 +145,47 @@ fn spawn_ffmpeg_stream(
         .stdout
         .take()
         .ok_or_else(|| AudioError::Decode("FFmpeg stdout unavailable".into()))?;
-    let stderr = child.stderr.take();
-    Ok((FfmpegProcess { child }, BufReader::new(stdout), stderr))
+    let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+    let icy_rx = if let Some(se) = child.stderr.take() {
+        let tail_ref = Arc::clone(&stderr_tail);
+        let (tx, rx) = if is_http {
+            let (tx, rx) = unbounded();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let _ = std::thread::Builder::new()
+            .name("rb-ffmpeg-stderr".into())
+            .spawn(move || {
+                let reader = BufReader::new(se);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some(ref title_tx) = tx
+                        && let Some(title) = parse_icy_stream_title(&line)
+                    {
+                        let _ = title_tx.send(title);
+                    }
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty()
+                        && let Ok(mut guard) = tail_ref.lock()
+                    {
+                        guard.push(trimmed.to_string());
+                        if guard.len() > 10 {
+                            let drop_count = guard.len() - 10;
+                            guard.drain(..drop_count);
+                        }
+                    }
+                }
+            });
+        rx
+    } else {
+        None
+    };
+    Ok(FfmpegSpawnOutput {
+        proc: FfmpegProcess { child },
+        stdout: BufReader::new(stdout),
+        stderr_tail,
+        icy_rx,
+    })
 }
 
 impl OpenedDecoder {
@@ -143,7 +229,12 @@ impl OpenedDecoder {
             out_rate
         };
         let start_offset_ms = track.start_ms.unwrap_or(0);
-        let (proc, stdout, stderr) = spawn_ffmpeg_stream(&track.path, start_offset_ms, src_rate)
+        let FfmpegSpawnOutput {
+            proc,
+            stdout,
+            stderr_tail,
+            icy_rx,
+        } = spawn_ffmpeg_stream(&track.path, start_offset_ms, src_rate)
             .map_err(|ff_err| AudioError::Decode(format!("{sym_err}; {ff_err}")))?;
         let resampler = build_resampler(src_rate, out_rate)?;
 
@@ -153,7 +244,9 @@ impl OpenedDecoder {
             backend: DecoderBackend::Ffmpeg {
                 proc,
                 stdout,
-                stderr,
+                stderr_tail,
+                icy_rx,
+                last_icy_title: None,
                 byte_buf: Vec::new(),
                 read_chunk: vec![0_u8; 32 * 1024],
                 produced_any: false,
@@ -165,6 +258,7 @@ impl OpenedDecoder {
             pcm_scratch: Vec::new(),
             stereo_scratch: Vec::new(),
             resample_chunk_scratch: Vec::new(),
+            resample_out_scratch: Vec::new(),
             out_pending: Vec::new(),
             out_pending_pos: 0,
             frames_decoded: (start_offset_ms * src_rate as u64) / 1000,
@@ -250,6 +344,7 @@ impl OpenedDecoder {
             pcm_scratch: Vec::new(),
             stereo_scratch: Vec::new(),
             resample_chunk_scratch: Vec::new(),
+            resample_out_scratch: Vec::new(),
             out_pending: Vec::new(),
             out_pending_pos: 0,
             frames_decoded: (start_offset_ms * src_rate as u64) / 1000,
@@ -299,14 +394,18 @@ impl OpenedDecoder {
             DecoderBackend::Ffmpeg {
                 proc,
                 stdout,
-                stderr,
+                stderr_tail,
+                icy_rx,
+                last_icy_title,
                 byte_buf,
                 ..
             } => match spawn_ffmpeg_stream(&self.track.path, abs_ms, self.src_rate) {
-                Ok((new_proc, new_stdout, new_stderr)) => {
-                    *proc = new_proc;
-                    *stdout = new_stdout;
-                    *stderr = new_stderr;
+                Ok(spawned) => {
+                    *proc = spawned.proc;
+                    *stdout = spawned.stdout;
+                    *stderr_tail = spawned.stderr_tail;
+                    *icy_rx = spawned.icy_rx;
+                    *last_icy_title = None;
                     byte_buf.clear();
                     self.resample_in.clear();
                     self.out_pending.clear();
@@ -332,6 +431,28 @@ impl OpenedDecoder {
         self.track
             .effective_duration_ms()
             .saturating_sub(self.current_relative_ms())
+    }
+
+    pub(crate) fn poll_stream_title(&mut self) -> Option<String> {
+        let DecoderBackend::Ffmpeg {
+            icy_rx: Some(rx),
+            last_icy_title,
+            ..
+        } = &mut self.backend
+        else {
+            return None;
+        };
+        let mut latest = None;
+        for title in rx.try_iter() {
+            latest = Some(title);
+        }
+        let next = latest?;
+        if last_icy_title.as_deref() == Some(next.as_str()) {
+            None
+        } else {
+            *last_icy_title = Some(next.clone());
+            Some(next)
+        }
     }
 
     fn flush_resampler_tail(
@@ -387,7 +508,11 @@ impl OpenedDecoder {
                 let slice = std::mem::take(&mut self.resample_chunk_scratch);
                 let in_buf = InterleavedOwned::new_from(slice, 2, chunk_frames)
                     .map_err(|e| AudioError::Decode(e.to_string()))?;
-                let mut out_buf = InterleavedOwned::<f32>::new(0.0, 2, rs.output_frames_next());
+                let out_frames = rs.output_frames_next();
+                let mut out_vec = std::mem::take(&mut self.resample_out_scratch);
+                out_vec.resize(out_frames * 2, 0.0);
+                let mut out_buf = InterleavedOwned::new_from(out_vec, 2, out_frames)
+                    .map_err(|e| AudioError::Decode(e.to_string()))?;
                 let (_, produced) = rs
                     .process_into_buffer(&in_buf, &mut out_buf, None)
                     .map_err(|e| AudioError::Decode(e.to_string()))?;
@@ -397,6 +522,7 @@ impl OpenedDecoder {
                 data.truncate(take);
                 dsp.process_stereo_vec(&mut data, gain);
                 push_adapted_channels(&data, out_channels, 1.0, &mut self.out_pending);
+                self.resample_out_scratch = data;
             }
             if offset > 0 {
                 self.resample_in.drain(..offset);
@@ -471,7 +597,7 @@ impl OpenedDecoder {
                 }
                 DecoderBackend::Ffmpeg {
                     stdout,
-                    stderr,
+                    stderr_tail,
                     byte_buf,
                     read_chunk,
                     produced_any,
@@ -480,10 +606,10 @@ impl OpenedDecoder {
                     let n = stdout.read(read_chunk)?;
                     if n == 0 {
                         if !*produced_any {
-                            let mut err_detail = String::new();
-                            if let Some(mut se) = stderr.take() {
-                                let _ = se.by_ref().take(4096).read_to_string(&mut err_detail);
-                            }
+                            let err_detail = stderr_tail
+                                .lock()
+                                .map(|v| v.join(" | "))
+                                .unwrap_or_default();
                             let trimmed = err_detail.trim();
                             let msg = if trimmed.is_empty() {
                                 format!("FFmpeg failed to decode {}", self.track.path.display())
@@ -627,6 +753,25 @@ mod tests {
             total_samples += dec.out_pending.len();
         }
         assert!(total_samples > 0);
+    }
+
+    #[test]
+    fn parse_icy_stream_title_handles_ffmpeg_variants() {
+        assert_eq!(
+            parse_icy_stream_title("[mp3 @ 0000] Metadata update for StreamTitle: Artist - Track 01"),
+            Some("Artist - Track 01".to_string())
+        );
+        assert_eq!(
+            parse_icy_stream_title("    StreamTitle     : 'Nightdrive Mix'"),
+            Some("Nightdrive Mix".to_string())
+        );
+        assert_eq!(
+            parse_icy_stream_title("  icy-title       : Radio Paradise"),
+            Some("Radio Paradise".to_string())
+        );
+        assert_eq!(parse_icy_stream_title("    StreamTitle     : "), None);
+        assert_eq!(parse_icy_stream_title("    StreamTitle     : -"), None);
+        assert_eq!(parse_icy_stream_title("Metadata: bitrate 192k"), None);
     }
 }
 

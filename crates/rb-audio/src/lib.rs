@@ -11,7 +11,7 @@ pub use analysis::{
 };
 pub use dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, SPECTRUM_BANDS,
-    SkipSilenceConfig,
+    SkipSilenceConfig, TrackCrossfadeConfig, equal_power_gains,
 };
 
 pub const SCOPE_SAMPLES: usize = 128;
@@ -67,6 +67,7 @@ pub enum AudioCommand {
     SetDownmix(DownmixMode),
     SetDspOrder(Vec<DspKind>),
     SetLimiter(bool),
+    SetTrackCrossfade(TrackCrossfadeConfig),
     SetOutputConfig {
         device: Option<String>,
         mode: OutputMode,
@@ -93,6 +94,7 @@ enum OutputRequest {
 pub enum AudioEvent {
     TrackStarted(TrackId),
     TrackFinished(TrackId),
+    StreamMetadata { track_id: TrackId, title: String },
     OutputDeviceChanged(String),
     Error(String),
 }
@@ -255,7 +257,7 @@ pub fn list_output_devices() -> Vec<String> {
         .collect()
 }
 
-const RING_CAPACITY: usize = 48_000 * 2 * 2;
+const RING_CAPACITY: usize = 48_000 * 2 * 4;
 
 pub(crate) struct SmoothGain {
     current: f32,
@@ -615,12 +617,33 @@ fn build_cpal_stream(
                             chunk.commit_all();
                         }
                         local_gen = req;
+                        smooth_gain.current = 0.0;
                         fb_metrics.flush_ack.store(req, Ordering::Release);
                         data.fill(0.0);
                         return;
                     }
                     if fb_metrics.paused_gate.load(Ordering::Relaxed) {
-                        data.fill(0.0);
+                        if smooth_gain.current > 1e-4 {
+                            let avail = consumer.slots().min(data.len());
+                            if avail > 0
+                                && let Ok(chunk) = consumer.read_chunk(avail)
+                            {
+                                let (s1, s2) = chunk.as_slices();
+                                let n1 = s1.len();
+                                data[..n1].copy_from_slice(s1);
+                                data[n1..avail].copy_from_slice(s2);
+                                chunk.commit_all();
+                                smooth_gain.apply_interleaved(&mut data[..avail], out_ch, 0.0);
+                            } else {
+                                smooth_gain.current = 0.0;
+                            }
+                            if avail < data.len() {
+                                data[avail..].fill(0.0);
+                            }
+                        } else {
+                            smooth_gain.current = 0.0;
+                            data.fill(0.0);
+                        }
                         return;
                     }
                     let avail = consumer.slots().min(data.len());
@@ -661,12 +684,41 @@ fn build_cpal_stream(
                             chunk.commit_all();
                         }
                         local_gen = req;
+                        smooth_gain.current = 0.0;
                         fb_metrics.flush_ack.store(req, Ordering::Release);
                         data.fill(0);
                         return;
                     }
                     if fb_metrics.paused_gate.load(Ordering::Relaxed) {
-                        data.fill(0);
+                        if smooth_gain.current > 1e-4 {
+                            let ch = out_ch.max(1);
+                            let avail = consumer.slots().min(data.len());
+                            if avail > 0
+                                && let Ok(chunk) = consumer.read_chunk(avail)
+                            {
+                                let (s1, s2) = chunk.as_slices();
+                                let mut g = smooth_gain.current;
+                                for (idx, (dst, &src)) in data[..avail]
+                                    .iter_mut()
+                                    .zip(s1.iter().chain(s2.iter()))
+                                    .enumerate()
+                                {
+                                    if idx % ch == 0 {
+                                        g = smooth_gain.step_frame(0.0);
+                                    }
+                                    *dst = ((src * g).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                                }
+                                chunk.commit_all();
+                            } else {
+                                smooth_gain.current = 0.0;
+                            }
+                            if avail < data.len() {
+                                data[avail..].fill(0);
+                            }
+                        } else {
+                            smooth_gain.current = 0.0;
+                            data.fill(0);
+                        }
                         return;
                     }
                     let target_vol = fb_metrics.volume();
@@ -771,6 +823,133 @@ fn maybe_request_native_rate(
     }
 }
 
+struct ActiveCrossfade {
+    next: OpenedDecoder,
+    next_dsp: DspRack,
+    total_frames: u64,
+    elapsed_frames: u64,
+}
+
+fn tracks_share_album(a: &Track, b: &Track) -> bool {
+    let Some(alb_a) = a.tags.get_first("ALBUM").map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(alb_b) = b.tags.get_first("ALBUM").map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if !alb_a.eq_ignore_ascii_case(alb_b) {
+        return false;
+    }
+    let art_a = a
+        .tags
+        .get_first("ALBUMARTIST")
+        .or_else(|| a.tags.get_first("ARTIST"))
+        .unwrap_or("")
+        .trim();
+    let art_b = b
+        .tags
+        .get_first("ALBUMARTIST")
+        .or_else(|| b.tags.get_first("ARTIST"))
+        .unwrap_or("")
+        .trim();
+    art_a.eq_ignore_ascii_case(art_b)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_audio_telemetry(
+    slice: &[f32],
+    out_channels: usize,
+    out_rate: u32,
+    new_buffered: usize,
+    rel_pos_ms: u64,
+    spectrum: &mut SpectrumAnalyzer,
+    metrics: &SharedPlaybackMetrics,
+) {
+    let vol = metrics.volume();
+    let (mut pl, mut pr) = (0.0_f32, 0.0_f32);
+    let (mut sum_sq_l, mut sum_sq_r) = (0.0_f32, 0.0_f32);
+    let ch = out_channels.max(1);
+    let mut frames = 0_usize;
+    for frame in slice.chunks(ch) {
+        let l = frame[0] * vol;
+        let r = if frame.len() > 1 { frame[1] * vol } else { l };
+        pl = pl.max(l.abs());
+        pr = pr.max(r.abs());
+        sum_sq_l += l * l;
+        sum_sq_r += r * r;
+        frames += 1;
+    }
+    let (rms_l, rms_r) = if frames > 0 {
+        (
+            (sum_sq_l / frames as f32).sqrt(),
+            (sum_sq_r / frames as f32).sqrt(),
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    metrics.peak_left_bits.store(pl.to_bits(), Ordering::Relaxed);
+    metrics.peak_right_bits.store(pr.to_bits(), Ordering::Relaxed);
+    metrics.rms_left_bits.store(rms_l.to_bits(), Ordering::Relaxed);
+    metrics.rms_right_bits.store(rms_r.to_bits(), Ordering::Relaxed);
+
+    if frames > 0 {
+        for (i, slot) in metrics.scope.iter().enumerate() {
+            let f_idx = (i * frames) / SCOPE_SAMPLES;
+            let base = f_idx * ch;
+            let l = slice[base] * vol;
+            let r = if ch > 1 { slice[base + 1] * vol } else { l };
+            slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    let bands = spectrum.push_interleaved(slice, out_channels, out_rate);
+    for (i, &val) in bands.iter().enumerate() {
+        metrics.spectrum[i].store(val.to_bits(), Ordering::Relaxed);
+    }
+
+    let buffered_ms =
+        (new_buffered as u64 * 1000) / (out_rate as u64 * ch as u64).max(1);
+    let dac_pos_ms = rel_pos_ms.saturating_sub(buffered_ms);
+    metrics.position_ms.store(dac_pos_ms, Ordering::Relaxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activate_next_track(
+    opened: OpenedDecoder,
+    current: &mut Option<OpenedDecoder>,
+    out_rate: u32,
+    output_mode: OutputMode,
+    last_negotiated_rate: &mut Option<u32>,
+    out_tx: &Sender<OutputRequest>,
+    metrics: &SharedPlaybackMetrics,
+    evt_tx: &Sender<AudioEvent>,
+) {
+    let dur = opened.track.effective_duration_ms();
+    let tid = opened.track.id;
+    let pos_ms = opened.current_relative_ms();
+    maybe_request_native_rate(
+        opened.src_rate,
+        out_rate,
+        output_mode,
+        last_negotiated_rate,
+        out_tx,
+    );
+    *current = Some(opened);
+    if let Some(cur) = current.as_ref() {
+        metrics
+            .source_sample_rate
+            .store(cur.src_rate, Ordering::Relaxed);
+        metrics.source_bit_depth.store(
+            cur.track.audio.bit_depth.unwrap_or(0),
+            Ordering::Relaxed,
+        );
+    }
+    metrics.duration_ms.store(dur, Ordering::Relaxed);
+    metrics.position_ms.store(pos_ms, Ordering::Relaxed);
+    let _ = evt_tx.send(AudioEvent::TrackStarted(tid));
+    debug!("Transitioned playback to track {}", tid.0);
+}
+
 fn decoder_loop(
     cmd_rx: Receiver<AudioCommand>,
     out_tx: Sender<OutputRequest>,
@@ -783,6 +962,12 @@ fn decoder_loop(
     let mut current: Option<OpenedDecoder> = None;
     let mut next_queued: Option<(Track, f32)> = None;
     let mut preloaded_next: Option<OpenedDecoder> = None;
+    let mut active_xfade: Option<ActiveCrossfade> = None;
+    let mut crossfade_cfg = TrackCrossfadeConfig::default();
+    let mut xfade_mix_buf: Vec<f32> = Vec::new();
+    let mut preload_gen: u64 = 0;
+    let mut preload_in_flight = false;
+    let (preload_tx, preload_rx) = unbounded::<(u64, u32, Result<OpenedDecoder, AudioError>)>();
     let mut dsp = DspRack::new(out_rate);
     let mut spectrum = SpectrumAnalyzer::new();
     let mut output_mode = OutputMode::Shared;
@@ -841,6 +1026,12 @@ fn decoder_loop(
                         {
                             warn!("Failed to reconfigure preloaded resampler to {out_rate} Hz: {e}");
                         }
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.set_sample_rate(out_rate);
+                            if let Err(e) = xf.next.reconfigure_output_rate(out_rate) {
+                                warn!("Failed to reconfigure crossfade resampler to {out_rate} Hz: {e}");
+                            }
+                        }
                     }
                     AudioCommand::SetVolume(v) => {
                         metrics
@@ -848,24 +1039,45 @@ fn decoder_loop(
                             .store(v.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
                     }
                     AudioCommand::SetEq(cfg) => {
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.eq.recompute(cfg.clone());
+                        }
                         dsp.eq.recompute(cfg);
                     }
                     AudioCommand::SetCrossfeed(cfg) => {
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.crossfeed.recompute(cfg.clone());
+                        }
                         dsp.crossfeed.recompute(cfg);
                     }
                     AudioCommand::SetSkipSilence(cfg) => {
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.skip_silence.recompute(cfg.clone());
+                        }
                         dsp.skip_silence.recompute(cfg);
                     }
                     AudioCommand::SetDownmix(mode) => {
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.downmix.mode = mode;
+                        }
                         dsp.downmix.mode = mode;
                     }
                     AudioCommand::SetDspOrder(order) => {
                         if !order.is_empty() {
+                            if let Some(ref mut xf) = active_xfade {
+                                xf.next_dsp.order = order.clone();
+                            }
                             dsp.order = order;
                         }
                     }
                     AudioCommand::SetLimiter(enabled) => {
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.limiter.enabled = enabled;
+                        }
                         dsp.limiter.enabled = enabled;
+                    }
+                    AudioCommand::SetTrackCrossfade(cfg) => {
+                        crossfade_cfg = cfg;
                     }
                     AudioCommand::Pause => {
                         if current.is_some() {
@@ -881,6 +1093,9 @@ fn decoder_loop(
                         current = None;
                         next_queued = None;
                         preloaded_next = None;
+                        active_xfade = None;
+                        preload_gen = preload_gen.wrapping_add(1);
+                        preload_in_flight = false;
                         dsp.reset();
                         spectrum.reset();
                         metrics.set_state(PlaybackState::Stopped);
@@ -892,6 +1107,7 @@ fn decoder_loop(
                     }
                     AudioCommand::SeekMs(ms) => {
                         if let Some(ref mut cur) = current {
+                            active_xfade = None;
                             trigger_flush(&metrics);
                             dsp.reset();
                             cur.seek_relative_ms(ms);
@@ -901,6 +1117,9 @@ fn decoder_loop(
                     AudioCommand::QueueNext(next) => {
                         next_queued = next;
                         preloaded_next = None;
+                        active_xfade = None;
+                        preload_gen = preload_gen.wrapping_add(1);
+                        preload_in_flight = false;
                     }
                     AudioCommand::PlayTrack {
                         track,
@@ -910,6 +1129,9 @@ fn decoder_loop(
                         dsp.reset();
                         spectrum.reset();
                         preloaded_next = None;
+                        active_xfade = None;
+                        preload_gen = preload_gen.wrapping_add(1);
+                        preload_in_flight = false;
                         let dur = track.effective_duration_ms();
                         let tid = track.id;
                         match OpenedDecoder::open(track, replay_gain_linear, out_rate) {
@@ -957,29 +1179,64 @@ fn decoder_loop(
             continue;
         }
 
-        // Pre-open queued track ahead of EOF for true zero-stall gapless transition.
-        if preloaded_next.is_none()
-            && let Some(ref cur) = current
-            && !cur.track.is_stream()
-            && cur.remaining_ms() <= 8_000
-            && let Some((next_track, next_rg)) = next_queued.take()
-        {
-            match OpenedDecoder::open(next_track, next_rg, out_rate) {
-                Ok(opened) => preloaded_next = Some(opened),
+        // Drain completed off-thread gapless preloads without blocking playback.
+        while let Ok((pgen, pre_rate, res)) = preload_rx.try_recv() {
+            if pgen != preload_gen {
+                continue;
+            }
+            preload_in_flight = false;
+            match res {
+                Ok(mut opened) => {
+                    if pre_rate != out_rate
+                        && let Err(e) = opened.reconfigure_output_rate(out_rate)
+                    {
+                        warn!("Failed to reconfigure preloaded resampler to {out_rate} Hz: {e}");
+                    }
+                    preloaded_next = Some(opened);
+                }
                 Err(e) => {
                     let _ = evt_tx.send(AudioEvent::Error(e.to_string()));
                 }
             }
         }
 
+        if let Some(ref mut cur) = current
+            && let Some(title) = cur.poll_stream_title()
+        {
+            let _ = evt_tx.send(AudioEvent::StreamMetadata {
+                track_id: cur.track.id,
+                title,
+            });
+        }
+
+        // Pre-open queued track off-thread ahead of EOF (or crossfade window) so disk I/O / probing never stalls playback.
+        let preload_lead_ms = (crossfade_cfg.duration_ms as u64 + 3_000).max(8_000);
+        if active_xfade.is_none()
+            && preloaded_next.is_none()
+            && !preload_in_flight
+            && let Some(ref cur) = current
+            && !cur.track.is_stream()
+            && cur.remaining_ms() <= preload_lead_ms
+            && let Some((next_track, next_rg)) = next_queued.take()
+        {
+            preload_in_flight = true;
+            let pgen = preload_gen;
+            let tx = preload_tx.clone();
+            let target_rate = out_rate;
+            let _ = thread::Builder::new().name("rb-audio-preload".into()).spawn(move || {
+                let res = OpenedDecoder::open(next_track, next_rg, target_rate);
+                let _ = tx.send((pgen, target_rate, res));
+            });
+        }
+
         if current.is_none() {
             continue;
         }
 
-        // Maintain ~90 ms ringbuffer fill for sub-100ms DSP/EQ/spectrum responsiveness without underruns.
+        // Maintain ~240 ms ringbuffer fill to absorb OS timer/scheduler jitter without audio dropouts.
         let free = producer.slots();
-        let target_buffered = ((out_rate as usize * out_channels.max(1) * 9) / 100)
-            .clamp(4096, RING_CAPACITY.saturating_sub(2048));
+        let target_buffered = ((out_rate as usize * out_channels.max(1) * 24) / 100)
+            .clamp(8192, RING_CAPACITY.saturating_sub(2048));
         let buffered = RING_CAPACITY.saturating_sub(free);
         let headroom = target_buffered.saturating_sub(buffered).min(free);
         if headroom < 512 {
@@ -991,6 +1248,32 @@ fn decoder_loop(
             continue;
         }
 
+        if active_xfade.is_none()
+            && crossfade_cfg.enabled
+            && crossfade_cfg.duration_ms >= 200
+            && let Some(ref cur) = current
+            && !cur.track.is_stream()
+            && cur.remaining_ms() <= crossfade_cfg.duration_ms as u64
+            && let Some(nxt) = preloaded_next.take()
+        {
+            if crossfade_cfg.skip_same_album && tracks_share_album(&cur.track, &nxt.track) {
+                preloaded_next = Some(nxt);
+            } else {
+                let total_frames =
+                    ((crossfade_cfg.duration_ms as u64 * out_rate as u64) / 1000).max(1);
+                debug!(
+                    "Starting {} ms crossfade from track {} to {}",
+                    crossfade_cfg.duration_ms, cur.track.id.0, nxt.track.id.0
+                );
+                active_xfade = Some(ActiveCrossfade {
+                    next: nxt,
+                    next_dsp: dsp.clone_reset(out_rate),
+                    total_frames,
+                    elapsed_frames: 0,
+                });
+            }
+        }
+
         let Some(cur) = current.as_mut() else {
             continue;
         };
@@ -1000,6 +1283,21 @@ fn decoder_loop(
                 Ok(false) => {
                     let finished_id = cur.track.id;
                     let _ = evt_tx.send(AudioEvent::TrackFinished(finished_id));
+
+                    if let Some(xf) = active_xfade.take() {
+                        dsp = xf.next_dsp;
+                        activate_next_track(
+                            xf.next,
+                            &mut current,
+                            out_rate,
+                            output_mode,
+                            &mut last_negotiated_rate,
+                            &out_tx,
+                            &metrics,
+                            &evt_tx,
+                        );
+                        continue;
+                    }
 
                     let next_opened = preloaded_next.take().or_else(|| {
                         let (t, rg) = next_queued.take()?;
@@ -1014,29 +1312,16 @@ fn decoder_loop(
                     });
 
                     if let Some(opened) = next_opened {
-                        let dur = opened.track.effective_duration_ms();
-                        let tid = opened.track.id;
-                        maybe_request_native_rate(
-                            opened.src_rate,
+                        activate_next_track(
+                            opened,
+                            &mut current,
                             out_rate,
                             output_mode,
                             &mut last_negotiated_rate,
                             &out_tx,
+                            &metrics,
+                            &evt_tx,
                         );
-                        current = Some(opened);
-                        if let Some(ref cur) = current {
-                            metrics
-                                .source_sample_rate
-                                .store(cur.src_rate, Ordering::Relaxed);
-                            metrics.source_bit_depth.store(
-                                cur.track.audio.bit_depth.unwrap_or(0),
-                                Ordering::Relaxed,
-                            );
-                        }
-                        metrics.duration_ms.store(dur, Ordering::Relaxed);
-                        metrics.position_ms.store(0, Ordering::Relaxed);
-                        let _ = evt_tx.send(AudioEvent::TrackStarted(tid));
-                        debug!("Gapless transition to track {}", tid.0);
                         continue;
                     }
 
@@ -1049,6 +1334,7 @@ fn decoder_loop(
                     continue;
                 }
                 Err(e) => {
+                    active_xfade = None;
                     let _ = evt_tx.send(AudioEvent::Error(e.to_string()));
                     current = None;
                     metrics.set_state(PlaybackState::Stopped);
@@ -1062,6 +1348,89 @@ fn decoder_loop(
             continue;
         };
 
+        if let Some(mut xf) = active_xfade.take() {
+            let mut next_eof = false;
+            if xf.next.out_pending_pos >= xf.next.out_pending.len() {
+                match xf.next.decode_more(out_channels, &mut xf.next_dsp) {
+                    Ok(true) => {}
+                    Ok(false) => next_eof = true,
+                    Err(e) => {
+                        warn!("Crossfade next track decode error: {e}");
+                        let _ = evt_tx.send(AudioEvent::Error(e.to_string()));
+                        next_eof = true;
+                    }
+                }
+            }
+
+            if !next_eof {
+                let ch = out_channels.max(1);
+                let max_frames = (headroom / ch).max(1);
+                let cur_avail_frames = (cur.out_pending.len() - cur.out_pending_pos) / ch;
+                let next_avail_frames = (xf.next.out_pending.len() - xf.next.out_pending_pos) / ch;
+                let rem_xfade_frames = xf.total_frames.saturating_sub(xf.elapsed_frames) as usize;
+                let mix_frames = max_frames
+                    .min(cur_avail_frames)
+                    .min(next_avail_frames)
+                    .min(rem_xfade_frames);
+
+                if mix_frames > 0 {
+                    let mix_samples = mix_frames * ch;
+                    xfade_mix_buf.clear();
+                    xfade_mix_buf.reserve(mix_samples);
+                    let cur_slice = &cur.out_pending[cur.out_pending_pos..cur.out_pending_pos + mix_samples];
+                    let next_slice =
+                        &xf.next.out_pending[xf.next.out_pending_pos..xf.next.out_pending_pos + mix_samples];
+                    for f in 0..mix_frames {
+                        let progress = (xf.elapsed_frames + f as u64) as f32 / xf.total_frames as f32;
+                        let (g_out, g_in) = equal_power_gains(progress);
+                        let base = f * ch;
+                        for c in 0..ch {
+                            xfade_mix_buf.push(cur_slice[base + c] * g_out + next_slice[base + c] * g_in);
+                        }
+                    }
+
+                    if let Ok(mut chunk) = producer.write_chunk(mix_samples) {
+                        let (d1, d2) = chunk.as_mut_slices();
+                        let n1 = d1.len();
+                        d1.copy_from_slice(&xfade_mix_buf[..n1]);
+                        d2.copy_from_slice(&xfade_mix_buf[n1..]);
+                        chunk.commit_all();
+                        cur.out_pending_pos += mix_samples;
+                        xf.next.out_pending_pos += mix_samples;
+                        xf.elapsed_frames += mix_frames as u64;
+                        publish_audio_telemetry(
+                            &xfade_mix_buf,
+                            out_channels,
+                            out_rate,
+                            buffered + mix_samples,
+                            cur.current_relative_ms(),
+                            &mut spectrum,
+                            &metrics,
+                        );
+                    }
+                }
+
+                if xf.elapsed_frames >= xf.total_frames {
+                    let finished_id = cur.track.id;
+                    let _ = evt_tx.send(AudioEvent::TrackFinished(finished_id));
+                    dsp = xf.next_dsp;
+                    activate_next_track(
+                        xf.next,
+                        &mut current,
+                        out_rate,
+                        output_mode,
+                        &mut last_negotiated_rate,
+                        &out_tx,
+                        &metrics,
+                        &evt_tx,
+                    );
+                } else {
+                    active_xfade = Some(xf);
+                }
+                continue;
+            }
+        }
+
         let remaining = &cur.out_pending[cur.out_pending_pos..];
         let to_write = remaining.len().min(headroom);
         if to_write > 0
@@ -1074,51 +1443,15 @@ fn decoder_loop(
             d2.copy_from_slice(&slice[n1..]);
             chunk.commit_all();
             cur.out_pending_pos += to_write;
-
-            let vol = metrics.volume();
-            let (mut pl, mut pr) = (0.0_f32, 0.0_f32);
-            let (mut sum_sq_l, mut sum_sq_r) = (0.0_f32, 0.0_f32);
-            let ch = out_channels.max(1);
-            let mut frames = 0_usize;
-            for frame in slice.chunks(ch) {
-                let l = frame[0] * vol;
-                let r = if frame.len() > 1 { frame[1] * vol } else { l };
-                pl = pl.max(l.abs());
-                pr = pr.max(r.abs());
-                sum_sq_l += l * l;
-                sum_sq_r += r * r;
-                frames += 1;
-            }
-            let (rms_l, rms_r) = if frames > 0 {
-                ((sum_sq_l / frames as f32).sqrt(), (sum_sq_r / frames as f32).sqrt())
-            } else {
-                (0.0, 0.0)
-            };
-            metrics.peak_left_bits.store(pl.to_bits(), Ordering::Relaxed);
-            metrics.peak_right_bits.store(pr.to_bits(), Ordering::Relaxed);
-            metrics.rms_left_bits.store(rms_l.to_bits(), Ordering::Relaxed);
-            metrics.rms_right_bits.store(rms_r.to_bits(), Ordering::Relaxed);
-
-            if frames > 0 {
-                for (i, slot) in metrics.scope.iter().enumerate() {
-                    let f_idx = (i * frames) / SCOPE_SAMPLES;
-                    let base = f_idx * ch;
-                    let l = slice[base] * vol;
-                    let r = if ch > 1 { slice[base + 1] * vol } else { l };
-                    slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
-                }
-            }
-
-            let bands = spectrum.push_interleaved(slice, out_channels, out_rate);
-            for (i, &val) in bands.iter().enumerate() {
-                metrics.spectrum[i].store(val.to_bits(), Ordering::Relaxed);
-            }
-
-            let new_buffered = buffered + to_write;
-            let buffered_ms =
-                (new_buffered as u64 * 1000) / (out_rate as u64 * out_channels.max(1) as u64).max(1);
-            let dac_pos_ms = cur.current_relative_ms().saturating_sub(buffered_ms);
-            metrics.position_ms.store(dac_pos_ms, Ordering::Relaxed);
+            publish_audio_telemetry(
+                slice,
+                out_channels,
+                out_rate,
+                buffered + to_write,
+                cur.current_relative_ms(),
+                &mut spectrum,
+                &metrics,
+            );
         }
     }
 }

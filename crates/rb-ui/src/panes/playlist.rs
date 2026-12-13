@@ -1,8 +1,9 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button, paint_icon};
+use crate::modals::PrefTab;
 use crate::panes::PendingAction;
-use crate::state::PlaylistDisplayRow;
+use crate::state::{PlaylistDisplayRow, PlaylistSortField};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
@@ -10,6 +11,19 @@ use egui::{Align, Color32, Pos2, Rect, RichText, Sense, Vec2};
 use egui_table::{CellInfo, Column, HeaderCellInfo, HeaderRow, Table, TableDelegate, TableState};
 use rb_core::{TrackId, format_duration_ms};
 use rb_titlefmt::StyledSpan;
+
+const PRESET_COLUMNS: &[(&str, &str, f32)] = &[
+    ("Artist / Album", "[%album artist% - ][%album%]", 240.0),
+    ("Track", "[%discnumber%.]%tracknumber%", 56.0),
+    ("Title", "$if2(%title%,%filename%)", 280.0),
+    ("Duration", "%length%", 72.0),
+    ("Codec", "%codec% [%samplerate%Hz]", 120.0),
+    ("RG", "[%replaygain_track_gain%]", 80.0),
+    ("Rating", "%rating_stars%", 92.0),
+    ("Play Count", "%play_count%", 72.0),
+    ("Genre", "%genre%", 110.0),
+    ("Year", "%date%", 58.0),
+];
 
 pub(crate) fn show_playlist_view(
     app: &mut RustbarApp,
@@ -26,29 +40,77 @@ pub(crate) fn show_playlist_view(
             } else {
                 pl.name.clone()
             };
-            let resp = ui.selectable_label(idx == app.active_playlist_idx, label);
+            let tab_btn = egui::Button::selectable(idx == app.active_playlist_idx, label)
+                .sense(Sense::click_and_drag());
+            let resp = ui.add(tab_btn);
             if resp.clicked() {
                 action.switch_playlist = Some(idx);
+            }
+            if resp.middle_clicked() && idx > 0 && pl_count > 1 {
+                action.delete_playlist = Some(idx);
             }
             if resp.double_clicked() && idx > 0 && !is_auto {
                 action.rename_playlist = Some(idx);
             }
-            if is_auto || (idx > 0 && pl_count > 1) {
-                resp.context_menu(|ui| {
-                    if !is_auto && idx > 0 && ui.button("Rename Playlist...").clicked() {
-                        action.rename_playlist = Some(idx);
-                        ui.close();
-                    }
-                    if is_auto && ui.button("Edit Autoplaylist...").clicked() {
-                        action.edit_autoplaylist = Some(idx);
-                        ui.close();
-                    }
-                    if idx > 0 && pl_count > 1 && ui.button("Close Playlist").clicked() {
+            if idx > 0 && resp.drag_started() {
+                action.set_dragging_tab = Some(Some(idx));
+            }
+            if idx > 0
+                && let Some(src_tab) = app.dragging_tab
+                && src_tab != idx
+                && ui.rect_contains_pointer(resp.rect)
+            {
+                let x = if idx < src_tab { resp.rect.left() } else { resp.rect.right() };
+                ui.painter().line_segment(
+                    [Pos2::new(x, resp.rect.top()), Pos2::new(x, resp.rect.bottom())],
+                    egui::Stroke::new(2.0, tokens.accent),
+                );
+                if ui.input(|i| i.pointer.any_released()) {
+                    action.reorder_playlist_tab = Some((src_tab, idx));
+                }
+            }
+            resp.context_menu(|ui| {
+                if !is_auto && idx > 0 && ui.button("Rename Playlist...").clicked() {
+                    action.rename_playlist = Some(idx);
+                    ui.close();
+                }
+                if is_auto && ui.button("Edit Autoplaylist...").clicked() {
+                    action.edit_autoplaylist = Some(idx);
+                    ui.close();
+                }
+                if ui.button("Duplicate Playlist").clicked() {
+                    action.duplicate_playlist = Some(idx);
+                    ui.close();
+                }
+                if !is_auto && idx > 0 && pl.tracks.len() >= 2 {
+                    ui.menu_button("Sort Playlist", |ui| {
+                        for (field, lbl) in [
+                            (PlaylistSortField::Artist, "By Artist"),
+                            (PlaylistSortField::Album, "By Album"),
+                            (PlaylistSortField::Title, "By Title"),
+                            (PlaylistSortField::Randomize, "Randomize (Shuffle)"),
+                        ] {
+                            if ui.button(lbl).clicked() {
+                                action.sort_playlist = Some((idx, field));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                if idx > 0 && pl_count > 1 {
+                    ui.separator();
+                    if ui.button("Close Playlist").clicked() {
                         action.delete_playlist = Some(idx);
                         ui.close();
                     }
-                });
-            }
+                }
+            });
+        }
+        if app.dragging_tab.is_some()
+            && ui.input(|i| i.pointer.any_released())
+            && action.reorder_playlist_tab.is_none()
+        {
+            action.set_dragging_tab = Some(None);
         }
         if icon_button(
             ui,
@@ -72,9 +134,18 @@ pub(crate) fn show_playlist_view(
             }
 
             // Inline Quick Filter (works in all layouts, even when AlbumList is closed)
-            if !app.search_query.is_empty() && clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
-                app.search_query.clear();
-                action.rebuild_filter = true;
+            if !app.search_query.trim().is_empty() {
+                if ui
+                    .small_button("+ Auto")
+                    .on_hover_text("Save current filter as Autoplaylist")
+                    .clicked()
+                {
+                    action.save_filter_as_autoplaylist = Some(app.search_query.clone());
+                }
+                if clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
+                    app.search_query.clear();
+                    action.rebuild_filter = true;
+                }
             }
             let filter_w = (ui.available_width() * 0.42).clamp(110.0, 230.0);
             let search_resp = ui.add_sized(
@@ -205,6 +276,29 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         if resp.clicked() && col_nr > 0 {
             self.action.toggle_sort_col = Some(col_nr);
         }
+        resp.context_menu(|ui| {
+            ui.label(RichText::new("Columns").small().strong());
+            ui.separator();
+            for &(title, pattern, width) in PRESET_COLUMNS {
+                let enabled = self.app.columns.iter().any(|c| {
+                    c.pattern.eq_ignore_ascii_case(pattern) || c.title.eq_ignore_ascii_case(title)
+                });
+                let mut checked = enabled;
+                if ui.checkbox(&mut checked, title).changed() {
+                    self.action.toggle_preset_column = Some((title, pattern, width));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("Reset Default Columns").clicked() {
+                self.action.reset_default_columns = true;
+                ui.close();
+            }
+            if ui.button("Configure Columns...").clicked() {
+                self.action.open_prefs_tab = Some(PrefTab::Columns);
+                ui.close();
+            }
+        });
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
@@ -444,6 +538,12 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             return;
         };
 
+        let is_rating_stars_col = self
+            .app
+            .columns
+            .get(cell.col_nr)
+            .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
+
         let is_playing = self.app.playing_track_id == Some(tid);
         if is_playing {
             ui.painter()
@@ -455,7 +555,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
 
         let col0_text;
         let cached_row;
-        let spans: &[StyledSpan] = if cell.col_nr == 0 {
+        let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
             let q_pos: Vec<String> = self
                 .app
                 .playback_queue
@@ -480,12 +580,37 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                 .unwrap_or(&[])
         };
 
+        let cell_rect = ui.max_rect();
         let resp = ui.interact(
-            ui.max_rect(),
+            cell_rect,
             ui.scope_id().with((row_idx, cell.col_nr)),
             Sense::click_and_drag(),
         );
-        if resp.clicked() {
+        let mut star_clicked = false;
+        let mut hover_star: Option<u8> = None;
+        if is_rating_stars_col {
+            if resp.hovered()
+                && let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos())
+                && cell_rect.contains(pos)
+            {
+                let rel_x = pos.x - (cell_rect.left() + 6.0);
+                if (0.0..70.0).contains(&rel_x) {
+                    hover_star = Some(((rel_x / 14.0) as u8 + 1).clamp(1, 5));
+                }
+            }
+            if resp.clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let rel_x = pos.x - (cell_rect.left() + 6.0);
+                if (0.0..70.0).contains(&rel_x) {
+                    let star = ((rel_x / 14.0) as u8 + 1).clamp(1, 5);
+                    let new_rating = if track.rating == Some(star) { None } else { Some(star) };
+                    self.action.set_rating = Some((vec![track.id], new_rating));
+                    star_clicked = true;
+                }
+            }
+        }
+        if resp.clicked() && !star_clicked {
             let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
             self.action.click_row = Some((row_idx, ctrl, shift));
         }
@@ -644,6 +769,31 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                             ui.add(egui::Label::new(rt).truncate());
                         }
                     });
+                } else if is_rating_stars_col {
+                    let cur = hover_star.or(track.rating).unwrap_or(0);
+                    let star_y = cell_rect.center().y;
+                    let font = egui::FontId::proportional(13.0);
+                    for star in 1..=5_u8 {
+                        let filled = star <= cur;
+                        let glyph = if filled { "★" } else { "☆" };
+                        let col = if filled {
+                            if hover_star.is_some() {
+                                self.tokens.accent
+                            } else {
+                                Color32::from_rgb(240, 190, 55)
+                            }
+                        } else {
+                            self.tokens.text_muted.gamma_multiply(0.6)
+                        };
+                        let x = cell_rect.left() + 6.0 + (star as f32 - 0.5) * 14.0;
+                        ui.painter().text(
+                            Pos2::new(x, star_y),
+                            egui::Align2::CENTER_CENTER,
+                            glyph,
+                            font.clone(),
+                            col,
+                        );
+                    }
                 } else if spans.len() <= 1 && spans.first().is_none_or(|s| s.color.is_none()) {
                     let text = spans.first().map(|s| s.text.as_str()).unwrap_or("");
                     let mut rt = RichText::new(text);

@@ -47,6 +47,7 @@ realfft = "3.5"
 lofty = "0.26"
 rusqlite = { version = "0.43", features = ["bundled"] }
 notify = "9.0"
+ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip", "json"] }
 
 # UI & OS Integration
 egui = { version = "0.38", features = ["serde"] }
@@ -61,6 +62,9 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 raw-window-handle = "0.6"
 
 [profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.rb-audio]
 opt-level = 2
 
 [profile.release]

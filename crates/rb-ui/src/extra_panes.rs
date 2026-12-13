@@ -1,10 +1,13 @@
 use crate::RustbarApp;
+use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, format_duration_ms};
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LyricLine {
@@ -101,6 +104,15 @@ pub(crate) fn show_lyrics_pane(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    let sel_tid = app
+        .primary_row
+        .and_then(|r| app.visible_track_ids.get(r).copied());
+    let target_tid = if app.lyrics_follow_selection {
+        sel_tid.or(app.playing_track_id)
+    } else {
+        app.playing_track_id.or(sel_tid)
+    };
+
     ui.horizontal(|ui| {
         ui.strong("Lyrics");
         let follow_lbl = if app.lyrics_follow_selection {
@@ -111,20 +123,29 @@ pub(crate) fn show_lyrics_pane(
         if ui.small_button(follow_lbl).clicked() {
             app.lyrics_follow_selection = !app.lyrics_follow_selection;
         }
+        if ui
+            .selectable_label(app.lyrics_backdrop, "Backdrop")
+            .on_hover_text("Show dimmed album cover behind lyrics")
+            .clicked()
+        {
+            app.lyrics_backdrop = !app.lyrics_backdrop;
+        }
+        if let Some(tid) = target_tid {
+            let fetching = app.lyrics_fetching == Some(tid);
+            let btn_lbl = if fetching { "Fetching..." } else { "Fetch LRCLIB" };
+            if ui
+                .add_enabled(!fetching, egui::Button::new(btn_lbl).small())
+                .on_hover_text("Fetch synced (.lrc) or plain lyrics from LRCLIB.net")
+                .clicked()
+            {
+                action.fetch_lyrics = Some(tid);
+            }
+        }
         if app.lyrics_is_synced {
-            ui.label(RichText::new("Synced (.lrc)").small().weak());
+            ui.label(RichText::new("Synced").small().color(tokens.accent));
         }
     });
     ui.separator();
-
-    let sel_tid = app
-        .primary_row
-        .and_then(|r| app.visible_track_ids.get(r).copied());
-    let target_tid = if app.lyrics_follow_selection {
-        sel_tid.or(app.playing_track_id)
-    } else {
-        app.playing_track_id.or(sel_tid)
-    };
 
     let Some(tid) = target_tid else {
         ui.centered_and_justified(|ui| {
@@ -136,7 +157,14 @@ pub(crate) fn show_lyrics_pane(
     if app.lyrics_track_id != Some(tid) {
         app.lyrics_track_id = Some(tid);
         if let Some(t) = app.get_track(tid) {
-            let (lines, synced) = load_lyrics_for_track(t);
+            let (mut lines, mut synced) = load_lyrics_for_track(t);
+            if lines.is_empty()
+                && let Ok(Some(cached)) = app.db.load_lyrics_cache(tid)
+            {
+                let (c_lines, c_synced) = parse_lyrics(&cached);
+                lines = c_lines;
+                synced = c_synced;
+            }
             app.lyrics_lines = lines;
             app.lyrics_is_synced = synced;
         } else {
@@ -145,9 +173,35 @@ pub(crate) fn show_lyrics_pane(
         }
     }
 
+    // Optional dimmed cover art backdrop behind the lyrics area
+    let body_rect = ui.available_rect_before_wrap();
+    if app.lyrics_backdrop
+        && let Some(t) = app.get_track(tid)
+    {
+        let key = ArtworkKey::for_track(t);
+        if let Some((tex_id, _)) = app
+            .artwork_cache
+            .borrow_mut()
+            .get_or_request_thumb(&key, &t.path)
+        {
+            let side = body_rect.width().min(body_rect.height()).max(64.0);
+            let img_rect = Rect::from_center_size(body_rect.center(), Vec2::splat(side));
+            let p = ui.painter_at(body_rect);
+            p.image(
+                tex_id,
+                img_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::from_rgba_unmultiplied(255, 255, 255, if tokens.is_dark { 28 } else { 22 }),
+            );
+        }
+    }
+
     if app.lyrics_lines.is_empty() {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("No embedded LYRICS tag or companion .lrc file found.").weak());
+            ui.label(
+                RichText::new("No local or embedded lyrics found. Click 'Fetch LRCLIB' to look up online.")
+                    .color(tokens.text_muted),
+            );
         });
         return;
     }
@@ -168,34 +222,135 @@ pub(crate) fn show_lyrics_pane(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.add_space(12.0);
             for (i, line) in app.lyrics_lines.iter().enumerate() {
                 let is_cur = active_idx == Some(i);
                 let txt = if line.text.is_empty() { " " } else { line.text.as_str() };
                 let mut rt = RichText::new(txt);
                 if is_cur {
-                    rt = rt.strong().color(accent);
+                    rt = rt.size(16.5).strong().color(accent);
                 } else if app.lyrics_is_synced && line.timestamp_ms.is_some() {
-                    rt = rt.weak();
+                    let dist = active_idx.map(|a| a.abs_diff(i)).unwrap_or(4);
+                    let col = if dist <= 1 {
+                        tokens.text_primary.gamma_multiply(0.72)
+                    } else {
+                        tokens.text_muted.gamma_multiply(0.78)
+                    };
+                    rt = rt.size(13.5).color(col);
+                } else {
+                    rt = rt.size(13.5).color(tokens.text_primary);
                 }
-                let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
-                if is_cur && app.lyrics_last_scrolled != Some(i) {
-                    app.lyrics_last_scrolled = Some(i);
-                    resp.scroll_to_me(Some(egui::Align::Center));
-                }
-                if resp.clicked()
-                    && is_active_playing
-                    && let Some(ts) = line.timestamp_ms
-                {
-                    action.seek_ms = Some(ts);
-                }
+                ui.vertical_centered(|ui| {
+                    let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
+                    if is_cur && app.lyrics_last_scrolled != Some(i) {
+                        app.lyrics_last_scrolled = Some(i);
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if resp.clicked()
+                        && is_active_playing
+                        && let Some(ts) = line.timestamp_ms
+                    {
+                        action.seek_ms = Some(ts);
+                    }
+                });
+                ui.add_space(4.0);
             }
+            ui.add_space(16.0);
         });
 }
 
-pub(crate) fn show_vumeter_pane(app: &RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VuMeterStyle {
+    #[default]
+    DigitalAndScope,
+    AnalogNeedles,
+}
+
+impl VuMeterStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DigitalAndScope => "Digital + Scope",
+            Self::AnalogNeedles => "Analog VU",
+        }
+    }
+}
+
+pub(crate) struct VuBallistics {
+    pub(crate) needle_l: f32,
+    pub(crate) needle_r: f32,
+    pub(crate) last_update: Option<Instant>,
+}
+
+impl Default for VuBallistics {
+    fn default() -> Self {
+        Self {
+            needle_l: 0.0,
+            needle_r: 0.0,
+            last_update: None,
+        }
+    }
+}
+
+impl VuBallistics {
+    pub(crate) fn step(&mut self, rms_l: f32, rms_r: f32, dt: f32) {
+        let dt = dt.clamp(0.001, 0.1);
+        let to_vu_norm = |rms: f32| -> f32 {
+            let db = if rms <= 1e-5 { -40.0 } else { 20.0 * rms.log10() };
+            // VU scale: -20 dB..+3 dB mapped onto 0.0..1.0 (with 0 dBFS near 0.87)
+            ((db + 23.0) / 23.0).clamp(0.0, 1.0)
+        };
+        let target_l = to_vu_norm(rms_l);
+        let target_r = to_vu_norm(rms_r);
+        let alpha_up = 1.0 - (-dt * 16.0).exp();
+        let alpha_dn = 1.0 - (-dt * 7.5).exp();
+        self.needle_l += (target_l - self.needle_l) * if target_l >= self.needle_l { alpha_up } else { alpha_dn };
+        self.needle_r += (target_r - self.needle_r) * if target_r >= self.needle_r { alpha_up } else { alpha_dn };
+    }
+}
+
+pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();
+
+    let now = Instant::now();
+    let dt = app
+        .vu_ballistics
+        .last_update
+        .map(|prev| (now - prev).as_secs_f32())
+        .unwrap_or(1.0 / 60.0);
+    app.vu_ballistics.last_update = Some(now);
+    app.vu_ballistics.step(rms_l, rms_r, dt);
+
+    ui.horizontal(|ui| {
+        ui.strong("Meters");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for mode in [VuMeterStyle::AnalogNeedles, VuMeterStyle::DigitalAndScope] {
+                if ui
+                    .selectable_label(app.vu_meter_style == mode, mode.label())
+                    .clicked()
+                {
+                    app.vu_meter_style = mode;
+                }
+            }
+        });
+    });
+    ui.separator();
+
+    if app.vu_meter_style == VuMeterStyle::AnalogNeedles {
+        let avail = ui.available_size().max(Vec2::new(140.0, 90.0));
+        if avail.x >= 260.0 {
+            ui.columns(2, |cols| {
+                draw_analog_vu_gauge(&mut cols[0], "L", app.vu_ballistics.needle_l, tokens);
+                draw_analog_vu_gauge(&mut cols[1], "R", app.vu_ballistics.needle_r, tokens);
+            });
+        } else {
+            draw_analog_vu_gauge(ui, "L", app.vu_ballistics.needle_l, tokens);
+            ui.add_space(4.0);
+            draw_analog_vu_gauge(ui, "R", app.vu_ballistics.needle_r, tokens);
+        }
+        return;
+    }
 
     let to_dbfs = |amp: f32| -> f32 {
         if amp <= 1e-5 { -90.0 } else { (20.0 * amp.log10()).clamp(-90.0, 0.0) }
@@ -204,9 +359,6 @@ pub(crate) fn show_vumeter_pane(app: &RustbarApp, tokens: ThemeTokens, ui: &mut 
 
     let accent = tokens.accent;
     let bg = tokens.bg_canvas;
-
-    ui.strong("Peak / RMS Meter & Oscilloscope");
-    ui.separator();
 
     for (ch, pk, rms) in [("L", pk_l, rms_l), ("R", pk_r, rms_r)] {
         let pk_db = to_dbfs(pk);
@@ -269,6 +421,86 @@ pub(crate) fn show_vumeter_pane(app: &RustbarApp, tokens: ThemeTokens, ui: &mut 
             .collect();
         painter.add(egui::Shape::line(pts, Stroke::new(1.5, accent)));
     }
+}
+
+fn draw_analog_vu_gauge(ui: &mut egui::Ui, channel: &str, level_norm: f32, tokens: ThemeTokens) {
+    let avail = ui.available_size();
+    let w = avail.x.max(96.0);
+    let h = avail.y.min(w * 0.68).clamp(80.0, 170.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let p = ui.painter_at(rect);
+
+    let dial_bg = if tokens.is_dark {
+        Color32::from_rgb(28, 25, 22)
+    } else {
+        Color32::from_rgb(245, 238, 224)
+    };
+    p.rect_filled(rect, 6.0, dial_bg);
+    p.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0, tokens.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+
+    let pivot = Pos2::new(rect.center().x, rect.bottom() - 10.0);
+    let radius = (rect.width() * 0.44).min(rect.height() - 22.0).max(28.0);
+    // Sweep from -138 deg to -42 deg (top-left to top-right in screen coords where -Y is up)
+    let start_ang = -138.0_f32.to_radians();
+    let end_ang = -42.0_f32.to_radians();
+
+    // Draw scale arc & red overload zone (> 0.80)
+    let steps = 28;
+    for s in 0..steps {
+        let t0 = s as f32 / steps as f32;
+        let t1 = (s + 1) as f32 / steps as f32;
+        let a0 = start_ang + (end_ang - start_ang) * t0;
+        let a1 = start_ang + (end_ang - start_ang) * t1;
+        let col = if t0 >= 0.80 {
+            tokens.danger
+        } else {
+            tokens.text_muted
+        };
+        p.line_segment(
+            [
+                pivot + Vec2::new(a0.cos(), a0.sin()) * radius,
+                pivot + Vec2::new(a1.cos(), a1.sin()) * radius,
+            ],
+            Stroke::new(if t0 >= 0.80 { 2.5 } else { 1.5 }, col),
+        );
+    }
+
+    let label_font = egui::FontId::monospace(9.5);
+    for (t, lbl) in [(0.0, "-20"), (0.35, "-10"), (0.60, "-6"), (0.80, "0"), (1.0, "+3")] {
+        let ang = start_ang + (end_ang - start_ang) * t;
+        let dir = Vec2::new(ang.cos(), ang.sin());
+        let col = if t >= 0.80 { tokens.danger } else { tokens.text_muted };
+        p.line_segment([pivot + dir * (radius - 5.0), pivot + dir * radius], Stroke::new(1.2, col));
+        p.text(
+            pivot + dir * (radius - 14.0),
+            egui::Align2::CENTER_CENTER,
+            lbl,
+            label_font.clone(),
+            col,
+        );
+    }
+
+    p.text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 12.0),
+        egui::Align2::LEFT_CENTER,
+        format!("VU {channel}"),
+        egui::FontId::monospace(10.5),
+        tokens.accent,
+    );
+
+    let needle_ang = start_ang + (end_ang - start_ang) * level_norm.clamp(0.0, 1.0);
+    let needle_dir = Vec2::new(needle_ang.cos(), needle_ang.sin());
+    let needle_col = if level_norm > 0.82 { tokens.danger } else { tokens.accent };
+    p.line_segment(
+        [pivot, pivot + needle_dir * (radius - 2.0)],
+        Stroke::new(2.0, needle_col),
+    );
+    p.circle_filled(pivot, 4.5, tokens.text_primary);
 }
 
 const FACET_PATTERN_PRESETS: &[(&str, &str)] = &[

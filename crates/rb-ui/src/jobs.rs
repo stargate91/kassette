@@ -46,10 +46,18 @@ pub(crate) enum BgJobMsg {
         error_samples: Vec<String>,
         tracks: Vec<Track>,
     },
+    ConverterProgress {
+        done: usize,
+        total: usize,
+    },
     ConverterDone {
         converted: usize,
         errors: usize,
         error_samples: Vec<String>,
+    },
+    LyricsFetched {
+        track_id: TrackId,
+        result: Result<Option<String>, String>,
     },
     Warning(String),
     Error(String),
@@ -310,6 +318,32 @@ impl RustbarApp {
     }
 
     pub(crate) fn poll_events(&mut self, ctx: &egui::Context) {
+        // Poll Single-Instance IPC channel
+        let mut incoming_batches: Vec<Vec<PathBuf>> = Vec::new();
+        if let Some(ref rx) = self.ipc_rx {
+            while let Ok(paths) = rx.try_recv() {
+                incoming_batches.push(paths);
+            }
+        }
+        for paths in incoming_batches {
+            if self.window_hidden {
+                self.window_hidden = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if !paths.is_empty() {
+                let had_count = self.tracks.len();
+                let prev_pl = self.active_playlist_idx;
+                self.import_files(paths);
+                if (self.tracks.len() > had_count || self.active_playlist_idx != prev_pl)
+                    && !self.visible_track_ids.is_empty()
+                {
+                    self.play_visible_row(0);
+                }
+            }
+        }
+
         // Poll System Tray actions
         for ta in self.tray.poll_actions() {
             match ta {
@@ -423,6 +457,39 @@ impl RustbarApp {
                         self.last_os_media_sync = Instant::now();
                     }
                     self.queue_next_track();
+                }
+                AudioEvent::StreamMetadata { track_id, title } => {
+                    if let Some(&idx) = self.track_index.get(&track_id) {
+                        if let Some((artist, song)) = title.split_once(" - ") {
+                            let art = artist.trim();
+                            let t_str = song.trim();
+                            if !art.is_empty() && !t_str.is_empty() {
+                                self.tracks[idx].tags.set_single("ARTIST", art.to_string());
+                                self.tracks[idx].tags.set_single("TITLE", t_str.to_string());
+                            } else {
+                                self.tracks[idx].tags.set_single("TITLE", title.clone());
+                            }
+                        } else {
+                            self.tracks[idx].tags.set_single("TITLE", title.clone());
+                        }
+                        self.cell_cache.borrow_mut().remove(&track_id);
+                        if self.playing_track_id == Some(track_id) {
+                            let t = self.tracks[idx].clone();
+                            let title_win = self.window_title_pattern.evaluate(&t);
+                            self.current_window_title = title_win.clone();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
+                            let md_title = rb_titlefmt::resolve_field("title", &t).text;
+                            let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
+                            let md_album = rb_titlefmt::resolve_field("album", &t).text;
+                            self.os_media.set_metadata(
+                                Some(&md_title),
+                                Some(&md_artist),
+                                (!md_album.is_empty()).then_some(md_album.as_str()),
+                                t.effective_duration_ms(),
+                            );
+                        }
+                    }
+                    self.log(format!("Stream now playing: {title}"));
                 }
                 AudioEvent::TrackFinished(_tid) => {
                     if self.stop_after_current {
@@ -586,17 +653,58 @@ impl RustbarApp {
                         self.log(format!("  [FileOps] {msg}"));
                     }
                 }
+                BgJobMsg::ConverterProgress { done, total } => {
+                    self.converter_progress = Some((done, total));
+                }
                 BgJobMsg::ConverterDone {
                     converted,
                     errors,
                     error_samples,
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.converter_progress = None;
                     self.log(format!(
                         "Converter finished: {converted} converted, {errors} error(s)."
                     ));
                     for msg in error_samples {
                         self.log(format!("  [Converter] {msg}"));
+                    }
+                }
+                BgJobMsg::LyricsFetched { track_id, result } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    if self.lyrics_fetching == Some(track_id) {
+                        self.lyrics_fetching = None;
+                    }
+                    match result {
+                        Ok(Some(raw)) => {
+                            if let Err(e) = self.db.save_lyrics_cache(track_id, &raw) {
+                                warn!("Failed to cache lyrics in DB: {e}");
+                            }
+                            if let Some(t) = self.get_track(track_id)
+                                && !t.is_stream()
+                            {
+                                let lrc_path = t.path.with_extension("lrc");
+                                if !lrc_path.exists()
+                                    && let Err(e) = std::fs::write(&lrc_path, &raw)
+                                {
+                                    warn!("Failed to write {}: {e}", lrc_path.display());
+                                }
+                            }
+                            if self.lyrics_track_id == Some(track_id) {
+                                let (lines, synced) = crate::extra_panes::parse_lyrics(&raw);
+                                self.lyrics_lines = lines;
+                                self.lyrics_is_synced = synced;
+                                self.lyrics_last_scrolled = None;
+                            }
+                            self.log("Fetched lyrics from LRCLIB.");
+                        }
+                        Ok(None) => {
+                            self.log("No matching lyrics found on LRCLIB.");
+                        }
+                        Err(e) => {
+                            warn!("LRCLIB lookup failed: {e}");
+                            self.log(format!("Lyrics fetch failed: {e}"));
+                        }
                     }
                 }
                 BgJobMsg::Warning(msg) => {
@@ -608,6 +716,7 @@ impl RustbarApp {
                         self.scanning = false;
                     } else {
                         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                        self.converter_progress = None;
                     }
                     error!("Background job error: {e}");
                     self.log(format!("Background job error: {e}"));
@@ -630,7 +739,16 @@ impl RustbarApp {
     }
 
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.prefs_state.capturing_shortcut.is_some() {
+        if self.prefs_state.capturing_shortcut.is_some() {
+            return;
+        }
+        if let Some(cp_combo) = self.shortcuts.get(&ShortcutAction::CommandPalette)
+            && ctx.input(|i| cp_combo.matches(i))
+        {
+            self.command_palette.toggle();
+            return;
+        }
+        if self.command_palette.open || ctx.egui_wants_keyboard_input() {
             return;
         }
         let any_focused = ctx.memory(|m| m.focused().is_some());
@@ -684,6 +802,7 @@ impl RustbarApp {
         for act in fired {
             match act {
                 ShortcutAction::FocusSearch => self.focus_search_requested = true,
+                ShortcutAction::CommandPalette => self.command_palette.toggle(),
                 ShortcutAction::NewPlaylist => self.create_manual_playlist(),
                 ShortcutAction::Undo => self.undo_playlist_edit(),
                 ShortcutAction::Redo => self.redo_playlist_edit(),

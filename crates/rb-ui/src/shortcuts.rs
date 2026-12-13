@@ -19,10 +19,11 @@ pub enum ShortcutAction {
     Undo,
     Redo,
     ToggleMute,
+    CommandPalette,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::PlayPause,
         Self::PlaySelected,
         Self::NextTrack,
@@ -31,6 +32,7 @@ impl ShortcutAction {
         Self::StopAfterCurrent,
         Self::JumpToPlaying,
         Self::FocusSearch,
+        Self::CommandPalette,
         Self::NewPlaylist,
         Self::OpenPrefs,
         Self::SelectAll,
@@ -57,6 +59,7 @@ impl ShortcutAction {
             Self::Undo => "Undo Playlist Edit",
             Self::Redo => "Redo Playlist Edit",
             Self::ToggleMute => "Mute / Unmute",
+            Self::CommandPalette => "Open Command Palette",
         }
     }
 
@@ -127,6 +130,7 @@ pub fn default_shortcuts() -> BTreeMap<ShortcutAction, ShortcutCombo> {
         (ShortcutAction::Undo, ShortcutCombo::new(true, false, false, Key::Z)),
         (ShortcutAction::Redo, ShortcutCombo::new(true, false, false, Key::Y)),
         (ShortcutAction::ToggleMute, ShortcutCombo::new(false, false, false, Key::M)),
+        (ShortcutAction::CommandPalette, ShortcutCombo::new(true, false, false, Key::K)),
     ])
 }
 

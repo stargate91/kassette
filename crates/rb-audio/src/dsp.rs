@@ -124,6 +124,10 @@ pub struct GraphicEq {
 }
 
 impl GraphicEq {
+    pub fn config(&self) -> &EqConfig {
+        &self.config
+    }
+
     pub fn new(sample_rate: u32, config: EqConfig) -> Self {
         let mut eq = Self {
             sample_rate: sample_rate.max(8000),
@@ -192,6 +196,7 @@ pub struct SpectrumAnalyzer {
     input: Vec<f32>,
     spectrum: Vec<realfft::num_complex::Complex<f32>>,
     bands: [f32; SPECTRUM_BANDS],
+    frames_since_fft: usize,
 }
 
 impl SpectrumAnalyzer {
@@ -210,17 +215,21 @@ impl SpectrumAnalyzer {
             input: vec![0.0; FFT_SIZE],
             spectrum,
             bands: [0.0; SPECTRUM_BANDS],
+            frames_since_fft: 0,
         }
     }
 
     pub fn reset(&mut self) {
         self.ring.fill(0.0);
         self.bands.fill(0.0);
+        self.frames_since_fft = 0;
     }
 
     /// Feeds interleaved samples (`channels` >= 1) and returns updated 32 normalized log bands.
     pub fn push_interleaved(&mut self, samples: &[f32], channels: usize, sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
+        const FFT_HOP_FRAMES: usize = 768;
         let ch = channels.max(1);
+        let mut pushed_frames = 0_usize;
         for frame in samples.chunks_exact(ch) {
             let mono = if ch >= 2 {
                 0.5 * (frame[0] + frame[1])
@@ -229,7 +238,13 @@ impl SpectrumAnalyzer {
             };
             self.ring[self.ring_pos] = mono;
             self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
+            pushed_frames += 1;
         }
+        self.frames_since_fft += pushed_frames;
+        if self.frames_since_fft < FFT_HOP_FRAMES {
+            return self.bands;
+        }
+        self.frames_since_fft = 0;
 
         for i in 0..FFT_SIZE {
             let idx = (self.ring_pos + i) % FFT_SIZE;
@@ -275,6 +290,30 @@ impl Default for SpectrumAnalyzer {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackCrossfadeConfig {
+    pub enabled: bool,
+    pub duration_ms: u32,
+    pub skip_same_album: bool,
+}
+
+impl Default for TrackCrossfadeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            duration_ms: 3000,
+            skip_same_album: true,
+        }
+    }
+}
+
+/// Equal-power crossfade gains `(fade_out, fade_in)` for normalized progress `t` in `[0, 1]`.
+pub fn equal_power_gains(t: f32) -> (f32, f32) {
+    let clamped = t.clamp(0.0, 1.0);
+    let angle = clamped * std::f32::consts::FRAC_PI_2;
+    (angle.cos(), angle.sin())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrossfeedConfig {
     pub enabled: bool,
@@ -307,6 +346,10 @@ pub struct CrossfeedDsp {
 }
 
 impl CrossfeedDsp {
+    pub fn config(&self) -> &CrossfeedConfig {
+        &self.config
+    }
+
     pub fn new(sample_rate: u32, config: CrossfeedConfig) -> Self {
         let mut dsp = Self {
             sample_rate: sample_rate.max(8000),
@@ -439,6 +482,10 @@ pub struct SkipSilenceDsp {
 }
 
 impl SkipSilenceDsp {
+    pub fn config(&self) -> &SkipSilenceConfig {
+        &self.config
+    }
+
     pub fn new(sample_rate: u32, config: SkipSilenceConfig) -> Self {
         let mut d = Self {
             sample_rate: sample_rate.max(8000),
@@ -573,6 +620,20 @@ impl DspRack {
         self.eq.reset();
         self.crossfeed.reset();
         self.skip_silence.reset();
+    }
+
+    /// Creates an identically configured rack with fresh filter states for an incoming crossfade track.
+    pub fn clone_reset(&self, sample_rate: u32) -> Self {
+        Self {
+            order: self.order.clone(),
+            eq: GraphicEq::new(sample_rate, self.eq.config().clone()),
+            crossfeed: CrossfeedDsp::new(sample_rate, self.crossfeed.config().clone()),
+            skip_silence: SkipSilenceDsp::new(sample_rate, self.skip_silence.config().clone()),
+            downmix: DownmixDsp {
+                mode: self.downmix.mode,
+            },
+            limiter: LimiterDsp::new(self.limiter.enabled),
+        }
     }
 
     pub fn process_stereo_vec(&mut self, samples: &mut Vec<f32>, gain: f32) {
@@ -728,6 +789,26 @@ mod tests {
         swap.process_stereo_interleaved(&mut asym);
         assert!((asym[0] + 0.3).abs() < 1e-6);
         assert!((asym[1] - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn equal_power_crossfade_preserves_energy_and_bounds() {
+        let cfg = TrackCrossfadeConfig::default();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.duration_ms, 3000);
+        assert!(cfg.skip_same_album);
+
+        let (g_out0, g_in0) = equal_power_gains(0.0);
+        assert!((g_out0 - 1.0).abs() < 1e-6);
+        assert!(g_in0.abs() < 1e-6);
+
+        let (g_out_mid, g_in_mid) = equal_power_gains(0.5);
+        let energy = g_out_mid * g_out_mid + g_in_mid * g_in_mid;
+        assert!((energy - 1.0).abs() < 1e-5);
+
+        let (g_out1, g_in1) = equal_power_gains(1.0);
+        assert!(g_out1.abs() < 1e-6);
+        assert!((g_in1 - 1.0).abs() < 1e-6);
     }
 }
 

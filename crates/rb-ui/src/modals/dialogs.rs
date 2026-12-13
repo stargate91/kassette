@@ -64,9 +64,21 @@ pub struct OpenLocationDialog {
     pub name: String,
 }
 
+const AUTOPLAYLIST_CHIPS: &[(&str, &str)] = &[
+    ("Genre", "%genre% HAS Rock"),
+    ("Rating >= 4", "%rating% GREATER 3"),
+    ("Unplayed", "%play_count% EQUAL 0"),
+    ("Top Played", "%play_count% GREATER 5"),
+    ("Lossless FLAC", "%codec% IS FLAC"),
+    ("AND", "AND"),
+    ("OR", "OR"),
+    ("NOT", "NOT"),
+];
+
 pub fn show_autoplaylist_dialog(
     ctx: &egui::Context,
     dlg: &mut AutoplaylistDialog,
+    tracks: &[Track],
 ) -> Option<(Option<usize>, String, String)> {
     if !dlg.open {
         return None;
@@ -81,27 +93,52 @@ pub fn show_autoplaylist_dialog(
     };
     egui::Window::new(title)
         .open(&mut open)
-        .default_size([420.0, 180.0])
+        .default_size([480.0, 230.0])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name:");
-                ui.text_edit_singleline(&mut dlg.name);
+                ui.add_sized([390.0, 22.0], egui::TextEdit::singleline(&mut dlg.name));
             });
             ui.horizontal(|ui| {
                 ui.label("Query:");
                 ui.add_sized(
-                    [320.0, 22.0],
+                    [390.0, 22.0],
                     egui::TextEdit::singleline(&mut dlg.query)
                         .hint_text("%genre% HAS Rock AND %rating% GREATER 3"),
                 );
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Insert:").small().weak());
+                for &(label, snippet) in AUTOPLAYLIST_CHIPS {
+                    if ui.small_button(label).clicked() {
+                        if !dlg.query.is_empty() && !dlg.query.ends_with(' ') {
+                            dlg.query.push(' ');
+                        }
+                        dlg.query.push_str(snippet);
+                    }
+                }
+            });
             let valid = QueryExpr::parse(&dlg.query);
-            if let Err(ref err) = valid {
-                ui.colored_label(egui::Color32::LIGHT_RED, format!("Syntax error: {err}"));
+            match &valid {
+                Ok(Some(expr)) => {
+                    let count = tracks.iter().filter(|t| expr.matches(t)).count();
+                    ui.label(
+                        egui::RichText::new(format!("Matches: {count} track(s)"))
+                            .small()
+                            .color(egui::Color32::from_rgb(100, 210, 140)),
+                    );
+                }
+                Ok(None) => {
+                    ui.label(egui::RichText::new("Enter a filter query.").small().weak());
+                }
+                Err(err) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Syntax error: {err}"));
+                }
             }
             ui.separator();
             ui.horizontal(|ui| {
-                let can_submit = !dlg.name.trim().is_empty() && valid.is_ok();
+                let can_submit =
+                    !dlg.name.trim().is_empty() && matches!(valid, Ok(Some(_)));
                 let btn_lbl = if is_edit { "Save" } else { "Create" };
                 if ui.add_enabled(can_submit, egui::Button::new(btn_lbl)).clicked() {
                     submitted = Some((
@@ -252,12 +289,13 @@ pub fn show_converter_dialog(
                     dlg.output_dir = dir.to_string_lossy().into_owned();
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Format:");
                 for fmt in [
                     ConverterFormat::Flac,
                     ConverterFormat::Mp3Lame,
                     ConverterFormat::Opus,
+                    ConverterFormat::AacM4a,
                     ConverterFormat::Wav,
                 ] {
                     ui.radio_value(&mut dlg.format, fmt, fmt.label());

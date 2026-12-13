@@ -279,6 +279,7 @@ fn run_wasapi_thread(
                 chunk.commit_all();
             }
             local_gen = req;
+            smooth_gain.current = 0.0;
             metrics.flush_ack.store(req, Ordering::Release);
         }
 
@@ -291,7 +292,28 @@ fn run_wasapi_thread(
         }
 
         if metrics.paused_gate.load(Ordering::Relaxed) {
-            byte_buf.fill(0);
+            if smooth_gain.current > 1e-4 {
+                let avail = consumer.slots().min(samples_needed);
+                if avail > 0
+                    && let Ok(chunk) = consumer.read_chunk(avail)
+                {
+                    let (s1, s2) = chunk.as_slices();
+                    let n1 = s1.len();
+                    float_buf[..n1].copy_from_slice(s1);
+                    float_buf[n1..avail].copy_from_slice(s2);
+                    chunk.commit_all();
+                    smooth_gain.apply_interleaved(&mut float_buf[..avail], out_channels, 0.0);
+                } else {
+                    smooth_gain.current = 0.0;
+                }
+                if avail < samples_needed {
+                    float_buf[avail..].fill(0.0);
+                }
+                encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
+            } else {
+                smooth_gain.current = 0.0;
+                byte_buf.fill(0);
+            }
         } else {
             let avail = consumer.slots().min(samples_needed);
             if avail > 0

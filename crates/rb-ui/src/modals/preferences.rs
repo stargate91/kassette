@@ -2,6 +2,7 @@ use eframe::egui;
 use rb_audio::OutputMode;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, SkipSilenceConfig,
+    TrackCrossfadeConfig,
 };
 use rb_core::{PlaybackOrder, ReplayGainMode};
 use rb_titlefmt::TitleFormat;
@@ -43,6 +44,7 @@ pub struct PrefActions {
     pub downmix_changed: bool,
     pub dsp_order_changed: bool,
     pub limiter_changed: bool,
+    pub track_crossfade_changed: bool,
     pub columns_changed: bool,
     pub theme_changed: bool,
     pub add_root: Option<PathBuf>,
@@ -63,6 +65,7 @@ pub struct PrefWindowArgs<'a> {
     pub downmix_mode: &'a mut DownmixMode,
     pub dsp_order: &'a mut Vec<DspKind>,
     pub limiter_enabled: &'a mut bool,
+    pub track_crossfade: &'a mut TrackCrossfadeConfig,
     pub columns: &'a mut Vec<ColumnSpec>,
     pub theme: &'a mut ThemeConfig,
     pub shortcuts: &'a mut std::collections::BTreeMap<ShortcutAction, ShortcutCombo>,
@@ -87,6 +90,7 @@ pub fn show_preferences_window(
         downmix_mode,
         dsp_order,
         limiter_enabled,
+        track_crossfade,
         columns,
         theme,
         shortcuts,
@@ -194,6 +198,41 @@ pub fn show_preferences_window(
                     ui.horizontal_wrapped(|ui| {
                         for ord in PlaybackOrder::ALL {
                             ui.radio_value(playback_order, ord, ord.label());
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.heading("Track Crossfade");
+                    if ui
+                        .checkbox(
+                            &mut track_crossfade.enabled,
+                            "Enable smooth equal-power crossfade between tracks",
+                        )
+                        .changed()
+                    {
+                        actions.track_crossfade_changed = true;
+                    }
+                    ui.add_enabled_ui(track_crossfade.enabled, |ui| {
+                        let mut secs = track_crossfade.duration_ms as f32 / 1000.0;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut secs, 0.5..=10.0)
+                                    .text("Duration (s)")
+                                    .fixed_decimals(1),
+                            )
+                            .changed()
+                        {
+                            track_crossfade.duration_ms = (secs * 1000.0).round() as u32;
+                            actions.track_crossfade_changed = true;
+                        }
+                        if ui
+                            .checkbox(
+                                &mut track_crossfade.skip_same_album,
+                                "Preserve gapless playback on consecutive tracks from the same album",
+                            )
+                            .changed()
+                        {
+                            actions.track_crossfade_changed = true;
                         }
                     });
                 }

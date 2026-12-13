@@ -228,6 +228,15 @@ pub fn icon_button(
     resp.on_hover_text(tooltip)
 }
 
+pub fn contrast_ink(bg: Color32) -> Color32 {
+    let luma = (bg.r() as u32 * 299 + bg.g() as u32 * 587 + bg.b() as u32 * 114) / 1000;
+    if luma > 140 {
+        Color32::from_gray(16)
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub fn primary_play_button(
     ui: &mut egui::Ui,
     playing: bool,
@@ -242,13 +251,21 @@ pub fn primary_play_button(
         accent
     };
     ui.painter().rect_filled(rect, 15.0, fill);
-    let ink = if (accent.r() as u16 * 299 + accent.g() as u16 * 587 + accent.b() as u16 * 114) / 1000 > 140 {
-        Color32::from_gray(16)
-    } else {
-        Color32::WHITE
-    };
+    let ink = contrast_ink(accent);
     let icon = if playing { IconKind::Pause } else { IconKind::Play };
     paint_icon(ui.painter(), rect.shrink(5.0), icon, ink);
     resp.on_hover_text(tooltip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_ink_handles_max_rgb_without_overflow() {
+        assert_eq!(contrast_ink(Color32::WHITE), Color32::from_gray(16));
+        assert_eq!(contrast_ink(Color32::BLACK), Color32::WHITE);
+        assert_eq!(contrast_ink(Color32::from_rgb(82, 214, 145)), Color32::from_gray(16));
+    }
 }
 

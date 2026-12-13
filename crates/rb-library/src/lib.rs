@@ -130,6 +130,11 @@ impl LibraryDb {
                 track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
                 peaks BLOB NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS track_lyrics (
+                track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                raw_lyrics TEXT NOT NULL
+            );
             ",
         )?;
 
@@ -519,6 +524,26 @@ impl LibraryDb {
         Ok(())
     }
 
+    pub fn load_lyrics_cache(&self, track_id: TrackId) -> Result<Option<String>, LibraryError> {
+        self.conn
+            .query_row(
+                "SELECT raw_lyrics FROM track_lyrics WHERE track_id = ?1",
+                params![track_id.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn save_lyrics_cache(&self, track_id: TrackId, raw: &str) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "INSERT INTO track_lyrics (track_id, raw_lyrics) VALUES (?1, ?2)
+             ON CONFLICT(track_id) DO UPDATE SET raw_lyrics = excluded.raw_lyrics",
+            params![track_id.0, raw],
+        )?;
+        Ok(())
+    }
+
     pub fn update_track_path(&self, track_id: TrackId, new_path: &Path) -> Result<(), LibraryError> {
         self.conn.execute(
             "UPDATE tracks SET path = ?1 WHERE id = ?2",
@@ -848,5 +873,12 @@ mod tests {
         assert_eq!(reloaded[0].rating, Some(4));
         assert_eq!(reloaded[0].added_unix_secs, 1700000100);
         assert_eq!(reloaded[0].last_played_unix_secs, Some(played_ts));
+
+        assert_eq!(db.load_lyrics_cache(tid).unwrap(), None);
+        db.save_lyrics_cache(tid, "[00:01.00]Test line").unwrap();
+        assert_eq!(
+            db.load_lyrics_cache(tid).unwrap().as_deref(),
+            Some("[00:01.00]Test line")
+        );
     }
 }

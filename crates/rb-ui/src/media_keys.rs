@@ -24,8 +24,8 @@ impl OsMediaControls {
         }
 
         let config = PlatformConfig {
-            dbus_name: "io.rustbar.rustbar2026",
-            display_name: "rustbar2026",
+            dbus_name: "io.kassette.Kassette",
+            display_name: "Kassette",
             hwnd,
         };
 

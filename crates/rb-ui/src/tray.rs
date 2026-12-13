@@ -27,7 +27,7 @@ impl SystemTray {
         let next = MenuItem::new("Next Track", true, None);
         let prev = MenuItem::new("Previous Track", true, None);
         let show = MenuItem::new("Show / Restore Window", true, None);
-        let quit = MenuItem::new("Quit rustbar2026", true, None);
+        let quit = MenuItem::new("Quit Kassette", true, None);
 
         let id_play_pause = play_pause.id().clone();
         let id_next = next.id().clone();
@@ -46,7 +46,7 @@ impl SystemTray {
         let tray = match icon.and_then(|ic| {
             TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("rustbar2026")
+                .with_tooltip("Kassette")
                 .with_icon(ic)
                 .build()
                 .map_err(|e| e.to_string())

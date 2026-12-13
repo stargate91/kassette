@@ -1,4 +1,4 @@
-# rustbar2026
+# Kassette
 
 A fast, modular, foobar2000-inspired desktop audio player written in Rust. Built around a pure-Rust `egui` dockable workspace, a lock-free multi-threaded audio engine, SQLite library indexing, ReplayGain loudness management, and a foobar2000-compatible title formatting and query engine.
 
@@ -39,9 +39,9 @@ A fast, modular, foobar2000-inspired desktop audio player written in Rust. Built
 The codebase is organized as a Cargo workspace (Rust 2024 edition, MSRV `1.95`):
 
 ```text
-rustbar2026/
+kassette/
 ├── apps/
-│   └── rustbar/         # Native eframe desktop binary entrypoint
+│   └── kassette/        # Native eframe desktop binary entrypoint
 └── crates/
     ├── rb-core/         # Shared domain models (Track, Playlist, TagMap, PlaybackState, ReplayGain)
     ├── rb-titlefmt/     # foobar2000-style title formatting parser/evaluator & query engine
@@ -79,10 +79,10 @@ Example colored column pattern:
 
 ```bash
 # Run in release mode
-cargo run --release -p rustbar
+cargo run --release -p kassette
 
 # Build optimized binary
-cargo build --release -p rustbar
+cargo build --release -p kassette
 
 # Run strict workspace lints and unit tests
 cargo clippy --workspace --all-targets -- -D warnings

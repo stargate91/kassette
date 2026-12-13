@@ -195,22 +195,29 @@ pub(crate) fn handle_window_resize_edges(ctx: &egui::Context, border_color: Colo
     }
 }
 
-/// Compact vector emblem drawn next to the app name inside the custom titlebar.
+/// Compact vector cassette emblem drawn next to the app name inside the custom titlebar.
 pub(crate) fn draw_brand_badge(ui: &mut egui::Ui, accent: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, accent);
-    let bar_color = Color32::from_gray(18);
-    let heights = [0.45_f32, 0.80, 0.58];
-    for (idx, h_frac) in heights.iter().enumerate() {
-        let x = rect.left() + 3.0 + idx as f32 * 4.0;
-        let h = rect.height() * h_frac;
-        let bar = Rect::from_min_max(
-            Pos2::new(x, rect.bottom() - 2.5 - h * 0.72),
-            Pos2::new(x + 2.2, rect.bottom() - 2.5),
-        );
-        painter.rect_filled(bar, 0.5, bar_color);
-    }
+    let ink = Color32::from_gray(20);
+    // Outer cassette shell
+    painter.rect_filled(rect, 2.5, accent);
+    // Tape label window
+    let win = Rect::from_min_max(
+        Pos2::new(rect.left() + 2.5, rect.top() + 2.5),
+        Pos2::new(rect.right() - 2.5, rect.top() + 8.5),
+    );
+    painter.rect_filled(win, 1.0, ink);
+    // Left & right tape reels
+    let reel_y = win.center().y;
+    painter.circle_filled(Pos2::new(rect.left() + 6.0, reel_y), 1.6, accent);
+    painter.circle_filled(Pos2::new(rect.right() - 6.0, reel_y), 1.6, accent);
+    // Bottom tape bridge cutout
+    let bridge = Rect::from_min_max(
+        Pos2::new(rect.left() + 4.5, rect.bottom() - 3.0),
+        Pos2::new(rect.right() - 4.5, rect.bottom() - 1.0),
+    );
+    painter.rect_filled(bridge, 0.5, ink);
 }
 
 /// Interactive center drag strip + double-click maximize toggle for the custom titlebar.

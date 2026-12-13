@@ -3,7 +3,7 @@
 **/*.rs.bk
 *.pdb
 
-# Note: Cargo.lock is intentionally tracked for reproducible builds of the binary app (apps/rustbar).
+# Note: Cargo.lock is intentionally tracked for reproducible builds of the binary app (apps/kassette).
 
 # Runtime database & SQLite temporary files (if created in repo root)
 *.db

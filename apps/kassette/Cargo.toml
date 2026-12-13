@@ -1,5 +1,5 @@
 [package]
-name = "rustbar"
+name = "kassette"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

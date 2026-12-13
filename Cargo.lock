@@ -2107,6 +2107,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kassette"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "eframe",
+ "egui",
+ "rb-audio",
+ "rb-core",
+ "rb-library",
+ "rb-ui",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3793,22 +3809,6 @@ dependencies = [
  "libsqlite3-sys",
  "smallvec",
  "sqlite-wasm-rs",
-]
-
-[[package]]
-name = "rustbar"
-version = "0.1.0"
-dependencies = [
- "directories",
- "eframe",
- "egui",
- "rb-audio",
- "rb-core",
- "rb-library",
- "rb-ui",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
 ]
 
 [[package]]

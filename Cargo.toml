@@ -6,7 +6,7 @@ members = [
     "crates/rb-library",
     "crates/rb-audio",
     "crates/rb-ui",
-    "apps/rustbar",
+    "apps/kassette",
 ]
 
 [workspace.package]

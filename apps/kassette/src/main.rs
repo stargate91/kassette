@@ -17,7 +17,7 @@ fn init_logging(log_dir: &Path) -> Option<WorkerGuard> {
         .and_then(|()| {
             RollingFileAppender::builder()
                 .rotation(Rotation::DAILY)
-                .filename_prefix("rustbar")
+                .filename_prefix("kassette")
                 .filename_suffix("log")
                 .max_log_files(7)
                 .build(log_dir)
@@ -64,18 +64,40 @@ fn collect_startup_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+fn migrate_legacy_db(new_db: &Path) {
+    if new_db.exists() {
+        return;
+    }
+    let Some(old_dirs) = ProjectDirs::from("io", "rustbar", "rustbar2026") else {
+        return;
+    };
+    let old_db = old_dirs.data_local_dir().join("library.db");
+    if old_db.is_file()
+        && let Some(parent) = new_db.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        match std::fs::copy(&old_db, new_db) {
+            Ok(_) => tracing::info!("Migrated legacy library.db from {}", old_db.display()),
+            Err(e) => tracing::warn!("Failed to migrate legacy library.db: {e}"),
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let portable_dir = resolve_portable_dir();
     let portable_mode = portable_dir.is_some();
     let startup_paths = collect_startup_paths();
     let data_dir = portable_dir.clone().unwrap_or_else(|| {
-        ProjectDirs::from("io", "rustbar", "rustbar2026")
+        ProjectDirs::from("io", "kassette", "Kassette")
             .map(|d| d.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."))
     });
     let log_dir = data_dir.join("logs");
     let _log_guard = init_logging(&log_dir);
     let db_path = data_dir.join("library.db");
+    if !portable_mode {
+        migrate_legacy_db(&db_path);
+    }
 
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -90,7 +112,7 @@ fn main() -> eframe::Result {
     }
 
     eframe::run_native(
-        "rustbar2026",
+        "Kassette",
         native_options,
         Box::new(move |cc| {
             Ok(Box::new(RustbarApp::new_with_startup(

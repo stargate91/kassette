@@ -239,9 +239,10 @@ impl RustbarApp {
         let os_media = OsMediaControls::new(cc);
         let tray = SystemTray::new();
 
-        let persisted: Option<PersistedUiState> = cc
-            .storage
-            .and_then(|s| eframe::get_value::<PersistedUiState>(s, "rustbar_ui_state"));
+        let persisted: Option<PersistedUiState> = cc.storage.and_then(|s| {
+            eframe::get_value::<PersistedUiState>(s, "kassette_ui_state")
+                .or_else(|| eframe::get_value::<PersistedUiState>(s, "rustbar_ui_state"))
+        });
 
         let (
             tree,
@@ -329,7 +330,7 @@ impl RustbarApp {
             });
         }
 
-        let mut startup_logs = vec!["rustbar2026 initialized.".to_string()];
+        let mut startup_logs = vec!["Kassette initialized.".to_string()];
 
         let tracks = match db.load_all_tracks() {
             Ok(t) => t,
@@ -436,7 +437,7 @@ impl RustbarApp {
             )
             .unwrap(),
             window_title_pattern: TitleFormat::compile(
-                "[%artist% - ]$if2(%title%,%filename%)  [rustbar2026]",
+                "[%artist% - ]$if2(%title%,%filename%)  [Kassette]",
             )
             .unwrap(),
             current_window_title: String::new(),
@@ -551,7 +552,7 @@ impl eframe::App for RustbarApp {
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
         };
-        eframe::set_value(storage, "rustbar_ui_state", &state);
+        eframe::set_value(storage, "kassette_ui_state", &state);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -596,7 +597,7 @@ impl eframe::App for RustbarApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     draw_brand_badge(ui, accent);
-                    ui.strong("rustbar2026");
+                    ui.strong("Kassette");
                     ui.add_space(4.0);
 
                     egui::MenuBar::new().ui(ui, |ui| {

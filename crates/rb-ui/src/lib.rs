@@ -1,36 +1,43 @@
 mod abx;
+mod artwork_cache;
 mod extra_panes;
+mod icons;
 mod jobs;
 mod media_keys;
 mod modals;
 mod panes;
+mod player_bar;
 mod shortcuts;
 mod state;
+mod theme;
 mod tray;
 mod widgets;
 
 pub use panes::PaneKind;
 pub use state::ColumnSpec;
+pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 
 use abx::{AbxAction, AbxState, show_abx_window};
+use artwork_cache::ArtworkCache;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
-use egui::{RichText, TextureHandle};
+use egui::RichText;
 use egui_tiles::{TileId, Tiles, Tree};
 use extra_panes::LyricLine;
 use jobs::BgJobMsg;
 use media_keys::OsMediaControls;
 use modals::{
     AutoplaylistDialog, ConverterDialog, FileOpsDialog, MasstaggerAction, MasstaggerDialog,
-    OpenLocationDialog, PrefWindowArgs, PreferencesState, RenamePlaylistDialog, ThemeConfig,
-    apply_theme, show_autoplaylist_dialog, show_converter_dialog, show_file_ops_dialog,
+    OpenLocationDialog, PrefWindowArgs, PreferencesState, RenamePlaylistDialog,
+    show_autoplaylist_dialog, show_converter_dialog, show_file_ops_dialog,
     show_masstagger_dialog, show_open_location_dialog, show_preferences_window,
     show_rename_playlist_dialog,
 };
 use panes::{
-    PendingAction, RustbarTileBehavior, default_layout_tree, preset_compact_tree,
-    preset_facets_lyrics_tree,
+    PendingAction, RustbarTileBehavior, default_layout_tree, has_live_visualizer,
+    preset_compact_tree, preset_cover_grid_tree, preset_facets_lyrics_tree,
 };
+use theme::{ThemeTokens, apply_theme, install_fonts};
 use rayon::prelude::*;
 use rb_audio::dsp::{CrossfeedConfig, DownmixMode, DspKind, EqConfig, SkipSilenceConfig};
 use rb_audio::{AudioCommand, AudioEngine, OutputMode, list_output_devices};
@@ -44,8 +51,8 @@ use rb_library::{LibraryDb, LibraryWatcher};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use state::{
-    ArtistAlbumNode, FacetState, PersistedUiState, PlaylistDisplayRow, PlaylistSnapshot,
-    TagEditDraft, compile_columns, default_dsp_order, default_facet_patterns,
+    AlbumCard, AlbumSortMode, ArtistAlbumNode, FacetState, PersistedUiState, PlaylistDisplayRow,
+    PlaylistSnapshot, TagEditDraft, compile_columns, default_dsp_order, default_facet_patterns,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -56,9 +63,7 @@ use std::time::{Duration, Instant};
 use tracing::{error, warn};
 use tray::SystemTray;
 use widgets::{
-    TransportIcon, draw_brand_badge, draw_peak_meter, draw_titlebar_drag_strip,
-    draw_waveform_seekbar, draw_window_controls, handle_window_resize_edges, mute_button,
-    transport_button,
+    draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls, handle_window_resize_edges,
 };
 
 pub struct RustbarApp {
@@ -102,12 +107,17 @@ pub struct RustbarApp {
     pub(crate) album_filter: Option<(String, Option<String>)>,
     pub(crate) library_roots: Vec<PathBuf>,
     pub(crate) cached_album_tree: Arc<Vec<ArtistAlbumNode>>,
+    pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
+    pub(crate) album_grid_sort: AlbumSortMode,
     pub(crate) facets: FacetState,
     pub(crate) group_by_album: bool,
+    pub(crate) collapsed_album_groups: BTreeSet<String>,
     pub(crate) display_rows: Vec<PlaylistDisplayRow>,
+    pub(crate) display_row_offsets: Vec<f32>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) cell_cache: RefCell<HashMap<TrackId, Arc<Vec<Vec<StyledSpan>>>>>,
     pub(crate) layout_editing_mode: bool,
+    pub(crate) playlist_table_id: Option<egui::Id>,
 
     pub(crate) tree: Tree<PaneKind>,
     pub(crate) columns: Vec<ColumnSpec>,
@@ -131,15 +141,16 @@ pub struct RustbarApp {
     pub(crate) output_device: Option<String>,
     pub(crate) output_mode: OutputMode,
     pub(crate) theme: ThemeConfig,
+    pub(crate) active_tokens: ThemeTokens,
+    pub(crate) last_effective_accent: [u8; 3],
+    pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
     pub(crate) seeking_ms: Option<u64>,
     pub(crate) last_live_seek: Instant,
     pub(crate) last_live_seek_ms: u64,
 
     pub(crate) waveform_cache: HashMap<TrackId, Vec<f32>>,
     pub(crate) waveform_pending: BTreeSet<TrackId>,
-    pub(crate) artwork_track_id: Option<TrackId>,
-    pub(crate) artwork_pending: Option<TrackId>,
-    pub(crate) artwork_texture: Option<TextureHandle>,
+    pub(crate) artwork_cache: RefCell<ArtworkCache>,
     pub(crate) artwork_follow_selection: bool,
     pub(crate) lyrics_track_id: Option<TrackId>,
     pub(crate) lyrics_lines: Vec<LyricLine>,
@@ -264,6 +275,8 @@ impl RustbarApp {
             theme,
             playback_follows_cursor,
             group_by_album,
+            collapsed_album_groups,
+            album_grid_sort,
             facet_patterns,
             shortcuts,
         ) = match persisted {
@@ -287,6 +300,8 @@ impl RustbarApp {
                 p.theme,
                 p.playback_follows_cursor,
                 p.group_by_album,
+                p.collapsed_album_groups,
+                p.album_grid_sort,
                 p.facet_patterns,
                 p.shortcuts,
             ),
@@ -310,12 +325,16 @@ impl RustbarApp {
                 ThemeConfig::default(),
                 false,
                 false,
+                BTreeSet::new(),
+                AlbumSortMode::Artist,
                 default_facet_patterns(),
                 default_shortcuts(),
             ),
         };
 
-        apply_theme(&cc.egui_ctx, &theme);
+        install_fonts(&cc.egui_ctx);
+        let active_tokens = apply_theme(&cc.egui_ctx, &theme, None);
+        let last_effective_accent = theme.accent_rgb;
         audio.send(AudioCommand::SetVolume(if muted { 0.0 } else { volume }));
         audio.send(AudioCommand::SetEq(eq_config.clone()));
         audio.send(AudioCommand::SetCrossfeed(crossfeed.clone()));
@@ -380,6 +399,7 @@ impl RustbarApp {
         };
 
         let (bg_tx, bg_rx) = unbounded();
+        let artwork_cache = RefCell::new(ArtworkCache::new(bg_tx.clone()));
         let (db_writer_tx, db_writer_join) =
             spawn_playlist_writer(db_path.clone(), bg_tx.clone());
         let compiled_cols = compile_columns(&columns);
@@ -423,12 +443,17 @@ impl RustbarApp {
             album_filter: None,
             library_roots: roots,
             cached_album_tree: Arc::new(Vec::new()),
+            cached_album_cards: Arc::new(Vec::new()),
+            album_grid_sort,
             facets: FacetState::new(facet_patterns),
             group_by_album,
+            collapsed_album_groups,
             display_rows: Vec::new(),
+            display_row_offsets: Vec::new(),
             shortcuts,
             cell_cache: RefCell::new(HashMap::new()),
             layout_editing_mode: false,
+            playlist_table_id: None,
             tree,
             columns,
             compiled_cols,
@@ -456,14 +481,15 @@ impl RustbarApp {
             output_device,
             output_mode,
             theme,
+            active_tokens,
+            last_effective_accent,
+            adaptive_accent_rgb: None,
             seeking_ms: None,
             last_live_seek: now,
             last_live_seek_ms: 0,
             waveform_cache: HashMap::new(),
             waveform_pending: BTreeSet::new(),
-            artwork_track_id: None,
-            artwork_pending: None,
-            artwork_texture: None,
+            artwork_cache,
             artwork_follow_selection: false,
             lyrics_track_id: None,
             lyrics_lines: Vec::new(),
@@ -525,6 +551,15 @@ impl RustbarApp {
             self.tree.root = Some(new_id);
         }
     }
+
+    pub(crate) fn focus_or_open_pane(&mut self, kind: PaneKind) {
+        if !self
+            .tree
+            .make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(k) if *k == kind))
+        {
+            self.add_pane_to_tree(kind);
+        }
+    }
 }
 
 impl eframe::App for RustbarApp {
@@ -549,6 +584,8 @@ impl eframe::App for RustbarApp {
             theme: self.theme.clone(),
             playback_follows_cursor: self.playback_follows_cursor,
             group_by_album: self.group_by_album,
+            collapsed_album_groups: self.collapsed_album_groups.clone(),
+            album_grid_sort: self.album_grid_sort,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
         };
@@ -557,6 +594,7 @@ impl eframe::App for RustbarApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.artwork_cache.borrow_mut().begin_frame();
         self.poll_events(&ctx);
         self.handle_shortcuts(&ctx);
 
@@ -572,26 +610,34 @@ impl eframe::App for RustbarApp {
             self.import_files(dropped);
         }
 
+        let effective_accent = if self.theme.adaptive_accent {
+            self.adaptive_accent_rgb.unwrap_or(self.theme.accent_rgb)
+        } else {
+            self.theme.accent_rgb
+        };
+        if effective_accent != self.last_effective_accent {
+            self.last_effective_accent = effective_accent;
+            self.active_tokens = apply_theme(&ctx, &self.theme, Some(effective_accent));
+        }
+        let tokens = self.active_tokens;
+
         let border_col = egui::Color32::from_rgba_unmultiplied(
-            self.theme.accent_rgb[0],
-            self.theme.accent_rgb[1],
-            self.theme.accent_rgb[2],
+            effective_accent[0],
+            effective_accent[1],
+            effective_accent[2],
             75,
         );
         handle_window_resize_edges(&ctx, border_col);
 
-        let accent = egui::Color32::from_rgb(
-            self.theme.accent_rgb[0],
-            self.theme.accent_rgb[1],
-            self.theme.accent_rgb[2],
-        );
-        let titlebar_bg = ui.visuals().extreme_bg_color;
+        let accent = tokens.accent;
+        let titlebar_bg = tokens.bg_header;
 
         // Custom borderless titlebar with integrated menus, centered track drag strip & window controls
         egui::Panel::top("custom_titlebar")
             .frame(
                 egui::Frame::new()
                     .fill(titlebar_bg)
+                    .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
                     .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ui, |ui| {
@@ -735,6 +781,7 @@ impl eframe::App for RustbarApp {
                             ui.checkbox(&mut self.layout_editing_mode, "Layout Editing Mode");
                             ui.menu_button("Add Pane", |ui| {
                                 for (kind, label) in [
+                                    (PaneKind::AlbumGrid, "Album Grid (Covers)"),
                                     (PaneKind::Queue, "Playback Queue"),
                                     (PaneKind::Facets, "Facets Browser"),
                                     (PaneKind::Lyrics, "Lyrics"),
@@ -755,6 +802,10 @@ impl eframe::App for RustbarApp {
                             ui.menu_button("Layout Presets", |ui| {
                                 if ui.button("Default Split").clicked() {
                                     self.tree = default_layout_tree();
+                                    ui.close();
+                                }
+                                if ui.button("Modern Cover Grid").clicked() {
+                                    self.tree = preset_cover_grid_tree();
                                     ui.close();
                                 }
                                 if ui.button("Facets + Lyrics Power Layout").clicked() {
@@ -826,104 +877,15 @@ impl eframe::App for RustbarApp {
                 });
             });
 
-        // Transport & Waveform Seekbar bar
-        egui::Panel::top("top_bar").show(ui, |ui| {
-            // Transport & Waveform Seekbar row
-            ui.horizontal(|ui| {
-                if transport_button(ui, TransportIcon::Prev, "Previous").clicked() {
-                    self.play_prev();
-                }
-                let st = self.audio.metrics.state();
-                let (play_icon, play_tip) = match st {
-                    PlaybackState::Playing => (TransportIcon::Pause, "Pause (Space)"),
-                    _ => (TransportIcon::Play, "Play (Space)"),
-                };
-                if transport_button(ui, play_icon, play_tip).clicked() {
-                    match st {
-                        PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
-                        PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
-                        PlaybackState::Stopped => {
-                            let row = self.primary_row.unwrap_or(0);
-                            self.play_visible_row(row);
-                        }
-                    }
-                }
-                if transport_button(ui, TransportIcon::Stop, "Stop").clicked() {
-                    self.stop_after_current = false;
-                    self.playing_track_id = None;
-                    self.playing_row_idx = None;
-                    self.audio.send(AudioCommand::Stop);
-                }
-                if transport_button(ui, TransportIcon::Next, "Next").clicked() {
-                    self.play_next();
-                }
-
-                ui.separator();
-
-                let dur_ms = self.audio.metrics.duration_ms().max(1);
-                let live_ms = self.audio.metrics.position_ms().min(dur_ms);
-                let pos_ms = self.seeking_ms.unwrap_or(live_ms);
-
-                ui.label(
-                    RichText::new(format!(
-                        "{} / {}",
-                        format_duration_ms(pos_ms),
-                        format_duration_ms(dur_ms)
-                    ))
-                    .monospace(),
-                );
-
-                let peaks = self
-                    .playing_track_id
-                    .and_then(|tid| self.waveform_cache.get(&tid))
-                    .map(Vec::as_slice);
-                let seek_width = (ui.available_width() - 310.0).max(120.0);
-                if let Some((new_ms, committed)) =
-                    draw_waveform_seekbar(ui, seek_width, pos_ms, dur_ms, peaks, &self.theme)
-                {
-                    if committed {
-                        self.audio.send(AudioCommand::SeekMs(new_ms));
-                        self.last_live_seek_ms = new_ms;
-                        self.last_live_seek = Instant::now();
-                        self.seeking_ms = None;
-                    } else {
-                        self.seeking_ms = Some(new_ms);
-                        if self.last_live_seek.elapsed() >= Duration::from_millis(85)
-                            && new_ms.abs_diff(self.last_live_seek_ms) >= 250
-                        {
-                            self.audio.send(AudioCommand::SeekMs(new_ms));
-                            self.last_live_seek_ms = new_ms;
-                            self.last_live_seek = Instant::now();
-                        }
-                    }
-                }
-
-                ui.separator();
-                if mute_button(ui, self.muted, self.volume).clicked() {
-                    self.toggle_mute();
-                }
-                let mut ui_vol = self.volume;
-                let vol_resp = ui.add_sized(
-                    [78.0, 18.0],
-                    egui::Slider::new(&mut ui_vol, 0.0..=1.0).show_value(false),
-                );
-                if vol_resp.changed() {
-                    self.apply_volume_change(ui_vol);
-                }
-                let vol_pct = if self.muted {
-                    "Mute".to_string()
-                } else {
-                    format!("{:3}%", (self.volume * 100.0).round() as u32)
-                };
-                ui.label(RichText::new(vol_pct).small().monospace());
-
-                let (pl, pr) = self.audio.metrics.peaks();
-                draw_peak_meter(ui, pl, pr);
-            });
-        });
-
-        // Bottom Status Bar
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
+        // Bottom Status Bar (outermost footer)
+        egui::Panel::bottom("status_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(tokens.bg_canvas)
+                    .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let status_text = if let Some(tid) = self.playing_track_id
                     && let Some(t) = self.get_track(tid)
@@ -933,7 +895,7 @@ impl eframe::App for RustbarApp {
                     "Ready.".into()
                 };
                 let status_resp = ui
-                    .add(egui::Label::new(RichText::new(status_text).small()).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new(status_text).small().color(tokens.text_muted)).sense(egui::Sense::click()))
                     .on_hover_text("Double-click to jump to playing track");
                 if status_resp.double_clicked()
                     && let Some(row) = self.playing_row_idx
@@ -962,7 +924,7 @@ impl eframe::App for RustbarApp {
                             sel_summary,
                         ))
                         .small()
-                        .weak(),
+                        .color(tokens.text_muted),
                     );
                     if self.active_bg_jobs > 0 {
                         ui.separator();
@@ -985,34 +947,40 @@ impl eframe::App for RustbarApp {
                         ui.label(
                             RichText::new("Stop After Current")
                                 .small()
-                                .color(egui::Color32::from_rgb(235, 175, 65)),
+                                .color(tokens.warn),
                         );
                     }
                     if self.portable_mode {
                         ui.separator();
-                        ui.label(RichText::new("Portable").small().weak());
+                        ui.label(RichText::new("Portable").small().color(tokens.text_muted));
                     }
                 });
             });
         });
 
+        // Modern Player Dock (Bottom or Top based on ThemeConfig::dock_position)
+        player_bar::draw_player_dock(self, ui, &tokens);
+
         // Main Dockable Workspace
-        egui::CentralPanel::default().show(ui, |ui| {
-            let mut tree = std::mem::replace(
-                &mut self.tree,
-                Tree::new(egui::Id::unique("empty"), TileId::from_u64(0), Tiles::default()),
-            );
-            let mut action = PendingAction::default();
-            {
-                let mut behavior = RustbarTileBehavior {
-                    app: self,
-                    action: &mut action,
-                };
-                tree.ui(&mut behavior, ui);
-            }
-            self.tree = tree;
-            action.apply(self);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(tokens.bg_canvas))
+            .show(ui, |ui| {
+                let mut tree = std::mem::replace(
+                    &mut self.tree,
+                    Tree::new(egui::Id::unique("empty"), TileId::from_u64(0), Tiles::default()),
+                );
+                let mut action = PendingAction::default();
+                {
+                    let mut behavior = RustbarTileBehavior {
+                        app: self,
+                        action: &mut action,
+                        tokens,
+                    };
+                    tree.ui(&mut behavior, ui);
+                }
+                self.tree = tree;
+                action.apply(self);
+            });
 
         // Preferences & Tool Modals (read from cached `library_roots`, never hitting SQLite per frame)
         let pref_actions = show_preferences_window(
@@ -1069,9 +1037,19 @@ impl eframe::App for RustbarApp {
         if pref_actions.columns_changed {
             self.compiled_cols = compile_columns(&self.columns);
             self.cell_cache.borrow_mut().clear();
+            if let Some(tid) = self.playlist_table_id {
+                egui_table::TableState::reset(&ctx, tid);
+            }
         }
         if pref_actions.theme_changed {
-            apply_theme(&ctx, &self.theme);
+            let eff = if self.theme.adaptive_accent {
+                self.adaptive_accent_rgb.unwrap_or(self.theme.accent_rgb)
+            } else {
+                self.theme.accent_rgb
+            };
+            self.last_effective_accent = eff;
+            self.active_tokens = apply_theme(&ctx, &self.theme, Some(eff));
+            self.rebuild_display_rows();
         }
         if let Some(r) = pref_actions.add_root {
             self.trigger_rescan(vec![r]);
@@ -1319,10 +1297,14 @@ impl eframe::App for RustbarApp {
             }
         }
 
-        // Native vsync FPS (60-120+ Hz) during visible playback; zero idle CPU when paused/hidden.
+        // Adaptive vsync FPS when visualizers/scrubbing are active; lightweight 10 Hz for time/lyrics otherwise.
         if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
-            ctx.request_repaint();
-        } else if self.scanning {
+            if has_live_visualizer(&self.tree) || self.seeking_ms.is_some() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        } else if self.scanning || self.active_bg_jobs > 0 {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }

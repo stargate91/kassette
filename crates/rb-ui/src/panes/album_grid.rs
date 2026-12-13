@@ -1,0 +1,340 @@
+use crate::RustbarApp;
+use crate::artwork_cache::ArtworkKey;
+use crate::icons::{IconKind, paint_icon};
+use crate::panes::{AlbumContextAction, PendingAction};
+use crate::state::{AlbumCard, AlbumSortMode};
+use crate::theme::ThemeTokens;
+use eframe::egui;
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use rb_core::format_duration_ms;
+use std::sync::Arc;
+
+pub(crate) fn show_album_grid(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    ui.horizontal(|ui| {
+        ui.strong("Albums");
+        egui::ComboBox::from_id_salt("album_grid_sort")
+            .selected_text(app.album_grid_sort.label())
+            .width(130.0)
+            .show_ui(ui, |ui| {
+                for mode in AlbumSortMode::ALL {
+                    if ui
+                        .selectable_label(app.album_grid_sort == mode, mode.label())
+                        .clicked()
+                    {
+                        app.album_grid_sort = mode;
+                    }
+                }
+            });
+
+        if app.album_filter.is_some() && ui.small_button("Show All").clicked() {
+            action.album_filter = Some(None);
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{} albums", app.cached_album_cards.len()))
+                    .small()
+                    .color(tokens.text_muted),
+            );
+        });
+    });
+    ui.separator();
+
+    let cards_arc = Arc::clone(&app.cached_album_cards);
+    let q = app.search_query.trim().to_ascii_lowercase();
+    let mut indices: Vec<usize> = cards_arc
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            if q.is_empty() || q.starts_with('%') {
+                return true;
+            }
+            c.artist.to_ascii_lowercase().contains(&q)
+                || c.album.to_ascii_lowercase().contains(&q)
+                || c.year.to_ascii_lowercase().contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    sort_album_indices(&cards_arc, &mut indices, app.album_grid_sort);
+
+    if indices.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new("No matching albums.").color(tokens.text_muted));
+        });
+        return;
+    }
+
+    let avail_w = ui.available_width().max(160.0);
+    let gap = 10.0;
+    let cols = ((avail_w + gap) / (156.0 + gap)).floor().max(1.0) as usize;
+    let card_w = ((avail_w - gap * (cols as f32 - 1.0) - 10.0) / cols as f32).max(110.0);
+    let art_side = card_w - 12.0;
+    let card_h = art_side + 50.0;
+    let num_rows = indices.len().div_ceil(cols);
+
+    egui::ScrollArea::vertical()
+        .id_salt("album_grid_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, card_h + gap, num_rows, |ui, row_range| {
+            for r in row_range {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let start = r * cols;
+                    let end = (start + cols).min(indices.len());
+                    for &card_idx in &indices[start..end] {
+                        let card = &cards_arc[card_idx];
+                        draw_album_card(app, action, tokens, ui, card, card_w, card_h, art_side);
+                    }
+                });
+                ui.add_space(gap);
+            }
+        });
+}
+
+fn sort_album_indices(cards: &[AlbumCard], indices: &mut [usize], mode: AlbumSortMode) {
+    indices.sort_by(|&a, &b| {
+        let ca = &cards[a];
+        let cb = &cards[b];
+        match mode {
+            AlbumSortMode::Artist => ca
+                .artist
+                .to_ascii_lowercase()
+                .cmp(&cb.artist.to_ascii_lowercase())
+                .then_with(|| ca.year.cmp(&cb.year))
+                .then_with(|| ca.album.to_ascii_lowercase().cmp(&cb.album.to_ascii_lowercase())),
+            AlbumSortMode::Album => ca
+                .album
+                .to_ascii_lowercase()
+                .cmp(&cb.album.to_ascii_lowercase())
+                .then_with(|| ca.artist.to_ascii_lowercase().cmp(&cb.artist.to_ascii_lowercase())),
+            AlbumSortMode::YearDesc => cb
+                .year
+                .cmp(&ca.year)
+                .then_with(|| ca.artist.to_ascii_lowercase().cmp(&cb.artist.to_ascii_lowercase())),
+            AlbumSortMode::RecentlyAdded => cb
+                .added_max
+                .cmp(&ca.added_max)
+                .then_with(|| ca.album.to_ascii_lowercase().cmp(&cb.album.to_ascii_lowercase())),
+            AlbumSortMode::MostPlayed => cb
+                .play_count_sum
+                .cmp(&ca.play_count_sum)
+                .then_with(|| ca.album.to_ascii_lowercase().cmp(&cb.album.to_ascii_lowercase())),
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_album_card(
+    app: &RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+    card: &AlbumCard,
+    card_w: f32,
+    card_h: f32,
+    art_side: f32,
+) {
+    let is_selected = app.album_filter.as_ref().is_some_and(|(a, alb)| {
+        a.eq_ignore_ascii_case(&card.artist)
+            && alb.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&card.album))
+    });
+
+    let (card_rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+    let hovered = resp.hovered()
+        || ui.rect_contains_pointer(card_rect);
+
+    let bg = if is_selected {
+        tokens.accent_soft
+    } else if hovered {
+        tokens.bg_elevated
+    } else {
+        tokens.bg_surface
+    };
+    let border = if is_selected {
+        Stroke::new(1.5, tokens.accent)
+    } else if hovered {
+        Stroke::new(1.0, tokens.accent.gamma_multiply(0.45))
+    } else {
+        Stroke::new(1.0, tokens.border_subtle)
+    };
+
+    let p = ui.painter_at(card_rect);
+    p.rect_filled(card_rect, 7.0, bg);
+    p.rect_stroke(card_rect, 7.0, border, egui::StrokeKind::Inside);
+
+    let art_rect = Rect::from_min_size(
+        card_rect.min + Vec2::splat(6.0),
+        Vec2::splat(art_side),
+    );
+    let thumb_id = app.get_track(card.sample_track_id).and_then(|t| {
+        let key = ArtworkKey::for_track(t);
+        app.artwork_cache
+            .borrow_mut()
+            .get_or_request_thumb(&key, &t.path)
+            .map(|(id, _)| id)
+    });
+
+    if let Some(tex_id) = thumb_id {
+        ui.put(
+            art_rect,
+            egui::Image::new((tex_id, art_rect.size())).corner_radius(5.0),
+        );
+    } else {
+        p.rect_filled(art_rect, 5.0, tokens.bg_canvas);
+        paint_icon(&p, art_rect.shrink(art_side * 0.28), IconKind::Disc, tokens.text_muted);
+    }
+
+    // Hover action overlay buttons (Play + Queue)
+    let mut overlay_clicked = false;
+    if hovered {
+        let op = ui.painter_at(art_rect);
+        let play_r = Rect::from_min_size(
+            Pos2::new(art_rect.right() - 32.0, art_rect.bottom() - 32.0),
+            Vec2::splat(26.0),
+        );
+        let q_r = Rect::from_min_size(
+            Pos2::new(play_r.left() - 28.0, art_rect.bottom() - 32.0),
+            Vec2::splat(24.0),
+        );
+
+        let play_resp = ui.interact(
+            play_r,
+            ui.scope_id().with(("ag_play", &card.artist, &card.album)),
+            Sense::click(),
+        );
+        let q_resp = ui.interact(
+            q_r,
+            ui.scope_id().with(("ag_q", &card.artist, &card.album)),
+            Sense::click(),
+        );
+
+        op.rect_filled(
+            play_r,
+            13.0,
+            if play_resp.hovered() {
+                tokens.accent.gamma_multiply(1.15)
+            } else {
+                tokens.accent
+            },
+        );
+        paint_icon(&op, play_r.shrink(5.0), IconKind::Play, Color32::from_gray(16));
+
+        op.rect_filled(
+            q_r,
+            12.0,
+            Color32::from_rgba_unmultiplied(15, 18, 24, 210),
+        );
+        op.rect_stroke(
+            q_r,
+            12.0,
+            Stroke::new(1.0, tokens.border_subtle),
+            egui::StrokeKind::Inside,
+        );
+        paint_icon(
+            &op,
+            q_r.shrink(5.0),
+            IconKind::Queue,
+            if q_resp.hovered() { tokens.accent } else { Color32::WHITE },
+        );
+
+        if play_resp.on_hover_text("Play Album").clicked() {
+            action.album_context = Some((
+                AlbumContextAction::Play,
+                card.artist.clone(),
+                Some(card.album.clone()),
+            ));
+            overlay_clicked = true;
+        } else if q_resp.on_hover_text("Add Album to Queue").clicked() {
+            action.queue_add = Some((card.track_ids.clone(), false));
+            overlay_clicked = true;
+        }
+    }
+
+    // Album & Artist labels
+    let text_rect = Rect::from_min_max(
+        Pos2::new(card_rect.left() + 7.0, art_rect.bottom() + 5.0),
+        Pos2::new(card_rect.right() - 7.0, card_rect.bottom() - 4.0),
+    );
+    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
+    text_ui.spacing_mut().item_spacing.y = 1.0;
+    text_ui.add(
+        egui::Label::new(
+            RichText::new(&card.album)
+                .strong()
+                .small()
+                .color(if is_selected { tokens.accent } else { tokens.text_primary }),
+        )
+        .truncate(),
+    );
+    let sub = if card.year.is_empty() {
+        format!("{} • {}", card.artist, format_duration_ms(card.total_ms))
+    } else {
+        format!("{} • {}", card.artist, card.year)
+    };
+    text_ui.add(
+        egui::Label::new(RichText::new(sub).small().color(tokens.text_muted)).truncate(),
+    );
+
+    if !overlay_clicked {
+        if resp.double_clicked() {
+            action.album_context = Some((
+                AlbumContextAction::Play,
+                card.artist.clone(),
+                Some(card.album.clone()),
+            ));
+        } else if resp.clicked() {
+            if is_selected {
+                action.album_filter = Some(None);
+            } else {
+                action.album_filter = Some(Some((card.artist.clone(), Some(card.album.clone()))));
+            }
+        }
+    }
+
+    let resp = resp.on_hover_text(format!(
+        "{} — {}\n{} tracks • {} • {}",
+        card.artist,
+        card.album,
+        card.track_ids.len(),
+        format_duration_ms(card.total_ms),
+        card.codec,
+    ));
+
+    resp.context_menu(|ui| {
+        for (kind, label) in [
+            (AlbumContextAction::Play, "Play Album"),
+            (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
+            (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
+            (AlbumContextAction::SendToNew, "Send to New Playlist"),
+        ] {
+            if ui.button(label).clicked() {
+                action.album_context = Some((kind, card.artist.clone(), Some(card.album.clone())));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Add Album to Playback Queue").clicked() {
+            action.queue_add = Some((card.track_ids.clone(), false));
+            ui.close();
+        }
+        if ui.button("Scan ReplayGain (as Album)").clicked() {
+            let tracks: Vec<_> = card
+                .track_ids
+                .iter()
+                .filter_map(|id| app.get_track(*id).cloned())
+                .collect();
+            if tracks.len() >= 2 {
+                action.scan_album_rg_tracks = Some(tracks);
+            } else if let Some(t) = tracks.into_iter().next() {
+                action.scan_rg_tracks.push(t);
+            }
+            ui.close();
+        }
+    });
+}

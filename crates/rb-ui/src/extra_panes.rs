@@ -1,7 +1,9 @@
 use crate::RustbarApp;
+use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
+use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, format_duration_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +98,7 @@ pub(crate) fn load_lyrics_for_track(track: &Track) -> (Vec<LyricLine>, bool) {
 pub(crate) fn show_lyrics_pane(
     app: &mut RustbarApp,
     action: &mut PendingAction,
+    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
     ui.horizontal(|ui| {
@@ -160,11 +163,7 @@ pub(crate) fn show_lyrics_pane(
         None
     };
 
-    let accent = Color32::from_rgb(
-        app.theme.accent_rgb[0],
-        app.theme.accent_rgb[1],
-        app.theme.accent_rgb[2],
-    );
+    let accent = tokens.accent;
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -193,7 +192,7 @@ pub(crate) fn show_lyrics_pane(
         });
 }
 
-pub(crate) fn show_vumeter_pane(app: &RustbarApp, ui: &mut egui::Ui) {
+pub(crate) fn show_vumeter_pane(app: &RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();
@@ -203,13 +202,8 @@ pub(crate) fn show_vumeter_pane(app: &RustbarApp, ui: &mut egui::Ui) {
     };
     let norm_db = |db: f32| -> f32 { ((db + 60.0) / 60.0).clamp(0.0, 1.0) };
 
-    let accent = Color32::from_rgb(
-        app.theme.accent_rgb[0],
-        app.theme.accent_rgb[1],
-        app.theme.accent_rgb[2],
-    );
-    let is_dark = ui.visuals().dark_mode;
-    let bg = if is_dark { Color32::from_gray(18) } else { Color32::from_gray(224) };
+    let accent = tokens.accent;
+    let bg = tokens.bg_canvas;
 
     ui.strong("Peak / RMS Meter & Oscilloscope");
     ui.separator();
@@ -227,9 +221,9 @@ pub(crate) fn show_vumeter_pane(app: &RustbarApp, ui: &mut egui::Ui) {
         let pk_norm = norm_db(pk_db);
         let rms_norm = norm_db(rms_db);
         let bar_col = if pk_db > -1.0 {
-            Color32::from_rgb(235, 85, 70)
+            tokens.danger
         } else if pk_db > -6.0 {
-            Color32::from_rgb(230, 195, 70)
+            tokens.warn
         } else {
             accent
         };
@@ -259,8 +253,7 @@ pub(crate) fn show_vumeter_pane(app: &RustbarApp, ui: &mut egui::Ui) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, bg);
     let mid_y = rect.center().y;
-    let grid_col = if is_dark { Color32::from_gray(38) } else { Color32::from_gray(195) };
-    painter.hline(rect.left()..=rect.right(), mid_y, Stroke::new(1.0, grid_col));
+    painter.hline(rect.left()..=rect.right(), mid_y, Stroke::new(1.0, tokens.border_subtle));
 
     let n = scope.len();
     if n >= 2 {
@@ -374,6 +367,7 @@ pub(crate) fn show_facets_pane(
 pub(crate) fn show_queue_pane(
     app: &RustbarApp,
     action: &mut PendingAction,
+    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
     ui.horizontal(|ui| {
@@ -412,23 +406,32 @@ pub(crate) fn show_queue_pane(
 
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(idx > 0, egui::Button::new("^").small())
-                    .on_hover_text("Move Up")
+                    .add_enabled_ui(idx > 0, |ui| {
+                        icon_button(ui, IconKind::ChevronUp, Vec2::splat(18.0), "Move Up", false, tokens.accent)
+                    })
+                    .inner
                     .clicked()
                 {
                     action.queue_move = Some((idx, -1));
                 }
                 if ui
-                    .add_enabled(idx + 1 < len, egui::Button::new("v").small())
-                    .on_hover_text("Move Down")
+                    .add_enabled_ui(idx + 1 < len, |ui| {
+                        icon_button(ui, IconKind::ChevronDown, Vec2::splat(18.0), "Move Down", false, tokens.accent)
+                    })
+                    .inner
                     .clicked()
                 {
                     action.queue_move = Some((idx, 1));
                 }
-                if ui
-                    .small_button("x")
-                    .on_hover_text("Remove from Queue")
-                    .clicked()
+                if icon_button(
+                    ui,
+                    IconKind::Close,
+                    Vec2::splat(18.0),
+                    "Remove from Queue",
+                    false,
+                    tokens.danger,
+                )
+                .clicked()
                 {
                     action.queue_remove_idx = Some(idx);
                 }

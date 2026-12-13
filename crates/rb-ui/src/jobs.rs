@@ -1,12 +1,12 @@
 use crate::RustbarApp;
+use crate::artwork_cache::ArtworkKey;
 use crate::shortcuts::ShortcutAction;
 use crate::tray::TrayAction;
 use eframe::egui;
-use egui::{ColorImage, Key, TextureOptions};
+use egui::{ColorImage, Key};
 use rb_audio::{AudioCommand, AudioEvent, TrackReplayGainUpdate, compute_waveform_peaks_range};
 use rb_core::{AudioProperties, PlaybackState, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
 use rb_library::m3u::{is_playlist_file, load_playlist_file};
-use rb_library::ops::extract_album_art;
 use rb_library::{LibraryDb, LibraryWatcher, ScanStats, read_track_metadata};
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::path::PathBuf;
@@ -31,7 +31,12 @@ pub(crate) enum BgJobMsg {
     WaveformFailed {
         track_id: TrackId,
     },
-    ArtworkDone {
+    ThumbArtworkDone {
+        key: ArtworkKey,
+        image: Option<ColorImage>,
+        dominant_rgb: Option<[u8; 3]>,
+    },
+    FullArtworkDone {
         track_id: TrackId,
         image: Option<ColorImage>,
     },
@@ -292,39 +297,16 @@ impl RustbarApp {
         });
     }
 
-    pub(crate) fn ensure_artwork(&mut self, tid: TrackId) {
-        if self.artwork_track_id == Some(tid) || self.artwork_pending == Some(tid) {
-            return;
+    pub(crate) fn ensure_dock_artwork(&mut self, tid: TrackId) {
+        if let Some(t) = self.get_track(tid) {
+            let key = ArtworkKey::for_track(t);
+            let dom = self
+                .artwork_cache
+                .borrow_mut()
+                .get_or_request_thumb(&key, &t.path)
+                .and_then(|(_, d)| d);
+            self.adaptive_accent_rgb = dom;
         }
-        self.artwork_track_id = Some(tid);
-        self.artwork_texture = None;
-        let Some(track) = self.get_track(tid).cloned() else {
-            return;
-        };
-        self.artwork_pending = Some(tid);
-        let tx = self.bg_tx.clone();
-        std::thread::spawn(move || {
-            let image = extract_album_art(&track.path).and_then(|bytes| {
-                match image::load_from_memory(&bytes) {
-                    Ok(img) => {
-                        let rgba = img.to_rgba8();
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
-                    }
-                    Err(e) => {
-                        debug!(
-                            "Failed to decode embedded cover art for {}: {e}",
-                            track.path.display()
-                        );
-                        None
-                    }
-                }
-            });
-            let _ = tx.send(BgJobMsg::ArtworkDone {
-                track_id: tid,
-                image,
-            });
-        });
     }
 
     pub(crate) fn poll_events(&mut self, ctx: &egui::Context) {
@@ -421,6 +403,7 @@ impl RustbarApp {
                         }
                     }
                     self.ensure_waveform(tid);
+                    self.ensure_dock_artwork(tid);
                     if let Some(t) = self.get_track(tid).cloned() {
                         let title_win = self.window_title_pattern.evaluate(&t);
                         self.current_window_title = title_win.clone();
@@ -484,6 +467,7 @@ impl RustbarApp {
                     self.scanning = false;
                     self.tracks = tracks;
                     self.rebuild_track_index();
+                    self.artwork_cache.borrow_mut().invalidate_all();
                     if let Some(pl) = self.playlists.get_mut(0)
                         && pl.name == "All Library"
                     {
@@ -565,19 +549,25 @@ impl RustbarApp {
                 BgJobMsg::WaveformFailed { track_id } => {
                     self.waveform_pending.remove(&track_id);
                 }
-                BgJobMsg::ArtworkDone { track_id, image } => {
-                    if self.artwork_pending == Some(track_id) {
-                        self.artwork_pending = None;
+                BgJobMsg::ThumbArtworkDone {
+                    key,
+                    image,
+                    dominant_rgb,
+                } => {
+                    self.artwork_cache
+                        .borrow_mut()
+                        .on_thumb_loaded(ctx, key.clone(), image, dominant_rgb);
+                    if let Some(tid) = self.playing_track_id
+                        && let Some(t) = self.get_track(tid)
+                        && ArtworkKey::for_track(t) == key
+                    {
+                        self.adaptive_accent_rgb = dominant_rgb;
                     }
-                    if self.artwork_track_id == Some(track_id) {
-                        self.artwork_texture = image.map(|img| {
-                            ctx.load_texture(
-                                format!("art_{}", track_id.0),
-                                img,
-                                TextureOptions::LINEAR,
-                            )
-                        });
-                    }
+                }
+                BgJobMsg::FullArtworkDone { track_id, image } => {
+                    self.artwork_cache
+                        .borrow_mut()
+                        .on_full_loaded(ctx, track_id, image);
                 }
                 BgJobMsg::FileOpsDone {
                     moved,

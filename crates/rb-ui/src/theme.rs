@@ -1,0 +1,405 @@
+use eframe::egui;
+use egui::{Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    #[serde(alias = "Dark")]
+    KassetteMidnight,
+    NordicSlate,
+    WarmAnalog,
+    CatppuccinMocha,
+    #[serde(alias = "Light")]
+    PaperLight,
+    ClassicFoobar,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 6] = [
+        Self::KassetteMidnight,
+        Self::NordicSlate,
+        Self::WarmAnalog,
+        Self::CatppuccinMocha,
+        Self::PaperLight,
+        Self::ClassicFoobar,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KassetteMidnight => "Kassette Midnight",
+            Self::NordicSlate => "Nordic Slate",
+            Self::WarmAnalog => "Warm Analog",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::PaperLight => "Paper Light",
+            Self::ClassicFoobar => "Classic Foobar",
+        }
+    }
+
+    pub fn default_accent(self) -> [u8; 3] {
+        match self {
+            Self::KassetteMidnight => [82, 214, 145],
+            Self::NordicSlate => [115, 175, 240],
+            Self::WarmAnalog => [235, 148, 72],
+            Self::CatppuccinMocha => [166, 227, 161],
+            Self::PaperLight => [42, 130, 195],
+            Self::ClassicFoobar => [65, 135, 200],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PlayerDockPosition {
+    Top,
+    #[default]
+    Bottom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeConfig {
+    pub preset: ThemePreset,
+    pub row_height: f32,
+    pub font_scale: f32,
+    pub accent_rgb: [u8; 3],
+    #[serde(default)]
+    pub adaptive_accent: bool,
+    #[serde(default)]
+    pub dock_position: PlayerDockPosition,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            preset: ThemePreset::KassetteMidnight,
+            row_height: 22.0,
+            font_scale: 1.0,
+            accent_rgb: ThemePreset::KassetteMidnight.default_accent(),
+            adaptive_accent: true,
+            dock_position: PlayerDockPosition::Bottom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThemeTokens {
+    pub is_dark: bool,
+    pub bg_canvas: Color32,
+    pub bg_surface: Color32,
+    pub bg_elevated: Color32,
+    pub bg_header: Color32,
+    pub row_alt: Color32,
+    pub border_subtle: Color32,
+    pub text_primary: Color32,
+    pub text_muted: Color32,
+    pub accent: Color32,
+    pub accent_soft: Color32,
+    pub warn: Color32,
+    pub danger: Color32,
+}
+
+impl ThemeTokens {
+    pub fn from_config(cfg: &ThemeConfig, effective_accent: Option<[u8; 3]>) -> Self {
+        let rgb = effective_accent.unwrap_or(cfg.accent_rgb);
+        let accent = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let accent_soft = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 34);
+
+        match cfg.preset {
+            ThemePreset::KassetteMidnight => Self {
+                is_dark: true,
+                bg_canvas: Color32::from_rgb(10, 12, 16),
+                bg_surface: Color32::from_rgb(16, 19, 25),
+                bg_elevated: Color32::from_rgb(24, 28, 37),
+                bg_header: Color32::from_rgb(13, 15, 21),
+                row_alt: Color32::from_rgba_unmultiplied(255, 255, 255, 6),
+                border_subtle: Color32::from_rgb(36, 41, 52),
+                text_primary: Color32::from_rgb(232, 236, 244),
+                text_muted: Color32::from_rgb(140, 148, 166),
+                accent,
+                accent_soft,
+                warn: Color32::from_rgb(240, 180, 68),
+                danger: Color32::from_rgb(232, 85, 85),
+            },
+            ThemePreset::NordicSlate => Self {
+                is_dark: true,
+                bg_canvas: Color32::from_rgb(20, 24, 32),
+                bg_surface: Color32::from_rgb(27, 32, 42),
+                bg_elevated: Color32::from_rgb(36, 43, 56),
+                bg_header: Color32::from_rgb(23, 28, 37),
+                row_alt: Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+                border_subtle: Color32::from_rgb(48, 56, 72),
+                text_primary: Color32::from_rgb(228, 234, 243),
+                text_muted: Color32::from_rgb(144, 156, 178),
+                accent,
+                accent_soft,
+                warn: Color32::from_rgb(235, 195, 95),
+                danger: Color32::from_rgb(225, 95, 100),
+            },
+            ThemePreset::WarmAnalog => Self {
+                is_dark: true,
+                bg_canvas: Color32::from_rgb(18, 16, 15),
+                bg_surface: Color32::from_rgb(26, 23, 21),
+                bg_elevated: Color32::from_rgb(38, 33, 30),
+                bg_header: Color32::from_rgb(21, 18, 17),
+                row_alt: Color32::from_rgba_unmultiplied(255, 235, 210, 6),
+                border_subtle: Color32::from_rgb(54, 46, 42),
+                text_primary: Color32::from_rgb(240, 233, 224),
+                text_muted: Color32::from_rgb(165, 150, 138),
+                accent,
+                accent_soft,
+                warn: Color32::from_rgb(242, 184, 75),
+                danger: Color32::from_rgb(228, 92, 78),
+            },
+            ThemePreset::CatppuccinMocha => Self {
+                is_dark: true,
+                bg_canvas: Color32::from_rgb(24, 24, 37),
+                bg_surface: Color32::from_rgb(30, 30, 46),
+                bg_elevated: Color32::from_rgb(49, 50, 68),
+                bg_header: Color32::from_rgb(17, 17, 27),
+                row_alt: Color32::from_rgba_unmultiplied(205, 214, 244, 6),
+                border_subtle: Color32::from_rgb(69, 71, 90),
+                text_primary: Color32::from_rgb(205, 214, 244),
+                text_muted: Color32::from_rgb(147, 153, 178),
+                accent,
+                accent_soft,
+                warn: Color32::from_rgb(249, 226, 175),
+                danger: Color32::from_rgb(243, 139, 168),
+            },
+            ThemePreset::PaperLight => Self {
+                is_dark: false,
+                bg_canvas: Color32::from_rgb(240, 242, 246),
+                bg_surface: Color32::from_rgb(250, 251, 253),
+                bg_elevated: Color32::from_rgb(232, 236, 242),
+                bg_header: Color32::from_rgb(228, 232, 239),
+                row_alt: Color32::from_rgba_unmultiplied(0, 0, 0, 7),
+                border_subtle: Color32::from_rgb(210, 216, 226),
+                text_primary: Color32::from_rgb(26, 30, 38),
+                text_muted: Color32::from_rgb(104, 114, 132),
+                accent,
+                accent_soft,
+                warn: Color32::from_rgb(198, 132, 18),
+                danger: Color32::from_rgb(205, 58, 62),
+            },
+            ThemePreset::ClassicFoobar => Self {
+                is_dark: false,
+                bg_canvas: Color32::from_rgb(228, 229, 232),
+                bg_surface: Color32::from_rgb(244, 244, 244),
+                bg_elevated: Color32::from_rgb(220, 222, 226),
+                bg_header: Color32::from_rgb(234, 235, 238),
+                row_alt: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
+                border_subtle: Color32::from_rgb(196, 198, 204),
+                text_primary: Color32::from_rgb(22, 22, 24),
+                text_muted: Color32::from_rgb(98, 100, 106),
+                accent,
+                accent_soft,
+                warn: Color32::from_rgb(195, 130, 20),
+                danger: Color32::from_rgb(200, 55, 55),
+            },
+        }
+    }
+}
+
+/// Registers crisp OS UI + monospace fonts (with egui's bundled fonts kept as fallback).
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    let ui_candidates: &[&str] = &[
+        #[cfg(target_os = "windows")]
+        r"C:\Windows\Fonts\segoeui.ttf",
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts/SFNS.ttf",
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    ];
+    for p in ui_candidates {
+        if let Ok(bytes) = std::fs::read(Path::new(p)) {
+            fonts
+                .font_data
+                .insert("kassette_ui".to_owned(), FontData::from_owned(bytes).into());
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                fam.insert(0, "kassette_ui".to_owned());
+            }
+            break;
+        }
+    }
+
+    let mono_candidates: &[&str] = &[
+        #[cfg(target_os = "windows")]
+        r"C:\Windows\Fonts\CascadiaMono.ttf",
+        #[cfg(target_os = "windows")]
+        r"C:\Windows\Fonts\consola.ttf",
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts/Menlo.ttc",
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        #[cfg(all(unix, not(target_os = "macos")))]
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    ];
+    for p in mono_candidates {
+        if let Ok(bytes) = std::fs::read(Path::new(p)) {
+            fonts.font_data.insert(
+                "kassette_mono".to_owned(),
+                FontData::from_owned(bytes).into(),
+            );
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+                fam.insert(0, "kassette_mono".to_owned());
+            }
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+pub fn apply_theme(
+    ctx: &egui::Context,
+    cfg: &ThemeConfig,
+    effective_accent: Option<[u8; 3]>,
+) -> ThemeTokens {
+    let tokens = ThemeTokens::from_config(cfg, effective_accent);
+
+    let mut visuals = if tokens.is_dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+
+    visuals.panel_fill = tokens.bg_surface;
+    visuals.window_fill = tokens.bg_surface;
+    visuals.extreme_bg_color = tokens.bg_canvas;
+    visuals.faint_bg_color = tokens.row_alt;
+    visuals.override_text_color = Some(tokens.text_primary);
+    visuals.window_stroke = Stroke::new(1.0, tokens.border_subtle);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.menu_corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.noninteractive.bg_fill = tokens.bg_surface;
+    visuals.widgets.noninteractive.weak_bg_fill = tokens.bg_canvas;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, tokens.border_subtle);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, tokens.text_muted);
+
+    visuals.widgets.inactive.bg_fill = tokens.bg_elevated;
+    visuals.widgets.inactive.weak_bg_fill = tokens.bg_elevated;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, tokens.border_subtle);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text_primary);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
+
+    visuals.widgets.hovered.bg_fill = tokens.bg_elevated.gamma_multiply(if tokens.is_dark { 1.25 } else { 0.94 });
+    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, tokens.accent.gamma_multiply(0.75));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text_primary);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
+
+    visuals.widgets.active.bg_fill = tokens.accent.gamma_multiply(0.30);
+    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, tokens.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, tokens.text_primary);
+    visuals.widgets.active.corner_radius = CornerRadius::same(5);
+
+    visuals.selection.bg_fill = tokens.accent.gamma_multiply(if tokens.is_dark { 0.30 } else { 0.25 });
+    visuals.selection.stroke = Stroke::new(1.0, tokens.accent);
+    visuals.hyperlink_color = tokens.accent;
+
+    ctx.set_theme(if tokens.is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    ctx.set_visuals(visuals);
+
+    ctx.style_mut_of(
+        if tokens.is_dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        },
+        |style| {
+            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            style.spacing.button_padding = egui::vec2(8.0, 4.0);
+            style.spacing.window_margin = egui::Margin::same(10);
+            style.spacing.scroll.bar_width = 7.0;
+        },
+    );
+
+    let zoom = cfg.font_scale.clamp(0.8, 1.5);
+    if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
+        ctx.set_zoom_factor(zoom);
+    }
+
+    tokens
+}
+
+/// Extracts a pleasant, saturated dominant accent color from cover art, avoiding muddy grays.
+pub fn extract_dominant_accent(img: &ColorImage) -> Option<[u8; 3]> {
+    let pixels = img.pixels();
+    if pixels.is_empty() {
+        return None;
+    }
+    let step = (pixels.len() / 600).max(1);
+    let mut best_score = 0.0_f32;
+    let mut best_rgb = None;
+
+    for px in pixels.iter().step_by(step) {
+        if px.a() < 180 {
+            continue;
+        }
+        let r = px.r() as f32 / 255.0;
+        let g = px.g() as f32 / 255.0;
+        let b = px.b() as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        if max < 0.22 || max > 0.96 || delta < 0.18 {
+            continue;
+        }
+        let sat = delta / max;
+        let luma: f32 = 0.299 * r + 0.587 * g + 0.114 * b;
+        // Prefer vibrant mid-high brightness accents that stay legible on dark & light UIs.
+        let luma_score: f32 = 1.0 - (luma - 0.62).abs() * 1.4;
+        let score = sat * luma_score.max(0.1);
+        if score > best_score {
+            best_score = score;
+            // Gently boost brightness into a readable UI range
+            let boost: f32 = if luma < 0.48 { 0.52 / luma.max(0.1) } else { 1.0 };
+            best_rgb = Some([
+                (r * boost * 255.0).clamp(40.0, 245.0) as u8,
+                (g * boost * 255.0).clamp(40.0, 245.0) as u8,
+                (b * boost * 255.0).clamp(40.0, 245.0) as u8,
+            ]);
+        }
+    }
+    best_rgb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_config_deserializes_legacy_preset_names() {
+        let legacy = r#"{"preset":"Dark","row_height":20.0,"font_scale":1.0,"accent_rgb":[90,200,130]}"#;
+        let cfg: ThemeConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.preset, ThemePreset::KassetteMidnight);
+        assert_eq!(cfg.dock_position, PlayerDockPosition::Bottom);
+        assert!(!cfg.adaptive_accent);
+
+        let light = r#"{"preset":"Light","row_height":22.0,"font_scale":1.1,"accent_rgb":[40,120,200]}"#;
+        let cfg_l: ThemeConfig = serde_json::from_str(light).unwrap();
+        assert_eq!(cfg_l.preset, ThemePreset::PaperLight);
+    }
+
+    #[test]
+    fn dominant_accent_ignores_grayscale_and_picks_vibrant_color() {
+        let pixels = vec![
+            Color32::from_rgb(12, 12, 14),
+            Color32::from_rgb(245, 245, 245),
+            Color32::from_rgb(40, 190, 235),
+        ];
+        let img = ColorImage::new([3, 1], pixels);
+        let accent = extract_dominant_accent(&img).expect("expected vibrant accent");
+        assert!(accent[2] > accent[0], "expected cyan-blue dominant channel: {accent:?}");
+    }
+}
+

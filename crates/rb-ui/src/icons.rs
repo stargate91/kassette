@@ -1,0 +1,254 @@
+use eframe::egui;
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    Prev,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Shuffle,
+    Repeat,
+    RepeatOne,
+    Queue,
+    Equalizer,
+    Search,
+    Close,
+    ChevronUp,
+    ChevronDown,
+    ChevronRight,
+    Plus,
+    Disc,
+}
+
+/// Paints a crisp vector icon centered inside `rect`.
+pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) * 0.5;
+    let stroke = Stroke::new((s * 0.16).clamp(1.2, 2.0), color);
+
+    match icon {
+        IconKind::Prev => {
+            let bar_w = (s * 0.22).max(1.8);
+            painter.rect_filled(
+                Rect::from_center_size(c + Vec2::new(-s * 0.46, 0.0), Vec2::new(bar_w, s * 1.05)),
+                0.5,
+                color,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(-s * 0.22, 0.0),
+                    c + Vec2::new(s * 0.52, -s * 0.54),
+                    c + Vec2::new(s * 0.52, s * 0.54),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Next => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(s * 0.22, 0.0),
+                    c + Vec2::new(-s * 0.52, -s * 0.54),
+                    c + Vec2::new(-s * 0.52, s * 0.54),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            let bar_w = (s * 0.22).max(1.8);
+            painter.rect_filled(
+                Rect::from_center_size(c + Vec2::new(s * 0.46, 0.0), Vec2::new(bar_w, s * 1.05)),
+                0.5,
+                color,
+            );
+        }
+        IconKind::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(-s * 0.34, -s * 0.56),
+                    c + Vec2::new(s * 0.58, 0.0),
+                    c + Vec2::new(-s * 0.34, s * 0.56),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Pause => {
+            let w = (s * 0.28).max(2.2);
+            let dx = s * 0.28;
+            painter.rect_filled(
+                Rect::from_center_size(c + Vec2::new(-dx, 0.0), Vec2::new(w, s * 1.05)),
+                0.8,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(c + Vec2::new(dx, 0.0), Vec2::new(w, s * 1.05)),
+                0.8,
+                color,
+            );
+        }
+        IconKind::Stop => {
+            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(s * 0.92)), 1.5, color);
+        }
+        IconKind::Shuffle => {
+            // Two crossing paths with arrow heads
+            let y1 = -s * 0.36;
+            let y2 = s * 0.36;
+            painter.line_segment([c + Vec2::new(-s * 0.62, y1), c + Vec2::new(-s * 0.22, y1)], stroke);
+            painter.line_segment([c + Vec2::new(-s * 0.22, y1), c + Vec2::new(s * 0.22, y2)], stroke);
+            painter.line_segment([c + Vec2::new(s * 0.22, y2), c + Vec2::new(s * 0.58, y2)], stroke);
+
+            painter.line_segment([c + Vec2::new(-s * 0.62, y2), c + Vec2::new(-s * 0.22, y2)], stroke);
+            painter.line_segment([c + Vec2::new(-s * 0.22, y2), c + Vec2::new(s * 0.22, y1)], stroke);
+            painter.line_segment([c + Vec2::new(s * 0.22, y1), c + Vec2::new(s * 0.58, y1)], stroke);
+
+            let ah = s * 0.22;
+            for ay in [y1, y2] {
+                let tip = c + Vec2::new(s * 0.65, ay);
+                painter.line_segment([tip, tip + Vec2::new(-ah, -ah)], stroke);
+                painter.line_segment([tip, tip + Vec2::new(-ah, ah)], stroke);
+            }
+        }
+        IconKind::Repeat | IconKind::RepeatOne => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 1.15, s * 0.78));
+            painter.line_segment([r.left_top() + Vec2::new(2.0, 0.0), r.right_top() - Vec2::new(2.0, 0.0)], stroke);
+            painter.line_segment([r.right_top(), r.right_bottom() - Vec2::new(0.0, 2.0)], stroke);
+            painter.line_segment([r.right_bottom() - Vec2::new(2.0, 0.0), r.left_bottom() + Vec2::new(2.0, 0.0)], stroke);
+            painter.line_segment([r.left_bottom(), r.left_top() + Vec2::new(0.0, 2.0)], stroke);
+            let ah = s * 0.20;
+            let top_tip = r.right_top() - Vec2::new(1.0, 0.0);
+            painter.line_segment([top_tip, top_tip + Vec2::new(-ah, -ah)], stroke);
+            painter.line_segment([top_tip, top_tip + Vec2::new(-ah, ah)], stroke);
+            if icon == IconKind::RepeatOne {
+                painter.line_segment([c + Vec2::new(0.0, -s * 0.22), c + Vec2::new(0.0, s * 0.24)], stroke);
+            }
+        }
+        IconKind::Queue => {
+            for (idx, dy) in [-0.38_f32, 0.0, 0.38].into_iter().enumerate() {
+                let x_end = if idx == 2 { s * 0.25 } else { s * 0.58 };
+                painter.line_segment(
+                    [c + Vec2::new(-s * 0.58, s * dy), c + Vec2::new(x_end, s * dy)],
+                    stroke,
+                );
+            }
+            let tri_c = c + Vec2::new(s * 0.48, s * 0.36);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    tri_c + Vec2::new(-s * 0.14, -s * 0.18),
+                    tri_c + Vec2::new(s * 0.16, 0.0),
+                    tri_c + Vec2::new(-s * 0.14, s * 0.18),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Equalizer => {
+            for (dx, knob_y) in [(-0.42_f32, -0.18_f32), (0.0, 0.22), (0.42, -0.05)] {
+                let x = c.x + s * dx;
+                painter.line_segment(
+                    [Pos2::new(x, c.y - s * 0.55), Pos2::new(x, c.y + s * 0.55)],
+                    stroke,
+                );
+                painter.circle_filled(Pos2::new(x, c.y + s * knob_y), (s * 0.18).max(1.8), color);
+            }
+        }
+        IconKind::Search => {
+            let center = c + Vec2::new(-s * 0.12, -s * 0.12);
+            let r = s * 0.42;
+            painter.circle_stroke(center, r, stroke);
+            let dir = Vec2::new(0.707, 0.707);
+            painter.line_segment([center + dir * r, center + dir * (r + s * 0.45)], stroke);
+        }
+        IconKind::Close => {
+            let d = s * 0.48;
+            painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+            painter.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+        }
+        IconKind::ChevronUp => {
+            let dx = s * 0.45;
+            let dy = s * 0.22;
+            painter.line_segment([c + Vec2::new(-dx, dy), c + Vec2::new(0.0, -dy)], stroke);
+            painter.line_segment([c + Vec2::new(0.0, -dy), c + Vec2::new(dx, dy)], stroke);
+        }
+        IconKind::ChevronDown => {
+            let dx = s * 0.45;
+            let dy = s * 0.22;
+            painter.line_segment([c + Vec2::new(-dx, -dy), c + Vec2::new(0.0, dy)], stroke);
+            painter.line_segment([c + Vec2::new(0.0, dy), c + Vec2::new(dx, -dy)], stroke);
+        }
+        IconKind::ChevronRight => {
+            let dx = s * 0.22;
+            let dy = s * 0.45;
+            painter.line_segment([c + Vec2::new(-dx, -dy), c + Vec2::new(dx, 0.0)], stroke);
+            painter.line_segment([c + Vec2::new(dx, 0.0), c + Vec2::new(-dx, dy)], stroke);
+        }
+        IconKind::Plus => {
+            let d = s * 0.50;
+            painter.line_segment([c + Vec2::new(-d, 0.0), c + Vec2::new(d, 0.0)], stroke);
+            painter.line_segment([c + Vec2::new(0.0, -d), c + Vec2::new(0.0, d)], stroke);
+        }
+        IconKind::Disc => {
+            painter.circle_stroke(c, s * 0.62, stroke);
+            painter.circle_stroke(c, s * 0.20, stroke);
+        }
+    }
+}
+
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    icon: IconKind,
+    size: Vec2,
+    tooltip: &str,
+    active: bool,
+    accent: Color32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let visuals = ui.style().interact(&resp);
+    let fill = if active {
+        accent.gamma_multiply(0.22)
+    } else if resp.hovered() {
+        visuals.bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, 5.0, fill);
+    }
+    if active {
+        ui.painter().rect_stroke(
+            rect,
+            5.0,
+            Stroke::new(1.0, accent.gamma_multiply(0.7)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if active { accent } else { visuals.text_color() };
+    paint_icon(ui.painter(), rect.shrink(3.0), icon, fg);
+    resp.on_hover_text(tooltip)
+}
+
+pub fn primary_play_button(
+    ui: &mut egui::Ui,
+    playing: bool,
+    accent: Color32,
+    tooltip: &str,
+) -> egui::Response {
+    let size = Vec2::new(34.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if resp.hovered() {
+        accent.gamma_multiply(1.12)
+    } else {
+        accent
+    };
+    ui.painter().rect_filled(rect, 15.0, fill);
+    let ink = if (accent.r() as u16 * 299 + accent.g() as u16 * 587 + accent.b() as u16 * 114) / 1000 > 140 {
+        Color32::from_gray(16)
+    } else {
+        Color32::WHITE
+    };
+    let icon = if playing { IconKind::Pause } else { IconKind::Play };
+    paint_icon(ui.painter(), rect.shrink(5.0), icon, ink);
+    resp.on_hover_text(tooltip)
+}
+

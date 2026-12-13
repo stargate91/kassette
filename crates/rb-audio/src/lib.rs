@@ -111,6 +111,10 @@ pub struct SharedPlaybackMetrics {
     rms_left_bits: AtomicU32,
     rms_right_bits: AtomicU32,
     output_sample_rate: AtomicU32,
+    output_channels: AtomicU32,
+    effective_output_mode: AtomicU8,
+    source_sample_rate: AtomicU32,
+    source_bit_depth: AtomicU8,
     spectrum: [AtomicU32; SPECTRUM_BANDS],
     scope: [AtomicU32; SCOPE_SAMPLES],
 }
@@ -130,6 +134,10 @@ impl Default for SharedPlaybackMetrics {
             rms_left_bits: AtomicU32::new(0.0_f32.to_bits()),
             rms_right_bits: AtomicU32::new(0.0_f32.to_bits()),
             output_sample_rate: AtomicU32::new(44100),
+            output_channels: AtomicU32::new(2),
+            effective_output_mode: AtomicU8::new(0),
+            source_sample_rate: AtomicU32::new(0),
+            source_bit_depth: AtomicU8::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
         }
@@ -181,6 +189,34 @@ impl SharedPlaybackMetrics {
 
     pub fn output_sample_rate(&self) -> u32 {
         self.output_sample_rate.load(Ordering::Relaxed)
+    }
+
+    pub fn output_channels(&self) -> u32 {
+        self.output_channels.load(Ordering::Relaxed)
+    }
+
+    pub fn effective_output_mode(&self) -> OutputMode {
+        match self.effective_output_mode.load(Ordering::Relaxed) {
+            1 => OutputMode::WasapiExclusive,
+            _ => OutputMode::Shared,
+        }
+    }
+
+    pub fn source_sample_rate(&self) -> u32 {
+        self.source_sample_rate.load(Ordering::Relaxed)
+    }
+
+    pub fn source_bit_depth(&self) -> Option<u8> {
+        let b = self.source_bit_depth.load(Ordering::Relaxed);
+        (b > 0).then_some(b)
+    }
+
+    fn set_effective_output_mode(&self, mode: OutputMode) {
+        let code = match mode {
+            OutputMode::Shared => 0,
+            OutputMode::WasapiExclusive => 1,
+        };
+        self.effective_output_mode.store(code, Ordering::Relaxed);
     }
 
     fn set_state(&self, st: PlaybackState) {
@@ -459,6 +495,8 @@ fn output_manager_loop(
 
         let active_rate = rate;
         metrics.output_sample_rate.store(rate, Ordering::Relaxed);
+        metrics.output_channels.store(channels as u32, Ordering::Relaxed);
+        metrics.set_effective_output_mode(effective_mode);
 
         if let Some(tx) = init_done_tx.take() {
             let _ = tx.send((producer, rate, channels));
@@ -847,6 +885,8 @@ fn decoder_loop(
                         spectrum.reset();
                         metrics.set_state(PlaybackState::Stopped);
                         metrics.position_ms.store(0, Ordering::Relaxed);
+                        metrics.source_sample_rate.store(0, Ordering::Relaxed);
+                        metrics.source_bit_depth.store(0, Ordering::Relaxed);
                         metrics.clear_meters();
                         trigger_flush(&metrics);
                     }
@@ -882,6 +922,15 @@ fn decoder_loop(
                                     &out_tx,
                                 );
                                 current = Some(opened);
+                                if let Some(ref cur) = current {
+                                    metrics
+                                        .source_sample_rate
+                                        .store(cur.src_rate, Ordering::Relaxed);
+                                    metrics.source_bit_depth.store(
+                                        cur.track.audio.bit_depth.unwrap_or(0),
+                                        Ordering::Relaxed,
+                                    );
+                                }
                                 metrics.duration_ms.store(dur, Ordering::Relaxed);
                                 metrics.position_ms.store(0, Ordering::Relaxed);
                                 metrics.set_state(PlaybackState::Playing);
@@ -975,6 +1024,15 @@ fn decoder_loop(
                             &out_tx,
                         );
                         current = Some(opened);
+                        if let Some(ref cur) = current {
+                            metrics
+                                .source_sample_rate
+                                .store(cur.src_rate, Ordering::Relaxed);
+                            metrics.source_bit_depth.store(
+                                cur.track.audio.bit_depth.unwrap_or(0),
+                                Ordering::Relaxed,
+                            );
+                        }
                         metrics.duration_ms.store(dur, Ordering::Relaxed);
                         metrics.position_ms.store(0, Ordering::Relaxed);
                         let _ = evt_tx.send(AudioEvent::TrackStarted(tid));
@@ -1089,5 +1147,20 @@ mod tests {
         g.apply_interleaved(&mut buf, 2, 1.0);
         assert!(buf[0] > 0.0 && buf[0] < 0.05);
         assert!(buf[buf.len() - 1] > 0.98 && buf[buf.len() - 1] <= 1.0);
+    }
+
+    #[test]
+    fn shared_metrics_tracks_signal_path_fields() {
+        let m = SharedPlaybackMetrics::default();
+        assert_eq!(m.effective_output_mode(), OutputMode::Shared);
+        assert_eq!(m.source_bit_depth(), None);
+        m.set_effective_output_mode(OutputMode::WasapiExclusive);
+        m.output_sample_rate.store(96_000, Ordering::Relaxed);
+        m.source_sample_rate.store(96_000, Ordering::Relaxed);
+        m.source_bit_depth.store(24, Ordering::Relaxed);
+        assert_eq!(m.effective_output_mode(), OutputMode::WasapiExclusive);
+        assert_eq!(m.output_sample_rate(), 96_000);
+        assert_eq!(m.source_sample_rate(), 96_000);
+        assert_eq!(m.source_bit_depth(), Some(24));
     }
 }

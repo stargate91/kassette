@@ -1,7 +1,7 @@
 use crate::RustbarApp;
-use crate::modals::ThemeConfig;
 use crate::panes::PaneKind;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
+use crate::theme::ThemeConfig;
 use egui_tiles::Tree;
 use rb_audio::AudioCommand;
 use rb_audio::OutputMode;
@@ -97,11 +97,60 @@ pub(crate) struct PersistedUiState {
     pub(crate) playback_follows_cursor: bool,
     #[serde(default)]
     pub(crate) group_by_album: bool,
+    #[serde(default)]
+    pub(crate) collapsed_album_groups: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) album_grid_sort: AlbumSortMode,
     #[serde(default = "default_facet_patterns")]
     pub(crate) facet_patterns: Vec<String>,
     #[serde(default = "default_shortcuts")]
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AlbumSortMode {
+    #[default]
+    Artist,
+    Album,
+    YearDesc,
+    RecentlyAdded,
+    MostPlayed,
+}
+
+impl AlbumSortMode {
+    pub const ALL: [Self; 5] = [
+        Self::Artist,
+        Self::Album,
+        Self::YearDesc,
+        Self::RecentlyAdded,
+        Self::MostPlayed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Artist => "Artist (A–Z)",
+            Self::Album => "Album (A–Z)",
+            Self::YearDesc => "Year (Newest)",
+            Self::RecentlyAdded => "Recently Added",
+            Self::MostPlayed => "Most Played",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AlbumCard {
+    pub(crate) artist: String,
+    pub(crate) album: String,
+    pub(crate) year: String,
+    pub(crate) sample_track_id: TrackId,
+    pub(crate) track_ids: Vec<TrackId>,
+    pub(crate) total_ms: u64,
+    pub(crate) added_max: i64,
+    pub(crate) play_count_sum: u32,
+    pub(crate) codec: String,
+}
+
+pub(crate) const GROUP_HEADER_HEIGHT: f32 = 54.0;
 
 fn default_true() -> bool {
     true
@@ -122,12 +171,15 @@ pub(crate) fn default_dsp_order() -> Vec<DspKind> {
 #[derive(Clone)]
 pub(crate) enum PlaylistDisplayRow {
     GroupHeader {
+        group_key: String,
+        sample_track_id: TrackId,
         artist: String,
         album: String,
         date: String,
         codec: String,
         track_rows: std::ops::Range<usize>,
         total_ms: u64,
+        collapsed: bool,
     },
     TrackRow(usize),
 }
@@ -181,6 +233,20 @@ fn compile_facet_patterns(patterns: &[String]) -> Vec<Option<TitleFormat>> {
         .iter()
         .map(|p| TitleFormat::compile(p).ok())
         .collect()
+}
+
+pub(crate) fn compute_display_row_offsets(rows: &[PlaylistDisplayRow], row_height: f32) -> Vec<f32> {
+    let mut offsets = Vec::with_capacity(rows.len() + 1);
+    let mut y = 0.0_f32;
+    offsets.push(y);
+    for row in rows {
+        y += match row {
+            PlaylistDisplayRow::GroupHeader { .. } => GROUP_HEADER_HEIGHT,
+            PlaylistDisplayRow::TrackRow(_) => row_height,
+        };
+        offsets.push(y);
+    }
+    offsets
 }
 
 pub(crate) fn eval_facet_value(tf: &TitleFormat, track: &Track) -> String {
@@ -356,6 +422,40 @@ pub(crate) fn build_album_tree(tracks: &[Track]) -> Vec<ArtistAlbumNode> {
     tree.into_iter()
         .map(|(art, albs)| (art, albs.into_iter().collect()))
         .collect()
+}
+
+pub(crate) fn build_album_cards(tracks: &[Track]) -> Vec<AlbumCard> {
+    let mut map: BTreeMap<(String, String), AlbumCard> = BTreeMap::new();
+    for t in tracks {
+        let artist = rb_titlefmt::resolve_field("album artist", t).text;
+        let album_raw = rb_titlefmt::resolve_field("album", t).text;
+        let album = if album_raw.is_empty() {
+            "[Single Tracks]".to_string()
+        } else {
+            album_raw
+        };
+        let key = (artist.to_ascii_lowercase(), album.to_ascii_lowercase());
+        let year = t.tags.get_first("DATE").unwrap_or("").to_string();
+        let entry = map.entry(key).or_insert_with(|| AlbumCard {
+            artist: artist.clone(),
+            album: album.clone(),
+            year: year.clone(),
+            sample_track_id: t.id,
+            track_ids: Vec::new(),
+            total_ms: 0,
+            added_max: t.added_unix_secs,
+            play_count_sum: 0,
+            codec: t.audio.codec.clone(),
+        });
+        if entry.year.is_empty() && !year.is_empty() {
+            entry.year = year;
+        }
+        entry.track_ids.push(t.id);
+        entry.total_ms = entry.total_ms.saturating_add(t.effective_duration_ms());
+        entry.added_max = entry.added_max.max(t.added_unix_secs);
+        entry.play_count_sum = entry.play_count_sum.saturating_add(t.play_count);
+    }
+    map.into_values().collect()
 }
 
 pub(crate) fn tracks_matching_album(
@@ -553,6 +653,7 @@ impl RustbarApp {
 
     pub(crate) fn rebuild_album_tree(&mut self) {
         self.cached_album_tree = Arc::new(build_album_tree(&self.tracks));
+        self.cached_album_cards = Arc::new(build_album_cards(&self.tracks));
     }
 
     pub(crate) fn rebuild_facets(&mut self) {
@@ -574,8 +675,16 @@ impl RustbarApp {
         }
     }
 
+    pub(crate) fn toggle_album_group(&mut self, key: &str) {
+        if !self.collapsed_album_groups.remove(key) {
+            self.collapsed_album_groups.insert(key.to_string());
+        }
+        self.rebuild_display_rows();
+    }
+
     pub(crate) fn rebuild_display_rows(&mut self) {
         self.display_rows.clear();
+        self.display_row_offsets.clear();
         if !self.group_by_album {
             return;
         }
@@ -595,6 +704,7 @@ impl RustbarApp {
             };
             let date = first.tags.get_first("DATE").unwrap_or("").to_string();
             let codec = first.audio.codec.clone();
+            let sample_track_id = first.id;
             let mut end = idx + 1;
             let mut total_ms = first.effective_duration_ms();
             while end < len {
@@ -614,19 +724,31 @@ impl RustbarApp {
                 total_ms = total_ms.saturating_add(nxt.effective_duration_ms());
                 end += 1;
             }
+            let group_key = format!(
+                "{}\0{}",
+                artist.to_ascii_lowercase(),
+                album.to_ascii_lowercase()
+            );
+            let collapsed = self.collapsed_album_groups.contains(&group_key);
             self.display_rows.push(PlaylistDisplayRow::GroupHeader {
+                group_key,
+                sample_track_id,
                 artist,
                 album,
                 date,
                 codec,
                 track_rows: idx..end,
                 total_ms,
+                collapsed,
             });
-            for r in idx..end {
-                self.display_rows.push(PlaylistDisplayRow::TrackRow(r));
+            if !collapsed {
+                for r in idx..end {
+                    self.display_rows.push(PlaylistDisplayRow::TrackRow(r));
+                }
             }
             idx = end;
         }
+        self.display_row_offsets = compute_display_row_offsets(&self.display_rows, self.theme.row_height);
     }
 
     pub(crate) fn eval_track_cells(&self, track: &Track) -> Arc<Vec<Vec<StyledSpan>>> {
@@ -1254,6 +1376,44 @@ mod tests {
         block = reorder_selected_indices(&mut ids, &block, -1).unwrap();
         assert_eq!(ids, vec![TrackId(30), TrackId(10), TrackId(20)]);
         assert_eq!(block, BTreeSet::from([0, 1]));
+    }
+
+    #[test]
+    fn build_album_cards_aggregates_duration_and_counts() {
+        let mut t1 = make_track(1, "Burial", "Untrue");
+        t1.audio.duration_ms = 120_000;
+        t1.play_count = 3;
+        t1.tags.set_single("DATE", "2007");
+        let mut t2 = make_track(2, "burial", "untrue");
+        t2.audio.duration_ms = 180_000;
+        t2.play_count = 2;
+        let cards = build_album_cards(&[t1, t2]);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].track_ids, vec![TrackId(1), TrackId(2)]);
+        assert_eq!(cards[0].total_ms, 300_000);
+        assert_eq!(cards[0].play_count_sum, 5);
+        assert_eq!(cards[0].year, "2007");
+    }
+
+    #[test]
+    fn compute_display_row_offsets_tracks_header_and_track_heights() {
+        let rows = vec![
+            PlaylistDisplayRow::GroupHeader {
+                group_key: "a\0b".into(),
+                sample_track_id: TrackId(1),
+                artist: "A".into(),
+                album: "B".into(),
+                date: "2020".into(),
+                codec: "FLAC".into(),
+                track_rows: 0..2,
+                total_ms: 1000,
+                collapsed: false,
+            },
+            PlaylistDisplayRow::TrackRow(0),
+            PlaylistDisplayRow::TrackRow(1),
+        ];
+        let offsets = compute_display_row_offsets(&rows, 22.0);
+        assert_eq!(offsets, vec![0.0, 54.0, 76.0, 98.0]);
     }
 }
 

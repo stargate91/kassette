@@ -1,4 +1,4 @@
-use crate::modals::ThemeConfig;
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Sense, Stroke, Vec2, ViewportCommand};
 
@@ -9,27 +9,22 @@ pub(crate) fn draw_waveform_seekbar(
     pos_ms: u64,
     dur_ms: u64,
     peaks: Option<&[f32]>,
-    theme: &ThemeConfig,
+    tokens: &ThemeTokens,
 ) -> Option<(u64, bool)> {
-    let desired = Vec2::new(width, 22.0);
+    let desired = Vec2::new(width, 20.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    let is_dark = ui.visuals().dark_mode;
 
-    let bg = if is_dark {
-        Color32::from_gray(26)
+    let bg = tokens.bg_canvas;
+    let inactive = if tokens.is_dark {
+        Color32::from_gray(78)
     } else {
-        Color32::from_gray(218)
+        Color32::from_gray(165)
     };
-    let inactive = if is_dark {
-        Color32::from_gray(90)
-    } else {
-        Color32::from_gray(155)
-    };
-    painter.rect_filled(rect, 3.0, bg);
+    painter.rect_filled(rect, 4.0, bg);
     let frac = (pos_ms as f32 / dur_ms.max(1) as f32).clamp(0.0, 1.0);
     let play_x = rect.left() + rect.width() * frac;
-    let accent = Color32::from_rgb(theme.accent_rgb[0], theme.accent_rgb[1], theme.accent_rgb[2]);
+    let accent = tokens.accent;
 
     if let Some(peaks) = peaks
         && !peaks.is_empty()
@@ -46,20 +41,28 @@ pub(crate) fn draw_waveform_seekbar(
             let color = if x <= play_x { accent } else { inactive };
             shapes.push(egui::Shape::line_segment(
                 [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
-                egui::Stroke::new(stroke_w, color),
+                Stroke::new(stroke_w, color),
             ));
         }
         painter.add(egui::Shape::Vec(shapes));
     } else {
-        let filled = Rect::from_min_max(rect.min, Pos2::new(play_x, rect.bottom()));
-        painter.rect_filled(filled, 3.0, accent);
+        let track_r = Rect::from_min_max(
+            Pos2::new(rect.left() + 2.0, rect.center().y - 2.0),
+            Pos2::new(rect.right() - 2.0, rect.center().y + 2.0),
+        );
+        painter.rect_filled(track_r, 2.0, inactive.gamma_multiply(0.55));
+        let filled = Rect::from_min_max(
+            track_r.min,
+            Pos2::new(play_x.clamp(track_r.left(), track_r.right()), track_r.bottom()),
+        );
+        painter.rect_filled(filled, 2.0, accent);
     }
 
-    let playhead_col = if is_dark { Color32::WHITE } else { Color32::from_gray(30) };
+    let playhead_col = if tokens.is_dark { Color32::WHITE } else { Color32::from_gray(30) };
     painter.vline(
         play_x,
         rect.top()..=rect.bottom(),
-        egui::Stroke::new(1.5, playhead_col),
+        Stroke::new(1.5, playhead_col),
     );
 
     if (resp.hovered() || resp.dragged())
@@ -76,23 +79,23 @@ pub(crate) fn draw_waveform_seekbar(
         let galley = tip_painter.layout_no_wrap(
             label,
             egui::FontId::monospace(11.0),
-            ui.visuals().text_color(),
+            tokens.text_primary,
         );
         let pill = Rect::from_center_size(
             Pos2::new(pointer.x.clamp(rect.left() + 24.0, rect.right() - 24.0), rect.top() - 12.0),
             galley.size() + Vec2::new(10.0, 4.0),
         );
-        tip_painter.rect_filled(pill, 3.0, ui.visuals().window_fill);
+        tip_painter.rect_filled(pill, 4.0, tokens.bg_elevated);
         tip_painter.rect_stroke(
             pill,
-            3.0,
-            ui.visuals().window_stroke,
+            4.0,
+            Stroke::new(1.0, tokens.border_subtle),
             egui::StrokeKind::Inside,
         );
         tip_painter.galley(
             pill.center() - galley.size() * 0.5,
             galley,
-            ui.visuals().text_color(),
+            tokens.text_primary,
         );
     }
 
@@ -109,16 +112,16 @@ pub(crate) fn draw_waveform_seekbar(
     None
 }
 
-pub(crate) fn draw_peak_meter(ui: &mut egui::Ui, left: f32, right: f32) {
-    let desired = Vec2::new(64.0, 18.0);
+pub(crate) fn draw_peak_meter(
+    ui: &mut egui::Ui,
+    left: f32,
+    right: f32,
+    tokens: &ThemeTokens,
+) {
+    let desired = Vec2::new(56.0, 16.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
-    let bg = if ui.visuals().dark_mode {
-        Color32::from_gray(24)
-    } else {
-        Color32::from_gray(215)
-    };
-    painter.rect_filled(rect, 2.0, bg);
+    painter.rect_filled(rect, 3.0, tokens.bg_canvas);
 
     let half_h = (rect.height() - 3.0) * 0.5;
     for (idx, level) in [left, right].into_iter().enumerate() {
@@ -132,11 +135,11 @@ pub(crate) fn draw_peak_meter(ui: &mut egui::Ui, left: f32, right: f32) {
             ),
         );
         let color = if clamped > 0.92 {
-            Color32::from_rgb(230, 70, 70)
+            tokens.danger
         } else if clamped > 0.7 {
-            Color32::from_rgb(235, 190, 60)
+            tokens.warn
         } else {
-            Color32::from_rgb(80, 200, 115)
+            tokens.accent
         };
         painter.rect_filled(bar, 1.0, color);
     }
@@ -200,19 +203,15 @@ pub(crate) fn draw_brand_badge(ui: &mut egui::Ui, accent: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 14.0), Sense::hover());
     let painter = ui.painter_at(rect);
     let ink = Color32::from_gray(20);
-    // Outer cassette shell
     painter.rect_filled(rect, 2.5, accent);
-    // Tape label window
     let win = Rect::from_min_max(
         Pos2::new(rect.left() + 2.5, rect.top() + 2.5),
         Pos2::new(rect.right() - 2.5, rect.top() + 8.5),
     );
     painter.rect_filled(win, 1.0, ink);
-    // Left & right tape reels
     let reel_y = win.center().y;
     painter.circle_filled(Pos2::new(rect.left() + 6.0, reel_y), 1.6, accent);
     painter.circle_filled(Pos2::new(rect.right() - 6.0, reel_y), 1.6, accent);
-    // Bottom tape bridge cutout
     let bridge = Rect::from_min_max(
         Pos2::new(rect.left() + 4.5, rect.bottom() - 3.0),
         Pos2::new(rect.right() - 4.5, rect.bottom() - 1.0),
@@ -262,7 +261,6 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
     let icon_color = ui.visuals().text_color();
     let hover_bg = ui.visuals().widgets.hovered.bg_fill;
 
-    // 1. Close button (rightmost in RTL)
     let (close_rect, close_resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let close_hovered = close_resp.hovered();
     if close_hovered {
@@ -280,7 +278,6 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
     }
 
-    // 2. Maximize / Restore button
     let (max_rect, max_resp) = ui.allocate_exact_size(btn_size, Sense::click());
     if max_resp.hovered() {
         ui.painter().rect_filled(max_rect, 3.0, hover_bg);
@@ -309,7 +306,6 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
             .send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
     }
 
-    // 3. Minimize button
     let (min_rect, min_resp) = ui.allocate_exact_size(btn_size, Sense::click());
     if min_resp.hovered() {
         ui.painter().rect_filled(min_rect, 3.0, hover_bg);
@@ -327,104 +323,13 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum TransportIcon {
-    Prev,
-    Play,
-    Pause,
-    Stop,
-    Next,
-}
-
-/// Vector transport button matching the custom titlebar chrome.
-pub(crate) fn transport_button(
-    ui: &mut egui::Ui,
-    icon: TransportIcon,
-    tooltip: &str,
-) -> egui::Response {
-    let size = Vec2::new(26.0, 22.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let visuals = ui.style().interact(&resp);
-    ui.painter()
-        .rect_filled(rect, 3.0, visuals.bg_fill);
-    if resp.hovered() || visuals.bg_stroke.width > 0.0 {
-        ui.painter()
-            .rect_stroke(rect, 3.0, visuals.bg_stroke, egui::StrokeKind::Inside);
-    }
-
-    let c = rect.center();
-    let fg = visuals.text_color();
-    let p = ui.painter();
-    match icon {
-        TransportIcon::Prev => {
-            p.rect_filled(
-                Rect::from_center_size(c + Vec2::new(-4.0, 0.0), Vec2::new(2.0, 9.5)),
-                0.5,
-                fg,
-            );
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    c + Vec2::new(-2.0, 0.0),
-                    c + Vec2::new(5.0, -4.8),
-                    c + Vec2::new(5.0, 4.8),
-                ],
-                fg,
-                Stroke::NONE,
-            ));
-        }
-        TransportIcon::Next => {
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    c + Vec2::new(2.0, 0.0),
-                    c + Vec2::new(-5.0, -4.8),
-                    c + Vec2::new(-5.0, 4.8),
-                ],
-                fg,
-                Stroke::NONE,
-            ));
-            p.rect_filled(
-                Rect::from_center_size(c + Vec2::new(4.0, 0.0), Vec2::new(2.0, 9.5)),
-                0.5,
-                fg,
-            );
-        }
-        TransportIcon::Play => {
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    c + Vec2::new(-3.5, -5.0),
-                    c + Vec2::new(5.2, 0.0),
-                    c + Vec2::new(-3.5, 5.0),
-                ],
-                fg,
-                Stroke::NONE,
-            ));
-        }
-        TransportIcon::Pause => {
-            p.rect_filled(
-                Rect::from_center_size(c + Vec2::new(-2.6, 0.0), Vec2::new(2.6, 9.5)),
-                0.5,
-                fg,
-            );
-            p.rect_filled(
-                Rect::from_center_size(c + Vec2::new(2.6, 0.0), Vec2::new(2.6, 9.5)),
-                0.5,
-                fg,
-            );
-        }
-        TransportIcon::Stop => {
-            p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.5)), 1.0, fg);
-        }
-    }
-    resp.on_hover_text(tooltip)
-}
-
 /// Speaker / Mute toggle icon button.
 pub(crate) fn mute_button(ui: &mut egui::Ui, muted: bool, volume: f32) -> egui::Response {
     let size = Vec2::new(22.0, 20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
     }
     let c = rect.center();
     let fg = if muted || volume <= 0.001 {
@@ -468,7 +373,7 @@ pub(crate) fn mute_button(ui: &mut egui::Ui, muted: bool, volume: f32) -> egui::
 pub(crate) fn clear_icon_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::click());
     let visuals = ui.style().interact(&resp);
-    ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
+    ui.painter().rect_filled(rect, 4.0, visuals.bg_fill);
     let c = rect.center();
     let d = 3.5;
     let s = Stroke::new(1.3, visuals.text_color());
@@ -513,4 +418,3 @@ pub(crate) fn draw_rating_stars(ui: &mut egui::Ui, current: Option<u8>) -> Optio
     });
     updated
 }
-

@@ -112,10 +112,15 @@ pub(crate) struct PendingAction {
     pub(crate) search_radio: Option<(String, String)>,
     pub(crate) play_or_add_stream: Option<(String, String, bool)>,
     pub(crate) play_tracks_ids: Option<(Vec<TrackId>, bool)>,
+    pub(crate) reject_library_os_drop: bool,
 }
 
 impl PendingAction {
     pub(crate) fn apply(self, app: &mut RustbarApp, ctx: &egui::Context) {
+        if self.reject_library_os_drop {
+            app.os_drop_consumed = true;
+            app.log("Library folders can only be added in Preferences -> Media Library.");
+        }
         if let Some(tid) = self.set_playlist_table_id {
             app.playlist_table_id = Some(tid);
         }
@@ -514,7 +519,8 @@ impl PendingAction {
                     .tracks
                     .iter()
                     .filter(|t| {
-                        app.facets.matches_track(t, col_idx)
+                        t.in_library
+                            && app.facets.matches_track(t, col_idx)
                             && eval_facet_values(pat, tf, t).iter().any(|v| v == &val)
                     })
                     .map(|t| t.id)

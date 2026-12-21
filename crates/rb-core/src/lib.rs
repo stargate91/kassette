@@ -210,6 +210,12 @@ pub struct Track {
     pub added_unix_secs: i64,
     #[serde(default)]
     pub last_played_unix_secs: Option<i64>,
+    #[serde(default = "default_true")]
+    pub in_library: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Track {

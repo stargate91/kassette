@@ -39,14 +39,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
     // Poll System Tray actions
     for ta in app.tray.poll_actions() {
         match ta {
-            TrayAction::PlayPause => match app.audio.metrics.state() {
-                PlaybackState::Playing => app.audio.send(AudioCommand::Pause),
-                PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
-                PlaybackState::Stopped => {
-                    let row = app.primary_row.unwrap_or(0);
-                    app.play_visible_row(row);
-                }
-            },
+            TrayAction::PlayPause => app.toggle_play_pause(),
             TrayAction::Next => app.play_next(),
             TrayAction::Prev => app.play_prev(),
             TrayAction::ToggleVisible => {
@@ -75,14 +68,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                 PlaybackState::Playing => {}
             },
             MediaControlEvent::Pause => app.audio.send(AudioCommand::Pause),
-            MediaControlEvent::Toggle => match app.audio.metrics.state() {
-                PlaybackState::Playing => app.audio.send(AudioCommand::Pause),
-                PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
-                PlaybackState::Stopped => {
-                    let row = app.primary_row.unwrap_or(0);
-                    app.play_visible_row(row);
-                }
-            },
+            MediaControlEvent::Toggle => app.toggle_play_pause(),
             MediaControlEvent::Stop => app.audio.send(AudioCommand::Stop),
             MediaControlEvent::Next => app.play_next(),
             MediaControlEvent::Previous => app.play_prev(),
@@ -115,6 +101,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                             app.tracks[idx].last_played_unix_secs = Some(played_ts);
                             app.cell_cache.borrow_mut().remove(&tid);
                         }
+                        app.rebuild_insights();
                     }
                     Err(e) => {
                         warn!("Failed to increment play_count for track {}: {e}", tid.0);

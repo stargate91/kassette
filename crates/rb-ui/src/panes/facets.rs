@@ -1,6 +1,9 @@
 use crate::RustbarApp;
-use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
+use crate::panes::{
+    DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
+};
 use crate::state::eval_facet_values;
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
@@ -22,7 +25,8 @@ fn facet_matching_ids(app: &RustbarApp, col_idx: usize, val: &str) -> Vec<TrackI
     app.tracks
         .iter()
         .filter(|t| {
-            app.facets.matches_track(t, col_idx)
+            t.in_library
+                && app.facets.matches_track(t, col_idx)
                 && eval_facet_values(pat, tf, t).iter().any(|v| v == val)
         })
         .map(|t| t.id)
@@ -32,9 +36,12 @@ fn facet_matching_ids(app: &RustbarApp, col_idx: usize, val: &str) -> Vec<TrackI
 pub(crate) fn show_facets_pane(
     app: &RustbarApp,
     action: &mut PendingAction,
+    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    ui.horizontal(|ui| {
+    let pane_rect = ui.available_rect_before_wrap();
+    block_library_os_drop(ui, action, pane_rect, tokens.danger);
+    ui.horizontal_wrapped(|ui| {
         ui.strong("Facets");
         if app.facets.has_active_filter() && ui.small_button("Reset All").clicked() {
             action.facet_reset = true;
@@ -90,9 +97,12 @@ pub(crate) fn show_facets_pane(
                 .auto_shrink([false, false])
                 .show(col_ui, |ui| {
                     if ui
-                        .selectable_label(
-                            selected_val.is_none(),
-                            format!("All ({total_entries})"),
+                        .add(
+                            egui::Button::selectable(
+                                selected_val.is_none(),
+                                format!("All ({total_entries})"),
+                            )
+                            .truncate(),
                         )
                         .clicked()
                     {
@@ -102,6 +112,7 @@ pub(crate) fn show_facets_pane(
                         let is_sel = selected_val.is_some_and(|s| s == val);
                         let resp = ui.add(
                             egui::Button::selectable(is_sel, format!("{val} ({count})"))
+                                .truncate()
                                 .sense(Sense::click_and_drag()),
                         );
                         if resp.clicked() {

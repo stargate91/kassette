@@ -80,13 +80,18 @@ pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &
         let avail = ui.available_size().max(Vec2::new(140.0, 90.0));
         if avail.x >= 260.0 {
             ui.columns(2, |cols| {
-                draw_analog_vu_gauge(&mut cols[0], "L", app.vu_ballistics.needle_l, tokens);
-                draw_analog_vu_gauge(&mut cols[1], "R", app.vu_ballistics.needle_r, tokens);
+                draw_analog_vu_gauge(&mut cols[0], "L", app.vu_ballistics.needle_l, None, tokens);
+                draw_analog_vu_gauge(&mut cols[1], "R", app.vu_ballistics.needle_r, None, tokens);
             });
         } else {
-            draw_analog_vu_gauge(ui, "L", app.vu_ballistics.needle_l, tokens);
-            ui.add_space(4.0);
-            draw_analog_vu_gauge(ui, "R", app.vu_ballistics.needle_r, tokens);
+            let each_h = ((avail.y - 6.0) * 0.5).max(70.0);
+            egui::ScrollArea::vertical()
+                .id_salt("vu_stacked_scroll")
+                .show(ui, |ui| {
+                    draw_analog_vu_gauge(ui, "L", app.vu_ballistics.needle_l, Some(each_h), tokens);
+                    ui.add_space(4.0);
+                    draw_analog_vu_gauge(ui, "R", app.vu_ballistics.needle_r, Some(each_h), tokens);
+                });
         }
         return;
     }
@@ -165,10 +170,17 @@ pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &
     }
 }
 
-fn draw_analog_vu_gauge(ui: &mut egui::Ui, channel: &str, level_norm: f32, tokens: ThemeTokens) {
+fn draw_analog_vu_gauge(
+    ui: &mut egui::Ui,
+    channel: &str,
+    level_norm: f32,
+    max_h: Option<f32>,
+    tokens: ThemeTokens,
+) {
     let avail = ui.available_size();
-    let w = avail.x.max(96.0);
-    let h = avail.y.min(w * 0.68).clamp(80.0, 170.0);
+    let w = avail.x.max(84.0);
+    let cap_h = max_h.unwrap_or(avail.y);
+    let h = cap_h.min(w * 0.68).clamp(64.0, 170.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter_at(rect);
 
@@ -186,7 +198,7 @@ fn draw_analog_vu_gauge(ui: &mut egui::Ui, channel: &str, level_norm: f32, token
     );
 
     let pivot = Pos2::new(rect.center().x, rect.bottom() - 10.0);
-    let radius = (rect.width() * 0.44).min(rect.height() - 22.0).max(28.0);
+    let radius = (rect.width() * 0.44).min(rect.height() - 24.0).max(16.0);
     // Sweep from -138 deg to -42 deg (top-left to top-right in screen coords where -Y is up)
     let start_ang = -138.0_f32.to_radians();
     let end_ang = -42.0_f32.to_radians();
@@ -212,19 +224,21 @@ fn draw_analog_vu_gauge(ui: &mut egui::Ui, channel: &str, level_norm: f32, token
         );
     }
 
-    let label_font = egui::FontId::monospace(9.5);
-    for (t, lbl) in [(0.0, "-20"), (0.35, "-10"), (0.60, "-6"), (0.80, "0"), (1.0, "+3")] {
-        let ang = start_ang + (end_ang - start_ang) * t;
-        let dir = Vec2::new(ang.cos(), ang.sin());
-        let col = if t >= 0.80 { tokens.danger } else { tokens.text_muted };
-        p.line_segment([pivot + dir * (radius - 5.0), pivot + dir * radius], Stroke::new(1.2, col));
-        p.text(
-            pivot + dir * (radius - 14.0),
-            egui::Align2::CENTER_CENTER,
-            lbl,
-            label_font.clone(),
-            col,
-        );
+    if radius >= 38.0 {
+        let label_font = egui::FontId::monospace(9.5);
+        for (t, lbl) in [(0.0, "-20"), (0.35, "-10"), (0.60, "-6"), (0.80, "0"), (1.0, "+3")] {
+            let ang = start_ang + (end_ang - start_ang) * t;
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            let col = if t >= 0.80 { tokens.danger } else { tokens.text_muted };
+            p.line_segment([pivot + dir * (radius - 5.0), pivot + dir * radius], Stroke::new(1.2, col));
+            p.text(
+                pivot + dir * (radius - 14.0),
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                label_font.clone(),
+                col,
+            );
+        }
     }
 
     p.text(

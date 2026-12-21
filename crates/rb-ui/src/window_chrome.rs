@@ -27,7 +27,8 @@ pub(crate) fn handle_window_resize_edges(ctx: &egui::Context, border_color: Colo
 
     const EDGE: f32 = 5.0;
     const TOP_BUTTON_GUARD_W: f32 = 180.0;
-    let on_top_buttons = pos.x > rect.right() - TOP_BUTTON_GUARD_W && pos.y > rect.top() + 2.0;
+    let on_top_buttons =
+        pos.x > rect.right() - TOP_BUTTON_GUARD_W && pos.y <= rect.top() + 28.0;
 
     let left = pos.x <= rect.left() + EDGE;
     let right = pos.x >= rect.right() - EDGE;
@@ -78,22 +79,26 @@ pub(crate) fn draw_brand_badge(ui: &mut egui::Ui, accent: Color32) {
 /// Interactive center drag strip + double-click maximize toggle for the custom titlebar.
 pub(crate) fn draw_titlebar_drag_strip(ui: &mut egui::Ui, title: &str) {
     let avail = ui.available_size();
-    if avail.x <= 8.0 {
+    if avail.x <= 24.0 {
         return;
     }
-    let desired = Vec2::new(avail.x, 22.0);
+    let bar_h = ui.text_style_height(&egui::TextStyle::Body).max(22.0);
+    let desired = Vec2::new(avail.x, bar_h);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
 
     if !title.is_empty() {
         let painter = ui.painter_at(rect);
         let text_color = ui.visuals().weak_text_color();
         let font_id = egui::FontId::proportional(11.5);
-        let galley = painter.layout(
+        let mut job = egui::text::LayoutJob::simple(
             title.to_string(),
             font_id,
             text_color,
             (rect.width() - 16.0).max(20.0),
         );
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = painter.layout_job(job);
         let text_pos = Pos2::new(
             (rect.center().x - galley.size().x * 0.5).max(rect.left() + 6.0),
             rect.center().y - galley.size().y * 0.5,

@@ -317,14 +317,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
             ShortcutAction::SelectAll => {
                 app.selected_rows = (0..app.visible_track_ids.len()).collect();
             }
-            ShortcutAction::PlayPause => match app.audio.metrics.state() {
-                PlaybackState::Playing => app.audio.send(AudioCommand::Pause),
-                PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
-                PlaybackState::Stopped => {
-                    let row = app.primary_row.unwrap_or(0);
-                    app.play_visible_row(row);
-                }
-            },
+            ShortcutAction::PlayPause => app.toggle_play_pause(),
             ShortcutAction::PlaySelected => {
                 if let Some(row) = app.primary_row {
                     app.play_visible_row(row);

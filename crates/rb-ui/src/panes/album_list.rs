@@ -1,6 +1,10 @@
 use crate::RustbarApp;
-use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
+use crate::icons::{IconKind, paint_icon};
+use crate::panes::{
+    DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
+};
 use crate::state::{LibraryTreeNode, LibraryViewMode, filter_library_tree};
+use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
 use egui::{RichText, Sense};
@@ -82,6 +86,7 @@ fn draw_library_node(
     app: &RustbarApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
+    tokens: ThemeTokens,
     node: &LibraryTreeNode,
     sibling_track_ids: &[TrackId],
     force_open: bool,
@@ -90,11 +95,21 @@ fn draw_library_node(
         let is_selected = app.selected_library_key.as_deref() == Some(&node.key)
             || app.selected_library_track_id == Some(tid);
         let is_playing = app.playback.playing_track_id == Some(tid);
-        let prefix = if is_playing { "▶ " } else { "♪ " };
-        let display = RichText::new(format!("{prefix}{}", node.label));
+        let display = RichText::new(&node.label).color(if is_playing {
+            tokens.accent
+        } else {
+            tokens.text_primary
+        });
         let mut resp = ui
             .horizontal(|ui| {
                 ui.add_space(14.0);
+                let (ico_r, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    ico_r.shrink(1.0),
+                    if is_playing { IconKind::Play } else { IconKind::Note },
+                    if is_playing { tokens.accent } else { tokens.text_muted },
+                );
                 ui.add(egui::Button::selectable(is_selected, display).sense(Sense::click_and_drag()))
             })
             .inner;
@@ -188,7 +203,7 @@ fn draw_library_node(
                 &child_siblings
             };
             for child in &node.children {
-                draw_library_node(app, action, ui, child, sibs, force_open);
+                draw_library_node(app, action, ui, tokens, child, sibs, force_open);
             }
         });
     }
@@ -197,8 +212,11 @@ fn draw_library_node(
 pub(crate) fn show_album_list(
     app: &mut RustbarApp,
     action: &mut PendingAction,
+    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    let pane_rect = ui.available_rect_before_wrap();
+    block_library_os_drop(ui, action, pane_rect, tokens.danger);
     ui.horizontal(|ui| {
         ui.label("View:");
         let mut selected_mode = app.library_view_mode;
@@ -245,11 +263,16 @@ pub(crate) fn show_album_list(
         &tree
     };
 
-    let all_ids: Vec<TrackId> = app.tracks.iter().map(|t| t.id).collect();
+    let all_ids: Vec<TrackId> = app
+        .tracks
+        .iter()
+        .filter(|t| t.in_library)
+        .map(|t| t.id)
+        .collect();
     egui::ScrollArea::vertical().show(ui, |ui| {
         let all_selected = app.selected_library_key.is_none();
         let all_resp = ui.add(
-            egui::Button::selectable(all_selected, format!("All Music ({})", app.tracks.len()))
+            egui::Button::selectable(all_selected, format!("All Music ({})", all_ids.len()))
                 .sense(Sense::click_and_drag()),
         );
         if all_resp.clicked() {
@@ -278,7 +301,7 @@ pub(crate) fn show_album_list(
         });
 
         for node in nodes {
-            draw_library_node(app, action, ui, node, &all_ids, filtering);
+            draw_library_node(app, action, ui, tokens, node, &all_ids, filtering);
         }
     });
 }

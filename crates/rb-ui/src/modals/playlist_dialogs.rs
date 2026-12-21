@@ -1,3 +1,4 @@
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
 use rb_titlefmt::QueryExpr;
@@ -39,6 +40,7 @@ pub fn show_autoplaylist_dialog(
     ctx: &egui::Context,
     dlg: &mut AutoplaylistDialog,
     tracks: &[Track],
+    tokens: &ThemeTokens,
 ) -> Option<(Option<usize>, String, String)> {
     if !dlg.open {
         return None;
@@ -57,12 +59,15 @@ pub fn show_autoplaylist_dialog(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name:");
-                ui.add_sized([390.0, 22.0], egui::TextEdit::singleline(&mut dlg.name));
+                ui.add_sized(
+                    [ui.available_width().max(120.0), 22.0],
+                    egui::TextEdit::singleline(&mut dlg.name),
+                );
             });
             ui.horizontal(|ui| {
                 ui.label("Query:");
                 ui.add_sized(
-                    [390.0, 22.0],
+                    [ui.available_width().max(120.0), 22.0],
                     egui::TextEdit::singleline(&mut dlg.query)
                         .hint_text("%genre% HAS Rock AND %rating% GREATER 3"),
                 );
@@ -81,18 +86,18 @@ pub fn show_autoplaylist_dialog(
             let valid = QueryExpr::parse(&dlg.query);
             match &valid {
                 Ok(Some(expr)) => {
-                    let count = tracks.iter().filter(|t| expr.matches(t)).count();
+                    let count = tracks.iter().filter(|t| t.in_library && expr.matches(t)).count();
                     ui.label(
                         egui::RichText::new(format!("Matches: {count} track(s)"))
                             .small()
-                            .color(egui::Color32::from_rgb(100, 210, 140)),
+                            .color(tokens.success),
                     );
                 }
                 Ok(None) => {
                     ui.label(egui::RichText::new("Enter a filter query.").small().weak());
                 }
                 Err(err) => {
-                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Syntax error: {err}"));
+                    ui.colored_label(tokens.danger, format!("Syntax error: {err}"));
                 }
             }
             ui.separator();
@@ -173,7 +178,7 @@ pub fn show_open_location_dialog(
             ui.horizontal(|ui| {
                 ui.label("URL:");
                 ui.add_sized(
-                    [360.0, 20.0],
+                    [ui.available_width().max(120.0), 20.0],
                     egui::TextEdit::singleline(&mut dlg.url)
                         .hint_text("https://stream.example.com/radio.mp3"),
                 );
@@ -181,7 +186,7 @@ pub fn show_open_location_dialog(
             ui.horizontal(|ui| {
                 ui.label("Title (opt):");
                 ui.add_sized(
-                    [360.0, 20.0],
+                    [ui.available_width().max(120.0), 20.0],
                     egui::TextEdit::singleline(&mut dlg.name).hint_text("Optional Station Name"),
                 );
             });

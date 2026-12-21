@@ -1,3 +1,4 @@
+use crate::icons::{IconKind, paint_icon};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -81,10 +82,20 @@ pub(crate) fn draw_waveform_seekbar(
             egui::FontId::monospace(11.0),
             tokens.text_primary,
         );
-        let pill = Rect::from_center_size(
-            Pos2::new(pointer.x.clamp(rect.left() + 24.0, rect.right() - 24.0), rect.top() - 12.0),
-            galley.size() + Vec2::new(10.0, 4.0),
-        );
+        let pill_size = galley.size() + Vec2::new(10.0, 4.0);
+        let screen = ui.ctx().content_rect().shrink(4.0);
+        let half_w = pill_size.x * 0.5;
+        let min_cx = (screen.left() + half_w).min(screen.center().x);
+        let max_cx = (screen.right() - half_w).max(min_cx);
+        let cx = pointer.x.clamp(min_cx, max_cx);
+        let above_cy = rect.top() - pill_size.y * 0.5 - 4.0;
+        let below_cy = rect.bottom() + pill_size.y * 0.5 + 4.0;
+        let cy = if above_cy - pill_size.y * 0.5 < screen.top() + 26.0 {
+            below_cy.min(screen.bottom() - pill_size.y * 0.5)
+        } else {
+            above_cy.max(screen.top() + pill_size.y * 0.5)
+        };
+        let pill = Rect::from_center_size(Pos2::new(cx, cy), pill_size);
         tip_painter.rect_filled(pill, 4.0, tokens.bg_elevated);
         tip_painter.rect_stroke(
             pill,
@@ -146,7 +157,12 @@ pub(crate) fn draw_peak_meter(
 }
 
 /// Speaker / Mute toggle icon button.
-pub(crate) fn mute_button(ui: &mut egui::Ui, muted: bool, volume: f32) -> egui::Response {
+pub(crate) fn mute_button(
+    ui: &mut egui::Ui,
+    muted: bool,
+    volume: f32,
+    tokens: &ThemeTokens,
+) -> egui::Response {
     let size = Vec2::new(22.0, 20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.hovered() {
@@ -155,7 +171,7 @@ pub(crate) fn mute_button(ui: &mut egui::Ui, muted: bool, volume: f32) -> egui::
     }
     let c = rect.center();
     let fg = if muted || volume <= 0.001 {
-        Color32::from_rgb(220, 90, 90)
+        tokens.danger
     } else {
         ui.visuals().text_color()
     };
@@ -205,27 +221,33 @@ pub(crate) fn clear_icon_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Respo
 }
 
 /// Interactive 5-star rating selector; returns `Some(new_rating)` on click.
-pub(crate) fn draw_rating_stars(ui: &mut egui::Ui, current: Option<u8>) -> Option<Option<u8>> {
+pub(crate) fn draw_rating_stars(
+    ui: &mut egui::Ui,
+    current: Option<u8>,
+    tokens: &ThemeTokens,
+) -> Option<Option<u8>> {
     let mut updated = None;
     let cur = current.unwrap_or(0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for star in 1..=5_u8 {
             let filled = star <= cur;
-            let glyph = if filled { "★" } else { "☆" };
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+            let hovered = resp.hovered();
             let col = if filled {
-                Color32::from_rgb(240, 190, 55)
+                tokens.rating_star
+            } else if hovered {
+                tokens.accent
             } else {
-                ui.visuals().weak_text_color()
+                tokens.text_muted.gamma_multiply(0.65)
             };
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(glyph).size(15.0).color(col))
-                        .frame(false),
-                )
-                .on_hover_text(format!("Rate {star}/5"))
-                .clicked()
-            {
+            paint_icon(
+                ui.painter(),
+                rect.shrink(1.5),
+                if filled { IconKind::Star } else { IconKind::StarOutline },
+                col,
+            );
+            if resp.on_hover_text(format!("Rate {star}/5")).clicked() {
                 updated = Some(if current == Some(star) { None } else { Some(star) });
             }
         }

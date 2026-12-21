@@ -775,6 +775,7 @@ pub(crate) mod tests {
             play_count: 12,
             added_unix_secs: 1700000000,
             last_played_unix_secs: Some(1700001000),
+            in_library: true,
         }
     }
 

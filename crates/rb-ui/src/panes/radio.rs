@@ -1,9 +1,10 @@
 use crate::RustbarApp;
+use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
 use crate::radio::RadioStation;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::RichText;
+use egui::{RichText, Sense, Vec2};
 
 #[derive(Default)]
 pub(crate) struct RadioState {
@@ -35,13 +36,16 @@ pub(crate) fn show_radio_browser_pane(
     });
 
     let mut trigger_search = false;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        let avail = ui.available_width();
+        let name_w = (avail * 0.45).clamp(110.0, 180.0);
+        let tag_w = (avail - name_w - 72.0).clamp(90.0, 140.0);
         let name_resp = ui.add_sized(
-            [170.0, 22.0],
+            [name_w, 22.0],
             egui::TextEdit::singleline(&mut app.radio.query).hint_text("Station name..."),
         );
         let tag_resp = ui.add_sized(
-            [120.0, 22.0],
+            [tag_w, 22.0],
             egui::TextEdit::singleline(&mut app.radio.tag).hint_text("Genre / tag..."),
         );
         if (name_resp.lost_focus() || tag_resp.lost_focus())
@@ -98,10 +102,15 @@ pub(crate) fn show_radio_browser_pane(
                     continue;
                 };
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("▶ Play")
-                        .on_hover_text("Add and play stream immediately")
-                        .clicked()
+                    if icon_button(
+                        ui,
+                        IconKind::Play,
+                        Vec2::splat(20.0),
+                        "Add and play stream immediately",
+                        true,
+                        tokens.accent,
+                    )
+                    .clicked()
                     {
                         action.play_or_add_stream =
                             Some((url.to_string(), st.name.trim().to_string(), true));
@@ -114,18 +123,23 @@ pub(crate) fn show_radio_browser_pane(
                         action.play_or_add_stream =
                             Some((url.to_string(), st.name.trim().to_string(), false));
                     }
-                    ui.strong(st.name.trim());
+                    ui.add(
+                        egui::Label::new(RichText::new(st.name.trim()).strong()).truncate(),
+                    );
                     let codec = if st.codec.trim().is_empty() {
                         "STREAM"
                     } else {
                         st.codec.trim()
                     };
                     let meta = if st.bitrate > 0 {
-                        format!("{codec} {} kbps · {} · ♥ {}", st.bitrate, st.countrycode, st.votes)
+                        format!("{codec} {} kbps · {}", st.bitrate, st.countrycode)
                     } else {
-                        format!("{codec} · {} · ♥ {}", st.countrycode, st.votes)
+                        format!("{codec} · {}", st.countrycode)
                     };
                     ui.label(RichText::new(meta).small().color(tokens.accent));
+                    let (heart_r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                    paint_icon(ui.painter(), heart_r.shrink(1.5), IconKind::Heart, tokens.accent);
+                    ui.label(RichText::new(format!("{}", st.votes)).small().color(tokens.accent));
                     if !st.tags.trim().is_empty() {
                         ui.add(
                             egui::Label::new(

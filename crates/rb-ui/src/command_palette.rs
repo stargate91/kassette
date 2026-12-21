@@ -1,15 +1,13 @@
 use crate::RustbarApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::modals::PrefTab;
-use crate::panes::{
-    PaneKind, default_layout_tree, preset_compact_tree, preset_cover_grid_tree,
-    preset_facets_lyrics_tree,
-};
+use crate::panes::{LayoutPresetKind, PaneKind};
+use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Key, RichText, Sense, Stroke, Vec2};
 use rb_audio::{AudioCommand, OutputMode};
-use rb_core::{PlaybackOrder, PlaybackState, TrackId};
+use rb_core::{PlaybackOrder, TrackId};
 
 #[derive(Default)]
 pub(crate) struct CommandPaletteState {
@@ -17,6 +15,8 @@ pub(crate) struct CommandPaletteState {
     pub(crate) query: String,
     pub(crate) selected_idx: usize,
     pub(crate) just_opened: bool,
+    pub(crate) cached_query: Option<String>,
+    pub(crate) cached_results: std::sync::Arc<Vec<PaletteItem>>,
 }
 
 impl CommandPaletteState {
@@ -26,16 +26,9 @@ impl CommandPaletteState {
             self.query.clear();
             self.selected_idx = 0;
             self.just_opened = true;
+            self.cached_query = None;
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum LayoutPresetKind {
-    DefaultSplit,
-    ModernCoverGrid,
-    FacetsLyrics,
-    Compact,
 }
 
 #[derive(Clone)]
@@ -114,29 +107,35 @@ pub(crate) fn filter_palette_items(
 }
 
 fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
+    let hint_for = |act: ShortcutAction, fallback: &str| -> String {
+        app.shortcuts
+            .get(&act)
+            .map(ShortcutCombo::display)
+            .unwrap_or_else(|| fallback.to_string())
+    };
     let mut items = vec![
         PaletteItem {
             category: "Action",
             label: "Play / Pause".into(),
-            hint: "Space".into(),
+            hint: hint_for(ShortcutAction::PlayPause, "Space"),
             action: PaletteAction::PlayPause,
         },
         PaletteItem {
             category: "Action",
             label: "Next Track".into(),
-            hint: "Ctrl+Right".into(),
+            hint: hint_for(ShortcutAction::NextTrack, "Ctrl+Right"),
             action: PaletteAction::NextTrack,
         },
         PaletteItem {
             category: "Action",
             label: "Previous Track".into(),
-            hint: "Ctrl+Left".into(),
+            hint: hint_for(ShortcutAction::PrevTrack, "Ctrl+Left"),
             action: PaletteAction::PrevTrack,
         },
         PaletteItem {
             category: "Action",
             label: "Stop Playback".into(),
-            hint: "Ctrl+Shift+S".into(),
+            hint: hint_for(ShortcutAction::StopPlayback, "Ctrl+Shift+S"),
             action: PaletteAction::StopPlayback,
         },
         PaletteItem {
@@ -147,13 +146,13 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
                 "Enable Stop After Current"
             }
             .into(),
-            hint: "Ctrl+Q".into(),
+            hint: hint_for(ShortcutAction::StopAfterCurrent, "Ctrl+Q"),
             action: PaletteAction::ToggleStopAfterCurrent,
         },
         PaletteItem {
             category: "Action",
             label: "Toggle Mute".into(),
-            hint: "M".into(),
+            hint: hint_for(ShortcutAction::ToggleMute, "M"),
             action: PaletteAction::ToggleMute,
         },
         PaletteItem {
@@ -170,7 +169,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         PaletteItem {
             category: "Action",
             label: "New Manual Playlist".into(),
-            hint: "Ctrl+N".into(),
+            hint: hint_for(ShortcutAction::NewPlaylist, "Ctrl+N"),
             action: PaletteAction::NewPlaylist,
         },
         PaletteItem {
@@ -235,31 +234,16 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
             hint: "Audio".into(),
             action: PaletteAction::SetOutputMode(OutputMode::WasapiExclusive),
         },
-        PaletteItem {
-            category: "Layout",
-            label: "Layout Preset: Default Split".into(),
-            hint: "View".into(),
-            action: PaletteAction::ApplyLayoutPreset(LayoutPresetKind::DefaultSplit),
-        },
-        PaletteItem {
-            category: "Layout",
-            label: "Layout Preset: Modern Cover Grid".into(),
-            hint: "View".into(),
-            action: PaletteAction::ApplyLayoutPreset(LayoutPresetKind::ModernCoverGrid),
-        },
-        PaletteItem {
-            category: "Layout",
-            label: "Layout Preset: Facets + Lyrics".into(),
-            hint: "View".into(),
-            action: PaletteAction::ApplyLayoutPreset(LayoutPresetKind::FacetsLyrics),
-        },
-        PaletteItem {
-            category: "Layout",
-            label: "Layout Preset: Compact Player".into(),
-            hint: "View".into(),
-            action: PaletteAction::ApplyLayoutPreset(LayoutPresetKind::Compact),
-        },
     ];
+
+    for preset in LayoutPresetKind::ALL {
+        items.push(PaletteItem {
+            category: "Layout",
+            label: format!("Layout Preset: {}", preset.label()),
+            hint: "View".into(),
+            action: PaletteAction::ApplyLayoutPreset(preset),
+        });
+    }
 
     for ord in PlaybackOrder::ALL {
         items.push(PaletteItem {
@@ -270,24 +254,10 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         });
     }
 
-    for (kind, name) in [
-        (PaneKind::AlbumGrid, "Album Grid (Covers)"),
-        (PaneKind::AlbumList, "Album List"),
-        (PaneKind::PlaylistView, "Playlist"),
-        (PaneKind::Queue, "Playback Queue"),
-        (PaneKind::Facets, "Facets Browser"),
-        (PaneKind::Lyrics, "Lyrics"),
-        (PaneKind::Spectrum, "Spectrum"),
-        (PaneKind::VuMeter, "Meters & Scope"),
-        (PaneKind::Artwork, "Artwork"),
-        (PaneKind::TrackProperties, "Properties"),
-        (PaneKind::Console, "Console"),
-        (PaneKind::RadioBrowser, "Radio Browser"),
-        (PaneKind::Insights, "Listening Insights"),
-    ] {
+    for kind in PaneKind::ALL {
         items.push(PaletteItem {
             category: "Pane",
-            label: format!("Focus / Open Pane: {name}"),
+            label: format!("Focus / Open Pane: {}", kind.label()),
             hint: "View".into(),
             action: PaletteAction::FocusPane(kind),
         });
@@ -344,7 +314,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
 
     if q.len() >= 2 {
         let mut track_hits = 0usize;
-        for t in &app.tracks {
+        for t in app.tracks.iter().filter(|t| t.in_library) {
             let title = rb_titlefmt::resolve_field("title", t).text;
             let artist = rb_titlefmt::resolve_field("artist", t).text;
             if title.to_ascii_lowercase().contains(&q)
@@ -394,8 +364,13 @@ pub(crate) fn show_command_palette(
         return;
     }
 
-    let candidates = build_palette_candidates(app, &app.command_palette.query);
-    let results = filter_palette_items(candidates, &app.command_palette.query, 24);
+    if app.command_palette.cached_query.as_deref() != Some(app.command_palette.query.as_str()) {
+        let candidates = build_palette_candidates(app, &app.command_palette.query);
+        let filtered = filter_palette_items(candidates, &app.command_palette.query, 24);
+        app.command_palette.cached_results = std::sync::Arc::new(filtered);
+        app.command_palette.cached_query = Some(app.command_palette.query.clone());
+    }
+    let results = std::sync::Arc::clone(&app.command_palette.cached_results);
     if results.is_empty() {
         app.command_palette.selected_idx = 0;
     } else if app.command_palette.selected_idx >= results.len() {
@@ -417,14 +392,19 @@ pub(crate) fn show_command_palette(
         chosen = Some(item.action.clone());
     }
 
+    let screen = ctx.content_rect();
+    let win_w = 540.0_f32.min((screen.width() - 24.0).max(260.0));
+    let top_y = if screen.height() < 460.0 { 24.0 } else { 72.0 };
+    let win_h = 360.0_f32.min((screen.height() - top_y - 16.0).max(180.0));
+
     let mut open = app.command_palette.open;
     egui::Window::new("Command Palette")
         .id(egui::Id::unique("kassette_command_palette"))
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 72.0))
-        .fixed_size(Vec2::new(540.0, 360.0))
+        .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, top_y))
+        .fixed_size(Vec2::new(win_w, win_h))
         .frame(
             egui::Frame::window(&ctx.style_of(ctx.theme()))
                 .fill(tokens.bg_surface)
@@ -436,8 +416,10 @@ pub(crate) fn show_command_palette(
             ui.horizontal(|ui| {
                 let (ico_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 paint_icon(ui.painter(), ico_r, IconKind::Search, tokens.accent);
+                let esc_budget =
+                    (ui.text_style_height(&egui::TextStyle::Small) * 3.2).max(38.0);
                 let resp = ui.add_sized(
-                    [ui.available_width() - 40.0, 26.0],
+                    [(ui.available_width() - esc_budget).max(80.0), 26.0],
                     egui::TextEdit::singleline(&mut app.command_palette.query)
                         .hint_text("Type a command, DSP toggle, playlist, album, or track..."),
                 );
@@ -453,7 +435,7 @@ pub(crate) fn show_command_palette(
             ui.separator();
 
             egui::ScrollArea::vertical()
-                .max_height(300.0)
+                .max_height((win_h - 58.0).max(100.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if results.is_empty() {
@@ -475,31 +457,37 @@ pub(crate) fn show_command_palette(
                             .corner_radius(4.0)
                             .inner_margin(egui::Margin::symmetric(8, 5))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("[{}]", item.category))
-                                            .monospace()
-                                            .small()
-                                            .color(tokens.accent),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&item.label).color(tokens.text_primary),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if !item.hint.is_empty() {
                                             ui.label(
                                                 RichText::new(&item.hint)
                                                     .small()
                                                     .monospace()
                                                     .color(tokens.text_muted),
                                             );
-                                        },
-                                    );
-                                });
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("[{}]", item.category))
+                                                        .monospace()
+                                                        .small()
+                                                        .color(tokens.accent),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&item.label)
+                                                            .color(tokens.text_primary),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
                             });
                         let resp = frame_resp.response.interact(Sense::click());
                         if selected && (up_pressed || down_pressed) {
@@ -527,14 +515,7 @@ pub(crate) fn show_command_palette(
 
 fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
     match act {
-        PaletteAction::PlayPause => match app.audio.metrics.state() {
-            PlaybackState::Playing => app.audio.send(AudioCommand::Pause),
-            PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
-            PlaybackState::Stopped => {
-                let row = app.primary_row.unwrap_or(0);
-                app.play_visible_row(row);
-            }
-        },
+        PaletteAction::PlayPause => app.toggle_play_pause(),
         PaletteAction::NextTrack => app.play_next(),
         PaletteAction::PrevTrack => app.play_prev(),
         PaletteAction::StopPlayback => app.stop_playback(),
@@ -580,12 +561,7 @@ fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
                 .send(AudioCommand::SetSkipSilence(app.skip_silence.clone()));
         }
         PaletteAction::ApplyLayoutPreset(kind) => {
-            app.tree = match kind {
-                LayoutPresetKind::DefaultSplit => default_layout_tree(),
-                LayoutPresetKind::ModernCoverGrid => preset_cover_grid_tree(),
-                LayoutPresetKind::FacetsLyrics => preset_facets_lyrics_tree(),
-                LayoutPresetKind::Compact => preset_compact_tree(),
-            };
+            app.tree = kind.build_tree();
         }
         PaletteAction::FocusPane(kind) => app.focus_or_open_pane(kind),
         PaletteAction::OpenPrefs(tab) => {

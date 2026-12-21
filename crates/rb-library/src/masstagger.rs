@@ -336,6 +336,7 @@ mod tests {
                 last_played_unix_secs: None,
                 play_count: 0,
                 rating: None,
+                in_library: true,
             }
         };
         let tracks = vec![

@@ -753,6 +753,7 @@ mod tests {
             tags: TagMap::new(),
             rating: None,
             play_count: 0,
+            in_library: false,
         };
 
         let mut dsp = DspRack::new(48000);

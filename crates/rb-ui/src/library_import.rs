@@ -98,6 +98,7 @@ impl RustbarApp {
                 tags,
                 rating: None,
                 play_count: 0,
+                in_library: false,
             })
         } else {
             read_track_metadata(path)
@@ -107,6 +108,7 @@ impl RustbarApp {
                 Ok(tid) => {
                     track.id = tid;
                     if let Some(&idx) = self.track_index.get(&tid) {
+                        track.in_library = self.tracks[idx].in_library;
                         self.tracks[idx] = track;
                     } else {
                         let idx = self.tracks.len();
@@ -220,8 +222,6 @@ impl RustbarApp {
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("Imported Playlist")
                                 .to_string();
-                            self.rebuild_album_tree();
-                            self.refresh_autoplaylists();
                             self.create_playlist_with_tracks(pl_name.clone(), pl_ids);
                             self.log(format!("Imported playlist '{pl_name}'."));
                         }
@@ -248,15 +248,10 @@ impl RustbarApp {
         if added_ids.is_empty() {
             return;
         }
-        self.rebuild_album_tree();
 
         match target_playlist_idx {
             Some(idx) => {
-                if self.add_tracks_to_playlist_idx(idx, added_ids, false) {
-                    self.refresh_autoplaylists();
-                    self.rebuild_visible_rows();
-                }
-                return;
+                self.add_tracks_to_playlist_idx(idx, added_ids, false);
             }
             None => {
                 let count = added_ids.len();
@@ -266,8 +261,6 @@ impl RustbarApp {
                 ));
             }
         }
-        self.refresh_autoplaylists();
-        self.rebuild_visible_rows();
     }
 
     pub(crate) fn ensure_waveform(&mut self, tid: TrackId) {

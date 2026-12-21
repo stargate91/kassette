@@ -320,6 +320,7 @@ mod tests {
             tags,
             rating: None,
             play_count: 0,
+            in_library: true,
         };
         let tf = TitleFormat::compile("%artist%/%album%/%tracknumber% - %title%").unwrap();
         let dest = preview_target_path(&track, Path::new("/out"), &tf);
@@ -352,6 +353,7 @@ mod tests {
             tags: TagMap::new(),
             rating: None,
             play_count: 0,
+            in_library: true,
         };
         apply_replay_gain_to_track(&mut track, -6.25, 0.912345, Some(-7.1), Some(0.987654));
         assert_eq!(track.replay_gain.track_gain_db, Some(-6.25));

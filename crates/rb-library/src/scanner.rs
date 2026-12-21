@@ -24,8 +24,16 @@ pub fn is_audio_file(path: &Path) -> bool {
 }
 
 impl LibraryDb {
-    /// Scans the given directories in parallel with `rayon` and upserts changed tracks in a single SQLite transaction.
+    /// Scans the given library root directories in parallel with `rayon` and upserts changed tracks as `in_library = true`.
     pub fn scan_directories(&mut self, roots: &[PathBuf]) -> Result<ScanStats, LibraryError> {
+        self.scan_paths_with_flag(roots, true)
+    }
+
+    fn scan_paths_with_flag(
+        &mut self,
+        roots: &[PathBuf],
+        in_library: bool,
+    ) -> Result<ScanStats, LibraryError> {
         let mut audio_files = Vec::new();
         let mut cue_files = Vec::new();
 
@@ -53,11 +61,16 @@ impl LibraryDb {
         }
 
         // Load existing (path, subsong=0) -> (file_size, modified_unix) to skip unchanged files.
+        // When scanning library roots (`in_library == true`), only skip entries already marked `in_library = 1`
+        // so previously ad-hoc playlist tracks under a newly added root get promoted cleanly.
         let mut existing: HashMap<String, (u64, i64)> = HashMap::new();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT path, file_size, modified_unix FROM tracks WHERE subsong_index = 0")?;
+            let sql = if in_library {
+                "SELECT path, file_size, modified_unix FROM tracks WHERE subsong_index = 0 AND in_library = 1"
+            } else {
+                "SELECT path, file_size, modified_unix FROM tracks WHERE subsong_index = 0"
+            };
+            let mut stmt = self.conn.prepare(sql)?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -115,7 +128,8 @@ impl LibraryDb {
         let tx = self.conn.transaction()?;
         for item in parsed {
             match item {
-                Ok(track) => {
+                Ok(mut track) => {
+                    track.in_library = in_library;
                     upsert_track_tx(&tx, &track)?;
                     stats.tracks_updated += 1;
                 }
@@ -134,6 +148,7 @@ impl LibraryDb {
             )?;
         }
         for mut ct in all_cue_tracks {
+            ct.in_library = in_library;
             if let Some(audio) = cue_audio_props.get(&ct.path) {
                 ct.audio = audio.clone();
             }
@@ -153,12 +168,12 @@ impl LibraryDb {
         Ok(stats)
     }
 
-    /// Scans the given files/folders/CUE sheets and returns the matching DB TrackIds in playback order.
+    /// Scans ad-hoc dropped files/folders/CUE sheets (`in_library = false`) and returns matching TrackIds.
     pub fn scan_paths_collecting_ids(
         &mut self,
         paths: &[PathBuf],
     ) -> Result<Vec<TrackId>, LibraryError> {
-        self.scan_directories(paths)?;
+        self.scan_paths_with_flag(paths, false)?;
 
         let mut audio_files = Vec::new();
         let mut cue_files = Vec::new();
@@ -365,6 +380,7 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
         tags,
         rating: None,
         play_count: 0,
+        in_library: false,
     })
 }
 

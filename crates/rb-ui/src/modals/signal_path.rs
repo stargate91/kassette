@@ -1,6 +1,6 @@
+use crate::icons::{IconKind, paint_icon};
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::Color32;
 use rb_audio::{DspKind, OutputMode, SignalPathSnapshot};
 use rb_core::Track;
 
@@ -17,29 +17,49 @@ pub(crate) fn draw_signal_path_popover(
     egui::Window::new("Audio Signal Path")
         .open(&mut is_open)
         .collapsible(false)
-        .resizable(false)
-        .default_width(360.0)
+        .resizable(true)
+        .default_size([380.0, 320.0])
         .show(ctx, |ui| {
-            let (badge_txt, badge_col) = if snap.source_sample_rate == 0 {
-                ("Stopped", tokens.text_muted)
+            let (badge_txt, badge_col, active_badge) = if snap.source_sample_rate == 0 {
+                ("Stopped", tokens.text_muted, false)
             } else if snap.is_bit_perfect {
-                ("● Bit-Perfect", Color32::from_rgb(76, 195, 118))
+                ("Bit-Perfect", tokens.success, true)
             } else {
-                ("● High-Precision 32-bit Float", tokens.accent)
+                ("High-Precision 32-bit Float", tokens.accent, true)
             };
-            ui.label(egui::RichText::new(badge_txt).strong().color(badge_col));
+            ui.horizontal(|ui| {
+                let (dot_r, _) = ui.allocate_exact_size(egui::Vec2::splat(11.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    dot_r.shrink(1.5),
+                    if active_badge { IconKind::Dot } else { IconKind::DotOutline },
+                    badge_col,
+                );
+                ui.label(egui::RichText::new(badge_txt).strong().color(badge_col));
+            });
             ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
 
             let step_row =
-                |ui: &mut egui::Ui, label: &str, detail: String, active: bool, col: Color32| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(if active { "●" } else { "○" }).color(col));
+                |ui: &mut egui::Ui, label: &str, detail: String, active: bool, col: egui::Color32| {
+                    ui.horizontal_wrapped(|ui| {
+                        let (dot_r, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
+                        paint_icon(
+                            ui.painter(),
+                            dot_r.shrink(1.5),
+                            if active { IconKind::Dot } else { IconKind::DotOutline },
+                            col,
+                        );
                         ui.strong(format!("{label}:"));
-                        ui.label(egui::RichText::new(detail).color(if active {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_muted
-                        }));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(detail).color(if active {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_muted
+                            }))
+                            .wrap(),
+                        );
                     });
                 };
 
@@ -103,7 +123,7 @@ pub(crate) fn draw_signal_path_popover(
                 if active_dsps.is_empty() {
                     "All Bypassed".into()
                 } else {
-                    active_dsps.join(" → ")
+                    active_dsps.join(" -> ")
                 },
                 !active_dsps.is_empty(),
                 if active_dsps.is_empty() {
@@ -118,7 +138,7 @@ pub(crate) fn draw_signal_path_popover(
                 "Resampler",
                 if snap.resampling_active {
                     format!(
-                        "Rubato FFT ({} Hz → {} Hz)",
+                        "Rubato FFT ({} Hz -> {} Hz)",
                         snap.source_sample_rate, snap.output_sample_rate
                     )
                 } else {
@@ -128,7 +148,7 @@ pub(crate) fn draw_signal_path_popover(
                 if snap.resampling_active {
                     tokens.warn
                 } else {
-                    Color32::from_rgb(76, 195, 118)
+                    tokens.success
                 },
             );
 
@@ -144,7 +164,7 @@ pub(crate) fn draw_signal_path_popover(
                 },
                 !vol_unity,
                 if vol_unity {
-                    Color32::from_rgb(76, 195, 118)
+                    tokens.success
                 } else {
                     tokens.accent
                 },
@@ -163,7 +183,7 @@ pub(crate) fn draw_signal_path_popover(
                 ),
                 true,
                 if snap.is_bit_perfect {
-                    Color32::from_rgb(76, 195, 118)
+                    tokens.success
                 } else {
                     tokens.accent
                 },
@@ -178,11 +198,12 @@ pub(crate) fn draw_signal_path_popover(
                 },
                 snap.underruns > 0,
                 if snap.underruns == 0 {
-                    Color32::from_rgb(76, 195, 118)
+                    tokens.success
                 } else {
                     tokens.warn
                 },
             );
+            });
         });
     *open = is_open;
 }

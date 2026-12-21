@@ -61,6 +61,7 @@ impl LibraryDb {
                 play_count INTEGER NOT NULL DEFAULT 0,
                 added_unix INTEGER NOT NULL DEFAULT 0,
                 last_played_unix INTEGER,
+                in_library INTEGER NOT NULL DEFAULT 1,
                 UNIQUE(path, subsong_index)
             );
 
@@ -118,6 +119,16 @@ impl LibraryDb {
             self.conn
                 .execute("ALTER TABLE tracks ADD COLUMN last_played_unix INTEGER", [])?;
         }
+        if !cols.iter().any(|c| c == "in_library") {
+            self.conn.execute(
+                "ALTER TABLE tracks ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+            self.conn.execute(
+                "UPDATE tracks SET in_library = 0 WHERE path LIKE 'http://%' OR path LIKE 'https://%'",
+                [],
+            )?;
+        }
 
         // One-time migration for DBs created before multi-value tag preservation (ARTIST/GENRE/etc.):
         // resets modified_unix to force a lossless metadata re-read on next scan without losing ratings/plays.
@@ -169,7 +180,7 @@ impl LibraryDb {
                 "SELECT id, path, subsong_index, start_ms, end_ms, file_size, modified_unix,
                         sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
                         rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rating, play_count,
-                        added_unix, last_played_unix
+                        added_unix, last_played_unix, in_library
                  FROM tracks ORDER BY path, subsong_index",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -185,6 +196,7 @@ impl LibraryDb {
                     modified_unix_secs: row.get::<_, i64>(6)?,
                     added_unix_secs: row.get::<_, i64>(19)?,
                     last_played_unix_secs: row.get::<_, Option<i64>>(20)?,
+                    in_library: row.get::<_, i64>(21)? != 0,
                     audio: AudioProperties {
                         sample_rate: row.get::<_, i64>(7)? as u32,
                         channels: row.get::<_, i64>(8)? as u16,
@@ -392,6 +404,33 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Demotes library tracks outside `remaining_roots` to `in_library = 0`, preserving stats and playlists.
+    pub fn demote_tracks_outside_roots(&mut self, remaining_roots: &[PathBuf]) -> Result<usize, LibraryError> {
+        let mut to_demote: Vec<i64> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, path FROM tracks WHERE in_library = 1")?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, path_str) = r?;
+                let p = Path::new(&path_str);
+                if !remaining_roots.iter().any(|root| p.starts_with(root)) {
+                    to_demote.push(id);
+                }
+            }
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE tracks SET in_library = 0 WHERE id = ?1")?;
+            for id in &to_demote {
+                stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(to_demote.len())
+    }
+
     pub fn filter_tracks<'a>(tracks: &'a [Track], query: &str) -> Vec<&'a Track> {
         match QueryExpr::parse(query) {
             Ok(Some(expr)) => tracks.iter().filter(|t| expr.matches(t)).collect(),
@@ -416,8 +455,8 @@ pub(crate) fn upsert_track_tx(
             path, subsong_index, start_ms, end_ms, file_size, modified_unix,
             sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
             rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rating, play_count,
-            added_unix, last_played_unix
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+            added_unix, last_played_unix, in_library
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
         ON CONFLICT(path, subsong_index) DO UPDATE SET
             start_ms = excluded.start_ms,
             end_ms = excluded.end_ms,
@@ -435,7 +474,8 @@ pub(crate) fn upsert_track_tx(
             rg_album_peak = COALESCE(excluded.rg_album_peak, tracks.rg_album_peak),
             rating = COALESCE(excluded.rating, tracks.rating),
             added_unix = CASE WHEN tracks.added_unix > 0 THEN tracks.added_unix ELSE excluded.added_unix END,
-            last_played_unix = COALESCE(tracks.last_played_unix, excluded.last_played_unix)",
+            last_played_unix = COALESCE(tracks.last_played_unix, excluded.last_played_unix),
+            in_library = CASE WHEN tracks.in_library = 1 OR excluded.in_library = 1 THEN 1 ELSE 0 END",
         params![
             path_str.as_ref(),
             subsong,
@@ -457,6 +497,7 @@ pub(crate) fn upsert_track_tx(
             track.play_count as i64,
             added,
             track.last_played_unix_secs,
+            if track.in_library { 1_i64 } else { 0_i64 },
         ],
     )?;
 

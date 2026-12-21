@@ -1,11 +1,13 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
+use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, TrackId, format_duration_ms};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(crate) struct InsightAlbum {
@@ -29,17 +31,15 @@ pub(crate) struct ListeningInsights {
 }
 
 pub(crate) fn compute_listening_insights(tracks: &[Track]) -> ListeningInsights {
-    let mut out = ListeningInsights {
-        total_tracks: tracks.len(),
-        ..Default::default()
-    };
+    let mut out = ListeningInsights::default();
 
     let mut album_map: HashMap<(String, String), (u64, usize, TrackId)> = HashMap::new();
     let mut artist_map: HashMap<String, (u64, usize)> = HashMap::new();
     let mut forgotten: Vec<(i64, u32, TrackId)> = Vec::new();
     let mut recent: Vec<(i64, TrackId)> = Vec::new();
 
-    for t in tracks {
+    for t in tracks.iter().filter(|t| t.in_library) {
+        out.total_tracks += 1;
         let plays = t.play_count as u64;
         out.total_plays += plays;
         out.total_listened_ms = out
@@ -114,7 +114,7 @@ pub(crate) fn show_insights_pane(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let insights = compute_listening_insights(&app.tracks);
+    let insights = Arc::clone(&app.cached_insights);
 
     ui.strong("Listening Insights & Library Stats");
     ui.separator();
@@ -152,6 +152,7 @@ pub(crate) fn show_insights_pane(
                         .color(tokens.text_muted),
                 );
             } else {
+                let card_w = (ui.available_width() - 12.0).clamp(132.0, 172.0);
                 ui.horizontal_wrapped(|ui| {
                     for alb in &insights.top_albums {
                         egui::Frame::new()
@@ -160,7 +161,7 @@ pub(crate) fn show_insights_pane(
                             .corner_radius(6.0)
                             .inner_margin(egui::Margin::same(6))
                             .show(ui, |ui| {
-                                ui.set_width(156.0);
+                                ui.set_width(card_w);
                                 let thumb = app.get_track(alb.sample_track_id).and_then(|t| {
                                     let key = ArtworkKey::for_track(t);
                                     app.artwork_cache
@@ -181,6 +182,7 @@ pub(crate) fn show_insights_pane(
                                                 RichText::new(&alb.album).strong().small(),
                                             )
                                             .frame(false)
+                                            .truncate()
                                             .sense(Sense::click_and_drag()),
                                         );
                                         if resp.clicked() {
@@ -254,6 +256,7 @@ pub(crate) fn show_insights_pane(
                                 false,
                                 format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art),
                             )
+                            .truncate()
                             .sense(Sense::click_and_drag()),
                         );
                         if resp.clicked() {
@@ -291,7 +294,7 @@ pub(crate) fn show_insights_pane(
                 cols[1].strong("Forgotten Favorites");
                 if insights.forgotten_favorites.is_empty() {
                     cols[1].label(
-                        RichText::new("Rate tracks 4-5★ or play favorites to populate.")
+                        RichText::new("Rate tracks 4-5 stars or play favorites to populate.")
                             .small()
                             .color(tokens.text_muted),
                     );
@@ -305,10 +308,26 @@ pub(crate) fn show_insights_pane(
                             } else {
                                 format!("{artist} - {title}")
                             };
-                            let resp = cols[1].add(
-                                egui::Button::selectable(false, format!("▶ {lbl} ({}x)", t.play_count))
-                                    .sense(Sense::click_and_drag()),
-                            );
+                            let resp = cols[1]
+                                .horizontal(|ui| {
+                                    let (ico_r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                                    paint_icon(
+                                        ui.painter(),
+                                        ico_r.shrink(1.5),
+                                        IconKind::Play,
+                                        tokens.accent,
+                                    );
+                                    ui.add(
+                                        egui::Button::selectable(
+                                            false,
+                                            format!("{lbl} ({}x)", t.play_count),
+                                        )
+                                        .truncate()
+                                        .sense(Sense::click_and_drag()),
+                                    )
+                                })
+                                .inner;
                             if resp.double_clicked() {
                                 action.play_library_tracks = Some((vec![tid], Some(tid)));
                             }
@@ -366,12 +385,16 @@ mod tests {
                 last_played_unix_secs: last,
                 play_count: plays,
                 rating,
+                in_library: true,
             }
         };
+        let mut ext_track = make_track(99, "External", "AdHoc", 40, Some(5), Some(1));
+        ext_track.in_library = false;
         let tracks = vec![
             make_track(1, "Artist A", "Album One", 5, Some(5), Some(50)),
             make_track(2, "Artist A", "Album One", 4, None, Some(80)),
             make_track(3, "Artist B", "Album Two", 3, Some(4), Some(10)),
+            ext_track,
         ];
         let ins = compute_listening_insights(&tracks);
         assert_eq!(ins.total_tracks, 3);

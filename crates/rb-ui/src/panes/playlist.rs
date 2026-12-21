@@ -3,7 +3,7 @@ use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::modals::PrefTab;
 use crate::panes::{DragTracksPayload, PendingAction};
-use crate::state::{PlaylistDisplayRow, PlaylistSortField};
+use crate::state::{ColumnSpec, PlaylistDisplayRow, PlaylistSortField};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
@@ -11,19 +11,6 @@ use egui::{Align, Color32, Pos2, Rect, RichText, Sense, Vec2};
 use egui_table::{CellInfo, Column, HeaderCellInfo, HeaderRow, Table, TableDelegate, TableState};
 use rb_core::{TrackId, format_duration_ms};
 use rb_titlefmt::StyledSpan;
-
-const PRESET_COLUMNS: &[(&str, &str, f32)] = &[
-    ("Artist / Album", "[%album artist% - ][%album%]", 240.0),
-    ("Track", "[%discnumber%.]%tracknumber%", 56.0),
-    ("Title", "$if2(%title%,%filename%)", 280.0),
-    ("Duration", "%length%", 72.0),
-    ("Codec", "%codec% [%samplerate%Hz]", 120.0),
-    ("RG", "[%replaygain_track_gain%]", 80.0),
-    ("Rating", "%rating_stars%", 92.0),
-    ("Play Count", "%play_count%", 72.0),
-    ("Genre", "%genre%", 110.0),
-    ("Year", "%date%", 58.0),
-];
 
 pub(crate) fn show_playlist_view(
     app: &mut RustbarApp,
@@ -237,18 +224,23 @@ pub(crate) fn show_playlist_view(
         );
         ui.add_space(4.0);
     } else if let Some((ref node_label, _)) = app.library_node_filter {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Library Filter: {node_label} ({} tracks)",
-                    app.visible_track_ids.len()
-                ))
-                .small()
-                .color(tokens.accent),
-            );
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Show All").clicked() {
                 action.library_node_filter = Some(None);
             }
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Library Filter: {node_label} ({} tracks)",
+                            app.visible_track_ids.len()
+                        ))
+                        .small()
+                        .color(tokens.accent),
+                    )
+                    .truncate(),
+                );
+            });
         });
     } else if app.facets.has_active_filter() {
         let active_parts: Vec<&str> = app
@@ -257,19 +249,24 @@ pub(crate) fn show_playlist_view(
             .iter()
             .filter_map(|s| s.as_deref())
             .collect();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Facets Filter: {} ({} tracks)",
-                    active_parts.join(" · "),
-                    app.visible_track_ids.len()
-                ))
-                .small()
-                .color(tokens.accent),
-            );
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Show All").clicked() {
                 action.facet_reset = true;
             }
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Facets Filter: {} ({} tracks)",
+                            active_parts.join(" · "),
+                            app.visible_track_ids.len()
+                        ))
+                        .small()
+                        .color(tokens.accent),
+                    )
+                    .truncate(),
+                );
+            });
         });
     }
 
@@ -426,7 +423,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         resp.context_menu(|ui| {
             ui.label(RichText::new("Columns").small().strong());
             ui.separator();
-            for &(title, pattern, width) in PRESET_COLUMNS {
+            for &(title, pattern, width) in ColumnSpec::PRESETS {
                 let enabled = self.app.columns.iter().any(|c| {
                     c.pattern.eq_ignore_ascii_case(pattern) || c.title.eq_ignore_ascii_case(title)
                 });
@@ -449,13 +446,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(base_title)
-                            .strong()
-                            .small()
-                            .color(self.tokens.text_muted),
-                    );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if let Some((c, asc)) = self.app.sort_col
                         && c == col_nr
                     {
@@ -467,6 +458,17 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                         };
                         paint_icon(ui.painter(), ico_r, icon, self.tokens.accent);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(base_title)
+                                    .strong()
+                                    .small()
+                                    .color(self.tokens.text_muted),
+                            )
+                            .truncate(),
+                        );
+                    });
                 });
             });
     }
@@ -608,7 +610,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                                             Vec2::splat(16.0),
                                             if *collapsed { "Expand Album" } else { "Collapse Album" },
                                             false,
-                                            accent,
+                                            self.tokens.accent,
                                         )
                                         .clicked()
                                         {
@@ -632,7 +634,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!(
-                                                "{} tracks • {} • {}",
+                                                "{} tracks · {} · {}",
                                                 track_rows.len(),
                                                 format_duration_ms(*total_ms),
                                                 codec
@@ -654,7 +656,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                                             Vec2::splat(22.0),
                                             "Add Album to Playback Queue",
                                             false,
-                                            accent,
+                                            self.tokens.accent,
                                         )
                                         .clicked()
                                         {
@@ -666,7 +668,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                                             Vec2::splat(22.0),
                                             "Play Album",
                                             true,
-                                            accent,
+                                            self.tokens.accent,
                                         )
                                         .clicked()
                                         {
@@ -711,21 +713,32 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         let col0_text;
         let cached_row;
         let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
-            let q_pos: Vec<String> = self
-                .app
-                .playback
-                .queue
-                .iter()
-                .enumerate()
-                .filter(|&(_, &q_id)| q_id == tid)
-                .map(|(qi, _)| format!("{}", qi + 1))
-                .collect();
-            col0_text = if q_pos.is_empty() {
-                if is_playing { String::new() } else { format!("{}", row_idx + 1) }
+            if self.app.playback.queue.is_empty() {
+                col0_text = if is_playing {
+                    String::new()
+                } else {
+                    format!("{}", row_idx + 1)
+                };
             } else {
-                format!("[{}]", q_pos.join(","))
-            };
-            let _ = &col0_text;
+                let q_pos: Vec<String> = self
+                    .app
+                    .playback
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &q_id)| q_id == tid)
+                    .map(|(qi, _)| format!("{}", qi + 1))
+                    .collect();
+                col0_text = if q_pos.is_empty() {
+                    if is_playing {
+                        String::new()
+                    } else {
+                        format!("{}", row_idx + 1)
+                    }
+                } else {
+                    format!("[{}]", q_pos.join(","))
+                };
+            }
             &[]
         } else {
             cached_row = self.app.eval_track_cells(track);
@@ -891,7 +904,11 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                     ui.close();
                 }
                 for stars in 1..=5_u8 {
-                    let lbl = format!("{stars} {}", "★".repeat(stars as usize));
+                    let lbl = if stars == 1 {
+                        "1 Star".to_string()
+                    } else {
+                        format!("{stars} Stars")
+                    };
                     if ui.button(lbl).clicked() {
                         self.action.set_rating = Some((ids.clone(), Some(stars)));
                         ui.close();
@@ -964,25 +981,24 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                 } else if is_rating_stars_col {
                     let cur = hover_star.or(track.rating).unwrap_or(0);
                     let star_y = cell_rect.center().y;
-                    let font = egui::FontId::proportional(13.0);
+                    let star_painter = ui.painter_at(cell_rect);
                     for star in 1..=5_u8 {
                         let filled = star <= cur;
-                        let glyph = if filled { "★" } else { "☆" };
                         let col = if filled {
                             if hover_star.is_some() {
                                 self.tokens.accent
                             } else {
-                                Color32::from_rgb(240, 190, 55)
+                                self.tokens.rating_star
                             }
                         } else {
                             self.tokens.text_muted.gamma_multiply(0.6)
                         };
-                        let x = cell_rect.left() + 6.0 + (star as f32 - 0.5) * 14.0;
-                        ui.painter().text(
-                            Pos2::new(x, star_y),
-                            egui::Align2::CENTER_CENTER,
-                            glyph,
-                            font.clone(),
+                        let cx = cell_rect.left() + 6.0 + (star as f32 - 0.5) * 14.0;
+                        let star_rect = Rect::from_center_size(Pos2::new(cx, star_y), Vec2::splat(12.0));
+                        paint_icon(
+                            &star_painter,
+                            star_rect,
+                            if filled { IconKind::Star } else { IconKind::StarOutline },
                             col,
                         );
                     }
@@ -1153,7 +1169,16 @@ fn draw_album_hero_banner(
                             .color(tokens.text_muted),
                     );
                     ui.horizontal(|ui| {
-                        if ui.small_button("▶ Play").clicked() {
+                        if icon_button(
+                            ui,
+                            IconKind::Play,
+                            Vec2::splat(20.0),
+                            "Play Album",
+                            true,
+                            tokens.accent,
+                        )
+                        .clicked()
+                        {
                             action.play_tracks_ids = Some((visible_ids.clone(), false));
                         }
                         if ui.small_button("Shuffle").clicked() {

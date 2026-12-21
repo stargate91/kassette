@@ -35,11 +35,12 @@ use abx::AbxState;
 use actions::PendingAction;
 use artwork_cache::ArtworkCache;
 use command_palette::{CommandPaletteState, show_command_palette};
+use panes::insights::ListeningInsights;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
 use egui::RichText;
 use egui_tiles::{TileId, Tiles, Tree};
-use jobs::BgJobMsg;
+use jobs::{BgJobMsg, FileDialogTarget, spawn_import_autoeq, spawn_pick_folder};
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{compute_restored_window_rect, draw_mini_deck};
@@ -121,6 +122,8 @@ pub struct RustbarApp {
     pub(crate) library_roots: Vec<PathBuf>,
     pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
     pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
+    pub(crate) cached_insights: Arc<ListeningInsights>,
+    pub(crate) album_grid_cache: state::AlbumGridCache,
     pub(crate) album_grid_sort: AlbumSortMode,
     pub(crate) library_view_mode: LibraryViewMode,
     pub(crate) facets: FacetState,
@@ -535,6 +538,8 @@ impl RustbarApp {
             library_roots: roots,
             cached_album_tree: Arc::new(Vec::new()),
             cached_album_cards: Arc::new(Vec::new()),
+            cached_insights: Arc::new(ListeningInsights::default()),
+            album_grid_cache: state::AlbumGridCache::default(),
             album_grid_sort,
             library_view_mode,
             facets: FacetState::new(facet_patterns),
@@ -780,25 +785,6 @@ impl eframe::App for RustbarApp {
                     .inner_margin(egui::Margin::symmetric(10, 3)),
             )
             .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let status_text = if let Some(tid) = self.playback.playing_track_id
-                    && let Some(t) = self.get_track(tid)
-                {
-                    self.status_pattern.evaluate(t)
-                } else {
-                    "Ready.".into()
-                };
-                let status_resp = ui
-                    .add(egui::Label::new(RichText::new(status_text).small().color(tokens.text_muted)).sense(egui::Sense::click()))
-                    .on_hover_text("Double-click to jump to playing track");
-                if status_resp.double_clicked()
-                    && let Some(row) = self.playback.playing_row_idx
-                {
-                    self.primary_row = Some(row);
-                    self.selected_rows.clear();
-                    self.selected_rows.insert(row);
-                    self.scroll_to_row = Some(row);
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let sel_count = self.selected_rows.len();
                     let sel_summary = if sel_count > 0 {
@@ -811,27 +797,41 @@ impl eframe::App for RustbarApp {
                         "Selected: 0".into()
                     };
                     let sp = self.audio.metrics.signal_path();
-                    let sp_label = if sp.source_sample_rate == 0 {
-                        format!("Out: {} Hz", sp.output_sample_rate)
+                    let (sp_label, sp_color) = if sp.source_sample_rate == 0 {
+                        (format!("Out: {} Hz", sp.output_sample_rate), tokens.text_muted)
                     } else if sp.is_bit_perfect {
-                        format!("● Bit-Perfect {} Hz", sp.output_sample_rate)
+                        (format!("Bit-Perfect {} Hz", sp.output_sample_rate), tokens.success)
                     } else if sp.resampling_active {
-                        format!("● {} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate)
-                    } else {
-                        format!("● {} Hz (DSP)", sp.output_sample_rate)
-                    };
-                    let sp_color = if sp.is_bit_perfect {
-                        egui::Color32::from_rgb(76, 195, 118)
-                    } else if sp.source_sample_rate > 0 {
-                        accent
-                    } else {
-                        tokens.text_muted
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(sp_label).small().color(sp_color))
-                                .frame(false),
+                        (
+                            format!("{} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate),
+                            accent,
                         )
+                    } else {
+                        (format!("{} Hz (DSP)", sp.output_sample_rate), accent)
+                    };
+                    let sp_resp = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let btn_resp = ui.add(
+                                egui::Button::new(RichText::new(sp_label).small().color(sp_color))
+                                    .frame(false),
+                            );
+                            if sp.source_sample_rate > 0 {
+                                let (dot_r, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 12.0),
+                                    egui::Sense::hover(),
+                                );
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    dot_r,
+                                    icons::IconKind::Dot,
+                                    sp_color,
+                                );
+                            }
+                            btn_resp
+                        })
+                        .inner;
+                    if sp_resp
                         .on_hover_text("Inspect active audio signal path")
                         .clicked()
                     {
@@ -877,9 +877,36 @@ impl eframe::App for RustbarApp {
                         ui.separator();
                         ui.label(RichText::new("Portable").small().color(tokens.text_muted));
                     }
+
+                    // Fill remaining left space so status text truncates cleanly before colliding
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let status_text = if let Some(tid) = self.playback.playing_track_id
+                            && let Some(t) = self.get_track(tid)
+                        {
+                            self.status_pattern.evaluate(t)
+                        } else {
+                            "Ready.".into()
+                        };
+                        let status_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(status_text).small().color(tokens.text_muted),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Double-click to jump to playing track");
+                        if status_resp.double_clicked()
+                            && let Some(row) = self.playback.playing_row_idx
+                        {
+                            self.primary_row = Some(row);
+                            self.selected_rows.clear();
+                            self.selected_rows.insert(row);
+                            self.scroll_to_row = Some(row);
+                        }
+                    });
                 });
             });
-        });
 
         // Modern Player Dock (Bottom or Top based on ThemeConfig::dock_position)
         player_bar::draw_player_dock(self, ui, &tokens);
@@ -923,6 +950,7 @@ impl eframe::App for RustbarApp {
         {
             egui::Area::new(egui::Id::unique("kassette_dnd_preview"))
                 .fixed_pos(pos + egui::vec2(12.0, 12.0))
+                .constrain_to(ctx.content_rect().shrink(4.0))
                 .interactable(false)
                 .order(egui::Order::Tooltip)
                 .show(&ctx, |ui| {
@@ -970,6 +998,7 @@ impl eframe::App for RustbarApp {
                 shortcuts: &mut self.shortcuts,
                 roots: &self.library_roots,
             },
+            &tokens,
         );
         if let Some((dev_opt, mode)) = pref_actions.set_output_config {
             self.audio.send(AudioCommand::SetOutputConfig {
@@ -1025,8 +1054,11 @@ impl eframe::App for RustbarApp {
             self.active_tokens = apply_theme(&ctx, &self.theme, Some(eff));
             self.rebuild_display_rows();
         }
-        if let Some(r) = pref_actions.add_root {
-            self.trigger_rescan(vec![r]);
+        if pref_actions.import_autoeq {
+            spawn_import_autoeq(self.bg_tx.clone());
+        }
+        if pref_actions.pick_add_root {
+            spawn_pick_folder(FileDialogTarget::AddLibraryRoot, self.bg_tx.clone());
         }
         if let Some(r) = pref_actions.remove_root {
             if let Err(e) = self.db.remove_root(&r) {
@@ -1037,6 +1069,17 @@ impl eframe::App for RustbarApp {
                 warn!("Failed to reload roots: {e}");
                 self.library_roots.clone()
             });
+            if let Err(e) = self.db.demote_tracks_outside_roots(&self.library_roots) {
+                warn!("Failed to update library membership after root removal: {e}");
+            }
+            for t in &mut self.tracks {
+                if t.in_library && !self.library_roots.iter().any(|root| t.path.starts_with(root)) {
+                    t.in_library = false;
+                }
+            }
+            self.rebuild_track_index();
+            self.refresh_autoplaylists();
+            self.rebuild_visible_rows();
         }
         if pref_actions.rescan_now {
             self.trigger_rescan(Vec::new());

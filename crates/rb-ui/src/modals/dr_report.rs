@@ -1,3 +1,6 @@
+use crate::jobs::{BgJobMsg, spawn_save_dr_report};
+use crate::theme::ThemeTokens;
+use crossbeam_channel::Sender;
 use eframe::egui;
 
 #[derive(Default)]
@@ -23,7 +26,12 @@ pub fn format_dr_report_text(title: &str, summary: &rb_audio::AlbumDrSummary) ->
     out
 }
 
-pub fn show_dr_report_dialog(ctx: &egui::Context, dlg: &mut DrReportDialog) {
+pub fn show_dr_report_dialog(
+    ctx: &egui::Context,
+    dlg: &mut DrReportDialog,
+    bg_tx: &Sender<BgJobMsg>,
+    tokens: &ThemeTokens,
+) {
     if !dlg.open {
         return;
     }
@@ -41,36 +49,35 @@ pub fn show_dr_report_dialog(ctx: &egui::Context, dlg: &mut DrReportDialog) {
         .open(&mut open)
         .default_size([560.0, 340.0])
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let badge_col = match summary.album_dr {
-                    12..=40 => egui::Color32::from_rgb(76, 195, 118),
-                    8..=11 => egui::Color32::from_rgb(235, 185, 65),
-                    _ => egui::Color32::from_rgb(235, 95, 95),
-                };
-                ui.label(
-                    egui::RichText::new(format!("DR{}", summary.album_dr))
-                        .heading()
-                        .strong()
-                        .color(badge_col),
-                );
-                ui.label(format!(
-                    "Exact mean: {:.2} dB across {} track(s)",
-                    summary.album_dr_exact,
-                    summary.tracks.len()
-                ));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Save .txt...").clicked()
-                        && let Some(dest) = rfd::FileDialog::new()
-                            .set_file_name("dr_report.txt")
-                            .save_file()
-                    {
-                        let txt = format_dr_report_text(&dlg.title, summary);
-                        let _ = std::fs::write(dest, txt);
-                    }
-                    if ui.button("Copy Report").clicked() {
-                        let txt = format_dr_report_text(&dlg.title, summary);
-                        ctx.copy_text(txt);
-                    }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Save .txt...").clicked() {
+                    let txt = format_dr_report_text(&dlg.title, summary);
+                    spawn_save_dr_report(txt, bg_tx.clone());
+                }
+                if ui.button("Copy Report").clicked() {
+                    let txt = format_dr_report_text(&dlg.title, summary);
+                    ctx.copy_text(txt);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let badge_col = match summary.album_dr {
+                        12..=40 => tokens.success,
+                        8..=11 => tokens.warn,
+                        _ => tokens.danger,
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("DR{}", summary.album_dr))
+                            .heading()
+                            .strong()
+                            .color(badge_col),
+                    );
+                    ui.add(
+                        egui::Label::new(format!(
+                            "Exact mean: {:.2} dB across {} track(s)",
+                            summary.album_dr_exact,
+                            summary.tracks.len()
+                        ))
+                        .truncate(),
+                    );
                 });
             });
             ui.separator();
@@ -86,14 +93,14 @@ pub fn show_dr_report_dialog(ctx: &egui::Context, dlg: &mut DrReportDialog) {
                         ui.end_row();
                         for t in &summary.tracks {
                             let col = match t.dr_score {
-                                12..=40 => egui::Color32::from_rgb(76, 195, 118),
-                                8..=11 => egui::Color32::from_rgb(235, 185, 65),
-                                _ => egui::Color32::from_rgb(235, 95, 95),
+                                12..=40 => tokens.success,
+                                8..=11 => tokens.warn,
+                                _ => tokens.danger,
                             };
                             ui.colored_label(col, format!("DR{}", t.dr_score));
                             ui.label(format!("{:.2} dB", t.peak_dbfs));
                             ui.label(format!("{:.2} dB", t.rms_top20_dbfs));
-                            ui.label(&t.title);
+                            ui.add(egui::Label::new(&t.title).wrap());
                             ui.end_row();
                         }
                     });

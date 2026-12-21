@@ -1,14 +1,13 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::icons::{IconKind, contrast_ink, icon_button, primary_play_button};
+use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::theme::ThemeTokens;
 use crate::widgets::{draw_waveform_seekbar, mute_button};
 use crate::window_chrome::handle_window_resize_edges;
 use eframe::egui;
 use egui::{Color32, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand};
-use rb_audio::AudioCommand;
 use rb_core::{PlaybackState, format_duration_ms};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(crate) fn compute_restored_window_rect(
     saved_size: Option<Vec2>,
@@ -48,9 +47,16 @@ pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
         app.normal_window_size = inner_size;
         app.normal_window_pos = outer_pos;
         app.mini_mode = true;
+        let scale = app.theme.font_scale.max(1.0);
         ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(340.0, 128.0)));
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(410.0, 146.0)));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+            (390.0 * scale).round(),
+            (142.0 * scale).round(),
+        )));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+            (420.0 * scale).round(),
+            (152.0 * scale).round(),
+        )));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
     } else {
         app.mini_mode = false;
@@ -106,31 +112,33 @@ pub(crate) fn draw_mini_deck(
             // Compact drag titlebar + Expand + Close
             ui.horizontal(|ui| {
                 ui.label(RichText::new("KASSETTE").small().strong().color(tokens.accent));
-                let drag_w = (ui.available_width() - 56.0).max(20.0);
-                let (_, drag_resp) = ui.allocate_exact_size(Vec2::new(drag_w, 18.0), Sense::click_and_drag());
-                if drag_resp.drag_started_by(PointerButton::Primary) {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-
-                if ui
-                    .small_button("Full")
-                    .on_hover_text("Return to Full Workspace")
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(
+                        ui,
+                        IconKind::Close,
+                        Vec2::splat(18.0),
+                        "Close",
+                        false,
+                        tokens.danger,
+                    )
                     .clicked()
-                {
-                    toggle_mini_mode(app, ctx);
-                }
-                if icon_button(
-                    ui,
-                    IconKind::Close,
-                    Vec2::splat(18.0),
-                    "Close",
-                    false,
-                    tokens.danger,
-                )
-                .clicked()
-                {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    if ui
+                        .small_button("Full")
+                        .on_hover_text("Return to Full Workspace")
+                        .clicked()
+                    {
+                        toggle_mini_mode(app, ctx);
+                    }
+                    let drag_w = ui.available_width().max(16.0);
+                    let (_, drag_resp) =
+                        ui.allocate_exact_size(Vec2::new(drag_w, 18.0), Sense::click_and_drag());
+                    if drag_resp.drag_started_by(PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                });
             });
 
             ui.add_space(4.0);
@@ -175,38 +183,29 @@ pub(crate) fn draw_mini_deck(
                         .playing_track_id
                         .and_then(|tid| app.waveform_cache.get(&tid))
                         .map(Vec::as_slice);
-                    let seek_w = (ui.available_width() - 82.0).max(70.0);
-                    ui.horizontal(|ui| {
-                        if let Some((new_ms, committed)) =
-                            draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens)
-                        {
-                            if committed {
-                                app.audio.send(AudioCommand::SeekMs(new_ms));
-                                app.last_live_seek_ms = new_ms;
-                                app.last_live_seek = Instant::now();
-                                app.seeking_ms = None;
-                            } else {
-                                app.seeking_ms = Some(new_ms);
-                                if app.last_live_seek.elapsed() >= Duration::from_millis(85)
-                                    && new_ms.abs_diff(app.last_live_seek_ms) >= 250
-                                {
-                                    app.audio.send(AudioCommand::SeekMs(new_ms));
-                                    app.last_live_seek_ms = new_ms;
-                                    app.last_live_seek = Instant::now();
-                                }
-                            }
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "{}/{}",
-                                format_duration_ms(pos_ms),
-                                format_duration_ms(dur_ms)
-                            ))
-                            .monospace()
-                            .size(10.0)
-                            .color(tokens.text_muted),
-                        );
-                    });
+                    let ts_budget =
+                        (ui.text_style_height(&egui::TextStyle::Monospace) * 7.8).max(82.0);
+                    let seek_w = (ui.available_width() - ts_budget).max(60.0);
+                    let seek_res = ui
+                        .horizontal(|ui| {
+                            let res =
+                                draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}/{}",
+                                    format_duration_ms(pos_ms),
+                                    format_duration_ms(dur_ms)
+                                ))
+                                .monospace()
+                                .size(10.0)
+                                .color(tokens.text_muted),
+                            );
+                            res
+                        })
+                        .inner;
+                    if let Some((new_ms, committed)) = seek_res {
+                        app.handle_seekbar_interaction(new_ms, committed);
+                    }
 
                     // Compact Transport + Volume
                     ui.horizontal(|ui| {
@@ -230,14 +229,7 @@ pub(crate) fn draw_mini_deck(
                         )
                         .clicked()
                         {
-                            match st {
-                                PlaybackState::Playing => app.audio.send(AudioCommand::Pause),
-                                PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
-                                PlaybackState::Stopped => {
-                                    let row = app.primary_row.unwrap_or(0);
-                                    app.play_visible_row(row);
-                                }
-                            }
+                            app.toggle_play_pause();
                         }
                         if icon_button(
                             ui,
@@ -265,12 +257,13 @@ pub(crate) fn draw_mini_deck(
                         }
 
                         ui.add_space(4.0);
-                        if mute_button(ui, app.playback.muted, app.playback.volume).clicked() {
+                        if mute_button(ui, app.playback.muted, app.playback.volume, tokens).clicked() {
                             app.toggle_mute();
                         }
                         let mut vol = app.playback.volume;
+                        let vol_w = ui.available_width().clamp(36.0, 64.0);
                         if ui
-                            .add_sized([54.0, 16.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
+                            .add_sized([vol_w, 16.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
                             .changed()
                         {
                             app.apply_volume_change(vol);
@@ -370,7 +363,6 @@ fn draw_cassette_deck_graphic(app: &RustbarApp, ui: &mut egui::Ui, tokens: &Them
     fg_painter.rect_filled(bridge, 2.0, tokens.bg_canvas);
     fg_painter.circle_filled(Pos2::new(bridge.left() + 10.0, bridge.center().y), 2.2, tokens.text_muted);
     fg_painter.circle_filled(Pos2::new(bridge.right() - 10.0, bridge.center().y), 2.2, tokens.text_muted);
-    let _ = contrast_ink(tokens.accent);
 }
 
 #[cfg(test)]

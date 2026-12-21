@@ -162,6 +162,7 @@ mod tests {
             tags,
             rating: None,
             play_count: 0,
+            in_library: true,
         };
 
         let mut draft = TagEditDraft::from_tracks(std::slice::from_ref(&t));

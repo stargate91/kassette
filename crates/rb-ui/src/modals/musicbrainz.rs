@@ -1,4 +1,5 @@
 use crate::musicbrainz::MbReleaseCandidate;
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
 
@@ -47,6 +48,7 @@ pub(crate) enum MbDialogAction {
 pub(crate) fn show_musicbrainz_dialog(
     ctx: &egui::Context,
     dlg: &mut MusicBrainzDialog,
+    tokens: &ThemeTokens,
 ) -> Option<MbDialogAction> {
     if !dlg.open {
         return None;
@@ -58,11 +60,14 @@ pub(crate) fn show_musicbrainz_dialog(
         .open(&mut open)
         .default_size([660.0, 440.0])
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let avail = ui.available_width();
+                let artist_w = (avail * 0.30).clamp(110.0, 190.0);
+                let album_w = (avail * 0.34).clamp(120.0, 220.0);
                 ui.label("Artist:");
-                ui.add_sized([180.0, 20.0], egui::TextEdit::singleline(&mut dlg.artist_query));
+                ui.add_sized([artist_w, 20.0], egui::TextEdit::singleline(&mut dlg.artist_query));
                 ui.label("Album:");
-                ui.add_sized([200.0, 20.0], egui::TextEdit::singleline(&mut dlg.album_query));
+                ui.add_sized([album_w, 20.0], egui::TextEdit::singleline(&mut dlg.album_query));
                 if ui
                     .add_enabled(!dlg.searching, egui::Button::new("Search"))
                     .clicked()
@@ -89,15 +94,16 @@ pub(crate) fn show_musicbrainz_dialog(
             });
 
             if let Some(ref err) = dlg.error {
-                ui.colored_label(egui::Color32::from_rgb(235, 100, 95), err);
+                ui.colored_label(tokens.danger, err);
             }
             ui.separator();
 
+            let list_max_h = (ui.available_height() - 62.0).clamp(120.0, 340.0);
             ui.columns(2, |cols| {
                 cols[0].strong("Release Candidates");
                 egui::ScrollArea::vertical()
                     .id_salt("mb_candidates_scroll")
-                    .max_height(260.0)
+                    .max_height(list_max_h)
                     .show(&mut cols[0], |ui| {
                         for c in &dlg.candidates {
                             let selected = dlg.selected_mbid.as_deref() == Some(c.mbid.as_str());
@@ -118,7 +124,7 @@ pub(crate) fn show_musicbrainz_dialog(
                 cols[1].strong("Matched Track Preview");
                 egui::ScrollArea::vertical()
                     .id_salt("mb_detail_scroll")
-                    .max_height(260.0)
+                    .max_height(list_max_h)
                     .show(&mut cols[1], |ui| {
                         if let Some((ref rel, ref cov)) = dlg.detail {
                             let cov_note = cov
@@ -154,7 +160,7 @@ pub(crate) fn show_musicbrainz_dialog(
                             }
                         } else {
                             ui.colored_label(
-                                egui::Color32::GRAY,
+                                tokens.text_muted,
                                 "Select a release on the left to inspect tracks.",
                             );
                         }

@@ -203,6 +203,7 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
             tags,
             rating: None,
             play_count: 0,
+            in_library: false,
         });
     }
     out

@@ -328,6 +328,35 @@ impl PlaybackController {
 }
 
 impl RustbarApp {
+    pub(crate) fn toggle_play_pause(&mut self) {
+        match self.audio.metrics.state() {
+            rb_core::PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
+            rb_core::PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
+            rb_core::PlaybackState::Stopped => {
+                let row = self.primary_row.unwrap_or(0);
+                self.play_visible_row(row);
+            }
+        }
+    }
+
+    pub(crate) fn handle_seekbar_interaction(&mut self, new_ms: u64, committed: bool) {
+        if committed {
+            self.audio.send(AudioCommand::SeekMs(new_ms));
+            self.last_live_seek_ms = new_ms;
+            self.last_live_seek = std::time::Instant::now();
+            self.seeking_ms = None;
+        } else {
+            self.seeking_ms = Some(new_ms);
+            if self.last_live_seek.elapsed() >= std::time::Duration::from_millis(85)
+                && new_ms.abs_diff(self.last_live_seek_ms) >= 250
+            {
+                self.audio.send(AudioCommand::SeekMs(new_ms));
+                self.last_live_seek_ms = new_ms;
+                self.last_live_seek = std::time::Instant::now();
+            }
+        }
+    }
+
     pub(crate) fn stop_playback(&mut self) {
         self.playback.clear_playing();
         self.audio.send(AudioCommand::Stop);

@@ -1,3 +1,4 @@
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::{PlaybackState, Track};
 
@@ -96,6 +97,7 @@ pub fn show_abx_window(
     state: &mut AbxState,
     playback_state: PlaybackState,
     current_pos_ms: u64,
+    tokens: &ThemeTokens,
 ) -> Option<AbxAction> {
     if !state.open {
         return None;
@@ -123,22 +125,26 @@ pub fn show_abx_window(
                 }
             };
 
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(format!("Track A: {}", label_for(&state.track_a)));
-                    ui.label(format!("Track B: {}", label_for(&state.track_b)));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Swap A/B"))
-                        .clicked()
-                    {
-                        std::mem::swap(&mut state.track_a, &mut state.track_b);
-                        state.trials.clear();
-                        state.active_slot = None;
-                        state.next_random_x();
-                        action = Some(AbxAction::Stop);
-                    }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(ready, egui::Button::new("Swap A/B"))
+                    .clicked()
+                {
+                    std::mem::swap(&mut state.track_a, &mut state.track_b);
+                    state.trials.clear();
+                    state.active_slot = None;
+                    state.next_random_x();
+                    action = Some(AbxAction::Stop);
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    ui.add(
+                        egui::Label::new(format!("Track A: {}", label_for(&state.track_a)))
+                            .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(format!("Track B: {}", label_for(&state.track_b)))
+                            .truncate(),
+                    );
                 });
             });
             ui.separator();
@@ -162,7 +168,7 @@ pub fn show_abx_window(
                     (false, false, false)
                 };
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if (ui
                         .selectable_label(state.active_slot == Some('A'), "Play A (A)")
                         .clicked()
@@ -212,7 +218,7 @@ pub fn show_abx_window(
                 });
 
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Identify X:");
                     if ui.button("X is A").clicked() {
                         state.trials.push(AbxTrial {
@@ -244,7 +250,7 @@ pub fn show_abx_window(
             ));
             if total >= 8 && p < 0.05 {
                 ui.colored_label(
-                    egui::Color32::from_rgb(90, 210, 120),
+                    tokens.success,
                     "Statistically significant difference detected (p < 0.05).",
                 );
             }

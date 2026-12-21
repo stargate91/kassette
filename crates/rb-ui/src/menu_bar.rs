@@ -1,16 +1,14 @@
 use crate::RustbarApp;
+use crate::jobs::{FileDialogTarget, spawn_export_playlist, spawn_pick_files};
 use crate::mini_deck::toggle_mini_mode;
 use crate::modals::PrefTab;
-use crate::panes::{
-    PaneKind, default_layout_tree, preset_compact_tree, preset_cover_grid_tree,
-    preset_facets_lyrics_tree,
-};
+use crate::panes::{LayoutPresetKind, PaneKind};
+use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::ThemeTokens;
 use crate::window_chrome::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
 use eframe::egui;
 use egui::RichText;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track};
-use tracing::warn;
 
 pub(crate) fn draw_custom_titlebar(
     app: &mut RustbarApp,
@@ -42,19 +40,20 @@ pub(crate) fn draw_custom_titlebar(
                     ui.menu_button("File", |ui| {
                         if ui.button("Open Audio Files...").clicked() {
                             ui.close();
-                            if let Some(files) = rfd::FileDialog::new().pick_files() {
-                                app.import_files(files);
-                            }
+                            spawn_pick_files(
+                                FileDialogTarget::ImportAudioFiles,
+                                None,
+                                app.bg_tx.clone(),
+                            );
                         }
                         if ui.button("Open Location (Radio / URL)...").clicked() {
                             ui.close();
                             app.open_location_dlg.open = true;
                         }
-                        if ui.button("Add Music Folder...").clicked() {
+                        if ui.button("Media Library Settings...").clicked() {
                             ui.close();
-                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                app.trigger_rescan(vec![folder]);
-                            }
+                            app.prefs_state.tab = PrefTab::Library;
+                            app.prefs_state.open = true;
                         }
                         if ui.button("Rescan Library").clicked() {
                             ui.close();
@@ -74,48 +73,25 @@ pub(crate) fn draw_custom_titlebar(
                         }
                         if ui.button("Import Playlist (M3U/PLS)...").clicked() {
                             ui.close();
-                            if let Some(files) = rfd::FileDialog::new()
-                                .add_filter("Playlists", &["m3u8", "m3u", "pls"])
-                                .pick_files()
-                            {
-                                app.import_files(files);
-                            }
+                            spawn_pick_files(
+                                FileDialogTarget::ImportAudioFiles,
+                                Some(("Playlists", &["m3u8", "m3u", "pls"])),
+                                app.bg_tx.clone(),
+                            );
                         }
                         if ui.button("Export Active Playlist...").clicked() {
                             ui.close();
-                            let default_name = app
+                            let raw_name = app
                                 .playlists
                                 .get(app.active_playlist_idx)
-                                .map(|p| format!("{}.m3u8", p.name))
-                                .unwrap_or_else(|| "playlist.m3u8".into());
-                            if let Some(dest) = rfd::FileDialog::new()
-                                .set_file_name(&default_name)
-                                .add_filter("M3U8 Playlist", &["m3u8"])
-                                .add_filter("PLS Playlist", &["pls"])
-                                .save_file()
-                            {
-                                let visible: Vec<Track> = app
-                                    .visible_track_ids
-                                    .iter()
-                                    .filter_map(|tid| app.get_track(*tid).cloned())
-                                    .collect();
-                                let is_pls = dest
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .is_some_and(|e| e.eq_ignore_ascii_case("pls"));
-                                let res = if is_pls {
-                                    rb_library::m3u::export_pls(&dest, &visible)
-                                } else {
-                                    rb_library::m3u::export_m3u8(&dest, &visible)
-                                };
-                                match res {
-                                    Ok(()) => app.log(format!("Saved playlist to {}", dest.display())),
-                                    Err(e) => {
-                                        warn!("Failed to export playlist: {e}");
-                                        app.log(format!("Playlist export error: {e}"));
-                                    }
-                                }
-                            }
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| "playlist".into());
+                            let visible: Vec<Track> = app
+                                .visible_track_ids
+                                .iter()
+                                .filter_map(|tid| app.get_track(*tid).cloned())
+                                .collect();
+                            spawn_export_playlist(raw_name, visible, app.bg_tx.clone());
                         }
                         ui.separator();
                         if ui.button("Preferences...").clicked() {
@@ -172,46 +148,32 @@ pub(crate) fn draw_custom_titlebar(
                     ui.menu_button("View", |ui| {
                         ui.checkbox(&mut app.layout_editing_mode, "Layout Editing Mode");
                         ui.menu_button("Add Pane", |ui| {
-                            for (kind, label) in [
-                                (PaneKind::AlbumGrid, "Album Grid (Covers)"),
-                                (PaneKind::Queue, "Playback Queue"),
-                                (PaneKind::Facets, "Facets Browser"),
-                                (PaneKind::Lyrics, "Lyrics"),
-                                (PaneKind::VuMeter, "Meters & Scope"),
-                                (PaneKind::AlbumList, "Album List"),
-                                (PaneKind::PlaylistView, "Playlist"),
-                                (PaneKind::TrackProperties, "Properties"),
-                                (PaneKind::Artwork, "Artwork"),
-                                (PaneKind::Spectrum, "Spectrum"),
-                                (PaneKind::Console, "Console"),
-                                (PaneKind::RadioBrowser, "Radio Browser"),
-                                (PaneKind::Insights, "Listening Insights"),
-                            ] {
-                                if ui.button(label).clicked() {
+                            for kind in PaneKind::ALL {
+                                if ui.button(kind.label()).clicked() {
                                     app.add_pane_to_tree(kind);
                                     ui.close();
                                 }
                             }
                         });
                         ui.menu_button("Layout Presets", |ui| {
-                            if ui.button("Default Split").clicked() {
-                                app.tree = default_layout_tree();
-                                ui.close();
-                            }
-                            if ui.button("Modern Cover Grid").clicked() {
-                                app.tree = preset_cover_grid_tree();
-                                ui.close();
-                            }
-                            if ui.button("Facets + Lyrics Power Layout").clicked() {
-                                app.tree = preset_facets_lyrics_tree();
-                                ui.close();
-                            }
-                            if ui.button("Compact Player").clicked() {
-                                app.tree = preset_compact_tree();
-                                ui.close();
+                            for preset in LayoutPresetKind::ALL {
+                                if ui.button(preset.label()).clicked() {
+                                    app.tree = preset.build_tree();
+                                    ui.close();
+                                }
                             }
                         });
-                        if ui.button("Jump to Playing Track (Ctrl+J)").clicked() {
+                        let jump_hint = app
+                            .shortcuts
+                            .get(&ShortcutAction::JumpToPlaying)
+                            .map(ShortcutCombo::display)
+                            .unwrap_or_default();
+                        let jump_lbl = if jump_hint.is_empty() {
+                            "Jump to Playing Track".to_string()
+                        } else {
+                            format!("Jump to Playing Track ({jump_hint})")
+                        };
+                        if ui.button(jump_lbl).clicked() {
                             if let Some(row) = app.playback.playing_row_idx {
                                 app.primary_row = Some(row);
                                 app.selected_rows.clear();
@@ -230,11 +192,21 @@ pub(crate) fn draw_custom_titlebar(
                             ui.close();
                         }
                         if ui.button("Reset Default Layout").clicked() {
-                            app.tree = default_layout_tree();
+                            app.tree = LayoutPresetKind::DefaultSplit.build_tree();
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Command Palette (Ctrl+K)").clicked() {
+                        let pal_hint = app
+                            .shortcuts
+                            .get(&ShortcutAction::CommandPalette)
+                            .map(ShortcutCombo::display)
+                            .unwrap_or_default();
+                        let pal_lbl = if pal_hint.is_empty() {
+                            "Command Palette".to_string()
+                        } else {
+                            format!("Command Palette ({pal_hint})")
+                        };
+                        if ui.button(pal_lbl).clicked() {
                             app.command_palette.toggle();
                             ui.close();
                         }
@@ -270,8 +242,9 @@ pub(crate) fn draw_custom_titlebar(
                         ui.label("Scanning...");
                         ui.spinner();
                     } else {
+                        let lib_count = app.tracks.iter().filter(|t| t.in_library).count();
                         ui.label(
-                            RichText::new(format!("{} tracks", app.tracks.len()))
+                            RichText::new(format!("{lib_count} tracks"))
                                 .small()
                                 .weak(),
                         );

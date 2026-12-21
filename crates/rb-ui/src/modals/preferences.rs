@@ -3,16 +3,15 @@ use rb_audio::OutputMode;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,
     ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig, TrackCrossfadeConfig,
-    parse_autoeq_txt,
 };
 use rb_core::{PlaybackOrder, ReplayGainMode};
 use rb_titlefmt::TitleFormat;
 use std::path::PathBuf;
 
 use crate::ColumnSpec;
-use crate::icons::{IconKind, icon_button};
+use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, capture_pressed_combo, default_shortcuts};
-use crate::theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
+use crate::theme::{PlayerDockPosition, ThemeConfig, ThemePreset, ThemeTokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PrefTab {
@@ -50,7 +49,8 @@ pub struct PrefActions {
     pub track_crossfade_changed: bool,
     pub columns_changed: bool,
     pub theme_changed: bool,
-    pub add_root: Option<PathBuf>,
+    pub import_autoeq: bool,
+    pub pick_add_root: bool,
     pub remove_root: Option<PathBuf>,
     pub rescan_now: bool,
 }
@@ -80,6 +80,7 @@ pub fn show_preferences_window(
     ctx: &egui::Context,
     state: &mut PreferencesState,
     args: PrefWindowArgs<'_>,
+    tokens: &ThemeTokens,
 ) -> PrefActions {
     let PrefWindowArgs {
         selected_device,
@@ -106,11 +107,7 @@ pub fn show_preferences_window(
         return actions;
     }
 
-    let accent = egui::Color32::from_rgb(
-        theme.accent_rgb[0],
-        theme.accent_rgb[1],
-        theme.accent_rgb[2],
-    );
+    let accent = tokens.accent;
     let mut open = state.open;
     egui::Window::new("Preferences")
         .open(&mut open)
@@ -134,9 +131,10 @@ pub fn show_preferences_window(
                         let current_label = selected_device
                             .as_deref()
                             .unwrap_or("System Default");
+                        let combo_w = (ui.available_width() - 80.0).clamp(140.0, 360.0);
                         egui::ComboBox::from_id_salt("output_device_combo")
                             .selected_text(current_label)
-                            .width(340.0)
+                            .width(combo_w)
                             .show_ui(ui, |ui| {
                                 if ui
                                     .selectable_label(selected_device.is_none(), "System Default")
@@ -276,32 +274,40 @@ pub fn show_preferences_window(
                     }
                     ui.separator();
 
-                    ui.horizontal(|ui| {
-                        for (i, &freq) in EQ_BAND_CENTERS_HZ.iter().enumerate() {
-                            ui.vertical(|ui| {
-                                ui.set_width(42.0);
-                                let resp = ui.add(
-                                    egui::Slider::new(&mut eq_config.bands_db[i], -12.0..=12.0)
-                                        .vertical()
-                                        .show_value(false),
-                                );
-                                if resp.changed() {
-                                    actions.eq_changed = true;
+                    egui::ScrollArea::horizontal()
+                        .id_salt("eq_bands_hscroll")
+                        .show(ui, |ui| {
+                            let n = EQ_BAND_CENTERS_HZ.len() as f32;
+                            let spacing_x = ui.spacing().item_spacing.x;
+                            let col_w = ((ui.available_width() - spacing_x * (n - 1.0)) / n)
+                                .clamp(36.0, 48.0);
+                            ui.horizontal(|ui| {
+                                for (i, &freq) in EQ_BAND_CENTERS_HZ.iter().enumerate() {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(col_w);
+                                        let resp = ui.add(
+                                            egui::Slider::new(&mut eq_config.bands_db[i], -12.0..=12.0)
+                                                .vertical()
+                                                .show_value(false),
+                                        );
+                                        if resp.changed() {
+                                            actions.eq_changed = true;
+                                        }
+                                        let lbl = if freq >= 1000.0 {
+                                            format!("{}k", (freq / 1000.0) as u32)
+                                        } else {
+                                            format!("{}", freq as u32)
+                                        };
+                                        ui.label(egui::RichText::new(lbl).small());
+                                        ui.label(
+                                            egui::RichText::new(format!("{:+.1}", eq_config.bands_db[i]))
+                                                .small()
+                                                .weak(),
+                                        );
+                                    });
                                 }
-                                let lbl = if freq >= 1000.0 {
-                                    format!("{}k", (freq / 1000.0) as u32)
-                                } else {
-                                    format!("{}", freq as u32)
-                                };
-                                ui.label(egui::RichText::new(lbl).small());
-                                ui.label(
-                                    egui::RichText::new(format!("{:+.1}", eq_config.bands_db[i]))
-                                        .small()
-                                        .weak(),
-                                );
                             });
-                        }
-                    });
+                        });
                     ui.separator();
                     ui.horizontal(|ui| {
                         if ui
@@ -310,24 +316,8 @@ pub fn show_preferences_window(
                         {
                             actions.peq_changed = true;
                         }
-                        if ui.button("Import AutoEQ (.txt)...").clicked()
-                            && let Some(path) = rfd::FileDialog::new()
-                                .add_filter("AutoEQ / Peace Preset", &["txt"])
-                                .pick_file()
-                        {
-                            match std::fs::read_to_string(&path)
-                                .map_err(|e| e.to_string())
-                                .and_then(|raw| parse_autoeq_txt(&raw))
-                            {
-                                Ok(parsed) => {
-                                    *peq_config = parsed;
-                                    state.peq_import_error = None;
-                                    actions.peq_changed = true;
-                                }
-                                Err(e) => {
-                                    state.peq_import_error = Some(e);
-                                }
-                            }
+                        if ui.button("Import AutoEQ (.txt)...").clicked() {
+                            actions.import_autoeq = true;
                         }
                         if ui.button("+ Band").clicked() {
                             peq_config.bands.push(ParametricBand::default());
@@ -339,7 +329,7 @@ pub fn show_preferences_window(
                         }
                     });
                     if let Some(ref err) = state.peq_import_error {
-                        ui.colored_label(egui::Color32::from_rgb(235, 100, 95), err);
+                        ui.colored_label(tokens.danger, err);
                     }
                     if ui
                         .add(
@@ -405,7 +395,16 @@ pub fn show_preferences_window(
                                         {
                                             actions.peq_changed = true;
                                         }
-                                        if ui.small_button("x").clicked() {
+                                        if icon_button(
+                                            ui,
+                                            IconKind::Close,
+                                            egui::vec2(18.0, 18.0),
+                                            "Remove Band",
+                                            false,
+                                            tokens.danger,
+                                        )
+                                        .clicked()
+                                        {
                                             remove_idx = Some(idx);
                                         }
                                     });
@@ -585,14 +584,19 @@ pub fn show_preferences_window(
                                 {
                                     swap_indices = Some((i, i + 1));
                                 }
+                                let row_avail = ui.available_width();
+                                let fixed_tail = 148.0;
+                                let fields_w = (row_avail - fixed_tail).max(120.0);
+                                let title_w = (fields_w * 0.30).clamp(64.0, 115.0);
+                                let pat_w = (fields_w - title_w - 8.0).clamp(80.0, 240.0);
                                 if ui
-                                    .add_sized([100.0, 20.0], egui::TextEdit::singleline(&mut col.title))
+                                    .add_sized([title_w, 20.0], egui::TextEdit::singleline(&mut col.title))
                                     .changed()
                                 {
                                     actions.columns_changed = true;
                                 }
                                 let pat_resp = ui.add_sized(
-                                    [220.0, 20.0],
+                                    [pat_w, 20.0],
                                     egui::TextEdit::singleline(&mut col.pattern),
                                 );
                                 if pat_resp.changed() {
@@ -601,8 +605,17 @@ pub fn show_preferences_window(
                                 if !col.pattern.is_empty()
                                     && let Err(err) = TitleFormat::compile(&col.pattern)
                                 {
-                                    ui.colored_label(egui::Color32::LIGHT_RED, "!")
-                                        .on_hover_text(format!("Pattern error: {err}"));
+                                    let (warn_r, warn_resp) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 14.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    paint_icon(
+                                        ui.painter(),
+                                        warn_r.shrink(1.0),
+                                        IconKind::Warning,
+                                        tokens.danger,
+                                    );
+                                    warn_resp.on_hover_text(format!("Pattern error: {err}"));
                                 }
                                 if ui
                                     .add(
@@ -629,13 +642,16 @@ pub fn show_preferences_window(
                         actions.columns_changed = true;
                     }
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let avail = ui.available_width();
+                        let title_w = (avail * 0.24).clamp(80.0, 120.0);
+                        let pat_w = (avail - title_w - 105.0).clamp(110.0, 280.0);
                         ui.add_sized(
-                            [110.0, 20.0],
+                            [title_w, 20.0],
                             egui::TextEdit::singleline(&mut state.new_col_title).hint_text("Title"),
                         );
                         ui.add_sized(
-                            [280.0, 20.0],
+                            [pat_w, 20.0],
                             egui::TextEdit::singleline(&mut state.new_col_pattern)
                                 .hint_text("%genre% / %date%"),
                         );
@@ -655,7 +671,7 @@ pub fn show_preferences_window(
                         && let Err(err) = TitleFormat::compile(&state.new_col_pattern)
                     {
                         ui.colored_label(
-                            egui::Color32::LIGHT_RED,
+                            tokens.danger,
                             format!("Pattern error: {err}"),
                         );
                     }
@@ -803,10 +819,8 @@ pub fn show_preferences_window(
 
                 PrefTab::Library => {
                     ui.horizontal(|ui| {
-                        if ui.button("Add Music Folder...").clicked()
-                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                        {
-                            actions.add_root = Some(dir);
+                        if ui.button("Add Music Folder...").clicked() {
+                            actions.pick_add_root = true;
                         }
                         if ui.button("Rescan Library Now").clicked() {
                             actions.rescan_now = true;

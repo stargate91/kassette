@@ -25,6 +25,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tracing::{error, warn};
 
+#[derive(Default)]
+pub(crate) struct AlbumGridCache {
+    pub(crate) cards_ptr: usize,
+    pub(crate) cards_len: usize,
+    pub(crate) query: String,
+    pub(crate) sort_mode: AlbumSortMode,
+    pub(crate) indices: Arc<Vec<usize>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnSpec {
     pub title: String,
@@ -33,44 +42,36 @@ pub struct ColumnSpec {
 }
 
 impl ColumnSpec {
+    pub(crate) const PRESETS: &'static [(&'static str, &'static str, f32)] = &[
+        ("Artist / Album", "[%album artist% - ][%album%]", 240.0),
+        ("Track", "[%discnumber%.]%tracknumber%", 56.0),
+        ("Title", "$if2(%title%,%filename%)", 280.0),
+        ("Duration", "%length%", 72.0),
+        ("Codec", "%codec% [%samplerate%Hz]", 120.0),
+        ("RG", "[%replaygain_track_gain%]", 80.0),
+        ("Artist", "%artist%", 180.0),
+        ("Album Artist", "%album artist%", 170.0),
+        ("Album", "%album%", 180.0),
+        ("Rating", "%rating_stars%", 92.0),
+        ("Play Count", "%play_count%", 72.0),
+        ("Genre", "%genre%", 110.0),
+        ("Year", "%date%", 58.0),
+    ];
+
     pub(crate) fn defaults() -> Vec<Self> {
-        vec![
-            Self {
-                title: "Playing".into(),
-                pattern: String::new(),
-                width: 48.0,
-            },
-            Self {
-                title: "Artist / Album".into(),
-                pattern: "[%album artist% - ][%album%]".into(),
-                width: 240.0,
-            },
-            Self {
-                title: "Track".into(),
-                pattern: "[%discnumber%.]%tracknumber%".into(),
-                width: 56.0,
-            },
-            Self {
-                title: "Title".into(),
-                pattern: "$if2(%title%,%filename%)".into(),
-                width: 280.0,
-            },
-            Self {
-                title: "Duration".into(),
-                pattern: "%length%".into(),
-                width: 72.0,
-            },
-            Self {
-                title: "Codec".into(),
-                pattern: "%codec% [%samplerate%Hz]".into(),
-                width: 120.0,
-            },
-            Self {
-                title: "RG".into(),
-                pattern: "[%replaygain_track_gain%]".into(),
-                width: 80.0,
-            },
-        ]
+        let mut cols = vec![Self {
+            title: "Playing".into(),
+            pattern: String::new(),
+            width: 48.0,
+        }];
+        for &(title, pattern, width) in Self::PRESETS.iter().take(6) {
+            cols.push(Self {
+                title: title.into(),
+                pattern: pattern.into(),
+                width,
+            });
+        }
+        cols
     }
 }
 
@@ -281,6 +282,13 @@ impl RustbarApp {
             &self.library_roots,
         ));
         self.cached_album_cards = Arc::new(build_album_cards(&self.tracks));
+        self.rebuild_insights();
+    }
+
+    pub(crate) fn rebuild_insights(&mut self) {
+        self.cached_insights = Arc::new(crate::panes::insights::compute_listening_insights(
+            &self.tracks,
+        ));
     }
 
     pub(crate) fn rebuild_facets(&mut self) {
@@ -292,7 +300,7 @@ impl RustbarApp {
                 self.facets.cached_cols[col].clear();
                 continue;
             };
-            for t in &self.tracks {
+            for t in self.tracks.iter().filter(|t| t.in_library) {
                 if self.facets.matches_track(t, col) {
                     let pat = self.facets.patterns.get(col).map(String::as_str).unwrap_or("");
                     for val in eval_facet_values(pat, tf, t) {
@@ -340,6 +348,7 @@ impl RustbarApp {
             }
             self.cell_cache.borrow_mut().remove(&tid);
         }
+        self.rebuild_insights();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
     }

@@ -182,8 +182,17 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
 
     // Frequency scale markers
     let font = egui::FontId::monospace(9.5);
-    for (frac, lbl) in [(0.08, "60"), (0.28, "250"), (0.50, "1k"), (0.72, "4k"), (0.93, "16k")] {
-        let x = plot_rect.left() + plot_rect.width() * frac;
+    let markers: &[(f32, &str)] = if plot_rect.width() >= 180.0 {
+        &[(0.08, "60"), (0.28, "250"), (0.50, "1k"), (0.72, "4k"), (0.93, "16k")]
+    } else if plot_rect.width() >= 95.0 {
+        &[(0.08, "60"), (0.50, "1k"), (0.92, "16k")]
+    } else {
+        &[]
+    };
+    let min_x = plot_rect.left() + 12.0;
+    let max_x = (plot_rect.right() - 12.0).max(min_x);
+    for &(frac, lbl) in markers {
+        let x = (plot_rect.left() + plot_rect.width() * frac).clamp(min_x, max_x);
         painter.text(
             Pos2::new(x, rect.bottom() - 8.0),
             egui::Align2::CENTER_CENTER,

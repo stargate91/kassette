@@ -334,6 +334,7 @@ mod tests {
             tags,
             rating: None,
             play_count: 0,
+            in_library: true,
         };
         apply_release_to_track(&mut trk, &detail, 1);
         assert_eq!(trk.tags.get_first("ARTIST"), Some("Boards of Canada"));

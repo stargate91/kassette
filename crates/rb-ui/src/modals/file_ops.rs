@@ -1,3 +1,6 @@
+use crate::jobs::{BgJobMsg, FileDialogTarget, spawn_pick_folder};
+use crate::theme::ThemeTokens;
+use crossbeam_channel::Sender;
 use eframe::egui;
 use rb_audio::ConverterFormat;
 use rb_core::Track;
@@ -44,6 +47,8 @@ impl Default for ConverterDialog {
 pub fn show_file_ops_dialog(
     ctx: &egui::Context,
     dlg: &mut FileOpsDialog,
+    bg_tx: &Sender<BgJobMsg>,
+    tokens: &ThemeTokens,
 ) -> Option<(PathBuf, TitleFormat, Vec<Track>)> {
     if !dlg.open {
         return None;
@@ -56,21 +61,27 @@ pub fn show_file_ops_dialog(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Base Folder:");
-                ui.add_sized([360.0, 20.0], egui::TextEdit::singleline(&mut dlg.target_dir));
-                if ui.button("Browse...").clicked()
-                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                {
-                    dlg.target_dir = dir.to_string_lossy().into_owned();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Browse...").clicked() {
+                        spawn_pick_folder(FileDialogTarget::FileOpsTargetDir, bg_tx.clone());
+                    }
+                    ui.add_sized(
+                        [ui.available_width().max(100.0), 20.0],
+                        egui::TextEdit::singleline(&mut dlg.target_dir),
+                    );
+                });
             });
             ui.horizontal(|ui| {
                 ui.label("Pattern:");
-                ui.add_sized([460.0, 20.0], egui::TextEdit::singleline(&mut dlg.pattern));
+                ui.add_sized(
+                    [ui.available_width().max(100.0), 20.0],
+                    egui::TextEdit::singleline(&mut dlg.pattern),
+                );
             });
 
             let compiled = TitleFormat::compile(&dlg.pattern);
             if let Err(ref e) = compiled {
-                ui.colored_label(egui::Color32::LIGHT_RED, format!("Pattern error: {e}"));
+                ui.colored_label(tokens.danger, format!("Pattern error: {e}"));
             }
 
             ui.separator();
@@ -113,6 +124,7 @@ pub fn show_file_ops_dialog(
 pub fn show_converter_dialog(
     ctx: &egui::Context,
     dlg: &mut ConverterDialog,
+    bg_tx: &Sender<BgJobMsg>,
 ) -> Option<(PathBuf, ConverterFormat, Vec<Track>)> {
     if !dlg.open {
         return None;
@@ -126,12 +138,15 @@ pub fn show_converter_dialog(
             ui.label(format!("Selected tracks: {}", dlg.tracks.len()));
             ui.horizontal(|ui| {
                 ui.label("Output Folder:");
-                ui.add_sized([280.0, 20.0], egui::TextEdit::singleline(&mut dlg.output_dir));
-                if ui.button("Browse...").clicked()
-                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                {
-                    dlg.output_dir = dir.to_string_lossy().into_owned();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Browse...").clicked() {
+                        spawn_pick_folder(FileDialogTarget::ConverterOutputDir, bg_tx.clone());
+                    }
+                    ui.add_sized(
+                        [ui.available_width().max(100.0), 20.0],
+                        egui::TextEdit::singleline(&mut dlg.output_dir),
+                    );
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Format:");

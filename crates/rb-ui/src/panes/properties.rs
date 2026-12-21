@@ -1,16 +1,19 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
+use crate::icons::{IconKind, icon_button};
+use crate::jobs::{spawn_export_cover, spawn_pick_cover_embed};
 use crate::panes::PendingAction;
 use crate::state::TagEditDraft;
+use crate::theme::ThemeTokens;
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
-use egui::{Color32, RichText};
+use egui::RichText;
 use rb_core::{Track, TrackId, format_duration_ms};
-use rb_library::ops::export_album_art;
 
 pub(crate) fn show_properties(
     app: &mut RustbarApp,
     action: &mut PendingAction,
+    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
     let mut target_tracks = app.selected_tracks();
@@ -46,7 +49,7 @@ pub(crate) fn show_properties(
     let track_count = target_tracks.len();
     let first_track = &target_tracks[0];
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let hdr = if track_count == 1 {
             "Properties & Tag Editor".to_string()
         } else {
@@ -54,7 +57,7 @@ pub(crate) fn show_properties(
         };
         ui.strong(hdr);
         if is_dirty {
-            ui.colored_label(Color32::from_rgb(235, 175, 65), "* Unsaved");
+            ui.colored_label(tokens.warn, "* Unsaved");
         }
         if ui
             .add_enabled(is_dirty, egui::Button::new("Save Tags"))
@@ -76,7 +79,7 @@ pub(crate) fn show_properties(
     });
     if editing_other {
         ui.colored_label(
-            Color32::from_rgb(235, 175, 65),
+            tokens.warn,
             "Editing unsaved tags from previous selection — Save or Discard to switch.",
         );
     }
@@ -97,16 +100,22 @@ pub(crate) fn show_properties(
                         if entry.mixed && !entry.changed {
                             edit = edit.hint_text("<multiple values>");
                         }
-                        if ui.add_sized([220.0, 20.0], edit).changed() {
+                        let field_w = (ui.available_width() - 28.0).clamp(100.0, 260.0);
+                        if ui.add_sized([field_w, 20.0], edit).changed() {
                             entry.changed = true;
                             entry.mixed = false;
                             draft.dirty = true;
                         }
                         if entry.is_custom || (!entry.value.is_empty() || entry.mixed) {
-                            if ui
-                                .small_button("x")
-                                .on_hover_text("Remove field")
-                                .clicked()
+                            if icon_button(
+                                ui,
+                                IconKind::Close,
+                                egui::vec2(18.0, 18.0),
+                                "Remove field",
+                                false,
+                                tokens.danger,
+                            )
+                            .clicked()
                             {
                                 entry.value.clear();
                                 entry.mixed = false;
@@ -124,13 +133,14 @@ pub(crate) fn show_properties(
                 });
 
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_sized(
-                    [110.0, 20.0],
+                    [95.0, 20.0],
                     egui::TextEdit::singleline(&mut draft.new_key).hint_text("CUSTOM_KEY"),
                 );
+                let val_w = (ui.available_width() - 70.0).clamp(90.0, 160.0);
                 ui.add_sized(
-                    [150.0, 20.0],
+                    [val_w, 20.0],
                     egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
                 );
                 if ui
@@ -159,22 +169,15 @@ pub(crate) fn show_properties(
                         .small_button("Embed Cover...")
                         .on_hover_text("Embed JPEG/PNG/WebP cover image into selected file(s)")
                         .clicked()
-                        && let Some(img_path) = rfd::FileDialog::new()
-                            .add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"])
-                            .pick_file()
-                        && let Ok(bytes) = std::fs::read(img_path)
                     {
-                        action.embed_cover = Some((target_tracks.clone(), bytes));
+                        spawn_pick_cover_embed(target_tracks.clone(), app.bg_tx.clone());
                     }
                     if ui
                         .small_button("Export Cover...")
                         .on_hover_text("Save embedded/companion cover art to an image file")
                         .clicked()
-                        && let Some(dest) = rfd::FileDialog::new()
-                            .set_file_name("cover.jpg")
-                            .save_file()
                     {
-                        let _ = export_album_art(&first_track.path, &dest);
+                        spawn_export_cover(first_track.path.clone(), app.bg_tx.clone());
                     }
                 });
             });
@@ -191,7 +194,7 @@ pub(crate) fn show_properties(
                     .first()
                     .and_then(|t| target_tracks.iter().all(|o| o.rating == t.rating).then_some(t.rating))
                     .flatten();
-                if let Some(new_rating) = draw_rating_stars(ui, common_rating) {
+                if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
                     action.set_rating = Some((target_ids.clone(), new_rating));
                 }
                 ui.end_row();
@@ -206,21 +209,24 @@ pub(crate) fn show_properties(
                     ui.end_row();
 
                     ui.strong("Path");
-                    ui.label(first_track.path.to_string_lossy().as_ref());
+                    ui.add(egui::Label::new(first_track.path.to_string_lossy().as_ref()).wrap());
                     ui.end_row();
 
                     ui.strong("Audio");
-                    ui.label(format!(
-                        "{} | {} Hz | {} ch{}",
-                        first_track.audio.codec,
-                        first_track.audio.sample_rate,
-                        first_track.audio.channels,
-                        first_track
-                            .audio
-                            .bitrate_kbps
-                            .map(|b| format!(" | {b} kbps"))
-                            .unwrap_or_default()
-                    ));
+                    ui.add(
+                        egui::Label::new(format!(
+                            "{} | {} Hz | {} ch{}",
+                            first_track.audio.codec,
+                            first_track.audio.sample_rate,
+                            first_track.audio.channels,
+                            first_track
+                                .audio
+                                .bitrate_kbps
+                                .map(|b| format!(" | {b} kbps"))
+                                .unwrap_or_default()
+                        ))
+                        .wrap(),
+                    );
                     ui.end_row();
 
                     if let Some(g) = first_track.replay_gain.track_gain_db {

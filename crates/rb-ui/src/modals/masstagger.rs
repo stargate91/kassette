@@ -1,3 +1,4 @@
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
 use rb_library::masstagger::{CaseTransform, MasstaggerRule, compute_masstagger_updates};
@@ -91,6 +92,7 @@ pub enum MasstaggerAction {
 pub fn show_masstagger_dialog(
     ctx: &egui::Context,
     dlg: &mut MasstaggerDialog,
+    tokens: &ThemeTokens,
 ) -> Option<MasstaggerAction> {
     if !dlg.open {
         return None;
@@ -118,36 +120,36 @@ pub fn show_masstagger_dialog(
                     ui.horizontal(|ui| {
                         ui.label("Pattern:");
                         ui.add_sized(
-                            [380.0, 20.0],
+                            [ui.available_width().max(120.0), 20.0],
                             egui::TextEdit::singleline(&mut dlg.filename_pattern),
                         );
                     });
                 }
                 MasstaggerMode::FormatFromValue => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Target Field:");
                         ui.add_sized(
-                            [140.0, 20.0],
+                            [130.0, 20.0],
                             egui::TextEdit::singleline(&mut dlg.format_target_field),
                         );
                         ui.label("TitleFormat:");
                         ui.add_sized(
-                            [260.0, 20.0],
+                            [ui.available_width().clamp(140.0, 260.0), 20.0],
                             egui::TextEdit::singleline(&mut dlg.format_pattern),
                         );
                     });
                 }
                 MasstaggerMode::AutoTrackNumber => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut dlg.auto_num_reset_disc, "Reset numbering per disc");
                         ui.checkbox(&mut dlg.auto_num_zero_pad, "Zero-pad (01, 02...)");
                     });
                 }
                 MasstaggerMode::CaseConvert => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Field:");
                         ui.add_sized(
-                            [140.0, 20.0],
+                            [130.0, 20.0],
                             egui::TextEdit::singleline(&mut dlg.case_field),
                         );
                         for mode in CaseTransform::ALL {
@@ -156,20 +158,20 @@ pub fn show_masstagger_dialog(
                     });
                 }
                 MasstaggerMode::SearchReplace => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Field:");
                         ui.add_sized(
-                            [110.0, 20.0],
+                            [105.0, 20.0],
                             egui::TextEdit::singleline(&mut dlg.replace_field),
                         );
                         ui.label("Find:");
                         ui.add_sized(
-                            [130.0, 20.0],
+                            [125.0, 20.0],
                             egui::TextEdit::singleline(&mut dlg.replace_find),
                         );
                         ui.label("Replace:");
                         ui.add_sized(
-                            [130.0, 20.0],
+                            [125.0, 20.0],
                             egui::TextEdit::singleline(&mut dlg.replace_with),
                         );
                     });
@@ -243,7 +245,7 @@ pub fn show_masstagger_dialog(
             };
 
             if let Some(err) = pattern_err {
-                ui.colored_label(egui::Color32::from_rgb(235, 100, 95), err);
+                ui.colored_label(tokens.danger, err);
             }
 
             ui.separator();
@@ -253,7 +255,7 @@ pub fn show_masstagger_dialog(
                 .max_height(175.0)
                 .show(ui, |ui| {
                     if updates.is_empty() {
-                        ui.colored_label(egui::Color32::GRAY, "No pending tag changes.");
+                        ui.colored_label(tokens.text_muted, "No pending tag changes.");
                     } else {
                         for (t, changes) in &updates {
                             let label = t

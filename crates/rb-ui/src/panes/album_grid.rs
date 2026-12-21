@@ -1,14 +1,15 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::icons::{IconKind, paint_icon};
+use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{
-    AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
+    AlbumContextAction, DragTracksPayload, PendingAction, block_library_os_drop,
+    draw_library_playlist_menu,
 };
 use crate::state::{AlbumCard, AlbumSortMode};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::format_duration_ms;
 use std::sync::Arc;
 
@@ -18,7 +19,9 @@ pub(crate) fn show_album_grid(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    ui.horizontal(|ui| {
+    let pane_rect = ui.available_rect_before_wrap();
+    block_library_os_drop(ui, action, pane_rect, tokens.danger);
+    ui.horizontal_wrapped(|ui| {
         ui.strong("Albums");
         egui::ComboBox::from_id_salt("album_grid_sort")
             .selected_text(app.album_grid_sort.label())
@@ -61,22 +64,36 @@ pub(crate) fn show_album_grid(
     ui.separator();
 
     let cards_arc = Arc::clone(&app.cached_album_cards);
-    let q = app.library_search_query.trim().to_ascii_lowercase();
-    let mut indices: Vec<usize> = cards_arc
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| {
-            if q.is_empty() || q.starts_with('%') {
-                return true;
-            }
-            c.artist.to_ascii_lowercase().contains(&q)
-                || c.album.to_ascii_lowercase().contains(&q)
-                || c.year.to_ascii_lowercase().contains(&q)
-        })
-        .map(|(i, _)| i)
-        .collect();
-
-    sort_album_indices(&cards_arc, &mut indices, app.album_grid_sort);
+    let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
+    let cards_len = cards_arc.len();
+    let q_trimmed = app.library_search_query.trim();
+    if app.album_grid_cache.cards_ptr != cards_ptr
+        || app.album_grid_cache.cards_len != cards_len
+        || app.album_grid_cache.sort_mode != app.album_grid_sort
+        || app.album_grid_cache.query != q_trimmed
+    {
+        let q = q_trimmed.to_ascii_lowercase();
+        let mut built: Vec<usize> = cards_arc
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                if q.is_empty() || q.starts_with('%') {
+                    return true;
+                }
+                c.artist.to_ascii_lowercase().contains(&q)
+                    || c.album.to_ascii_lowercase().contains(&q)
+                    || c.year.to_ascii_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        sort_album_indices(&cards_arc, &mut built, app.album_grid_sort);
+        app.album_grid_cache.cards_ptr = cards_ptr;
+        app.album_grid_cache.cards_len = cards_len;
+        app.album_grid_cache.sort_mode = app.album_grid_sort;
+        app.album_grid_cache.query = q_trimmed.to_string();
+        app.album_grid_cache.indices = Arc::new(built);
+    }
+    let indices = Arc::clone(&app.album_grid_cache.indices);
 
     if indices.is_empty() {
         ui.centered_and_justified(|ui| {
@@ -85,12 +102,13 @@ pub(crate) fn show_album_grid(
         return;
     }
 
-    let avail_w = ui.available_width().max(160.0);
+    let avail_w = ui.available_width().max(110.0);
     let gap = 10.0;
     let cols = ((avail_w + gap) / (156.0 + gap)).floor().max(1.0) as usize;
-    let card_w = ((avail_w - gap * (cols as f32 - 1.0) - 10.0) / cols as f32).max(110.0);
+    let card_w = ((avail_w - gap * (cols as f32 - 1.0) - 10.0) / cols as f32).max(96.0);
     let art_side = card_w - 12.0;
-    let card_h = art_side + 50.0;
+    let small_h = ui.text_style_height(&egui::TextStyle::Small);
+    let card_h = art_side + (small_h * 2.0 + 14.0).max(50.0);
     let num_rows = indices.len().div_ceil(cols);
 
     egui::ScrollArea::vertical()
@@ -238,12 +256,12 @@ fn draw_album_card(
                 tokens.accent
             },
         );
-        paint_icon(&op, play_r.shrink(5.0), IconKind::Play, Color32::from_gray(16));
+        paint_icon(&op, play_r.shrink(5.0), IconKind::Play, contrast_ink(tokens.accent));
 
         op.rect_filled(
             q_r,
             12.0,
-            Color32::from_rgba_unmultiplied(15, 18, 24, 210),
+            tokens.bg_elevated.gamma_multiply(0.92),
         );
         op.rect_stroke(
             q_r,
@@ -255,7 +273,7 @@ fn draw_album_card(
             &op,
             q_r.shrink(5.0),
             IconKind::Queue,
-            if q_resp.hovered() { tokens.accent } else { Color32::WHITE },
+            if q_resp.hovered() { tokens.accent } else { tokens.text_primary },
         );
 
         if play_resp.on_hover_text("Play Album").clicked() {
@@ -288,9 +306,9 @@ fn draw_album_card(
         .truncate(),
     );
     let sub = if card.year.is_empty() {
-        format!("{} • {}", card.artist, format_duration_ms(card.total_ms))
+        format!("{} · {}", card.artist, format_duration_ms(card.total_ms))
     } else {
-        format!("{} • {}", card.artist, card.year)
+        format!("{} · {}", card.artist, card.year)
     };
     text_ui.add(
         egui::Label::new(RichText::new(sub).small().color(tokens.text_muted)).truncate(),
@@ -320,7 +338,7 @@ fn draw_album_card(
     }
 
     let resp = resp.on_hover_text(format!(
-        "{} — {}\n{} tracks • {} • {}",
+        "{} — {}\n{} tracks · {} · {}",
         card.artist,
         card.album,
         card.track_ids.len(),

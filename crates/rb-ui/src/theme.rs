@@ -94,8 +94,10 @@ pub struct ThemeTokens {
     pub text_muted: Color32,
     pub accent: Color32,
     pub accent_soft: Color32,
+    pub success: Color32,
     pub warn: Color32,
     pub danger: Color32,
+    pub rating_star: Color32,
 }
 
 impl ThemeTokens {
@@ -117,8 +119,10 @@ impl ThemeTokens {
                 text_muted: Color32::from_rgb(140, 148, 166),
                 accent,
                 accent_soft,
+                success: Color32::from_rgb(76, 195, 118),
                 warn: Color32::from_rgb(240, 180, 68),
                 danger: Color32::from_rgb(232, 85, 85),
+                rating_star: Color32::from_rgb(240, 190, 55),
             },
             ThemePreset::NordicSlate => Self {
                 is_dark: true,
@@ -132,8 +136,10 @@ impl ThemeTokens {
                 text_muted: Color32::from_rgb(144, 156, 178),
                 accent,
                 accent_soft,
+                success: Color32::from_rgb(95, 200, 130),
                 warn: Color32::from_rgb(235, 195, 95),
                 danger: Color32::from_rgb(225, 95, 100),
+                rating_star: Color32::from_rgb(240, 190, 55),
             },
             ThemePreset::WarmAnalog => Self {
                 is_dark: true,
@@ -147,8 +153,10 @@ impl ThemeTokens {
                 text_muted: Color32::from_rgb(165, 150, 138),
                 accent,
                 accent_soft,
+                success: Color32::from_rgb(108, 204, 136),
                 warn: Color32::from_rgb(242, 184, 75),
                 danger: Color32::from_rgb(228, 92, 78),
+                rating_star: Color32::from_rgb(242, 184, 75),
             },
             ThemePreset::CatppuccinMocha => Self {
                 is_dark: true,
@@ -162,8 +170,10 @@ impl ThemeTokens {
                 text_muted: Color32::from_rgb(147, 153, 178),
                 accent,
                 accent_soft,
+                success: Color32::from_rgb(166, 227, 161),
                 warn: Color32::from_rgb(249, 226, 175),
                 danger: Color32::from_rgb(243, 139, 168),
+                rating_star: Color32::from_rgb(249, 226, 175),
             },
             ThemePreset::PaperLight => Self {
                 is_dark: false,
@@ -177,8 +187,10 @@ impl ThemeTokens {
                 text_muted: Color32::from_rgb(104, 114, 132),
                 accent,
                 accent_soft,
+                success: Color32::from_rgb(26, 138, 66),
                 warn: Color32::from_rgb(198, 132, 18),
                 danger: Color32::from_rgb(205, 58, 62),
+                rating_star: Color32::from_rgb(212, 148, 12),
             },
             ThemePreset::ClassicFoobar => Self {
                 is_dark: false,
@@ -192,8 +204,10 @@ impl ThemeTokens {
                 text_muted: Color32::from_rgb(98, 100, 106),
                 accent,
                 accent_soft,
+                success: Color32::from_rgb(24, 132, 62),
                 warn: Color32::from_rgb(195, 130, 20),
                 danger: Color32::from_rgb(200, 55, 55),
+                rating_star: Color32::from_rgb(205, 140, 14),
             },
         }
     }

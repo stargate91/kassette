@@ -20,6 +20,13 @@ pub enum IconKind {
     ChevronRight,
     Plus,
     Disc,
+    Star,
+    StarOutline,
+    Note,
+    Dot,
+    DotOutline,
+    Heart,
+    Warning,
 }
 
 /// Paints a crisp vector icon centered inside `rect`.
@@ -191,6 +198,73 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
         IconKind::Disc => {
             painter.circle_stroke(c, s * 0.62, stroke);
             painter.circle_stroke(c, s * 0.20, stroke);
+        }
+        IconKind::Star | IconKind::StarOutline => {
+            let outer = s * 0.72;
+            let inner = s * 0.30;
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let ang = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::PI / 5.0);
+                let r = if i % 2 == 0 { outer } else { inner };
+                pts.push(c + Vec2::new(ang.cos(), ang.sin()) * r);
+            }
+            if icon == IconKind::Star {
+                // Five triangles around center keep the concave star convex-safe in egui painter.
+                for i in 0..5 {
+                    let prev = pts[(i * 2 + 9) % 10];
+                    let tip = pts[i * 2];
+                    let next = pts[i * 2 + 1];
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![c, prev, tip, next],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            } else {
+                pts.push(pts[0]);
+                painter.add(egui::Shape::line(pts, Stroke::new((s * 0.14).clamp(1.0, 1.6), color)));
+            }
+        }
+        IconKind::Note => {
+            let head_c = c + Vec2::new(-s * 0.14, s * 0.34);
+            painter.circle_filled(head_c, (s * 0.26).max(2.0), color);
+            let stem_x = head_c.x + (s * 0.20).max(1.5);
+            let stem_top = c.y - s * 0.56;
+            painter.line_segment([Pos2::new(stem_x, head_c.y), Pos2::new(stem_x, stem_top)], stroke);
+            painter.line_segment(
+                [Pos2::new(stem_x, stem_top), Pos2::new(stem_x + s * 0.36, stem_top + s * 0.22)],
+                stroke,
+            );
+        }
+        IconKind::Dot => {
+            painter.circle_filled(c, (s * 0.44).max(2.5), color);
+        }
+        IconKind::DotOutline => {
+            painter.circle_stroke(c, (s * 0.42).max(2.5), stroke);
+        }
+        IconKind::Heart => {
+            let r = (s * 0.28).max(1.8);
+            let lc = c + Vec2::new(-r * 0.72, -s * 0.12);
+            let rc = c + Vec2::new(r * 0.72, -s * 0.12);
+            painter.circle_filled(lc, r, color);
+            painter.circle_filled(rc, r, color);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    lc + Vec2::new(-r * 0.92, r * 0.25),
+                    rc + Vec2::new(r * 0.92, r * 0.25),
+                    c + Vec2::new(0.0, s * 0.58),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Warning => {
+            let top = c + Vec2::new(0.0, -s * 0.58);
+            let bl = c + Vec2::new(-s * 0.58, s * 0.50);
+            let br = c + Vec2::new(s * 0.58, s * 0.50);
+            painter.add(egui::Shape::line(vec![top, br, bl, top], stroke));
+            painter.line_segment([c + Vec2::new(0.0, -s * 0.20), c + Vec2::new(0.0, s * 0.12)], stroke);
+            painter.circle_filled(c + Vec2::new(0.0, s * 0.30), (s * 0.10).max(1.1), color);
         }
     }
 }

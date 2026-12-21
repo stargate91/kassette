@@ -25,6 +25,30 @@ use rb_core::{Playlist, TrackId};
 use serde::{Deserialize, Serialize};
 use vumeter::show_vumeter_pane;
 
+/// Rejects external OS file drops onto library panes (folders are only added in Preferences).
+pub(crate) fn block_library_os_drop(
+    ui: &egui::Ui,
+    action: &mut PendingAction,
+    pane_rect: egui::Rect,
+    danger_col: egui::Color32,
+) {
+    if !ui.rect_contains_pointer(pane_rect) {
+        return;
+    }
+    let (hovered, dropped) = ui.input(|i| (!i.raw.hovered_files.is_empty(), !i.raw.dropped_files.is_empty()));
+    if hovered {
+        ui.painter().rect_stroke(
+            pane_rect.shrink(1.0),
+            4.0,
+            egui::Stroke::new(2.0, danger_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if dropped {
+        action.reject_library_os_drop = true;
+    }
+}
+
 /// Shared context-menu section for playing, queueing, and sending library tracks to playlists.
 pub(crate) fn draw_library_playlist_menu(
     ui: &mut egui::Ui,
@@ -102,6 +126,77 @@ pub(crate) struct DragTracksPayload {
     pub(crate) label: String,
 }
 
+impl PaneKind {
+    pub(crate) const ALL: [Self; 13] = [
+        Self::AlbumList,
+        Self::AlbumGrid,
+        Self::PlaylistView,
+        Self::TrackProperties,
+        Self::Artwork,
+        Self::Spectrum,
+        Self::Console,
+        Self::Queue,
+        Self::Facets,
+        Self::Lyrics,
+        Self::VuMeter,
+        Self::RadioBrowser,
+        Self::Insights,
+    ];
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::AlbumList => "Album List",
+            Self::AlbumGrid => "Album Grid (Covers)",
+            Self::PlaylistView => "Playlist",
+            Self::TrackProperties => "Properties",
+            Self::Artwork => "Artwork",
+            Self::Spectrum => "Spectrum",
+            Self::Console => "Console",
+            Self::Queue => "Playback Queue",
+            Self::Facets => "Facets Browser",
+            Self::Lyrics => "Lyrics",
+            Self::VuMeter => "Meters & Scope",
+            Self::RadioBrowser => "Radio Browser",
+            Self::Insights => "Listening Insights",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LayoutPresetKind {
+    DefaultSplit,
+    ModernCoverGrid,
+    FacetsLyrics,
+    Compact,
+}
+
+impl LayoutPresetKind {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::DefaultSplit,
+        Self::ModernCoverGrid,
+        Self::FacetsLyrics,
+        Self::Compact,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::DefaultSplit => "Default Split",
+            Self::ModernCoverGrid => "Modern Cover Grid",
+            Self::FacetsLyrics => "Facets + Lyrics",
+            Self::Compact => "Compact Player",
+        }
+    }
+
+    pub(crate) fn build_tree(self) -> Tree<PaneKind> {
+        match self {
+            Self::DefaultSplit => default_layout_tree(),
+            Self::ModernCoverGrid => preset_cover_grid_tree(),
+            Self::FacetsLyrics => preset_facets_lyrics_tree(),
+            Self::Compact => preset_compact_tree(),
+        }
+    }
+}
+
 pub(crate) struct RustbarTileBehavior<'a> {
     pub(crate) app: &'a mut RustbarApp,
     pub(crate) action: &'a mut PendingAction,
@@ -110,21 +205,7 @@ pub(crate) struct RustbarTileBehavior<'a> {
 
 impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
     fn tab_title_for_pane(&mut self, pane: &PaneKind) -> WidgetText {
-        match pane {
-            PaneKind::AlbumList => "Album List".into(),
-            PaneKind::AlbumGrid => "Album Grid".into(),
-            PaneKind::PlaylistView => "Playlist".into(),
-            PaneKind::TrackProperties => "Properties".into(),
-            PaneKind::Artwork => "Artwork".into(),
-            PaneKind::Spectrum => "Spectrum".into(),
-            PaneKind::Console => "Console".into(),
-            PaneKind::Queue => "Playback Queue".into(),
-            PaneKind::Facets => "Facets".into(),
-            PaneKind::Lyrics => "Lyrics".into(),
-            PaneKind::VuMeter => "Meters & Scope".into(),
-            PaneKind::RadioBrowser => "Radio Browser".into(),
-            PaneKind::Insights => "Listening Insights".into(),
-        }
+        pane.label().into()
     }
 
     fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
@@ -138,7 +219,9 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
         egui::Frame::NONE
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| match pane {
-                PaneKind::AlbumList => album_list::show_album_list(self.app, self.action, ui),
+                PaneKind::AlbumList => {
+                    album_list::show_album_list(self.app, self.action, self.tokens, ui)
+                }
                 PaneKind::AlbumGrid => {
                     album_grid::show_album_grid(self.app, self.action, self.tokens, ui)
                 }
@@ -146,13 +229,13 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
                     playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
                 }
                 PaneKind::TrackProperties => {
-                    properties::show_properties(self.app, self.action, ui)
+                    properties::show_properties(self.app, self.action, self.tokens, ui)
                 }
                 PaneKind::Artwork => visuals::show_artwork(self.app, ui),
                 PaneKind::Spectrum => visuals::show_spectrum(self.app, self.tokens, ui),
                 PaneKind::Console => visuals::show_console(self.app, ui),
                 PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),
-                PaneKind::Facets => show_facets_pane(self.app, self.action, ui),
+                PaneKind::Facets => show_facets_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::VuMeter => show_vumeter_pane(self.app, self.tokens, ui),
                 PaneKind::RadioBrowser => {

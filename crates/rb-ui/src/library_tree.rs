@@ -451,11 +451,16 @@ pub(crate) fn build_library_tree(
     mode: LibraryViewMode,
     roots: &[PathBuf],
 ) -> Vec<LibraryTreeNode> {
-    let track_map: HashMap<TrackId, &Track> = tracks.iter().map(|t| (t.id, t)).collect();
+    let track_map: HashMap<TrackId, &Track> = tracks
+        .iter()
+        .filter(|t| t.in_library)
+        .map(|t| (t.id, t))
+        .collect();
+    let lib_tracks = tracks.iter().filter(|t| t.in_library);
     match mode {
         LibraryViewMode::ArtistAlbum => {
             let mut tree: BTreeMap<String, BTreeMap<String, Vec<TrackId>>> = BTreeMap::new();
-            for t in tracks {
+            for t in lib_tracks {
                 let alb = {
                     let a = rb_titlefmt::resolve_field("album", t).text;
                     if a.is_empty() { "[Single Tracks]".into() } else { a }
@@ -499,7 +504,7 @@ pub(crate) fn build_library_tree(
         }
         LibraryViewMode::Album => {
             let mut map: BTreeMap<String, Vec<TrackId>> = BTreeMap::new();
-            for t in tracks {
+            for t in lib_tracks {
                 let alb = {
                     let a = rb_titlefmt::resolve_field("album", t).text;
                     if a.is_empty() { "[Single Tracks]".into() } else { a }
@@ -525,7 +530,7 @@ pub(crate) fn build_library_tree(
         }
         LibraryViewMode::Artist => {
             let mut map: BTreeMap<String, Vec<TrackId>> = BTreeMap::new();
-            for t in tracks {
+            for t in lib_tracks {
                 for art in resolve_library_artists(t) {
                     map.entry(art).or_default().push(t.id);
                 }
@@ -550,7 +555,7 @@ pub(crate) fn build_library_tree(
         LibraryViewMode::Genre | LibraryViewMode::Year => {
             type GroupedAlbumMap = BTreeMap<String, BTreeMap<String, (String, String, Vec<TrackId>)>>;
             let mut tree: GroupedAlbumMap = BTreeMap::new();
-            for t in tracks {
+            for t in lib_tracks {
                 let groups: Vec<String> = if mode == LibraryViewMode::Genre {
                     resolve_track_genres(t)
                 } else {
@@ -624,7 +629,7 @@ pub(crate) fn build_library_tree(
         }
         LibraryViewMode::FolderStructure => {
             let mut root = FolderBuildNode::default();
-            for t in tracks {
+            for t in lib_tracks {
                 let segs = relative_folder_segments(t, roots);
                 let mut cur = &mut root;
                 for seg in segs {
@@ -639,7 +644,7 @@ pub(crate) fn build_library_tree(
 
 pub(crate) fn build_album_cards(tracks: &[Track]) -> Vec<AlbumCard> {
     let mut map: BTreeMap<(String, String), AlbumCard> = BTreeMap::new();
-    for t in tracks {
+    for t in tracks.iter().filter(|t| t.in_library) {
         let artist = rb_titlefmt::resolve_field("album artist", t).text;
         let album_raw = rb_titlefmt::resolve_field("album", t).text;
         let album = if album_raw.is_empty() {
@@ -701,7 +706,7 @@ pub(crate) fn tracks_matching_album(
 ) -> Vec<TrackId> {
     tracks
         .iter()
-        .filter(|t| track_matches_album_filter(t, artist, album))
+        .filter(|t| t.in_library && track_matches_album_filter(t, artist, album))
         .map(|t| t.id)
         .collect()
 }
@@ -732,6 +737,7 @@ mod tests {
             tags,
             rating: None,
             play_count: 0,
+            in_library: true,
         }
     }
 
@@ -842,6 +848,24 @@ mod tests {
         assert_eq!(genre_tree.len(), 2);
         assert_eq!(genre_tree[0].label, "Ambient");
         assert_eq!(genre_tree[1].label, "Techno");
+    }
+
+    #[test]
+    fn non_library_tracks_are_excluded_from_all_library_builders() {
+        let lib = make_test_track(1, "Autechre", "Amber");
+        let mut ext = make_test_track(2, "External", "AdHoc");
+        ext.in_library = false;
+
+        let tracks = vec![lib, ext];
+        let tree = build_library_tree(&tracks, LibraryViewMode::ArtistAlbum, &[]);
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].label, "Autechre");
+
+        let cards = build_album_cards(&tracks);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].album, "Amber");
+
+        assert!(tracks_matching_album(&tracks, "External", Some("AdHoc")).is_empty());
     }
 }
 

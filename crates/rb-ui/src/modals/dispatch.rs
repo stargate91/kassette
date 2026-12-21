@@ -21,7 +21,7 @@ pub(crate) fn handle_modals_and_dialogs(
     tokens: &ThemeTokens,
 ) {
     if let Some((edit_idx, name, query)) =
-        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.tracks)
+        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.tracks, tokens)
     {
         if let Some(idx) = edit_idx
             && let Some(pl) = app.playlists.get_mut(idx)
@@ -56,7 +56,9 @@ pub(crate) fn handle_modals_and_dialogs(
         app.save_playlist_persist(idx);
     }
 
-    if let Some((base_dir, pattern, tracks)) = show_file_ops_dialog(ctx, &mut app.file_ops_dlg) {
+    if let Some((base_dir, pattern, tracks)) =
+        show_file_ops_dialog(ctx, &mut app.file_ops_dlg, &app.bg_tx, tokens)
+    {
         app.active_bg_jobs += 1;
         app.log(format!("Running File Operations on {} track(s)...", tracks.len()));
         spawn_file_ops(
@@ -68,7 +70,9 @@ pub(crate) fn handle_modals_and_dialogs(
         );
     }
 
-    if let Some((out_dir, fmt, tracks)) = show_converter_dialog(ctx, &mut app.converter_dlg) {
+    if let Some((out_dir, fmt, tracks)) =
+        show_converter_dialog(ctx, &mut app.converter_dlg, &app.bg_tx)
+    {
         let total = tracks.len();
         app.active_bg_jobs += 1;
         app.converter_progress = Some((0, total));
@@ -77,7 +81,7 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     if let Some(MasstaggerAction::ApplyBatch(updates)) =
-        show_masstagger_dialog(ctx, &mut app.masstagger_dlg)
+        show_masstagger_dialog(ctx, &mut app.masstagger_dlg, tokens)
     {
         let updated: Vec<Track> = updates
             .into_iter()
@@ -89,7 +93,7 @@ pub(crate) fn handle_modals_and_dialogs(
         app.persist_tag_updates(updated, "Masstagger");
     }
 
-    if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.musicbrainz_dlg) {
+    if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.musicbrainz_dlg, tokens) {
         match mb_act {
             MbDialogAction::Search { artist, album } => {
                 app.musicbrainz_dlg.searching = true;
@@ -125,7 +129,7 @@ pub(crate) fn handle_modals_and_dialogs(
         }
     }
 
-    show_dr_report_dialog(ctx, &mut app.dr_report_dlg);
+    show_dr_report_dialog(ctx, &mut app.dr_report_dlg, &app.bg_tx, tokens);
 
     if app.signal_path_open {
         let mut sp_open = app.signal_path_open;
@@ -157,6 +161,7 @@ pub(crate) fn handle_modals_and_dialogs(
         &mut app.abx_state,
         app.audio.metrics.state(),
         app.audio.metrics.position_ms(),
+        tokens,
     ) {
         match abx_act {
             AbxAction::PlaySlot { track, seek_ms } => {

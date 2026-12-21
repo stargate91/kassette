@@ -307,7 +307,7 @@ impl RustbarApp {
                 pl.tracks = self
                     .tracks
                     .iter()
-                    .filter(|t| expr.matches(t))
+                    .filter(|t| t.in_library && expr.matches(t))
                     .map(|t| t.id)
                     .collect();
             }
@@ -346,7 +346,7 @@ impl RustbarApp {
             self.visible_track_ids = self
                 .tracks
                 .iter()
-                .filter(|t| matches_filters(t))
+                .filter(|t| t.in_library && matches_filters(t))
                 .map(|t| t.id)
                 .collect();
         } else {
@@ -633,6 +633,7 @@ mod tests {
             tags,
             rating: None,
             play_count: 0,
+            in_library: true,
         }
     }
 

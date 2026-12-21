@@ -77,6 +77,7 @@ mod tests {
             tags,
             rating: Some(5),
             play_count: 3,
+            in_library: true,
         };
 
         let tid = db.upsert_single_track(&track).unwrap();
@@ -112,5 +113,59 @@ mod tests {
             db.load_lyrics_cache(tid).unwrap().as_deref(),
             Some("[00:01.00]Test line")
         );
+    }
+
+    #[test]
+    fn external_track_keeps_stats_across_library_promotion_and_demotion() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let mut ext = Track {
+            id: TrackId(0),
+            path: PathBuf::from("/external/album/01.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 500,
+            modified_unix_secs: 100,
+            added_unix_secs: 200,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags: TagMap::new(),
+            rating: None,
+            play_count: 0,
+            in_library: false,
+        };
+        let tid = db.upsert_single_track(&ext).unwrap();
+        db.increment_play_count(tid).unwrap();
+        db.increment_play_count(tid).unwrap();
+        db.set_track_rating(tid, Some(5)).unwrap();
+
+        let loaded = db.load_all_tracks().unwrap();
+        assert!(!loaded[0].in_library);
+        assert_eq!(loaded[0].play_count, 2);
+        assert_eq!(loaded[0].rating, Some(5));
+
+        // Promoting via library scan preserves stats
+        ext.in_library = true;
+        db.upsert_single_track(&ext).unwrap();
+        let promoted = db.load_all_tracks().unwrap();
+        assert!(promoted[0].in_library);
+        assert_eq!(promoted[0].play_count, 2);
+        assert_eq!(promoted[0].rating, Some(5));
+
+        // Re-upserting as external (e.g. dragged to playlist) does not demote
+        ext.in_library = false;
+        db.upsert_single_track(&ext).unwrap();
+        assert!(db.load_all_tracks().unwrap()[0].in_library);
+
+        // Removing its root demotes back to in_library = false while preserving stats
+        let demoted_count = db
+            .demote_tracks_outside_roots(&[PathBuf::from("/other_root")])
+            .unwrap();
+        assert_eq!(demoted_count, 1);
+        let after_demote = db.load_all_tracks().unwrap();
+        assert!(!after_demote[0].in_library);
+        assert_eq!(after_demote[0].play_count, 2);
+        assert_eq!(after_demote[0].rating, Some(5));
     }
 }

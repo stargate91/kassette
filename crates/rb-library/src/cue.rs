@@ -276,7 +276,7 @@ FILE "album.flac" WAVE
 
     #[test]
     fn resolves_wav_cue_reference_to_companion_flac() {
-        let dir = std::env::temp_dir().join("rustbar_cue_test");
+        let dir = std::env::temp_dir().join("kassette_cue_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let flac = dir.join("album.flac");

@@ -9,7 +9,7 @@ use crate::{
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use rb_core::{PlaybackState, Track};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 use tracing::{debug, error, warn};
@@ -96,6 +96,7 @@ fn tracks_share_album(a: &Track, b: &Track) -> bool {
 }
 
 type PreloadMsg = (u64, u32, Result<OpenedDecoder, AudioError>);
+type PreloadReq = (u64, Track, f32, u32);
 
 struct DecoderLoopState {
     cmd_rx: Receiver<AudioCommand>,
@@ -113,8 +114,9 @@ struct DecoderLoopState {
     crossfade_cfg: TrackCrossfadeConfig,
     xfade_mix_buf: Vec<f32>,
     preload_gen: u64,
+    preload_latest_gen: Arc<AtomicU64>,
     preload_in_flight: bool,
-    preload_tx: Sender<PreloadMsg>,
+    preload_req_tx: Sender<PreloadReq>,
     preload_rx: Receiver<PreloadMsg>,
     dsp: DspRack,
     spectrum: SpectrumAnalyzer,
@@ -133,7 +135,26 @@ impl DecoderLoopState {
         out_rate: u32,
         out_channels: usize,
     ) -> Self {
-        let (preload_tx, preload_rx) = unbounded();
+        let (preload_tx, preload_rx) = unbounded::<PreloadMsg>();
+        let (preload_req_tx, preload_req_rx) = unbounded::<PreloadReq>();
+        let preload_latest_gen = Arc::new(AtomicU64::new(0));
+        let worker_latest_gen = Arc::clone(&preload_latest_gen);
+        if let Err(e) = thread::Builder::new()
+            .name("rb-audio-preload".into())
+            .spawn(move || {
+                while let Ok((pgen, next_track, next_rg, target_rate)) = preload_req_rx.recv() {
+                    if worker_latest_gen.load(Ordering::Acquire) != pgen {
+                        continue;
+                    }
+                    let res = OpenedDecoder::open(next_track, next_rg, target_rate);
+                    if preload_tx.send((pgen, target_rate, res)).is_err() {
+                        break;
+                    }
+                }
+            })
+        {
+            error!("Failed to spawn audio preload worker thread: {e}");
+        }
         Self {
             cmd_rx,
             out_tx,
@@ -149,8 +170,9 @@ impl DecoderLoopState {
             crossfade_cfg: TrackCrossfadeConfig::default(),
             xfade_mix_buf: Vec::new(),
             preload_gen: 0,
+            preload_latest_gen,
             preload_in_flight: false,
-            preload_tx,
+            preload_req_tx,
             preload_rx,
             dsp: DspRack::new(out_rate),
             spectrum: SpectrumAnalyzer::new(),
@@ -158,6 +180,13 @@ impl DecoderLoopState {
             last_negotiated_rate: None,
             pending_cmd: None,
         }
+    }
+
+    fn bump_preload_gen(&mut self) {
+        self.preload_gen = self.preload_gen.wrapping_add(1);
+        self.preload_latest_gen
+            .store(self.preload_gen, Ordering::Release);
+        self.preload_in_flight = false;
     }
 
     fn maybe_request_native_rate(&mut self, src_rate: u32) {
@@ -171,7 +200,9 @@ impl DecoderLoopState {
                 "Requesting WASAPI Exclusive native sample rate {src_rate} Hz (current {} Hz)",
                 self.out_rate
             );
-            let _ = self.out_tx.send(OutputRequest::PreferredRate(src_rate));
+            if let Err(e) = self.out_tx.send(OutputRequest::PreferredRate(src_rate)) {
+                warn!("Failed to send PreferredRate({src_rate}): {e}");
+            }
         }
     }
 
@@ -205,8 +236,7 @@ impl DecoderLoopState {
         self.next_queued = None;
         self.preloaded_next = None;
         self.active_xfade = None;
-        self.preload_gen = self.preload_gen.wrapping_add(1);
-        self.preload_in_flight = false;
+        self.bump_preload_gen();
         self.dsp.reset();
         self.spectrum.reset();
         self.metrics.set_state(PlaybackState::Stopped);
@@ -343,8 +373,7 @@ impl DecoderLoopState {
                     self.next_queued = next;
                     self.preloaded_next = None;
                     self.active_xfade = None;
-                    self.preload_gen = self.preload_gen.wrapping_add(1);
-                    self.preload_in_flight = false;
+                    self.bump_preload_gen();
                 }
                 AudioCommand::PlayTrack {
                     track,
@@ -355,8 +384,7 @@ impl DecoderLoopState {
                     self.spectrum.reset();
                     self.preloaded_next = None;
                     self.active_xfade = None;
-                    self.preload_gen = self.preload_gen.wrapping_add(1);
-                    self.preload_in_flight = false;
+                    self.bump_preload_gen();
                     let dur = track.effective_duration_ms();
                     let tid = track.id;
                     match OpenedDecoder::open(track, replay_gain_linear, self.out_rate) {
@@ -476,15 +504,9 @@ impl DecoderLoopState {
             && let Some((next_track, next_rg)) = self.next_queued.take()
         {
             self.preload_in_flight = true;
-            let pgen = self.preload_gen;
-            let tx = self.preload_tx.clone();
-            let target_rate = self.out_rate;
-            let _ = thread::Builder::new()
-                .name("rb-audio-preload".into())
-                .spawn(move || {
-                    let res = OpenedDecoder::open(next_track, next_rg, target_rate);
-                    let _ = tx.send((pgen, target_rate, res));
-                });
+            let _ = self
+                .preload_req_tx
+                .send((self.preload_gen, next_track, next_rg, self.out_rate));
         }
     }
 
@@ -531,8 +553,8 @@ impl DecoderLoopState {
                 .clamp(16384, RING_CAPACITY.saturating_sub(2048));
             let buffered = RING_CAPACITY.saturating_sub(free);
             let headroom = target_buffered.saturating_sub(buffered).min(free);
-            if headroom < 512 {
-                match self.cmd_rx.recv_timeout(Duration::from_millis(4)) {
+            if headroom < 2048 {
+                match self.cmd_rx.recv_timeout(Duration::from_millis(12)) {
                     Ok(c) => self.pending_cmd = Some(c),
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -655,23 +677,26 @@ impl DecoderLoopState {
                     let mut committed_samples = 0_usize;
                     if mix_frames > 0 {
                         let mix_samples = mix_frames * ch;
-                        self.xfade_mix_buf.clear();
-                        self.xfade_mix_buf.reserve(mix_samples);
+                        self.xfade_mix_buf.resize(mix_samples, 0.0);
                         {
                             let cur = self.current.as_ref().expect("current active");
                             let cur_slice = &cur.out_pending
                                 [cur.out_pending_pos..cur.out_pending_pos + mix_samples];
                             let next_slice = &xf.next.out_pending
                                 [xf.next.out_pending_pos..xf.next.out_pending_pos + mix_samples];
-                            for f in 0..mix_frames {
+                            for (f, ((out_frame, cur_frame), next_frame)) in self
+                                .xfade_mix_buf
+                                .chunks_exact_mut(ch)
+                                .zip(cur_slice.chunks_exact(ch))
+                                .zip(next_slice.chunks_exact(ch))
+                                .enumerate()
+                            {
                                 let progress =
                                     (xf.elapsed_frames + f as u64) as f32 / xf.total_frames as f32;
                                 let (g_out, g_in) = equal_power_gains(progress);
-                                let base = f * ch;
                                 for c in 0..ch {
-                                    self.xfade_mix_buf.push(
-                                        cur_slice[base + c] * g_out + next_slice[base + c] * g_in,
-                                    );
+                                    out_frame[c] =
+                                        cur_frame[c] * g_out + next_frame[c] * g_in;
                                 }
                             }
                         }

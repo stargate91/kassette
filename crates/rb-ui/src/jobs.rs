@@ -99,16 +99,37 @@ pub(crate) enum BgJobMsg {
         tracks: Vec<Track>,
         img_bytes: Vec<u8>,
     },
+    TagUpdatesDone {
+        context_label: String,
+        saved_tracks: Vec<Track>,
+        errors: usize,
+        error_samples: Vec<String>,
+    },
+    LocalLyricsLoaded {
+        track_id: TrackId,
+        lines: Vec<crate::panes::lyrics::LyricLine>,
+        is_synced: bool,
+    },
+    OutputDevicesLoaded(Vec<String>),
+    IncrementalLibraryPathsDone {
+        tracks: Vec<Track>,
+    },
     Info(String),
     Warning(String),
     Error(String),
 }
 
+pub(crate) enum DbWriteMsg {
+    SavePlaylist(Playlist),
+    IncrementPlayCount(TrackId),
+    SetTracksRating(Vec<TrackId>, Option<u8>),
+}
+
 pub(crate) fn spawn_playlist_writer(
     db_path: PathBuf,
     bg_tx: Sender<BgJobMsg>,
-) -> (Sender<Playlist>, JoinHandle<()>) {
-    let (tx, rx) = unbounded::<Playlist>();
+) -> (Sender<DbWriteMsg>, JoinHandle<()>) {
+    let (tx, rx) = unbounded::<DbWriteMsg>();
     let join = std::thread::Builder::new()
         .name("rb-db-writer".into())
         .spawn(move || {
@@ -124,21 +145,43 @@ pub(crate) fn spawn_playlist_writer(
             };
             while let Ok(first) = rx.recv() {
                 // Coalesce rapid updates targeting the same playlist ID.
-                let mut batch: Vec<Playlist> = vec![first];
+                let mut batch: Vec<DbWriteMsg> = vec![first];
                 for next in rx.try_iter() {
-                    if let Some(pos) = batch.iter().position(|p| p.id == next.id && p.id.0 > 0) {
+                    if let DbWriteMsg::SavePlaylist(ref pl) = next
+                        && pl.id.0 > 0
+                        && let Some(pos) = batch.iter().position(
+                            |m| matches!(m, DbWriteMsg::SavePlaylist(existing) if existing.id == pl.id),
+                        )
+                    {
                         batch[pos] = next;
                     } else {
                         batch.push(next);
                     }
                 }
-                for pl in batch {
-                    if let Err(e) = db.save_playlist(&pl) {
-                        error!("Failed to persist playlist '{}': {e}", pl.name);
-                        let _ = bg_tx.send(BgJobMsg::Warning(format!(
-                            "Failed to save playlist '{}': {e}",
-                            pl.name
-                        )));
+                for msg in batch {
+                    match msg {
+                        DbWriteMsg::SavePlaylist(pl) => {
+                            if let Err(e) = db.save_playlist(&pl) {
+                                error!("Failed to persist playlist '{}': {e}", pl.name);
+                                let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                                    "Failed to save playlist '{}': {e}",
+                                    pl.name
+                                )));
+                            }
+                        }
+                        DbWriteMsg::IncrementPlayCount(tid) => {
+                            if let Err(e) = db.increment_play_count(tid) {
+                                warn!("Failed to increment play_count for track {}: {e}", tid.0);
+                            }
+                        }
+                        DbWriteMsg::SetTracksRating(ids, rating) => {
+                            if let Err(e) = db.set_tracks_rating_batch(&ids, rating) {
+                                error!("Failed to update rating for {} track(s): {e}", ids.len());
+                                let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                                    "Failed to save track rating: {e}"
+                                )));
+                            }
+                        }
                     }
                 }
             }
@@ -436,7 +479,14 @@ pub(crate) fn spawn_mb_apply(
     std::thread::spawn(move || {
         let mut updated_tracks = Vec::new();
         let mut errors = Vec::new();
-        let mut db_opt = LibraryDb::open(&db_path).ok();
+        let mut db_opt = match LibraryDb::open(&db_path) {
+            Ok(db) => Some(db),
+            Err(e) => {
+                error!("MusicBrainz apply failed to open library DB: {e}");
+                errors.push(format!("DB open error: {e}"));
+                None
+            }
+        };
         for (idx, t) in tracks.iter_mut().enumerate() {
             if t.subsong_index.is_some() || t.is_stream() {
                 continue;
@@ -465,6 +515,202 @@ pub(crate) fn spawn_mb_apply(
     });
 }
 
+pub(crate) fn spawn_load_waveform(
+    db_path: PathBuf,
+    track: Track,
+    tx: Sender<BgJobMsg>,
+) {
+    let tid = track.id;
+    std::thread::spawn(move || {
+        match LibraryDb::open(&db_path) {
+            Ok(db) => match db.load_waveform(tid) {
+                Ok(Some(cached)) => {
+                    let _ = tx.send(BgJobMsg::WaveformDone {
+                        track_id: tid,
+                        peaks: cached,
+                    });
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    warn!("Failed to read cached waveform for track {}: {e}", tid.0);
+                }
+            },
+            Err(e) => {
+                warn!("Failed to open library DB for waveform lookup: {e}");
+            }
+        }
+        match rb_audio::compute_waveform_peaks_range(&track.path, track.start_ms, track.end_ms, 400)
+        {
+            Ok(peaks) => {
+                match LibraryDb::open(&db_path) {
+                    Ok(db) => {
+                        if let Err(e) = db.save_waveform(tid, &peaks) {
+                            warn!("Failed to cache waveform peaks for track {}: {e}", tid.0);
+                        }
+                    }
+                    Err(e) => {
+                        warn!("Failed to open library DB to save waveform: {e}");
+                    }
+                }
+                let _ = tx.send(BgJobMsg::WaveformDone {
+                    track_id: tid,
+                    peaks,
+                });
+            }
+            Err(e) => {
+                tracing::debug!(
+                    "Waveform peak generation skipped for {}: {e}",
+                    track.path.display()
+                );
+                let _ = tx.send(BgJobMsg::WaveformFailed { track_id: tid });
+            }
+        }
+    });
+}
+
+pub(crate) fn spawn_load_local_lyrics(
+    db_path: PathBuf,
+    track: Track,
+    tx: Sender<BgJobMsg>,
+) {
+    let tid = track.id;
+    std::thread::spawn(move || {
+        let (mut lines, mut is_synced) = crate::panes::lyrics::load_lyrics_for_track(&track);
+        if lines.is_empty() {
+            match LibraryDb::open(&db_path) {
+                Ok(db) => match db.load_lyrics_cache(tid) {
+                    Ok(Some(cached)) => {
+                        (lines, is_synced) = crate::panes::lyrics::parse_lyrics(&cached);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!("Failed to read cached lyrics for track {}: {e}", tid.0);
+                    }
+                },
+                Err(e) => {
+                    warn!("Failed to open library DB for lyrics lookup: {e}");
+                }
+            }
+        }
+        let _ = tx.send(BgJobMsg::LocalLyricsLoaded {
+            track_id: tid,
+            lines,
+            is_synced,
+        });
+    });
+}
+
+pub(crate) fn spawn_list_output_devices(tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let devices = rb_audio::list_output_devices();
+        let _ = tx.send(BgJobMsg::OutputDevicesLoaded(devices));
+    });
+}
+
+pub(crate) fn spawn_incremental_library_scan(
+    db_path: PathBuf,
+    paths: Vec<PathBuf>,
+    tx: Sender<BgJobMsg>,
+) {
+    std::thread::spawn(move || match LibraryDb::open(&db_path) {
+        Ok(mut db) => match db.scan_library_paths_collecting_ids(&paths) {
+            Ok(ids) => match db.load_tracks_by_ids(&ids) {
+                Ok(tracks) => {
+                    let _ = tx.send(BgJobMsg::IncrementalLibraryPathsDone { tracks });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgJobMsg::Error(format!(
+                        "Incremental reload failed: {e}"
+                    )));
+                }
+            },
+            Err(e) => {
+                let _ = tx.send(BgJobMsg::Error(format!(
+                    "Incremental scan failed: {e}"
+                )));
+            }
+        },
+        Err(e) => {
+            let _ = tx.send(BgJobMsg::Error(format!(
+                "Failed to open library DB for incremental scan: {e}"
+            )));
+        }
+    });
+}
+
+pub(crate) fn spawn_tag_updates(
+    db_path: PathBuf,
+    updated_tracks: Vec<Track>,
+    context_label: String,
+    tx: Sender<BgJobMsg>,
+) {
+    std::thread::spawn(move || {
+        let write_results: Vec<Result<Track, String>> = updated_tracks
+            .into_par_iter()
+            .map(|updated| {
+                if updated.subsong_index.is_some() {
+                    return Ok(updated);
+                }
+                match write_track_tags(&updated.path, &updated.tags) {
+                    Ok(()) => Ok(updated),
+                    Err(e) => Err(format!(
+                        "{context_label} tag write failed for {}: {e}",
+                        updated.path.display()
+                    )),
+                }
+            })
+            .collect();
+
+        let mut ready_for_db = Vec::with_capacity(write_results.len());
+        let mut errors = 0_usize;
+        let mut error_samples = Vec::new();
+        for res in write_results {
+            match res {
+                Ok(t) => ready_for_db.push(t),
+                Err(msg) => {
+                    warn!("{msg}");
+                    errors += 1;
+                    if error_samples.len() < 5 {
+                        error_samples.push(msg);
+                    }
+                }
+            }
+        }
+
+        let saved_tracks = if ready_for_db.is_empty() {
+            Vec::new()
+        } else {
+            match LibraryDb::open(&db_path) {
+                Ok(mut db) => match db.upsert_tracks_batch(&ready_for_db) {
+                    Ok(_) => ready_for_db,
+                    Err(e) => {
+                        errors += ready_for_db.len();
+                        error_samples.push(format!(
+                            "Tags written to file(s), but DB save failed: {e}"
+                        ));
+                        Vec::new()
+                    }
+                },
+                Err(e) => {
+                    errors += ready_for_db.len();
+                    error_samples.push(format!(
+                        "Tags written to file(s), but DB open failed: {e}"
+                    ));
+                    Vec::new()
+                }
+            }
+        };
+
+        let _ = tx.send(BgJobMsg::TagUpdatesDone {
+            context_label,
+            saved_tracks,
+            errors,
+            error_samples,
+        });
+    });
+}
+
 impl RustbarApp {
     pub(crate) fn poll_bg_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.bg_rx.try_recv() {
@@ -473,7 +719,9 @@ impl RustbarApp {
                     self.scanning = false;
                     self.tracks = tracks;
                     self.rebuild_track_index();
-                    self.artwork_cache.borrow_mut().invalidate_all();
+                    if stats.tracks_updated > 0 || stats.cue_tracks_added > 0 {
+                        self.artwork_cache.borrow_mut().invalidate_all();
+                    }
                     self.refresh_autoplaylists();
                     self.rebuild_visible_rows();
                     self.log(format!(
@@ -490,11 +738,17 @@ impl RustbarApp {
                 }
                 BgJobMsg::WaveformDone { track_id, peaks } => {
                     self.waveform_pending.remove(&track_id);
-                    if let Err(e) = self.db.save_waveform(track_id, &peaks) {
-                        warn!(
-                            "Failed to cache waveform peaks for track {}: {e}",
-                            track_id.0
-                        );
+                    if self.waveform_cache.len() >= 128 && !self.waveform_cache.contains_key(&track_id)
+                    {
+                        let playing = self.playback.playing_track_id;
+                        if let Some(evict_id) = self
+                            .waveform_cache
+                            .keys()
+                            .copied()
+                            .find(|&id| Some(id) != playing)
+                        {
+                            self.waveform_cache.remove(&evict_id);
+                        }
                     }
                     self.waveform_cache.insert(track_id, peaks);
                 }
@@ -620,8 +874,17 @@ impl RustbarApp {
                     label,
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.tracks = tracks;
-                    self.rebuild_track_index();
+                    for t in tracks {
+                        let tid = t.id;
+                        if let Some(&idx) = self.track_index.get(&tid) {
+                            self.tracks[idx] = t;
+                        } else {
+                            let idx = self.tracks.len();
+                            self.tracks.push(t);
+                            self.track_index.insert(tid, idx);
+                        }
+                        self.invalidate_cell_cache_for(tid);
+                    }
                     self.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
                 }
                 BgJobMsg::FileDialogPaths { target, paths } => {
@@ -642,6 +905,96 @@ impl RustbarApp {
                         self.log(format!("Embedding cover art into {} file(s)...", tracks.len()));
                         spawn_cover_embed(tracks, img_bytes, self.bg_tx.clone());
                     }
+                }
+                BgJobMsg::TagUpdatesDone {
+                    context_label,
+                    saved_tracks,
+                    errors,
+                    error_samples,
+                } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    let saved = saved_tracks.len();
+                    for updated in saved_tracks {
+                        if let Some(&idx) = self.track_index.get(&updated.id) {
+                            self.invalidate_cell_cache_for(updated.id);
+                            self.artwork_cache.borrow_mut().invalidate_track(&updated);
+                            self.tracks[idx] = updated;
+                        }
+                    }
+                    if saved > 0 {
+                        self.rebuild_album_tree();
+                        self.rebuild_facets();
+                        self.refresh_autoplaylists();
+                        self.rebuild_visible_rows();
+                    }
+                    self.lyrics.track_id = None;
+                    self.tag_draft = None;
+                    self.log(format!(
+                        "{context_label} updated {saved} file(s){}.",
+                        if errors > 0 {
+                            format!(" ({errors} error(s))")
+                        } else {
+                            String::new()
+                        }
+                    ));
+                    for msg in error_samples {
+                        self.log(format!("  [{context_label}] {msg}"));
+                    }
+                }
+                BgJobMsg::LocalLyricsLoaded {
+                    track_id,
+                    lines,
+                    is_synced,
+                } => {
+                    if self.lyrics.loading == Some(track_id) {
+                        self.lyrics.loading = None;
+                    }
+                    if self.lyrics.track_id == Some(track_id) {
+                        self.lyrics.lines = lines;
+                        self.lyrics.is_synced = is_synced;
+                        self.lyrics.last_scrolled = None;
+                    }
+                }
+                BgJobMsg::OutputDevicesLoaded(devices) => {
+                    self.prefs_state.available_devices = devices;
+                    self.prefs_state.devices_loaded = true;
+                    self.prefs_state.devices_loading = false;
+                }
+                BgJobMsg::IncrementalLibraryPathsDone { tracks } => {
+                    self.scanning = false;
+                    if tracks.is_empty() {
+                        return;
+                    }
+                    let count = tracks.len();
+                    let mut added_new = false;
+                    for t in tracks {
+                        let tid = t.id;
+                        self.invalidate_cell_cache_for(tid);
+                        self.artwork_cache.borrow_mut().invalidate_track(&t);
+                        if let Some(&idx) = self.track_index.get(&tid) {
+                            self.tracks[idx] = t;
+                        } else {
+                            let idx = self.tracks.len();
+                            self.tracks.push(t);
+                            self.track_index.insert(tid, idx);
+                            added_new = true;
+                        }
+                    }
+                    if added_new {
+                        let lib_ids: Vec<TrackId> = self
+                            .tracks
+                            .iter()
+                            .filter(|t| t.in_library)
+                            .map(|t| t.id)
+                            .collect();
+                        self.cached_library_count = lib_ids.len();
+                        self.cached_all_library_ids = std::sync::Arc::new(lib_ids);
+                    }
+                    self.rebuild_album_tree();
+                    self.invalidate_facets();
+                    self.refresh_autoplaylists();
+                    self.rebuild_visible_rows();
+                    self.log(format!("Incremental scan updated {count} track(s)."));
                 }
                 BgJobMsg::Info(msg) => {
                     self.log(msg);
@@ -672,7 +1025,7 @@ impl RustbarApp {
                 if let Some(&idx) = self.track_index.get(&tid) {
                     self.tracks[idx] = track.clone();
                 }
-                self.cell_cache.borrow_mut().remove(&tid);
+                self.invalidate_cell_cache_for(tid);
                 self.log(format!(
                     "ReplayGain scanned: {:+.2} dB (peak {:.4})",
                     track.replay_gain.track_gain_db.unwrap_or(0.0),
@@ -709,7 +1062,7 @@ impl RustbarApp {
         }
         for t in updated_batch {
             if let Some(&idx) = self.track_index.get(&t.id) {
-                self.cell_cache.borrow_mut().remove(&t.id);
+                self.invalidate_cell_cache_for(t.id);
                 self.tracks[idx] = t;
             }
         }

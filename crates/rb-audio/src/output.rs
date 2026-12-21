@@ -98,7 +98,10 @@ pub(crate) fn output_manager_loop(
                             (r, ch, label, OutputMode::Shared)
                         }
                         Err(e) => {
-                            warn!("Failed to start output stream ({e}); silent fallback");
+                            error!("Failed to start output stream ({e}); falling back to silent sink");
+                            let _ = evt_tx.send(AudioEvent::Error(format!(
+                                "Audio output stream failed ({e}); no audio device active"
+                            )));
                             let (fb_prod, fb_cons) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
                             producer = fb_prod;
                             null_stop = Some(spawn_null_sink(fb_cons, Arc::clone(&metrics)));
@@ -107,7 +110,10 @@ pub(crate) fn output_manager_loop(
                     }
                 }
                 Err(e) => {
-                    warn!("Audio output unavailable ({e}); silent fallback");
+                    error!("Audio output unavailable ({e}); falling back to silent sink");
+                    let _ = evt_tx.send(AudioEvent::Error(format!(
+                        "Audio output unavailable ({e}); no audio device active"
+                    )));
                     null_stop = Some(spawn_null_sink(consumer, Arc::clone(&metrics)));
                     (44100, 2, "Silent Fallback".into(), OutputMode::Shared)
                 }
@@ -156,7 +162,7 @@ fn spawn_null_sink(
 ) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop);
-    let _ = thread::Builder::new().name("rb-null-sink".into()).spawn(move || {
+    if let Err(e) = thread::Builder::new().name("rb-null-sink".into()).spawn(move || {
         let mut local_gen = metrics.flush_req.load(Ordering::Relaxed);
         while !stop_clone.load(Ordering::Relaxed) {
             let req = metrics.flush_req.load(Ordering::Acquire);
@@ -179,7 +185,9 @@ fn spawn_null_sink(
             }
             thread::sleep(Duration::from_millis(10));
         }
-    });
+    }) {
+        error!("Failed to spawn rb-null-sink thread: {e}");
+    }
     stop
 }
 
@@ -394,7 +402,9 @@ pub(crate) fn boost_audio_thread_priority(highest: bool) {
         THREAD_PRIORITY_ABOVE_NORMAL
     };
     unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), prio);
+        if SetThreadPriority(GetCurrentThread(), prio) == 0 {
+            tracing::debug!("SetThreadPriority({prio}) failed");
+        }
     }
 }
 
@@ -412,7 +422,10 @@ impl TimerPeriodGuard {
             fn timeBeginPeriod(u_period: u32) -> u32;
         }
         unsafe {
-            let _ = timeBeginPeriod(period_ms);
+            let res = timeBeginPeriod(period_ms);
+            if res != 0 {
+                tracing::debug!("timeBeginPeriod({period_ms}) returned {res}");
+            }
         }
         Self(period_ms)
     }
@@ -426,7 +439,10 @@ impl Drop for TimerPeriodGuard {
             fn timeEndPeriod(u_period: u32) -> u32;
         }
         unsafe {
-            let _ = timeEndPeriod(self.0);
+            let res = timeEndPeriod(self.0);
+            if res != 0 {
+                tracing::debug!("timeEndPeriod({}) returned {res}", self.0);
+            }
         }
     }
 }

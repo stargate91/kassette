@@ -14,6 +14,8 @@ pub struct SpectrumAnalyzer {
     input: Vec<f32>,
     spectrum: Vec<realfft::num_complex::Complex<f32>>,
     bands: [f32; SPECTRUM_BANDS],
+    bin_ranges: [(usize, usize); SPECTRUM_BANDS],
+    cached_sample_rate: u32,
     frames_since_fft: usize,
 }
 
@@ -33,7 +35,30 @@ impl SpectrumAnalyzer {
             input: vec![0.0; FFT_SIZE],
             spectrum,
             bands: [0.0; SPECTRUM_BANDS],
+            bin_ranges: [(1, 2); SPECTRUM_BANDS],
+            cached_sample_rate: 0,
             frames_since_fft: 0,
+        }
+    }
+
+    fn ensure_bin_ranges(&mut self, sample_rate: u32) {
+        let sr = sample_rate.max(8000);
+        if self.cached_sample_rate == sr {
+            return;
+        }
+        self.cached_sample_rate = sr;
+        let nyquist = (sr as f32) * 0.5;
+        let min_freq = 30.0_f32;
+        let max_freq = nyquist.min(18_000.0);
+        let bin_hz = sr as f32 / FFT_SIZE as f32;
+        let spec_len = self.spectrum.len();
+        for b in 0..SPECTRUM_BANDS {
+            let f0 = min_freq * (max_freq / min_freq).powf(b as f32 / SPECTRUM_BANDS as f32);
+            let f1 =
+                min_freq * (max_freq / min_freq).powf((b + 1) as f32 / SPECTRUM_BANDS as f32);
+            let bin0 = ((f0 / bin_hz).floor() as usize).clamp(1, spec_len - 1);
+            let bin1 = ((f1 / bin_hz).ceil() as usize).clamp(bin0 + 1, spec_len);
+            self.bin_ranges[b] = (bin0, bin1);
         }
     }
 
@@ -74,19 +99,13 @@ impl SpectrumAnalyzer {
             self.input[i] = self.ring[idx] * self.window[i];
         }
 
-        let _ = self.fft.process(&mut self.input, &mut self.spectrum);
-
-        let nyquist = (sample_rate.max(8000) as f32) * 0.5;
-        let min_freq = 30.0_f32;
-        let max_freq = nyquist.min(18_000.0);
-        let bin_hz = sample_rate.max(8000) as f32 / FFT_SIZE as f32;
+        if let Err(e) = self.fft.process(&mut self.input, &mut self.spectrum) {
+            tracing::warn!("Spectrum FFT process failed: {e}");
+        }
+        self.ensure_bin_ranges(sample_rate);
 
         for b in 0..SPECTRUM_BANDS {
-            let f0 = min_freq * (max_freq / min_freq).powf(b as f32 / SPECTRUM_BANDS as f32);
-            let f1 =
-                min_freq * (max_freq / min_freq).powf((b + 1) as f32 / SPECTRUM_BANDS as f32);
-            let bin0 = ((f0 / bin_hz).floor() as usize).clamp(1, self.spectrum.len() - 1);
-            let bin1 = ((f1 / bin_hz).ceil() as usize).clamp(bin0 + 1, self.spectrum.len());
+            let (bin0, bin1) = self.bin_ranges[b];
 
             let mut max_mag = 0.0_f32;
             for c in &self.spectrum[bin0..bin1] {

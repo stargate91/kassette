@@ -23,17 +23,26 @@ pub fn is_audio_file(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|&a| ext.eq_ignore_ascii_case(a)))
 }
 
+pub fn is_fs_remove_or_rename(event: &Event) -> bool {
+    event.kind.is_remove()
+        || matches!(
+            event.kind,
+            notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+        )
+}
+
 impl LibraryDb {
     /// Scans the given library root directories in parallel with `rayon` and upserts changed tracks as `in_library = true`.
     pub fn scan_directories(&mut self, roots: &[PathBuf]) -> Result<ScanStats, LibraryError> {
-        self.scan_paths_with_flag(roots, true)
+        self.scan_paths_with_flag(roots, true, false).map(|(s, _)| s)
     }
 
     fn scan_paths_with_flag(
         &mut self,
         roots: &[PathBuf],
         in_library: bool,
-    ) -> Result<ScanStats, LibraryError> {
+        collect_ids: bool,
+    ) -> Result<(ScanStats, Vec<TrackId>), LibraryError> {
         let mut audio_files = Vec::new();
         let mut cue_files = Vec::new();
 
@@ -50,63 +59,78 @@ impl LibraryDb {
         let mut all_cue_tracks: Vec<Track> = Vec::new();
         let mut cue_backed_paths: HashSet<PathBuf> = HashSet::new();
         for cue_path in &cue_files {
-            if let Ok(cue_tracks) = cue::parse_cue_file(cue_path) {
-                for ct in cue_tracks {
-                    if ct.path.is_file() {
-                        cue_backed_paths.insert(ct.path.clone());
-                        all_cue_tracks.push(ct);
+            match cue::parse_cue_file(cue_path) {
+                Ok(cue_tracks) => {
+                    for ct in cue_tracks {
+                        if ct.path.is_file() {
+                            cue_backed_paths.insert(ct.path.clone());
+                            all_cue_tracks.push(ct);
+                        }
                     }
+                }
+                Err(e) => {
+                    warn!("Failed to parse CUE sheet '{}': {e}", cue_path.display());
+                    stats.errors += 1;
                 }
             }
         }
 
-        // Load existing (path, subsong=0) -> (file_size, modified_unix) to skip unchanged files.
+        // Load existing (path, subsong=0) -> (id, file_size, modified_unix) to skip unchanged files.
         // When scanning library roots (`in_library == true`), only skip entries already marked `in_library = 1`
         // so previously ad-hoc playlist tracks under a newly added root get promoted cleanly.
-        let mut existing: HashMap<String, (u64, i64)> = HashMap::new();
+        let mut existing: HashMap<String, (i64, u64, i64)> = HashMap::new();
         if audio_files.len() <= 64 {
             let sql = if in_library {
-                "SELECT file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0 AND in_library = 1"
+                "SELECT id, file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0 AND in_library = 1"
             } else {
-                "SELECT file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0"
+                "SELECT id, file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0"
             };
             let mut stmt = self.conn.prepare_cached(sql)?;
             for p in &audio_files {
                 let key = p.to_string_lossy();
                 let mut rows = stmt.query_map(params![key.as_ref()], |row| {
-                    Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)?))
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)? as u64,
+                        row.get::<_, i64>(2)?,
+                    ))
                 })?;
                 if let Some(res) = rows.next() {
-                    let (sz, mtime) = res?;
-                    existing.insert(key.into_owned(), (sz, mtime));
+                    let (id, sz, mtime) = res?;
+                    existing.insert(key.into_owned(), (id, sz, mtime));
                 }
             }
         } else {
             let sql = if in_library {
-                "SELECT path, file_size, modified_unix FROM tracks WHERE subsong_index = 0 AND in_library = 1"
+                "SELECT id, path, file_size, modified_unix FROM tracks WHERE subsong_index = 0 AND in_library = 1"
             } else {
-                "SELECT path, file_size, modified_unix FROM tracks WHERE subsong_index = 0"
+                "SELECT id, path, file_size, modified_unix FROM tracks WHERE subsong_index = 0"
             };
             let mut stmt = self.conn.prepare(sql)?;
             let rows = stmt.query_map([], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? as u64,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, i64>(3)?,
                 ))
             })?;
             for r in rows {
-                let (p, sz, mtime) = r?;
-                existing.insert(p, (sz, mtime));
+                let (id, p, sz, mtime) = r?;
+                existing.insert(p, (id, sz, mtime));
             }
         }
 
-        let to_parse: Vec<PathBuf> = audio_files
-            .into_iter()
-            .filter(|p| {
+        enum ScanItem {
+            Skipped(Option<(String, i64, TrackId)>),
+            Parsed(Result<Track, String>),
+        }
+
+        let scan_items: Vec<ScanItem> = audio_files
+            .par_iter()
+            .map(|p| {
                 if cue_backed_paths.contains(p) {
-                    stats.tracks_skipped += 1;
-                    return false;
+                    return ScanItem::Skipped(None);
                 }
                 let key = p.to_string_lossy();
                 if let Ok(meta) = std::fs::metadata(p) {
@@ -117,18 +141,16 @@ impl LibraryDb {
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
-                    if existing.get(key.as_ref()) == Some(&(sz, mtime)) {
-                        stats.tracks_skipped += 1;
-                        return false;
+                    if let Some(&(existing_id, ex_sz, ex_mtime)) = existing.get(key.as_ref())
+                        && (ex_sz, ex_mtime) == (sz, mtime)
+                    {
+                        return ScanItem::Skipped(
+                            collect_ids.then(|| (key.into_owned(), 0, TrackId(existing_id))),
+                        );
                     }
                 }
-                true
+                ScanItem::Parsed(read_track_metadata(p).map_err(|e| format!("{}: {e}", p.display())))
             })
-            .collect();
-
-        let parsed: Vec<Result<Track, String>> = to_parse
-            .par_iter()
-            .map(|p| read_track_metadata(p).map_err(|e| format!("{}: {e}", p.display())))
             .collect();
 
         let cue_audio_props: HashMap<PathBuf, AudioProperties> = cue_backed_paths
@@ -142,15 +164,30 @@ impl LibraryDb {
             })
             .collect();
 
+        let mut matched: Vec<(String, i64, TrackId)> = if collect_ids {
+            Vec::with_capacity(scan_items.len() + all_cue_tracks.len())
+        } else {
+            Vec::new()
+        };
+
         let tx = self.conn.transaction()?;
-        for item in parsed {
+        for item in scan_items {
             match item {
-                Ok(mut track) => {
+                ScanItem::Skipped(entry) => {
+                    stats.tracks_skipped += 1;
+                    if let Some(m) = entry {
+                        matched.push(m);
+                    }
+                }
+                ScanItem::Parsed(Ok(mut track)) => {
                     track.in_library = in_library;
-                    upsert_track_tx(&tx, &track)?;
+                    let tid = upsert_track_tx(&tx, &track)?;
+                    if collect_ids {
+                        matched.push((track.path.to_string_lossy().into_owned(), 0, tid));
+                    }
                     stats.tracks_updated += 1;
                 }
-                Err(e) => {
+                ScanItem::Parsed(Err(e)) => {
                     warn!("Failed to parse audio metadata: {e}");
                     stats.errors += 1;
                 }
@@ -169,7 +206,11 @@ impl LibraryDb {
             if let Some(audio) = cue_audio_props.get(&ct.path) {
                 ct.audio = audio.clone();
             }
-            upsert_track_tx(&tx, &ct)?;
+            let sub_idx = ct.subsong_index.unwrap_or(0) as i64;
+            let tid = upsert_track_tx(&tx, &ct)?;
+            if collect_ids {
+                matched.push((ct.path.to_string_lossy().into_owned(), sub_idx, tid));
+            }
             stats.cue_tracks_added += 1;
         }
 
@@ -182,7 +223,18 @@ impl LibraryDb {
             stats.cue_tracks_added,
             stats.errors
         );
-        Ok(stats)
+
+        if !collect_ids {
+            return Ok((stats, Vec::new()));
+        }
+
+        matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut seen_ids = HashSet::with_capacity(matched.len());
+        let ids: Vec<TrackId> = matched
+            .into_iter()
+            .filter_map(|(_, _, id)| seen_ids.insert(id).then_some(id))
+            .collect();
+        Ok((stats, ids))
     }
 
     /// Scans ad-hoc dropped files/folders/CUE sheets (`in_library = false`) and returns matching TrackIds.
@@ -190,68 +242,40 @@ impl LibraryDb {
         &mut self,
         paths: &[PathBuf],
     ) -> Result<Vec<TrackId>, LibraryError> {
-        self.scan_paths_with_flag(paths, false)?;
+        self.scan_paths_with_flag(paths, false, true).map(|(_, ids)| ids)
+    }
 
-        let mut audio_files = Vec::new();
-        let mut cue_files = Vec::new();
-        for p in paths {
-            collect_files(p, &mut audio_files, &mut cue_files);
-        }
-
-        let mut target_paths: HashSet<String> = audio_files
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        for cue_path in &cue_files {
-            if let Ok(cue_tracks) = cue::parse_cue_file(cue_path) {
-                for ct in cue_tracks {
-                    target_paths.insert(ct.path.to_string_lossy().into_owned());
-                }
-            }
-        }
-
-        if target_paths.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut matched: Vec<(String, i64, TrackId)> = Vec::new();
-        if target_paths.len() <= 64 {
-            let mut stmt = self
-                .conn
-                .prepare_cached("SELECT id, subsong_index FROM tracks WHERE path = ?1")?;
-            for p in &target_paths {
-                let rows = stmt.query_map(params![p.as_str()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-                })?;
-                for r in rows {
-                    let (id, sub) = r?;
-                    matched.push((p.clone(), sub, TrackId(id)));
-                }
-            }
-        } else {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, path, subsong_index FROM tracks")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })?;
-            for r in rows {
-                let (id, p, sub) = r?;
-                if target_paths.contains(&p) {
-                    matched.push((p, sub, TrackId(id)));
-                }
-            }
-        }
-        matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        Ok(matched.into_iter().map(|m| m.2).collect())
+    /// Incrementally scans changed paths inside configured library roots (`in_library = true`) and returns their TrackIds.
+    pub fn scan_library_paths_collecting_ids(
+        &mut self,
+        paths: &[PathBuf],
+    ) -> Result<Vec<TrackId>, LibraryError> {
+        self.scan_paths_with_flag(paths, true, true).map(|(_, ids)| ids)
     }
 }
 
 fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = entry
+                .file_type()
+                .map(|ft| ft.is_dir())
+                .unwrap_or_else(|_| path.is_dir());
+            if is_dir {
+                collect_files(&path, audio, cues);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+            {
+                cues.push(path);
+            } else if is_audio_file(&path) {
+                audio.push(path);
+            }
+        }
+        return;
+    }
     if dir.is_file() {
         if dir
             .extension()
@@ -261,24 +285,6 @@ fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) 
             cues.push(dir.to_path_buf());
         } else if is_audio_file(dir) {
             audio.push(dir.to_path_buf());
-        }
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(&path, audio, cues);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-        {
-            cues.push(path);
-        } else if is_audio_file(&path) {
-            audio.push(path);
         }
     }
 }
@@ -294,7 +300,11 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let tagged_file = lofty::read_from_path(path)?;
+    // Skip reading embedded cover art during library/folder scanning so multi-MB artwork
+    // payloads aren't allocated and immediately discarded for every track.
+    let tagged_file = lofty::probe::Probe::open(path)?
+        .options(lofty::config::ParseOptions::new().read_cover_art(false))
+        .read()?;
     let props = tagged_file.properties();
     let codec = format!("{:?}", tagged_file.file_type()).to_uppercase();
 
@@ -430,7 +440,9 @@ impl LibraryWatcher {
     pub fn watch(roots: &[PathBuf]) -> Result<Self, LibraryError> {
         let (tx, rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |res| {
-            let _ = tx.send(res);
+            if tx.send(res).is_err() {
+                tracing::debug!("LibraryWatcher event receiver closed");
+            }
         })?;
         for root in roots {
             if root.exists()

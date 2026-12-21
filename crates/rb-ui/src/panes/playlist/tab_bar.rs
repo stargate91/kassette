@@ -194,7 +194,11 @@ pub(super) fn draw_playlist_tab_bar(
                 app.focus_search_requested = false;
             }
             if search_resp.changed() {
-                action.rebuild_filter = true;
+                if app.tracks.len() > 1500 {
+                    action.schedule_filter_debounce = true;
+                } else {
+                    action.rebuild_filter = true;
+                }
             }
             let (ico_r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
             paint_icon(ui.painter(), ico_r, IconKind::Search, tokens.text_muted);

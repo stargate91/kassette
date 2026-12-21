@@ -67,6 +67,15 @@ opt-level = 2
 [profile.dev.package.rb-audio]
 opt-level = 2
 
+[profile.dev.package.rb-ui]
+opt-level = 1
+
+[profile.dev.package.rb-library]
+opt-level = 1
+
+[profile.dev.package.rb-titlefmt]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

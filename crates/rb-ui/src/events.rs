@@ -94,18 +94,29 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                 }
                 app.playback.on_track_started(tid, &app.visible_track_ids);
                 app.lyrics.last_scrolled = None;
-                match app.db.increment_play_count(tid) {
-                    Ok(played_ts) => {
-                        if let Some(&idx) = app.track_index.get(&tid) {
-                            app.tracks[idx].play_count += 1;
-                            app.tracks[idx].last_played_unix_secs = Some(played_ts);
-                            app.cell_cache.borrow_mut().remove(&tid);
-                        }
-                        app.rebuild_insights();
-                    }
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let persisted = if let Some(ref tx) = app.db_writer_tx {
+                    tx.send(crate::jobs::DbWriteMsg::IncrementPlayCount(tid)).is_ok()
+                } else {
+                    false
+                };
+                let ok_db = persisted || match app.db.increment_play_count(tid) {
+                    Ok(_) => true,
                     Err(e) => {
                         warn!("Failed to increment play_count for track {}: {e}", tid.0);
+                        false
                     }
+                };
+                if ok_db {
+                    if let Some(&idx) = app.track_index.get(&tid) {
+                        app.tracks[idx].play_count += 1;
+                        app.tracks[idx].last_played_unix_secs = Some(now_unix);
+                        app.cell_cache.borrow_mut().remove(&tid);
+                    }
+                    app.invalidate_insights();
                 }
                 app.ensure_waveform(tid);
                 app.ensure_dock_artwork(tid);
@@ -143,7 +154,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                     } else {
                         app.tracks[idx].tags.set_single("TITLE", title.clone());
                     }
-                    app.cell_cache.borrow_mut().remove(&track_id);
+                    app.invalidate_cell_cache_for(track_id);
                     if app.playback.playing_track_id == Some(track_id) {
                         let t = app.tracks[idx].clone();
                         let title_win = app.window_title_pattern.evaluate(&t);
@@ -196,16 +207,100 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
         app.last_os_media_sync = Instant::now();
     }
 
-    // Poll filesystem watcher with 1.5s debounce
-    if let Some(ref watcher) = app.watcher {
-        while watcher.events.try_recv().is_ok() {
-            app.last_fs_event = Some(Instant::now());
+    // Tick debounced playlist / library search filters
+    let now = Instant::now();
+    if let Some(due) = app.pending_playlist_filter_at {
+        if now >= due {
+            app.pending_playlist_filter_at = None;
+            app.rebuild_visible_rows();
+        } else {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
         }
+    }
+    if let Some(due) = app.pending_library_filter_at {
+        if now >= due {
+            app.pending_library_filter_at = None;
+            app.applied_library_search_query = app.library_search_query.clone();
+        } else {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
+    }
+
+    // Poll filesystem watcher with 1.5s debounce and incremental path filtering
+    let mut watcher_disconnected = false;
+    if let Some(ref watcher) = app.watcher {
+        let suppressed = app
+            .suppress_fs_watcher_until
+            .is_some_and(|until| Instant::now() < until);
+        loop {
+            match watcher.events.try_recv() {
+                Ok(Ok(ev)) => {
+                    if suppressed {
+                        continue;
+                    }
+                    let mut relevant = false;
+                    if rb_library::is_fs_remove_or_rename(&ev) {
+                        for p in &ev.paths {
+                            let is_cue = p
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+                            if rb_library::is_audio_file(p) || is_cue || p.extension().is_none() {
+                                relevant = true;
+                                app.fs_full_rescan_needed = true;
+                            }
+                        }
+                    } else {
+                        for p in ev.paths {
+                            let is_cue = p
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+                            if is_cue {
+                                relevant = true;
+                                app.fs_full_rescan_needed = true;
+                            } else if rb_library::is_audio_file(&p) {
+                                relevant = true;
+                                if app.pending_fs_paths.len() < 32 {
+                                    app.pending_fs_paths.insert(p);
+                                } else {
+                                    app.fs_full_rescan_needed = true;
+                                }
+                            } else if p.is_dir() {
+                                relevant = true;
+                                app.fs_full_rescan_needed = true;
+                            }
+                        }
+                    }
+                    if relevant {
+                        app.last_fs_event = Some(Instant::now());
+                    }
+                }
+                Ok(Err(e)) => {
+                    warn!("Filesystem watcher reported an error: {e}");
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    warn!("Filesystem watcher channel disconnected");
+                    watcher_disconnected = true;
+                    break;
+                }
+            }
+        }
+    }
+    if watcher_disconnected {
+        app.watcher = None;
     }
     if let Some(t0) = app.last_fs_event
         && t0.elapsed() >= Duration::from_millis(1500)
     {
         app.last_fs_event = None;
-        app.trigger_rescan(Vec::new());
+        let need_full = std::mem::take(&mut app.fs_full_rescan_needed);
+        let paths: Vec<PathBuf> = app.pending_fs_paths.drain().collect();
+        if need_full || paths.is_empty() || paths.len() > 32 {
+            app.trigger_rescan(Vec::new());
+        } else {
+            app.trigger_incremental_library_scan(paths);
+        }
     }
 }

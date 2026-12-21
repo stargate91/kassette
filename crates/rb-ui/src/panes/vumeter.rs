@@ -170,6 +170,26 @@ pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &
     }
 }
 
+struct VuDialLut {
+    arc_dirs: [(f32, f32); 29],
+    tick_dirs: [(&'static str, f32, f32, bool); 5],
+}
+
+static VU_DIAL_LUT: std::sync::LazyLock<VuDialLut> = std::sync::LazyLock::new(|| {
+    let start_ang = -138.0_f32.to_radians();
+    let end_ang = -42.0_f32.to_radians();
+    let arc_dirs = std::array::from_fn(|i| {
+        let a = start_ang + (end_ang - start_ang) * (i as f32 / 28.0);
+        (a.cos(), a.sin())
+    });
+    let ticks = [(0.0, "-20"), (0.35, "-10"), (0.60, "-6"), (0.80, "0"), (1.0, "+3")];
+    let tick_dirs = ticks.map(|(t, lbl)| {
+        let a = start_ang + (end_ang - start_ang) * t;
+        (lbl, a.cos(), a.sin(), t >= 0.80)
+    });
+    VuDialLut { arc_dirs, tick_dirs }
+});
+
 fn draw_analog_vu_gauge(
     ui: &mut egui::Ui,
     channel: &str,
@@ -199,37 +219,29 @@ fn draw_analog_vu_gauge(
 
     let pivot = Pos2::new(rect.center().x, rect.bottom() - 10.0);
     let radius = (rect.width() * 0.44).min(rect.height() - 24.0).max(16.0);
-    // Sweep from -138 deg to -42 deg (top-left to top-right in screen coords where -Y is up)
     let start_ang = -138.0_f32.to_radians();
     let end_ang = -42.0_f32.to_radians();
 
-    // Draw scale arc & red overload zone (> 0.80)
-    let steps = 28;
-    for s in 0..steps {
-        let t0 = s as f32 / steps as f32;
-        let t1 = (s + 1) as f32 / steps as f32;
-        let a0 = start_ang + (end_ang - start_ang) * t0;
-        let a1 = start_ang + (end_ang - start_ang) * t1;
-        let col = if t0 >= 0.80 {
-            tokens.danger
-        } else {
-            tokens.text_muted
-        };
-        p.line_segment(
-            [
-                pivot + Vec2::new(a0.cos(), a0.sin()) * radius,
-                pivot + Vec2::new(a1.cos(), a1.sin()) * radius,
-            ],
-            Stroke::new(if t0 >= 0.80 { 2.5 } else { 1.5 }, col),
-        );
+    // Draw scale arc & red overload zone (> 0.80) using precomputed trig directions
+    let lut = &*VU_DIAL_LUT;
+    let split = 23_usize; // step 22..28 corresponds to t >= 0.80 (23/28 = 0.82)
+    let mut normal_pts = Vec::with_capacity(split + 1);
+    for &(cx, cy) in &lut.arc_dirs[..=split] {
+        normal_pts.push(pivot + Vec2::new(cx, cy) * radius);
     }
+    p.add(egui::Shape::line(normal_pts, Stroke::new(1.5, tokens.text_muted)));
+
+    let mut hot_pts = Vec::with_capacity(lut.arc_dirs.len() - split);
+    for &(cx, cy) in &lut.arc_dirs[split..] {
+        hot_pts.push(pivot + Vec2::new(cx, cy) * radius);
+    }
+    p.add(egui::Shape::line(hot_pts, Stroke::new(2.5, tokens.danger)));
 
     if radius >= 38.0 {
         let label_font = egui::FontId::monospace(9.5);
-        for (t, lbl) in [(0.0, "-20"), (0.35, "-10"), (0.60, "-6"), (0.80, "0"), (1.0, "+3")] {
-            let ang = start_ang + (end_ang - start_ang) * t;
-            let dir = Vec2::new(ang.cos(), ang.sin());
-            let col = if t >= 0.80 { tokens.danger } else { tokens.text_muted };
+        for &(lbl, cx, cy, is_hot) in &lut.tick_dirs {
+            let dir = Vec2::new(cx, cy);
+            let col = if is_hot { tokens.danger } else { tokens.text_muted };
             p.line_segment([pivot + dir * (radius - 5.0), pivot + dir * radius], Stroke::new(1.2, col));
             p.text(
                 pivot + dir * (radius - 14.0),

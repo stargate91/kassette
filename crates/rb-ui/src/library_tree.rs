@@ -3,6 +3,7 @@ use rb_titlefmt::QueryExpr;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AlbumSortMode {
@@ -38,6 +39,8 @@ impl AlbumSortMode {
 pub(crate) struct AlbumCard {
     pub(crate) artist: String,
     pub(crate) album: String,
+    pub(crate) artist_lower: String,
+    pub(crate) album_lower: String,
     pub(crate) year: String,
     pub(crate) sample_track_id: TrackId,
     pub(crate) track_ids: Vec<TrackId>,
@@ -87,7 +90,7 @@ pub(crate) struct LibraryTreeNode {
     pub(crate) track_id: Option<TrackId>,
     pub(crate) tooltip: Option<String>,
     pub(crate) filter_artist_album: Option<(String, Option<String>)>,
-    pub(crate) track_ids: Vec<TrackId>,
+    pub(crate) track_ids: Arc<Vec<TrackId>>,
     pub(crate) children: Vec<LibraryTreeNode>,
 }
 
@@ -211,7 +214,9 @@ fn format_library_track_tooltip(track: &Track) -> String {
     format!("{}\n{dur}{codec}", track.path.display())
 }
 
-fn track_sort_key(track: &Track, mode: LibraryViewMode) -> (String, u32, u32, String, u32) {
+type TrackSortKey = (String, u32, u32, String, u32);
+
+fn track_sort_key(track: &Track, mode: LibraryViewMode) -> TrackSortKey {
     let fname = track_filename_label(track).to_ascii_lowercase();
     let sub = track.subsong_index.unwrap_or(0);
     if mode == LibraryViewMode::FolderStructure {
@@ -245,12 +250,12 @@ fn make_track_leaf_nodes(
     track_map: &HashMap<TrackId, &Track>,
     mode: LibraryViewMode,
 ) -> (Vec<TrackId>, Vec<LibraryTreeNode>) {
-    let mut sorted: Vec<TrackId> = ids.to_vec();
-    sorted.sort_by(|a, b| {
-        let ka = track_map.get(a).map(|t| track_sort_key(t, mode));
-        let kb = track_map.get(b).map(|t| track_sort_key(t, mode));
-        ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
-    });
+    let mut keyed: Vec<(TrackId, Option<TrackSortKey>)> = ids
+        .iter()
+        .map(|&id| (id, track_map.get(&id).map(|t| track_sort_key(t, mode))))
+        .collect();
+    keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.0.cmp(&b.0.0)));
+    let sorted: Vec<TrackId> = keyed.into_iter().map(|(id, _)| id).collect();
     let leaves = sorted
         .iter()
         .filter_map(|&tid| {
@@ -261,7 +266,7 @@ fn make_track_leaf_nodes(
                 track_id: Some(tid),
                 tooltip: Some(format_library_track_tooltip(t)),
                 filter_artist_album: None,
-                track_ids: vec![tid],
+                track_ids: Arc::new(vec![tid]),
                 children: Vec::new(),
             })
         })
@@ -344,7 +349,7 @@ fn filter_nodes_recursive(
                 sub_ids.extend_from_slice(&ch.track_ids);
             }
             let mut cloned = node.clone();
-            cloned.track_ids = sub_ids;
+            cloned.track_ids = Arc::new(sub_ids);
             cloned.children = filtered_children;
             out.push(cloned);
         }
@@ -392,7 +397,7 @@ impl FolderBuildNode {
                     track_id: None,
                     tooltip: None,
                     filter_artist_album: None,
-                    track_ids: all_ids,
+                    track_ids: Arc::new(all_ids),
                     children,
                 }
             })
@@ -485,7 +490,7 @@ pub(crate) fn build_library_tree(
                                 track_id: None,
                                 tooltip: None,
                                 filter_artist_album: Some((art.clone(), Some(alb))),
-                                track_ids: sorted_ids,
+                                track_ids: Arc::new(sorted_ids),
                                 children: leaves,
                             }
                         })
@@ -496,7 +501,7 @@ pub(crate) fn build_library_tree(
                         track_id: None,
                         tooltip: None,
                         filter_artist_album: Some((art, None)),
-                        track_ids: all_ids,
+                        track_ids: Arc::new(all_ids),
                         children,
                     }
                 })
@@ -522,7 +527,7 @@ pub(crate) fn build_library_tree(
                         track_id: None,
                         tooltip: None,
                         filter_artist_album: None,
-                        track_ids: sorted_ids,
+                        track_ids: Arc::new(sorted_ids),
                         children: leaves,
                     }
                 })
@@ -546,7 +551,7 @@ pub(crate) fn build_library_tree(
                         tooltip: None,
                         filter_artist_album: Some((art.clone(), None)),
                         label: art,
-                        track_ids: sorted_ids,
+                        track_ids: Arc::new(sorted_ids),
                         children: leaves,
                     }
                 })
@@ -606,7 +611,7 @@ pub(crate) fn build_library_tree(
                                 track_id: None,
                                 tooltip: None,
                                 filter_artist_album: (!art.is_empty()).then_some((art, Some(alb))),
-                                track_ids: sorted_ids,
+                                track_ids: Arc::new(sorted_ids),
                                 children: leaves,
                             }
                         })
@@ -617,7 +622,7 @@ pub(crate) fn build_library_tree(
                         track_id: None,
                         tooltip: None,
                         filter_artist_album: None,
-                        track_ids: all_ids,
+                        track_ids: Arc::new(all_ids),
                         children,
                     }
                 })
@@ -652,11 +657,15 @@ pub(crate) fn build_album_cards(tracks: &[Track]) -> Vec<AlbumCard> {
         } else {
             album_raw
         };
-        let key = (artist.to_ascii_lowercase(), album.to_ascii_lowercase());
+        let artist_lower = artist.to_ascii_lowercase();
+        let album_lower = album.to_ascii_lowercase();
+        let key = (artist_lower.clone(), album_lower.clone());
         let year = t.tags.get_first("DATE").unwrap_or("").to_string();
         let entry = map.entry(key).or_insert_with(|| AlbumCard {
             artist: artist.clone(),
             album: album.clone(),
+            artist_lower,
+            album_lower,
             year: year.clone(),
             sample_track_id: t.id,
             track_ids: Vec::new(),
@@ -797,7 +806,7 @@ mod tests {
         let dir_tree = build_library_tree(&tracks, LibraryViewMode::FolderStructure, &roots);
         assert_eq!(dir_tree.len(), 1);
         assert_eq!(dir_tree[0].label, "Music");
-        assert_eq!(dir_tree[0].track_ids, vec![TrackId(2), TrackId(1)]);
+        assert_eq!(dir_tree[0].track_ids.as_slice(), &[TrackId(2), TrackId(1)]);
         assert_eq!(dir_tree[0].children.len(), 2);
         assert_eq!(dir_tree[0].children[0].label, "Dubstep");
         assert_eq!(dir_tree[0].children[1].label, "Techno");
@@ -815,7 +824,7 @@ mod tests {
             &HashMap::from([(TrackId(1), 0), (TrackId(2), 1)]),
         );
         assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].track_ids, vec![TrackId(2)]);
+        assert_eq!(filtered[0].track_ids.as_slice(), &[TrackId(2)]);
 
         let genre_tree = build_library_tree(&tracks, LibraryViewMode::Genre, &roots);
         assert_eq!(genre_tree[0].label, "Dubstep");

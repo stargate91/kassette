@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -12,6 +11,7 @@ pub(crate) struct LyricsState {
     pub(crate) is_synced: bool,
     pub(crate) follow_selection: bool,
     pub(crate) backdrop: bool,
+    pub(crate) loading: Option<TrackId>,
     pub(crate) fetching: Option<TrackId>,
     pub(crate) last_scrolled: Option<usize>,
 }
@@ -24,6 +24,7 @@ impl LyricsState {
             is_synced: false,
             follow_selection: false,
             backdrop,
+            loading: None,
             fetching: None,
             last_scrolled: None,
         }
@@ -177,20 +178,18 @@ pub(crate) fn show_lyrics_pane(
 
     if app.lyrics.track_id != Some(tid) {
         app.lyrics.track_id = Some(tid);
-        if let Some(t) = app.get_track(tid) {
-            let (mut lines, mut synced) = load_lyrics_for_track(t);
-            if lines.is_empty()
-                && let Ok(Some(cached)) = app.db.load_lyrics_cache(tid)
-            {
-                let (c_lines, c_synced) = parse_lyrics(&cached);
-                lines = c_lines;
-                synced = c_synced;
-            }
-            app.lyrics.lines = lines;
-            app.lyrics.is_synced = synced;
+        app.lyrics.lines.clear();
+        app.lyrics.is_synced = false;
+        app.lyrics.last_scrolled = None;
+        if let Some(t) = app.get_track(tid).cloned() {
+            app.lyrics.loading = Some(tid);
+            crate::jobs::spawn_load_local_lyrics(
+                app.db_path.clone(),
+                t,
+                app.bg_tx.clone(),
+            );
         } else {
-            app.lyrics.lines.clear();
-            app.lyrics.is_synced = false;
+            app.lyrics.loading = None;
         }
     }
 
@@ -198,31 +197,30 @@ pub(crate) fn show_lyrics_pane(
     let body_rect = ui.available_rect_before_wrap();
     if app.lyrics.backdrop
         && let Some(t) = app.get_track(tid)
-    {
-        let key = ArtworkKey::for_track(t);
-        if let Some((tex_id, _)) = app
+        && let Some((tex_id, _)) = app
             .artwork_cache
             .borrow_mut()
-            .get_or_request_thumb(&key, &t.path)
-        {
-            let side = body_rect.width().min(body_rect.height()).max(64.0);
-            let img_rect = Rect::from_center_size(body_rect.center(), Vec2::splat(side));
-            let p = ui.painter_at(body_rect);
-            p.image(
-                tex_id,
-                img_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::from_rgba_unmultiplied(255, 255, 255, if tokens.is_dark { 28 } else { 22 }),
-            );
-        }
+            .get_or_request_thumb_for_track(t)
+    {
+        let side = body_rect.width().min(body_rect.height()).max(64.0);
+        let img_rect = Rect::from_center_size(body_rect.center(), Vec2::splat(side));
+        let p = ui.painter_at(body_rect);
+        p.image(
+            tex_id,
+            img_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::from_rgba_unmultiplied(255, 255, 255, if tokens.is_dark { 28 } else { 22 }),
+        );
     }
 
     if app.lyrics.lines.is_empty() {
+        let msg = if app.lyrics.loading == Some(tid) {
+            "Loading lyrics..."
+        } else {
+            "No local or embedded lyrics found. Click 'Fetch LRCLIB' to look up online."
+        };
         ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("No local or embedded lyrics found. Click 'Fetch LRCLIB' to look up online.")
-                    .color(tokens.text_muted),
-            );
+            ui.label(RichText::new(msg).color(tokens.text_muted));
         });
         return;
     }

@@ -2,7 +2,8 @@ mod query;
 
 pub use query::QueryExpr;
 
-use rb_core::{Track, format_duration_ms};
+use rb_core::{Track, format_duration_ms_into};
+use std::fmt::Write;
 use std::path::Path;
 use thiserror::Error;
 
@@ -116,13 +117,6 @@ impl EvalValue {
         }
     }
 
-    fn literal(s: impl Into<String>) -> Self {
-        Self {
-            text: s.into(),
-            present: false,
-        }
-    }
-
     fn present(s: impl Into<String>) -> Self {
         Self {
             text: s.into(),
@@ -142,14 +136,33 @@ impl TitleFormat {
         Ok(Self { nodes })
     }
 
+    /// Evaluates the compiled pattern into `out` (stripping any `$rgb(...)` markers), reusing `out`'s allocation.
+    pub fn evaluate_into(&self, track: &Track, out: &mut String) {
+        out.clear();
+        eval_nodes_into(&self.nodes, track, out);
+        if out.contains(RGB_SENTINEL_START) {
+            let stripped = strip_style_sentinels(out);
+            out.clear();
+            out.push_str(&stripped);
+        }
+    }
+
     /// Evaluates the compiled pattern against a `Track` (stripping any `$rgb(...)` markers).
     pub fn evaluate(&self, track: &Track) -> String {
-        strip_style_sentinels(&eval_nodes(&self.nodes, track).text)
+        let mut out = String::with_capacity(64);
+        eval_nodes_into(&self.nodes, track, &mut out);
+        if out.contains(RGB_SENTINEL_START) {
+            strip_style_sentinels(&out)
+        } else {
+            out
+        }
     }
 
     /// Evaluates the compiled pattern into styled spans honoring `$rgb(r,g,b)` / `$rgb()`.
     pub fn evaluate_styled(&self, track: &Track) -> Vec<StyledSpan> {
-        parse_styled_spans(&eval_nodes(&self.nodes, track).text)
+        let mut out = String::with_capacity(64);
+        eval_nodes_into(&self.nodes, track, &mut out);
+        parse_styled_spans(&out)
     }
 
     /// Evaluates and returns both text and truthiness.
@@ -329,196 +342,351 @@ fn flush_lit(lit: &mut String, nodes: &mut Vec<Node>) {
 
 fn eval_nodes(nodes: &[Node], track: &Track) -> EvalValue {
     let mut out = String::new();
+    let present = eval_nodes_into(nodes, track, &mut out);
+    EvalValue { text: out, present }
+}
+
+fn eval_nodes_into(nodes: &[Node], track: &Track, out: &mut String) -> bool {
     let mut any_present = false;
 
     for node in nodes {
         match node {
             Node::Literal(s) => out.push_str(s),
             Node::Field(name) => {
-                let v = resolve_field(name, track);
-                any_present |= v.present;
-                out.push_str(&v.text);
+                any_present |= resolve_field_into(name, track, out);
             }
             Node::Conditional(inner) => {
-                let v = eval_nodes(inner, track);
-                if v.present {
+                let start_len = out.len();
+                if eval_nodes_into(inner, track, out) {
                     any_present = true;
-                    out.push_str(&v.text);
+                } else {
+                    out.truncate(start_len);
                 }
             }
             Node::Func { name, args } => {
-                let v = eval_func(name, args, track);
-                any_present |= v.present;
-                out.push_str(&v.text);
+                any_present |= eval_func_into(name, args, track, out);
             }
         }
     }
 
-    EvalValue {
-        text: out,
-        present: any_present,
+    any_present
+}
+
+fn push_joined(vals: &[String], sep: &str, out: &mut String) {
+    for (i, v) in vals.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(v);
+    }
+}
+
+/// Resolves a foobar2000 `%field%` reference into `out` and returns its truthiness.
+pub fn resolve_field_into(name: &str, track: &Track, out: &mut String) -> bool {
+    let trimmed = name.trim();
+    let mut stack_buf = [0_u8; 64];
+    if trimmed.is_ascii() && trimmed.len() <= stack_buf.len() {
+        for (dst, &b) in stack_buf.iter_mut().zip(trimmed.as_bytes()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        let key = std::str::from_utf8(&stack_buf[..trimmed.len()]).expect("ascii");
+        resolve_field_normalized_into(key, track, out)
+    } else {
+        let owned = trimmed.to_ascii_lowercase();
+        resolve_field_normalized_into(&owned, track, out)
     }
 }
 
 /// Resolves a foobar2000 `%field%` reference against `Track`.
 pub fn resolve_field(name: &str, track: &Track) -> EvalValue {
-    let key = name.trim().to_ascii_lowercase();
-    match key.as_str() {
+    let mut text = String::new();
+    let present = resolve_field_into(name, track, &mut text);
+    EvalValue { text, present }
+}
+
+fn resolve_field_normalized_into(key: &str, track: &Track, out: &mut String) -> bool {
+    match key {
         "title" => {
             if let Some(v) = track.tags.get_first("TITLE") {
-                EvalValue::present(v)
+                out.push_str(v);
+                true
             } else {
                 let fname = track
                     .path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("Unknown");
-                EvalValue::literal(fname)
+                out.push_str(fname);
+                false
             }
         }
         "artist" => {
-            if let Some(v) = track
-                .tags
-                .joined("ARTIST", ", ")
-                .or_else(|| track.tags.joined("ALBUM ARTIST", ", "))
-                .or_else(|| track.tags.joined("ALBUMARTIST", ", "))
-                .or_else(|| track.tags.joined("COMPOSER", ", "))
-                .or_else(|| track.tags.joined("PERFORMER", ", "))
-            {
-                EvalValue::present(v)
-            } else {
-                EvalValue::literal("?")
+            for tag_key in ["ARTIST", "ALBUM ARTIST", "ALBUMARTIST", "COMPOSER", "PERFORMER"] {
+                let vals = track.tags.get_all(tag_key);
+                if !vals.is_empty() {
+                    push_joined(vals, ", ", out);
+                    return true;
+                }
             }
+            out.push('?');
+            false
         }
         "album artist" | "albumartist" => {
-            if let Some(v) = track
-                .tags
-                .joined("ALBUM ARTIST", ", ")
-                .or_else(|| track.tags.joined("ALBUMARTIST", ", "))
-                .or_else(|| track.tags.joined("ARTIST", ", "))
-            {
-                EvalValue::present(v)
-            } else {
-                EvalValue::literal("?")
+            for tag_key in ["ALBUM ARTIST", "ALBUMARTIST", "ARTIST"] {
+                let vals = track.tags.get_all(tag_key);
+                if !vals.is_empty() {
+                    push_joined(vals, ", ", out);
+                    return true;
+                }
             }
+            out.push('?');
+            false
         }
         "track artist" => {
             let album_artist = track
                 .tags
-                .joined("ALBUM ARTIST", ", ")
-                .or_else(|| track.tags.joined("ALBUMARTIST", ", "));
-            let artist = track.tags.joined("ARTIST", ", ");
+                .joined_cow("ALBUM ARTIST", ", ")
+                .or_else(|| track.tags.joined_cow("ALBUMARTIST", ", "));
+            let artist = track.tags.joined_cow("ARTIST", ", ");
             match (album_artist, artist) {
-                (Some(aa), Some(a)) if !aa.eq_ignore_ascii_case(&a) => EvalValue::present(a),
-                _ => EvalValue::empty(),
+                (Some(aa), Some(a)) if !aa.eq_ignore_ascii_case(&a) => {
+                    out.push_str(&a);
+                    true
+                }
+                _ => false,
             }
         }
         "album" => match track.tags.get_first("ALBUM") {
-            Some(v) => EvalValue::present(v),
-            None => EvalValue::empty(),
+            Some(v) => {
+                out.push_str(v);
+                true
+            }
+            None => false,
         },
         "date" | "year" => match track.tags.get_first("DATE").or_else(|| track.tags.get_first("YEAR")) {
-            Some(v) => EvalValue::present(v),
-            None => EvalValue::empty(),
+            Some(v) => {
+                out.push_str(v);
+                true
+            }
+            None => false,
         },
         "tracknumber" | "track" => match track.tags.get_first("TRACKNUMBER") {
             Some(v) => {
                 let base = v.split('/').next().unwrap_or(v).trim();
                 if let Ok(n) = base.parse::<u32>() {
-                    EvalValue::present(format!("{n:02}"))
+                    let _ = write!(out, "{n:02}");
                 } else {
-                    EvalValue::present(base)
+                    out.push_str(base);
                 }
+                true
             }
-            None => EvalValue::empty(),
+            None => false,
         },
         "discnumber" | "disc" => match track.tags.get_first("DISCNUMBER") {
-            Some(v) => EvalValue::present(v.split('/').next().unwrap_or(v).trim()),
-            None => EvalValue::empty(),
+            Some(v) => {
+                out.push_str(v.split('/').next().unwrap_or(v).trim());
+                true
+            }
+            None => false,
         },
-        "length" => EvalValue::present(format_duration_ms(track.effective_duration_ms())),
+        "length" => {
+            format_duration_ms_into(track.effective_duration_ms(), out);
+            true
+        }
         "length_seconds" => {
-            EvalValue::present((track.effective_duration_ms() / 1000).to_string())
+            let _ = write!(out, "{}", track.effective_duration_ms() / 1000);
+            true
         }
         "codec" => {
             if track.audio.codec.is_empty() {
-                EvalValue::empty()
+                false
             } else {
-                EvalValue::present(&track.audio.codec)
+                out.push_str(&track.audio.codec);
+                true
             }
         }
         "bitrate" => match track.audio.bitrate_kbps {
-            Some(b) => EvalValue::present(b.to_string()),
-            None => EvalValue::empty(),
+            Some(b) => {
+                let _ = write!(out, "{b}");
+                true
+            }
+            None => false,
         },
         "samplerate" => {
             if track.audio.sample_rate > 0 {
-                EvalValue::present(track.audio.sample_rate.to_string())
+                let _ = write!(out, "{}", track.audio.sample_rate);
+                true
             } else {
-                EvalValue::empty()
+                false
             }
         }
         "channels" => match track.audio.channels {
-            1 => EvalValue::present("mono"),
-            2 => EvalValue::present("stereo"),
-            n if n > 0 => EvalValue::present(format!("{n}ch")),
-            _ => EvalValue::empty(),
+            1 => {
+                out.push_str("mono");
+                true
+            }
+            2 => {
+                out.push_str("stereo");
+                true
+            }
+            n if n > 0 => {
+                let _ = write!(out, "{n}ch");
+                true
+            }
+            _ => false,
         },
-        "filename" => EvalValue::present(
-            track
-                .path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(""),
-        ),
-        "filename_ext" => EvalValue::present(
-            track
-                .path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(""),
-        ),
-        "directoryname" => EvalValue::present(
-            track
-                .path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|s| s.to_str())
-                .unwrap_or(""),
-        ),
-        "path" => EvalValue::present(track.path.to_string_lossy().into_owned()),
-        "filesize" => EvalValue::present(track.file_size.to_string()),
+        "filename" => {
+            out.push_str(
+                track
+                    .path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(""),
+            );
+            true
+        }
+        "filename_ext" => {
+            out.push_str(
+                track
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(""),
+            );
+            true
+        }
+        "directoryname" => {
+            out.push_str(
+                track
+                    .path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(""),
+            );
+            true
+        }
+        "path" => {
+            out.push_str(&track.path.to_string_lossy());
+            true
+        }
+        "filesize" => {
+            let _ = write!(out, "{}", track.file_size);
+            true
+        }
         "rating" => match track.rating {
-            Some(r) => EvalValue::present(r.to_string()),
-            None => EvalValue::empty(),
+            Some(r) => {
+                let _ = write!(out, "{r}");
+                true
+            }
+            None => false,
         },
-        "play_count" => EvalValue::present(track.play_count.to_string()),
+        "play_count" => {
+            let _ = write!(out, "{}", track.play_count);
+            true
+        }
         "added" => {
             if track.added_unix_secs > 0 {
-                EvalValue::present(track.added_unix_secs.to_string())
+                let _ = write!(out, "{}", track.added_unix_secs);
+                true
             } else {
-                EvalValue::empty()
+                false
             }
         }
         "last_played" => match track.last_played_unix_secs {
-            Some(ts) if ts > 0 => EvalValue::present(ts.to_string()),
-            _ => EvalValue::empty(),
+            Some(ts) if ts > 0 => {
+                let _ = write!(out, "{ts}");
+                true
+            }
+            _ => false,
         },
         "replaygain_track_gain" => match track.replay_gain.track_gain_db {
-            Some(g) => EvalValue::present(format!("{g:+.2} dB")),
-            None => EvalValue::empty(),
+            Some(g) => {
+                let _ = write!(out, "{g:+.2} dB");
+                true
+            }
+            None => false,
         },
         "replaygain_album_gain" => match track.replay_gain.album_gain_db {
-            Some(g) => EvalValue::present(format!("{g:+.2} dB")),
-            None => EvalValue::empty(),
+            Some(g) => {
+                let _ = write!(out, "{g:+.2} dB");
+                true
+            }
+            None => false,
         },
         _ => {
-            let vals = track.tags.get_all(&key);
+            let vals = track.tags.get_all(key);
             if vals.is_empty() {
-                EvalValue::empty()
+                false
             } else {
-                EvalValue::present(vals.join(", "))
+                push_joined(vals, ", ", out);
+                true
             }
+        }
+    }
+}
+
+fn eval_func_into(name: &str, args: &[Vec<Node>], track: &Track, out: &mut String) -> bool {
+    match name {
+        "if" => {
+            let mut cond_buf = String::new();
+            let cond = args
+                .first()
+                .is_some_and(|n| eval_nodes_into(n, track, &mut cond_buf));
+            let branch = if cond { args.get(1) } else { args.get(2) };
+            branch.is_some_and(|n| eval_nodes_into(n, track, out))
+        }
+        "if2" => {
+            let start = out.len();
+            if args.first().is_some_and(|n| eval_nodes_into(n, track, out)) {
+                return true;
+            }
+            out.truncate(start);
+            args.get(1).is_some_and(|n| eval_nodes_into(n, track, out))
+        }
+        "if3" => {
+            for arg_nodes in args {
+                let start = out.len();
+                if eval_nodes_into(arg_nodes, track, out) {
+                    return true;
+                }
+                out.truncate(start);
+            }
+            false
+        }
+        "and" => {
+            if args.is_empty() {
+                return false;
+            }
+            let mut tmp = String::new();
+            for arg_nodes in args {
+                tmp.clear();
+                if !eval_nodes_into(arg_nodes, track, &mut tmp) {
+                    return false;
+                }
+            }
+            true
+        }
+        "or" => {
+            let mut tmp = String::new();
+            for arg_nodes in args {
+                tmp.clear();
+                if eval_nodes_into(arg_nodes, track, &mut tmp) {
+                    return true;
+                }
+            }
+            false
+        }
+        "not" => {
+            let mut tmp = String::new();
+            !args
+                .first()
+                .is_some_and(|n| eval_nodes_into(n, track, &mut tmp))
+        }
+        _ => {
+            let v = eval_func(name, args, track);
+            out.push_str(&v.text);
+            v.present
         }
     }
 }

@@ -2,7 +2,7 @@ mod ipc;
 
 use directories::ProjectDirs;
 use eframe::egui;
-use rb_ui::RustbarApp;
+use rb_ui::{RustbarApp, ThemeConfig, build_cassette_icon_data};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tracing_appender::non_blocking::WorkerGuard;
@@ -67,40 +67,19 @@ fn collect_startup_paths() -> Vec<PathBuf> {
         .collect()
 }
 
-fn migrate_legacy_db(new_db: &Path) {
-    if new_db.exists() {
-        return;
-    }
-    let Some(old_dirs) = ProjectDirs::from("io", "rustbar", "rustbar2026") else {
-        return;
-    };
-    let old_db = old_dirs.data_local_dir().join("library.db");
-    if old_db.is_file()
-        && let Some(parent) = new_db.parent()
-        && std::fs::create_dir_all(parent).is_ok()
-    {
-        match std::fs::copy(&old_db, new_db) {
-            Ok(_) => tracing::info!("Migrated legacy library.db from {}", old_db.display()),
-            Err(e) => tracing::warn!("Failed to migrate legacy library.db: {e}"),
-        }
-    }
-}
-
 fn main() -> eframe::Result {
     let portable_dir = resolve_portable_dir();
     let portable_mode = portable_dir.is_some();
     let startup_paths = collect_startup_paths();
     let data_dir = portable_dir.clone().unwrap_or_else(|| {
         ProjectDirs::from("io", "kassette", "Kassette")
-            .map(|d| d.data_local_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."))
+            .expect("OS did not provide a local data directory")
+            .data_local_dir()
+            .to_path_buf()
     });
     let log_dir = data_dir.join("logs");
     let _log_guard = init_logging(&log_dir);
     let db_path = data_dir.join("library.db");
-    if !portable_mode {
-        migrate_legacy_db(&db_path);
-    }
 
     let ipc_port_file = data_dir.join("instance.port");
     if ipc::try_send_to_existing_instance(&ipc_port_file, &startup_paths) {
@@ -119,6 +98,10 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([640.0, 420.0])
+            .with_icon(Arc::new(build_cassette_icon_data(
+                ThemeConfig::default().accent_rgb,
+                64,
+            )))
             .with_drag_and_drop(true),
         ..Default::default()
     };

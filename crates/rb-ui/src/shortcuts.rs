@@ -315,7 +315,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
                 }
             }
             ShortcutAction::SelectAll => {
-                app.selected_rows = (0..app.visible_track_ids.len()).collect();
+                app.selected_rows.replace((0..app.visible_track_ids.len()).collect());
             }
             ShortcutAction::PlayPause => app.toggle_play_pause(),
             ShortcutAction::PlaySelected => {

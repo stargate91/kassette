@@ -27,9 +27,9 @@ pub(crate) fn draw_custom_titlebar(
                 .inner_margin(egui::Margin::symmetric(8, 4)),
         )
         .show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             ui.horizontal(|ui| {
                 draw_brand_badge(ui, accent);
-                ui.strong("Kassette");
                 ui.add_space(4.0);
 
                 // Draw menu buttons inside a compact horizontal scope without MenuBar::ui(),

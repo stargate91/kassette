@@ -1,4 +1,4 @@
-use crate::{EvalValue, TitleFmtError, resolve_field};
+use crate::{TitleFmtError, resolve_field_into};
 use rb_core::Track;
 
 /// Library / Autoplaylist query engine supporting foobar2000 query syntax.
@@ -15,6 +15,21 @@ pub enum QueryExpr {
     Equal { field: String, value: i64 },
     Present { field: String },
     Missing { field: String },
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
 }
 
 impl QueryExpr {
@@ -35,53 +50,62 @@ impl QueryExpr {
     }
 
     pub fn matches(&self, track: &Track) -> bool {
+        let mut scratch = String::new();
+        self.matches_with_scratch(track, &mut scratch)
+    }
+
+    fn matches_with_scratch(&self, track: &Track, buf: &mut String) -> bool {
         match self {
-            QueryExpr::And(a, b) => a.matches(track) && b.matches(track),
-            QueryExpr::Or(a, b) => a.matches(track) || b.matches(track),
-            QueryExpr::Not(a) => !a.matches(track),
+            QueryExpr::And(a, b) => {
+                a.matches_with_scratch(track, buf) && b.matches_with_scratch(track, buf)
+            }
+            QueryExpr::Or(a, b) => {
+                a.matches_with_scratch(track, buf) || b.matches_with_scratch(track, buf)
+            }
+            QueryExpr::Not(a) => !a.matches_with_scratch(track, buf),
             QueryExpr::FreeText(q) => {
-                let q = q.to_lowercase();
-                let haystacks = [
-                    resolve_field("artist", track).text,
-                    resolve_field("album", track).text,
-                    resolve_field("title", track).text,
-                    resolve_field("genre", track).text,
-                    track.path.to_string_lossy().into_owned(),
-                ];
-                haystacks.iter().any(|h| h.to_lowercase().contains(&q))
+                for field in ["artist", "album", "title", "genre"] {
+                    buf.clear();
+                    resolve_field_into(field, track, buf);
+                    if contains_ignore_case(buf, q) {
+                        return true;
+                    }
+                }
+                contains_ignore_case(&track.path.to_string_lossy(), q)
             }
             QueryExpr::Has { field, value } => {
-                let v = eval_query_field(field, track);
-                v.present && v.text.to_lowercase().contains(&value.to_lowercase())
+                let present = eval_query_field_into(field, track, buf);
+                present && contains_ignore_case(buf, value)
             }
             QueryExpr::Is { field, value } => {
-                let v = eval_query_field(field, track);
-                v.present && v.text.eq_ignore_ascii_case(value)
+                let present = eval_query_field_into(field, track, buf);
+                present && buf.eq_ignore_ascii_case(value)
             }
             QueryExpr::Greater { field, value } => {
-                let v = eval_query_field(field, track);
-                v.present && v.text.trim().parse::<i64>().is_ok_and(|n| n > *value)
+                let present = eval_query_field_into(field, track, buf);
+                present && buf.trim().parse::<i64>().is_ok_and(|n| n > *value)
             }
             QueryExpr::Less { field, value } => {
-                let v = eval_query_field(field, track);
-                v.present && v.text.trim().parse::<i64>().is_ok_and(|n| n < *value)
+                let present = eval_query_field_into(field, track, buf);
+                present && buf.trim().parse::<i64>().is_ok_and(|n| n < *value)
             }
             QueryExpr::Equal { field, value } => {
-                let v = eval_query_field(field, track);
-                v.present && v.text.trim().parse::<i64>().is_ok_and(|n| n == *value)
+                let present = eval_query_field_into(field, track, buf);
+                present && buf.trim().parse::<i64>().is_ok_and(|n| n == *value)
             }
-            QueryExpr::Present { field } => eval_query_field(field, track).present,
-            QueryExpr::Missing { field } => !eval_query_field(field, track).present,
+            QueryExpr::Present { field } => eval_query_field_into(field, track, buf),
+            QueryExpr::Missing { field } => !eval_query_field_into(field, track, buf),
         }
     }
 }
 
-fn eval_query_field(field: &str, track: &Track) -> EvalValue {
+fn eval_query_field_into(field: &str, track: &Track, buf: &mut String) -> bool {
+    buf.clear();
     let trimmed = field.trim();
     if trimmed.starts_with('%') && trimmed.ends_with('%') && trimmed.len() >= 2 {
-        resolve_field(&trimmed[1..trimmed.len() - 1], track)
+        resolve_field_into(&trimmed[1..trimmed.len() - 1], track, buf)
     } else {
-        resolve_field(trimmed, track)
+        resolve_field_into(trimmed, track, buf)
     }
 }
 
@@ -197,7 +221,10 @@ fn parse_primary(tokens: &[String], idx: &mut usize) -> Result<QueryExpr, TitleF
                 *idx += 1;
                 return match op {
                     "IS" => Ok(QueryExpr::Is { field, value: val }),
-                    "HAS" => Ok(QueryExpr::Has { field, value: val }),
+                    "HAS" => Ok(QueryExpr::Has {
+                        field,
+                        value: val.to_lowercase(),
+                    }),
                     "GREATER" => Ok(QueryExpr::Greater {
                         field,
                         value: val
@@ -223,7 +250,7 @@ fn parse_primary(tokens: &[String], idx: &mut usize) -> Result<QueryExpr, TitleF
         }
     }
 
-    Ok(QueryExpr::FreeText(field))
+    Ok(QueryExpr::FreeText(field.to_lowercase()))
 }
 
 #[cfg(test)]

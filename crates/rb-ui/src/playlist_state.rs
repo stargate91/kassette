@@ -185,7 +185,7 @@ impl RustbarApp {
         if pl.id.0 > 0
             && let Some(ref tx) = self.db_writer_tx
         {
-            if let Err(e) = tx.send(pl.clone()) {
+            if let Err(e) = tx.send(crate::jobs::DbWriteMsg::SavePlaylist(pl.clone())) {
                 error!("Playlist writer channel closed: {e}");
                 self.console_log
                     .push(format!("Warning: failed to queue playlist save: {e}"));
@@ -251,8 +251,13 @@ impl RustbarApp {
             active_index: None,
             auto_query: None,
         };
-        if let Ok(pid) = self.db.save_playlist(&pl) {
-            pl.id = pid;
+        match self.db.save_playlist(&pl) {
+            Ok(pid) => pl.id = pid,
+            Err(e) => {
+                error!("Failed to persist new playlist '{}': {e}", pl.name);
+                self.console_log
+                    .push(format!("Failed to save playlist '{}': {e}", pl.name));
+            }
         }
         self.playlists.push(pl);
         self.active_playlist_idx = self.playlists.len() - 1;
@@ -300,27 +305,64 @@ impl RustbarApp {
     }
 
     pub(crate) fn refresh_autoplaylists(&mut self) {
-        for pl in &mut self.playlists {
-            if let Some(ref q) = pl.auto_query
-                && let Ok(Some(expr)) = QueryExpr::parse(q)
-            {
-                pl.tracks = self
-                    .tracks
-                    .iter()
-                    .filter(|t| t.in_library && expr.matches(t))
-                    .map(|t| t.id)
-                    .collect();
+        self.stale_autoplaylists.clear();
+        let active = self.active_playlist_idx;
+        for (idx, pl) in self.playlists.iter_mut().enumerate() {
+            let Some(ref q) = pl.auto_query else {
+                continue;
+            };
+            if idx == active {
+                if let Ok(Some(expr)) = QueryExpr::parse(q) {
+                    pl.tracks = self
+                        .tracks
+                        .iter()
+                        .filter(|t| t.in_library && expr.matches(t))
+                        .map(|t| t.id)
+                        .collect();
+                }
+            } else {
+                self.stale_autoplaylists.insert(pl.id);
             }
         }
     }
 
+    pub(crate) fn ensure_autoplaylist_fresh(&mut self, pl_idx: usize) {
+        let Some(pl) = self.playlists.get_mut(pl_idx) else {
+            return;
+        };
+        if !self.stale_autoplaylists.remove(&pl.id) {
+            return;
+        }
+        if let Some(ref q) = pl.auto_query
+            && let Ok(Some(expr)) = QueryExpr::parse(q)
+        {
+            pl.tracks = self
+                .tracks
+                .iter()
+                .filter(|t| t.in_library && expr.matches(t))
+                .map(|t| t.id)
+                .collect();
+        }
+    }
+
     pub(crate) fn rebuild_visible_rows(&mut self) {
+        self.ensure_autoplaylist_fresh(self.active_playlist_idx);
+        if self.facets_dirty && self.facets.has_active_filter() {
+            self.ensure_facets();
+        }
         let browsing_library = self.has_library_browse_filter();
         let node_filter_set: Option<HashSet<TrackId>> = self
             .library_node_filter
             .as_ref()
             .map(|(_, ids)| ids.iter().copied().collect());
-        let query = QueryExpr::parse(&self.search_query).ok().flatten();
+        let query = match QueryExpr::parse(&self.search_query) {
+            Ok(q) => q,
+            Err(e) => {
+                tracing::debug!("Invalid playlist filter query '{}': {e}", self.search_query);
+                None
+            }
+        };
+        let facet_allow = self.facets.matching_ids.as_ref();
 
         let matches_filters = |t: &Track| -> bool {
             if let Some(ref allow) = node_filter_set
@@ -328,7 +370,9 @@ impl RustbarApp {
             {
                 return false;
             }
-            if !self.facets.matches_track(t, self.facets.patterns.len()) {
+            if let Some(allow) = facet_allow
+                && !allow.contains(&t.id)
+            {
                 return false;
             }
             if let Some((ref art, ref alb_opt)) = self.album_filter
@@ -352,6 +396,7 @@ impl RustbarApp {
         } else {
             let Some(pl) = self.playlists.get(self.active_playlist_idx) else {
                 self.visible_track_ids.clear();
+                self.metadata_rev.set(self.metadata_rev.get().wrapping_add(1));
                 return;
             };
             self.visible_track_ids = pl
@@ -365,6 +410,7 @@ impl RustbarApp {
         if let Some((col_nr, asc)) = self.sort_col {
             self.apply_sort(col_nr, asc);
         }
+        self.metadata_rev.set(self.metadata_rev.get().wrapping_add(1));
         self.rebuild_display_rows();
         self.sync_playing_row_idx();
         self.rebuild_shuffle_deck();
@@ -399,11 +445,14 @@ impl RustbarApp {
         let mut keyed: Vec<(TrackId, String)> = self
             .visible_track_ids
             .iter()
-            .filter_map(|&tid| self.get_track(tid).map(|t| (tid, tf.evaluate(t))))
+            .filter_map(|&tid| {
+                self.get_track(tid)
+                    .map(|t| (tid, tf.evaluate(t).to_lowercase()))
+            })
             .collect();
 
         keyed.sort_by(|a, b| {
-            let ord = a.1.to_lowercase().cmp(&b.1.to_lowercase());
+            let ord = a.1.cmp(&b.1);
             if asc { ord } else { ord.reverse() }
         });
         self.visible_track_ids = keyed.into_iter().map(|(id, _)| id).collect();
@@ -412,6 +461,7 @@ impl RustbarApp {
     }
 
     pub(crate) fn duplicate_playlist(&mut self, idx: usize) {
+        self.ensure_autoplaylist_fresh(idx);
         let Some(src) = self.playlists.get(idx) else {
             return;
         };
@@ -577,7 +627,7 @@ impl RustbarApp {
         if !self.manual_reorder_allowed() {
             return;
         }
-        let mut sel = self.selected_rows.clone();
+        let mut sel = (*self.selected_rows).clone();
         if sel.is_empty()
             && let Some(r) = self.primary_row
         {
@@ -599,7 +649,7 @@ impl RustbarApp {
             new_sel.iter().next_back().copied()
         };
         self.primary_row = new_primary;
-        self.selected_rows = new_sel;
+        self.selected_rows.replace(new_sel);
         if let Some(p) = new_primary {
             self.scroll_to_row = Some(p);
         }

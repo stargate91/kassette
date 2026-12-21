@@ -73,14 +73,40 @@ pub(crate) fn show_playlist_view(
         }
     }
 
+    let table_id = TableState::id(ui, egui::IdSalt::new("playlist_table"));
+    if app.playlist_table_id != Some(table_id) {
+        action.set_playlist_table_id = Some(table_id);
+    }
+
     let col_ids: Vec<egui::Id> = (0..app.columns.len())
-        .map(|i| egui::Id::unique(("pl_col", i)))
+        .map(playlist_col_id)
         .collect();
+    // Seed/resync TableState before Table::show so egui_table never triggers its
+    // `is_new` / `needs_refit` sizing_pass, which collapses custom-painted columns to tiny widths.
+    let needs_seed = match TableState::load(ui.ctx(), table_id) {
+        None => true,
+        Some(ts) => {
+            ts.columns.len() != col_ids.len()
+                || col_ids
+                    .iter()
+                    .any(|cid| ts.columns.get(cid).is_none_or(|cs| cs.needs_refit))
+        }
+    };
+    if needs_seed {
+        sync_playlist_table_state(ui.ctx(), table_id, &app.columns);
+    }
+
     let cols: Vec<Column> = app
         .columns
         .iter()
         .enumerate()
-        .map(|(i, c)| Column::new(c.width).id(col_ids[i]).resizable(true))
+        .map(|(i, c)| {
+            let range = playlist_col_range(i);
+            Column::new(range.clamp(c.width))
+                .range(range)
+                .id(col_ids[i])
+                .resizable(true)
+        })
         .collect();
 
     let grouped = app.group_by_album;
@@ -110,6 +136,8 @@ pub(crate) fn show_playlist_view(
         tokens,
         can_reorder,
         grouped,
+        table_x_range: (table_drop_rect.left(), table_drop_rect.right()),
+        last_eval_row: None,
     };
 
     let mut table = Table::new()
@@ -121,13 +149,12 @@ pub(crate) fn show_playlist_view(
     if let Some(row) = scroll_target {
         table = table.scroll_to_row(row as u64, Some(Align::Center));
     }
+    let prev_selectable = ui.style().interaction.selectable_labels;
+    ui.style_mut().interaction.selectable_labels = false;
     table.show(ui, &mut delegate);
+    ui.style_mut().interaction.selectable_labels = prev_selectable;
 
     // Sync user column resizing back into ColumnSpec so it persists in PersistedUiState.
-    let table_id = TableState::id(ui, egui::IdSalt::new("playlist_table"));
-    if app.playlist_table_id != Some(table_id) {
-        action.set_playlist_table_id = Some(table_id);
-    }
     if let Some(tstate) = TableState::load(ui.ctx(), table_id) {
         let mut updates = Vec::new();
         for (idx, cid) in col_ids.iter().enumerate() {
@@ -148,6 +175,71 @@ pub(crate) fn show_playlist_view(
         && action.drag_drop_reorder.is_none()
     {
         action.set_dragging_row = Some(None);
+    }
+    if app.dragging_col.is_some()
+        && ui.input(|i| i.pointer.any_released())
+        && action.reorder_column.is_none()
+    {
+        action.set_dragging_col = Some(None);
+    }
+}
+
+pub(crate) fn playlist_col_id(col_idx: usize) -> egui::Id {
+    egui::Id::unique(("pl_col", col_idx))
+}
+
+pub(crate) fn playlist_col_range(col_idx: usize) -> egui::Rangef {
+    if col_idx == 0 {
+        egui::Rangef::new(36.0, 160.0)
+    } else {
+        egui::Rangef::new(40.0, 1400.0)
+    }
+}
+
+/// Writes `columns` widths directly into `egui_table::TableState` with `needs_refit = false`
+/// so adding/reordering/resetting columns preserves their configured widths instead of triggering
+/// an `auto_size` pass.
+pub(crate) fn sync_playlist_table_state(
+    ctx: &egui::Context,
+    table_id: egui::Id,
+    columns: &[crate::ColumnSpec],
+) {
+    let mut state = TableState::default();
+    for (idx, col) in columns.iter().enumerate() {
+        let range = playlist_col_range(idx);
+        state.columns.insert(
+            playlist_col_id(idx),
+            egui_table::ColumnState {
+                width: range.clamp(col.width),
+                needs_refit: false,
+            },
+        );
+    }
+    state.store(ctx, table_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ColumnSpec;
+
+    #[test]
+    fn sync_playlist_table_state_preserves_widths_without_refit() {
+        let ctx = egui::Context::default();
+        let table_id = egui::Id::unique("test_playlist_table");
+        let cols = ColumnSpec::defaults();
+
+        sync_playlist_table_state(&ctx, table_id, &cols);
+        let loaded = TableState::load(&ctx, table_id).expect("TableState should be stored");
+        assert_eq!(loaded.columns.len(), cols.len());
+        for (idx, col) in cols.iter().enumerate() {
+            let cs = loaded
+                .columns
+                .get(&playlist_col_id(idx))
+                .expect("column state missing");
+            assert!((cs.width - col.width).abs() < 0.01);
+            assert!(!cs.needs_refit);
+        }
     }
 }
 

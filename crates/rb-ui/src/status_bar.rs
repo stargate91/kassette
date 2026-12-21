@@ -3,7 +3,45 @@ use crate::icons::{IconKind, paint_icon};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
-use rb_core::format_duration_ms;
+use rb_core::{TrackId, format_duration_ms};
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct CachedStatusText {
+    track_id: TrackId,
+    rev: u64,
+    text: Arc<str>,
+}
+
+fn cached_status_text(app: &RustbarApp, ui: &egui::Ui) -> Arc<str> {
+    let Some(tid) = app.playback.playing_track_id else {
+        return Arc::from("Ready.");
+    };
+    let Some(t) = app.get_track(tid) else {
+        return Arc::from("Ready.");
+    };
+    let cache_id = egui::Id::unique("status_bar_text_cache");
+    let rev = app.metadata_rev.get();
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<CachedStatusText>(cache_id)
+            .filter(|c| c.track_id == tid && c.rev == rev)
+            .map(|c| c.text)
+    }) {
+        return hit;
+    }
+    let text: Arc<str> = Arc::from(app.status_pattern.evaluate(t));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedStatusText {
+                track_id: tid,
+                rev,
+                text: Arc::clone(&text),
+            },
+        );
+    });
+    text
+}
 
 pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let accent = tokens.accent;
@@ -106,17 +144,13 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
 
                 // Fill remaining left space so status text truncates cleanly before colliding
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let status_text = if let Some(tid) = app.playback.playing_track_id
-                        && let Some(t) = app.get_track(tid)
-                    {
-                        app.status_pattern.evaluate(t)
-                    } else {
-                        "Ready.".into()
-                    };
+                    let status_text = cached_status_text(app, ui);
                     let status_resp = ui
                         .add(
                             egui::Label::new(
-                                RichText::new(status_text).small().color(tokens.text_muted),
+                                RichText::new(status_text.as_ref())
+                                    .small()
+                                    .color(tokens.text_muted),
                             )
                             .truncate()
                             .sense(egui::Sense::click()),

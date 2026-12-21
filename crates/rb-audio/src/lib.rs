@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
+use tracing::{error, warn};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -315,7 +316,7 @@ impl SharedPlaybackMetrics {
     }
 }
 
-pub(crate) const RING_CAPACITY: usize = 48_000 * 2 * 4;
+pub(crate) const RING_CAPACITY: usize = 192_000 * 2 * 2;
 
 pub(crate) struct SmoothGain {
     pub(crate) current: f32,
@@ -396,12 +397,9 @@ impl AudioEngine {
                 );
             })?;
 
-        let (producer, out_rate, out_channels) = init_done_rx
-            .recv()
-            .unwrap_or_else(|_| {
-                let (p, _) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
-                (p, 44100, 2)
-            });
+        let (producer, out_rate, out_channels) = init_done_rx.recv().map_err(|_| {
+            AudioError::Cpal("audio output manager thread terminated during startup".into())
+        })?;
 
         metrics.output_sample_rate.store(out_rate, Ordering::Relaxed);
 
@@ -439,11 +437,17 @@ impl AudioEngine {
                     .store(v.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
             }
             AudioCommand::SetOutputConfig { device, mode } => {
-                let _ = self.out_tx.send(OutputRequest::UserConfig { device, mode });
-                let _ = self.cmd_tx.send(AudioCommand::SetOutputConfig { device: None, mode });
+                if let Err(e) = self.out_tx.send(OutputRequest::UserConfig { device, mode }) {
+                    error!("AudioEngine failed to send OutputRequest: {e}");
+                }
+                if let Err(e) = self.cmd_tx.send(AudioCommand::SetOutputConfig { device: None, mode }) {
+                    warn!("AudioEngine failed to send SetOutputConfig: {e}");
+                }
             }
             other => {
-                let _ = self.cmd_tx.send(other);
+                if let Err(e) = self.cmd_tx.send(other) {
+                    warn!("AudioEngine failed to send AudioCommand: {e}");
+                }
             }
         }
     }

@@ -43,6 +43,7 @@ enum DecoderBackend {
         icy_rx: Option<Receiver<String>>,
         last_icy_title: Option<String>,
         byte_buf: Vec<u8>,
+        byte_pos: usize,
         read_chunk: Vec<u8>,
         produced_any: bool,
     },
@@ -56,6 +57,7 @@ pub(crate) struct OpenedDecoder {
     src_channels: usize,
     resampler: Option<Fft<f32>>,
     resample_in: Vec<f32>,
+    resample_in_pos: usize,
     pcm_scratch: Vec<f32>,
     stereo_scratch: Vec<f32>,
     resample_chunk_scratch: Vec<f32>,
@@ -154,7 +156,7 @@ fn spawn_ffmpeg_stream(
         } else {
             (None, None)
         };
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("rb-ffmpeg-stderr".into())
             .spawn(move || {
                 let reader = BufReader::new(se);
@@ -175,7 +177,10 @@ fn spawn_ffmpeg_stream(
                         }
                     }
                 }
-            });
+            })
+        {
+            warn!("Failed to spawn FFmpeg stderr reader thread: {e}");
+        }
         rx
     } else {
         None
@@ -253,6 +258,7 @@ impl OpenedDecoder {
                 icy_rx,
                 last_icy_title: None,
                 byte_buf: Vec::new(),
+                byte_pos: 0,
                 read_chunk: vec![0_u8; 32 * 1024],
                 produced_any: false,
             },
@@ -260,6 +266,7 @@ impl OpenedDecoder {
             src_channels: 2,
             resampler,
             resample_in: Vec::new(),
+            resample_in_pos: 0,
             pcm_scratch: Vec::new(),
             stereo_scratch: Vec::new(),
             resample_chunk_scratch: Vec::new(),
@@ -302,8 +309,15 @@ impl OpenedDecoder {
             (st.id, params)
         };
 
-        let src_rate = audio_params.sample_rate.unwrap_or(out_rate);
-        let src_channels = audio_params.channels.as_ref().map(|c| c.count()).unwrap_or(2).max(1);
+        let src_rate = audio_params
+            .sample_rate
+            .ok_or_else(|| AudioError::Decode("missing audio sample rate".into()))?;
+        let src_channels = audio_params
+            .channels
+            .as_ref()
+            .map(|c| c.count())
+            .filter(|&c| c > 0)
+            .ok_or_else(|| AudioError::Decode("missing audio channel layout".into()))?;
 
         let decoder = opus_codec::get_codecs()
             .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
@@ -313,18 +327,27 @@ impl OpenedDecoder {
 
         let start_offset_ms = track.start_ms.unwrap_or(0);
         if start_offset_ms > 0 {
-            let time = Time::try_from_secs_f64(start_offset_ms as f64 / 1000.0).unwrap_or_default();
-            if let Err(e) = reader.seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(track_idx),
-                },
-            ) {
-                warn!(
-                    "Initial CUE seek to {start_offset_ms} ms failed for {}: {e}",
-                    track.path.display()
-                );
+            match Time::try_from_secs_f64(start_offset_ms as f64 / 1000.0) {
+                Some(time) => {
+                    if let Err(e) = reader.seek(
+                        SeekMode::Accurate,
+                        SeekTo::Time {
+                            time,
+                            track_id: Some(track_idx),
+                        },
+                    ) {
+                        warn!(
+                            "Initial CUE seek to {start_offset_ms} ms failed for {}: {e}",
+                            track.path.display()
+                        );
+                    }
+                }
+                None => {
+                    warn!(
+                        "Invalid CUE start timestamp ({start_offset_ms} ms) for {}",
+                        track.path.display()
+                    );
+                }
             }
         }
         debug!(
@@ -346,6 +369,7 @@ impl OpenedDecoder {
             src_channels,
             resampler,
             resample_in: Vec::new(),
+            resample_in_pos: 0,
             pcm_scratch: Vec::new(),
             stereo_scratch: Vec::new(),
             resample_chunk_scratch: Vec::new(),
@@ -360,6 +384,7 @@ impl OpenedDecoder {
     pub(crate) fn reconfigure_output_rate(&mut self, out_rate: u32) -> Result<(), AudioError> {
         self.resampler = build_resampler(self.src_rate, out_rate)?;
         self.resample_in.clear();
+        self.resample_in_pos = 0;
         self.out_pending.clear();
         self.out_pending_pos = 0;
         Ok(())
@@ -384,6 +409,7 @@ impl OpenedDecoder {
                     Ok(_) => {
                         decoder.reset();
                         self.resample_in.clear();
+                        self.resample_in_pos = 0;
                         self.out_pending.clear();
                         self.out_pending_pos = 0;
                         self.frames_decoded = (abs_ms * self.src_rate as u64) / 1000;
@@ -403,6 +429,7 @@ impl OpenedDecoder {
                 icy_rx,
                 last_icy_title,
                 byte_buf,
+                byte_pos,
                 ..
             } => match spawn_ffmpeg_stream(&self.track.path, abs_ms, self.src_rate) {
                 Ok(spawned) => {
@@ -412,7 +439,9 @@ impl OpenedDecoder {
                     *icy_rx = spawned.icy_rx;
                     *last_icy_title = None;
                     byte_buf.clear();
+                    *byte_pos = 0;
                     self.resample_in.clear();
+                    self.resample_in_pos = 0;
                     self.out_pending.clear();
                     self.out_pending_pos = 0;
                     self.frames_decoded = (abs_ms * self.src_rate as u64) / 1000;
@@ -471,26 +500,35 @@ impl OpenedDecoder {
         dsp: &mut DspRack,
     ) -> Result<bool, AudioError> {
         if let Some(ref mut rs) = self.resampler
-            && !self.resample_in.is_empty()
+            && self.resample_in_pos < self.resample_in.len()
         {
-            let rem_frames = self.resample_in.len() / 2;
+            let tail = &self.resample_in[self.resample_in_pos..];
+            let rem_frames = tail.len() / 2;
             let chunk_in = rs.input_frames_next();
-            let mut padded = Vec::with_capacity(chunk_in * 2);
-            padded.extend_from_slice(&self.resample_in);
-            padded.resize(chunk_in * 2, 0.0);
+            self.resample_chunk_scratch.clear();
+            self.resample_chunk_scratch.extend_from_slice(tail);
+            self.resample_chunk_scratch.resize(chunk_in * 2, 0.0);
+            let padded = std::mem::take(&mut self.resample_chunk_scratch);
             let in_buf = InterleavedOwned::new_from(padded, 2, chunk_in)
                 .map_err(|e| AudioError::Decode(e.to_string()))?;
-            let mut out_buf = InterleavedOwned::<f32>::new(0.0, 2, rs.output_frames_next());
+            let out_frames = rs.output_frames_next();
+            let mut out_vec = std::mem::take(&mut self.resample_out_scratch);
+            out_vec.resize(out_frames * 2, 0.0);
+            let mut out_buf = InterleavedOwned::new_from(out_vec, 2, out_frames)
+                .map_err(|e| AudioError::Decode(e.to_string()))?;
             let indexing = Indexing::new().partial_len(rem_frames.min(chunk_in));
             let (_, produced) = rs
                 .process_into_buffer(&in_buf, &mut out_buf, Some(&indexing))
                 .map_err(|e| AudioError::Decode(e.to_string()))?;
-            let data = out_buf.take_data();
+            self.resample_chunk_scratch = in_buf.take_data();
+            let mut data = out_buf.take_data();
             let take = (produced * 2).min(data.len());
-            let mut stereo = data[..take].to_vec();
-            dsp.process_stereo_vec(&mut stereo, gain);
-            push_adapted_channels(&stereo, out_channels, 1.0, &mut self.out_pending);
+            data.truncate(take);
+            dsp.process_stereo_vec(&mut data, gain);
+            push_adapted_channels(&data, out_channels, 1.0, &mut self.out_pending);
+            self.resample_out_scratch = data;
             self.resample_in.clear();
+            self.resample_in_pos = 0;
             if !self.out_pending.is_empty() {
                 return Ok(true);
             }
@@ -508,7 +546,7 @@ impl OpenedDecoder {
             self.resample_in.extend_from_slice(&self.stereo_scratch);
             let chunk_frames = rs.input_frames_next();
             let chunk_samples = chunk_frames * 2;
-            let mut offset = 0usize;
+            let mut offset = self.resample_in_pos;
             while self.resample_in.len().saturating_sub(offset) >= chunk_samples {
                 self.resample_chunk_scratch.clear();
                 self.resample_chunk_scratch
@@ -533,8 +571,13 @@ impl OpenedDecoder {
                 push_adapted_channels(&data, out_channels, 1.0, &mut self.out_pending);
                 self.resample_out_scratch = data;
             }
-            if offset > 0 {
-                self.resample_in.drain(..offset);
+            self.resample_in_pos = offset;
+            if self.resample_in_pos >= self.resample_in.len() {
+                self.resample_in.clear();
+                self.resample_in_pos = 0;
+            } else if self.resample_in_pos >= 16_384 {
+                self.resample_in.drain(..self.resample_in_pos);
+                self.resample_in_pos = 0;
             }
             Ok(!self.out_pending.is_empty())
         } else {
@@ -586,7 +629,13 @@ impl OpenedDecoder {
 
                     let decoded = match decoder.decode(&packet) {
                         Ok(buf) => buf,
-                        Err(SymphoniaError::DecodeError(_)) => continue,
+                        Err(SymphoniaError::DecodeError(msg)) => {
+                            debug!(
+                                "Skipping corrupted packet in {}: {msg}",
+                                self.track.path.display()
+                            );
+                            continue;
+                        }
                         Err(e) => return Err(AudioError::Decode(e.to_string())),
                     };
 
@@ -608,6 +657,7 @@ impl OpenedDecoder {
                     stdout,
                     stderr_tail,
                     byte_buf,
+                    byte_pos,
                     read_chunk,
                     produced_any,
                     ..
@@ -633,17 +683,25 @@ impl OpenedDecoder {
                         return self.flush_resampler_tail(out_channels, gain, dsp);
                     }
                     byte_buf.extend_from_slice(&read_chunk[..n]);
-                    let usable_bytes = (byte_buf.len() / 8) * 8;
+                    let avail = byte_buf.len().saturating_sub(*byte_pos);
+                    let usable_bytes = (avail / 8) * 8;
                     if usable_bytes == 0 {
                         continue;
                     }
                     *produced_any = true;
                     self.stereo_scratch.clear();
                     self.stereo_scratch.reserve(usable_bytes / 4);
-                    for chunk in byte_buf[..usable_bytes].as_chunks::<4>().0 {
+                    for chunk in byte_buf[*byte_pos..*byte_pos + usable_bytes].as_chunks::<4>().0 {
                         self.stereo_scratch.push(f32::from_le_bytes(*chunk));
                     }
-                    byte_buf.drain(..usable_bytes);
+                    *byte_pos += usable_bytes;
+                    if *byte_pos >= byte_buf.len() {
+                        byte_buf.clear();
+                        *byte_pos = 0;
+                    } else if *byte_pos >= 32 * 1024 {
+                        byte_buf.drain(..*byte_pos);
+                        *byte_pos = 0;
+                    }
                     self.frames_decoded += (self.stereo_scratch.len() / 2) as u64;
                     if self.push_stereo_from_scratch(out_channels, gain, dsp)? {
                         return Ok(true);

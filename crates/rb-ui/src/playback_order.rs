@@ -101,10 +101,14 @@ pub(crate) fn next_index_for_order(
             if shuffle_order.is_empty() {
                 None
             } else {
-                let pos = shuffle_order
-                    .iter()
-                    .position(|&r| r == current)
-                    .unwrap_or(shuffle_cursor);
+                let pos = if shuffle_order.get(shuffle_cursor) == Some(&current) {
+                    shuffle_cursor
+                } else {
+                    shuffle_order
+                        .iter()
+                        .position(|&r| r == current)
+                        .unwrap_or(shuffle_cursor)
+                };
                 Some(shuffle_order[(pos + 1) % shuffle_order.len()])
             }
         }
@@ -118,6 +122,58 @@ pub(crate) fn reorder_manual_track(tracks: &mut Vec<TrackId>, from: usize, to: u
     let moved = tracks.remove(from);
     tracks.insert(to, moved);
     true
+}
+
+/// Reorders either a single dragged track or the contiguous/non-contiguous selected block
+/// containing `from` to target row `to`, returning the new selected row indices if changed.
+pub(crate) fn reorder_manual_selection(
+    tracks: &mut Vec<TrackId>,
+    selected: &BTreeSet<usize>,
+    from: usize,
+    to: usize,
+) -> Option<BTreeSet<usize>> {
+    if from == to || from >= tracks.len() || to >= tracks.len() {
+        return None;
+    }
+    let in_sel: Vec<usize> = selected
+        .iter()
+        .copied()
+        .filter(|&i| i < tracks.len())
+        .collect();
+    if in_sel.len() <= 1 || !selected.contains(&from) {
+        return reorder_manual_track(tracks, from, to).then(|| BTreeSet::from([to]));
+    }
+
+    let mut moved = Vec::with_capacity(in_sel.len());
+    let mut remaining = Vec::with_capacity(tracks.len().saturating_sub(in_sel.len()));
+    for (idx, &tid) in tracks.iter().enumerate() {
+        if selected.contains(&idx) {
+            moved.push(tid);
+        } else {
+            remaining.push(tid);
+        }
+    }
+    if remaining.is_empty() {
+        return None;
+    }
+
+    let moved_before_to = in_sel.iter().filter(|&&i| i < to).count();
+    let insert_at = if to < from {
+        to.saturating_sub(moved_before_to)
+    } else {
+        (to.saturating_sub(moved_before_to) + usize::from(!selected.contains(&to)))
+            .min(remaining.len())
+    };
+
+    let mut new_tracks = Vec::with_capacity(tracks.len());
+    new_tracks.extend_from_slice(&remaining[..insert_at]);
+    new_tracks.extend_from_slice(&moved);
+    new_tracks.extend_from_slice(&remaining[insert_at..]);
+    if new_tracks == *tracks {
+        return None;
+    }
+    *tracks = new_tracks;
+    Some((insert_at..insert_at + moved.len()).collect())
 }
 
 pub(crate) fn reorder_selected_indices(
@@ -188,6 +244,15 @@ mod tests {
         assert!(reorder_manual_track(&mut ids, 0, 2));
         assert_eq!(ids, vec![TrackId(20), TrackId(30), TrackId(10)]);
         assert!(!reorder_manual_track(&mut ids, 1, 1));
+
+        let mut multi = vec![TrackId(1), TrackId(2), TrackId(3), TrackId(4), TrackId(5)];
+        let sel = BTreeSet::from([1, 2]);
+        let new_sel = reorder_manual_selection(&mut multi, &sel, 1, 4).unwrap();
+        assert_eq!(multi, vec![TrackId(1), TrackId(4), TrackId(5), TrackId(2), TrackId(3)]);
+        assert_eq!(new_sel, BTreeSet::from([3, 4]));
+        let new_sel2 = reorder_manual_selection(&mut multi, &new_sel, 4, 0).unwrap();
+        assert_eq!(multi, vec![TrackId(2), TrackId(3), TrackId(1), TrackId(4), TrackId(5)]);
+        assert_eq!(new_sel2, BTreeSet::from([0, 1]));
 
         let mut block = BTreeSet::from([1, 2]);
         block = reorder_selected_indices(&mut ids, &block, -1).unwrap();

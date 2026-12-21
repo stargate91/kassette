@@ -216,7 +216,7 @@ mod tests {
             play_count: 0,
             in_library: false,
         };
-        let tmp = std::env::temp_dir().join("rustbar_test_export.m3u8");
+        let tmp = std::env::temp_dir().join("kassette_test_export.m3u8");
         export_m3u8(&tmp, &[track]).unwrap();
         let parsed = load_playlist_file(&tmp).unwrap();
         let _ = std::fs::remove_file(&tmp);

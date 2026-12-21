@@ -3,6 +3,63 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
+#[derive(Clone)]
+struct DownsampledWaveform {
+    sig: (usize, usize, usize, u32, u32, u32),
+    bars: std::sync::Arc<Vec<f32>>,
+}
+
+fn downsample_waveform_bars(
+    ui: &egui::Ui,
+    peaks: &[f32],
+    max_bars: usize,
+) -> std::sync::Arc<Vec<f32>> {
+    let num_bars = peaks.len().min(max_bars).max(1);
+    let sig = (
+        peaks.as_ptr() as usize,
+        peaks.len(),
+        num_bars,
+        peaks[0].to_bits(),
+        peaks[peaks.len() / 2].to_bits(),
+        peaks[peaks.len() - 1].to_bits(),
+    );
+    let cache_id = egui::Id::unique("waveform_downsampled_cache");
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<DownsampledWaveform>(cache_id)
+            .filter(|c| c.sig == sig)
+            .map(|c| c.bars)
+    }) {
+        return hit;
+    }
+
+    let bars: Vec<f32> = if peaks.len() == num_bars {
+        peaks.to_vec()
+    } else {
+        let n = peaks.len();
+        (0..num_bars)
+            .map(|i| {
+                let start = i * n / num_bars;
+                let end = ((i + 1) * n / num_bars).max(start + 1).min(n);
+                peaks[start..end]
+                    .iter()
+                    .copied()
+                    .fold(0.0f32, f32::max)
+            })
+            .collect()
+    };
+    let arc = std::sync::Arc::new(bars);
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            DownsampledWaveform {
+                sig,
+                bars: std::sync::Arc::clone(&arc),
+            },
+        );
+    });
+    arc
+}
+
 /// Interactive Waveform Seekbar: returns `Some((target_ms, committed))` when clicked/dragged.
 pub(crate) fn draw_waveform_seekbar(
     ui: &mut egui::Ui,
@@ -30,22 +87,24 @@ pub(crate) fn draw_waveform_seekbar(
     if let Some(peaks) = peaks
         && !peaks.is_empty()
     {
-        let n = peaks.len();
-        let step_x = rect.width() / n as f32;
+        let max_bars = ((rect.width() / 2.5).floor() as usize).clamp(16, 200);
+        let bars = downsample_waveform_bars(ui, peaks, max_bars);
+        let step_x = rect.width() / bars.len() as f32;
+        let bar_w = (step_x - 0.6).max(1.0);
         let mid_y = rect.center().y;
         let max_half = (rect.height() * 0.5) - 2.0;
-        let stroke_w = step_x.max(1.0);
-        let mut shapes = Vec::with_capacity(n);
-        for (i, &p) in peaks.iter().enumerate() {
-            let x = rect.left() + (i as f32 + 0.5) * step_x;
+        let mut mesh = egui::Mesh::default();
+        for (i, &p) in bars.iter().enumerate() {
+            let cx = rect.left() + (i as f32 + 0.5) * step_x;
             let h = (p.clamp(0.05, 1.0) * max_half).max(1.0);
-            let color = if x <= play_x { accent } else { inactive };
-            shapes.push(egui::Shape::line_segment(
-                [Pos2::new(x, mid_y - h), Pos2::new(x, mid_y + h)],
-                Stroke::new(stroke_w, color),
-            ));
+            let color = if cx <= play_x { accent } else { inactive };
+            let bar_rect = Rect::from_center_size(
+                Pos2::new(cx, mid_y),
+                Vec2::new(bar_w, h * 2.0),
+            );
+            mesh.add_colored_rect(bar_rect, color);
         }
-        painter.add(egui::Shape::Vec(shapes));
+        painter.add(egui::Shape::mesh(mesh));
     } else {
         let track_r = Rect::from_min_max(
             Pos2::new(rect.left() + 2.0, rect.center().y - 2.0),

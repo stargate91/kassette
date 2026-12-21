@@ -6,7 +6,7 @@ pub mod ops;
 pub mod scanner;
 
 pub use db::LibraryDb;
-pub use scanner::{LibraryWatcher, is_audio_file, read_track_metadata};
+pub use scanner::{LibraryWatcher, is_audio_file, is_fs_remove_or_rename, read_track_metadata};
 
 use thiserror::Error;
 
@@ -175,5 +175,11 @@ mod tests {
         db.set_tracks_rating_batch(&[tid, tid2], Some(3)).unwrap();
         let all = db.load_all_tracks().unwrap();
         assert!(all.iter().all(|t| t.rating == Some(3)));
+
+        let subset = db.load_tracks_by_ids(&[tid2]).unwrap();
+        assert_eq!(subset.len(), 1);
+        assert_eq!(subset[0].id, tid2);
+        assert_eq!(subset[0].rating, Some(3));
+        assert!(db.load_tracks_by_ids(&[]).unwrap().is_empty());
     }
 }

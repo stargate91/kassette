@@ -14,7 +14,7 @@ pub(super) fn show_columns_tab(
 ) {
     let accent = tokens.accent;
 
-    ui.label("Configure custom Title Formatting columns (column 0 is always Playing indicator):");
+    ui.label("Configure custom Title Formatting columns (column 0 is always Playing indicator; you can also drag column headers directly in the playlist):");
     ui.separator();
     let mut remove_idx: Option<usize> = None;
     let mut swap_indices: Option<(usize, usize)> = None;
@@ -22,13 +22,19 @@ pub(super) fn show_columns_tab(
     egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
         for (i, col) in columns.iter_mut().enumerate().skip(1) {
             ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("#{i}"))
+                        .small()
+                        .monospace()
+                        .color(tokens.text_muted),
+                );
                 if ui
                     .add_enabled_ui(i > 1, |ui| {
                         icon_button(
                             ui,
                             IconKind::ChevronUp,
                             egui::vec2(20.0, 20.0),
-                            "Move Left",
+                            "Move Earlier (Left)",
                             false,
                             accent,
                         )
@@ -44,7 +50,7 @@ pub(super) fn show_columns_tab(
                             ui,
                             IconKind::ChevronDown,
                             egui::vec2(20.0, 20.0),
-                            "Move Right",
+                            "Move Later (Right)",
                             false,
                             accent,
                         )
@@ -88,7 +94,7 @@ pub(super) fn show_columns_tab(
                 if ui
                     .add(
                         egui::DragValue::new(&mut col.width)
-                            .range(24.0..=600.0)
+                            .range(40.0..=1400.0)
                             .suffix("px"),
                     )
                     .changed()

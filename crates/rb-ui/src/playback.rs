@@ -95,6 +95,23 @@ impl PlaybackController {
         self.playing_row_idx = self
             .playing_track_id
             .and_then(|tid| visible_track_ids.iter().position(|&id| id == tid));
+        self.sync_shuffle_cursor();
+    }
+
+    fn sync_shuffle_cursor(&mut self) {
+        if let Some(row) = self.playing_row_idx
+            && !self.shuffle_order.is_empty()
+        {
+            if self.shuffle_order.get(self.shuffle_cursor) == Some(&row) {
+                return;
+            }
+            let next_c = (self.shuffle_cursor + 1) % self.shuffle_order.len();
+            if self.shuffle_order.get(next_c) == Some(&row) {
+                self.shuffle_cursor = next_c;
+            } else if let Some(pos) = self.shuffle_order.iter().position(|&r| r == row) {
+                self.shuffle_cursor = pos;
+            }
+        }
     }
 
     pub(crate) fn rebuild_shuffle_deck(
@@ -360,6 +377,7 @@ impl PlaybackController {
         self.random_seed = mix_seed(self.random_seed ^ (tid.0 as u64));
         self.playing_track_id = Some(tid);
         self.playing_row_idx = visible_track_ids.iter().position(|&id| id == tid);
+        self.sync_shuffle_cursor();
     }
 
     pub(crate) fn on_track_finished_stop_check(&mut self) -> bool {

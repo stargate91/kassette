@@ -1,3 +1,5 @@
+use crate::theme::ThemeConfig;
+use crate::window_chrome::build_cassette_icon_rgba;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tracing::warn;
@@ -12,7 +14,8 @@ pub enum TrayAction {
 }
 
 pub struct SystemTray {
-    _tray: Option<TrayIcon>,
+    tray: Option<TrayIcon>,
+    last_accent: Option<[u8; 3]>,
     id_play_pause: MenuId,
     id_next: MenuId,
     id_prev: MenuId,
@@ -35,14 +38,26 @@ impl SystemTray {
         let id_show = show.id().clone();
         let id_quit = quit.id().clone();
 
-        let _ = menu.append(&play_pause);
-        let _ = menu.append(&prev);
-        let _ = menu.append(&next);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&show);
-        let _ = menu.append(&quit);
+        for item in [
+            &play_pause as &dyn tray_icon::menu::IsMenuItem,
+            &prev,
+            &next,
+        ] {
+            if let Err(e) = menu.append(item) {
+                warn!("Failed to append tray menu item: {e}");
+            }
+        }
+        if let Err(e) = menu.append(&PredefinedMenuItem::separator()) {
+            warn!("Failed to append tray menu separator: {e}");
+        }
+        for item in [&show as &dyn tray_icon::menu::IsMenuItem, &quit] {
+            if let Err(e) = menu.append(item) {
+                warn!("Failed to append tray menu item: {e}");
+            }
+        }
 
-        let icon = build_default_tray_icon();
+        let default_accent = ThemeConfig::default().accent_rgb;
+        let icon = build_tray_cassette_icon(default_accent);
         let tray = match icon.and_then(|ic| {
             TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
@@ -59,13 +74,30 @@ impl SystemTray {
         };
 
         Self {
-            _tray: tray,
+            last_accent: tray.as_ref().map(|_| default_accent),
+            tray,
             id_play_pause,
             id_next,
             id_prev,
             id_show,
             id_quit,
         }
+    }
+
+    pub(crate) fn set_accent(&mut self, accent_rgb: [u8; 3]) {
+        if self.last_accent == Some(accent_rgb) {
+            return;
+        }
+        let Some(ref tray) = self.tray else {
+            return;
+        };
+        if let Ok(icon) = build_tray_cassette_icon(accent_rgb)
+            && let Err(e) = tray.set_icon(Some(icon))
+        {
+            warn!("Failed to update tray icon accent: {e}");
+            return;
+        }
+        self.last_accent = Some(accent_rgb);
     }
 
     pub fn poll_actions(&self) -> Vec<TrayAction> {
@@ -107,34 +139,9 @@ impl Default for SystemTray {
     }
 }
 
-fn build_default_tray_icon() -> Result<Icon, String> {
-    let w = 32_u32;
-    let h = 32_u32;
-    let mut rgba = vec![0_u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = ((y * w + x) * 4) as usize;
-            let dx = x as f32 - 15.5;
-            let dy = y as f32 - 15.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= 14.5 {
-                // Dark slate circle with green play triangle
-                let in_tri = (11..=23).contains(&x)
-                    && (y as f32 - 15.5).abs() <= (23 - x) as f32 * 0.65;
-                if in_tri {
-                    rgba[idx] = 95;
-                    rgba[idx + 1] = 210;
-                    rgba[idx + 2] = 140;
-                    rgba[idx + 3] = 255;
-                } else {
-                    rgba[idx] = 32;
-                    rgba[idx + 1] = 36;
-                    rgba[idx + 2] = 44;
-                    rgba[idx + 3] = 255;
-                }
-            }
-        }
-    }
-    Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string())
+fn build_tray_cassette_icon(accent_rgb: [u8; 3]) -> Result<Icon, String> {
+    let size = 32_u32;
+    let rgba = build_cassette_icon_rgba(accent_rgb, size);
+    Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())
 }
 

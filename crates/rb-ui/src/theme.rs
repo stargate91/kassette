@@ -6,12 +6,10 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemePreset {
     #[default]
-    #[serde(alias = "Dark")]
     KassetteMidnight,
     NordicSlate,
     WarmAnalog,
     CatppuccinMocha,
-    #[serde(alias = "Light")]
     PaperLight,
     ClassicFoobar,
 }
@@ -392,16 +390,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn theme_config_deserializes_legacy_preset_names() {
-        let legacy = r#"{"preset":"Dark","row_height":20.0,"font_scale":1.0,"accent_rgb":[90,200,130]}"#;
-        let cfg: ThemeConfig = serde_json::from_str(legacy).unwrap();
-        assert_eq!(cfg.preset, ThemePreset::KassetteMidnight);
-        assert_eq!(cfg.dock_position, PlayerDockPosition::Bottom);
-        assert!(!cfg.adaptive_accent);
-
-        let light = r#"{"preset":"Light","row_height":22.0,"font_scale":1.1,"accent_rgb":[40,120,200]}"#;
-        let cfg_l: ThemeConfig = serde_json::from_str(light).unwrap();
-        assert_eq!(cfg_l.preset, ThemePreset::PaperLight);
+    fn theme_config_roundtrips_presets() {
+        let cfg = ThemeConfig::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let parsed: ThemeConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, cfg);
     }
 
     #[test]

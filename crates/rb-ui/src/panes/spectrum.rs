@@ -169,6 +169,7 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
             let seg_h = 3.0_f32;
             let seg_gap = 1.5_f32;
             let step_h = seg_h + seg_gap;
+            let mut mesh = egui::Mesh::default();
             for i in 0..n {
                 let val = bands[i];
                 let pk = peaks[i];
@@ -180,7 +181,7 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
                     let color = band_color(frac_y, tokens);
                     let seg =
                         Rect::from_min_max(Pos2::new(x, y - seg_h), Pos2::new(x + bar_w, y));
-                    painter.rect_filled(seg, 0.8, color);
+                    mesh.add_colored_rect(seg, color);
                     y -= step_h;
                 }
                 if pk > 0.02 {
@@ -188,9 +189,10 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
                         .clamp(plot_rect.top(), plot_rect.bottom() - 2.0);
                     let cap =
                         Rect::from_min_max(Pos2::new(x, pk_y), Pos2::new(x + bar_w, pk_y + 2.0));
-                    painter.rect_filled(cap, 0.5, band_color(pk, tokens));
+                    mesh.add_colored_rect(cap, band_color(pk, tokens));
                 }
             }
+            painter.add(egui::Shape::mesh(mesh));
         }
         SpectrumStyle::SmoothCurve => {
             let mut pts = Vec::with_capacity(n);
@@ -204,20 +206,19 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
                 pk_pts.push(Pos2::new(x, py));
             }
             if pts.len() >= 2 {
-                // Fill under curve using vertical strips to avoid concave polygon artifacts
-                for w in pts.windows(2) {
-                    let quad = vec![
-                        w[0],
-                        w[1],
-                        Pos2::new(w[1].x, plot_rect.bottom()),
-                        Pos2::new(w[0].x, plot_rect.bottom()),
-                    ];
-                    painter.add(egui::Shape::convex_polygon(
-                        quad,
-                        tokens.accent.gamma_multiply(0.24),
-                        Stroke::NONE,
-                    ));
+                let fill_col = tokens.accent.gamma_multiply(0.24);
+                let mut mesh = egui::Mesh::default();
+                let base_y = plot_rect.bottom();
+                for &pt in &pts {
+                    mesh.colored_vertex(pt, fill_col);
+                    mesh.colored_vertex(Pos2::new(pt.x, base_y), fill_col);
                 }
+                for i in 0..pts.len() - 1 {
+                    let idx = (i * 2) as u32;
+                    mesh.add_triangle(idx, idx + 1, idx + 2);
+                    mesh.add_triangle(idx + 1, idx + 3, idx + 2);
+                }
+                painter.add(egui::Shape::mesh(mesh));
                 painter.add(egui::Shape::line(pts, Stroke::new(2.0, tokens.accent)));
                 painter.add(egui::Shape::line(
                     pk_pts,
@@ -228,6 +229,8 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
         SpectrumStyle::MirroredBars => {
             let mid_y = plot_rect.center().y;
             let half_max = plot_rect.height() * 0.48;
+            let cap_col = tokens.text_primary.gamma_multiply(0.85);
+            let mut mesh = egui::Mesh::default();
             for i in 0..n {
                 let val = bands[i];
                 let pk = peaks[i];
@@ -238,27 +241,26 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
                     Pos2::new(x, mid_y - hh),
                     Pos2::new(x + bar_w, mid_y + hh),
                 );
-                painter.rect_filled(bar, 1.5, color);
+                mesh.add_colored_rect(bar, color);
                 if pk > 0.03 {
                     let ph = half_max * pk;
-                    painter.rect_filled(
+                    mesh.add_colored_rect(
                         Rect::from_min_max(
                             Pos2::new(x, mid_y - ph - 1.5),
                             Pos2::new(x + bar_w, mid_y - ph),
                         ),
-                        0.5,
-                        tokens.text_primary.gamma_multiply(0.85),
+                        cap_col,
                     );
-                    painter.rect_filled(
+                    mesh.add_colored_rect(
                         Rect::from_min_max(
                             Pos2::new(x, mid_y + ph),
                             Pos2::new(x + bar_w, mid_y + ph + 1.5),
                         ),
-                        0.5,
-                        tokens.text_primary.gamma_multiply(0.85),
+                        cap_col,
                     );
                 }
             }
+            painter.add(egui::Shape::mesh(mesh));
         }
     }
 }

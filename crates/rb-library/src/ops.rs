@@ -9,11 +9,25 @@ use std::path::{Path, PathBuf};
 
 /// Extracts embedded cover art bytes via `lofty`, falling back to common cover image files in the track folder.
 pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
-    if let Ok(tagged_file) = lofty::read_from_path(path)
-        && let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())
-        && let Some(pic) = tag.pictures().first()
-    {
-        return Some(pic.data().to_vec());
+    match lofty::probe::Probe::open(path) {
+        Ok(probe) => match probe
+            .options(lofty::config::ParseOptions::new().read_properties(false))
+            .read()
+        {
+            Ok(tagged_file) => {
+                if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())
+                    && let Some(pic) = tag.pictures().first()
+                {
+                    return Some(pic.data().to_vec());
+                }
+            }
+            Err(e) => {
+                tracing::debug!("Cover probe read failed for {}: {e}", path.display());
+            }
+        },
+        Err(e) => {
+            tracing::debug!("Cover probe open failed for {}: {e}", path.display());
+        }
     }
 
     let dir = path.parent()?;
@@ -30,10 +44,13 @@ pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
         "Folder.jpg",
     ] {
         let p = dir.join(candidate);
-        if p.is_file()
-            && let Ok(bytes) = std::fs::read(p)
-        {
-            return Some(bytes);
+        if p.is_file() {
+            match std::fs::read(&p) {
+                Ok(bytes) => return Some(bytes),
+                Err(e) => {
+                    tracing::debug!("Failed to read companion cover {}: {e}", p.display());
+                }
+            }
         }
     }
     None

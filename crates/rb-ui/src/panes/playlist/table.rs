@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::modals::PrefTab;
 use crate::panes::{DragTracksPayload, PendingAction};
@@ -11,12 +10,16 @@ use egui_table::{CellInfo, HeaderCellInfo, TableDelegate};
 use rb_core::{Track, TrackId, format_duration_ms};
 use rb_titlefmt::StyledSpan;
 
+use std::sync::Arc;
+
 pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) app: &'a RustbarApp,
     pub(super) action: &'a mut PendingAction,
     pub(super) tokens: ThemeTokens,
     pub(super) can_reorder: bool,
     pub(super) grouped: bool,
+    pub(super) table_x_range: (f32, f32),
+    pub(super) last_eval_row: Option<(TrackId, Arc<Vec<Vec<StyledSpan>>>)>,
 }
 
 impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
@@ -30,21 +33,89 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .unwrap_or("");
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, self.tokens.bg_header);
+        if self.app.dragging_col == Some(col_nr) {
+            ui.painter()
+                .rect_filled(rect, 0.0, self.tokens.accent.gamma_multiply(0.18));
+        }
         ui.painter().hline(
             rect.left()..=rect.right(),
             rect.bottom(),
             egui::Stroke::new(1.0, self.tokens.border_subtle),
         );
+        // Leave the column edge resize grab zone unobstructed while letting the header body
+        // be clicked to sort or dragged to reposition columns.
+        let edge_pad = ui.style().interaction.resize_grab_radius_side + 1.0;
+        let drag_left = if col_nr > 0 {
+            (rect.left() + edge_pad).min(rect.center().x)
+        } else {
+            rect.left()
+        };
+        let drag_right = (rect.right() - edge_pad).max(rect.center().x);
+        let drag_rect = Rect::from_min_max(
+            Pos2::new(drag_left, rect.top()),
+            Pos2::new(drag_right, rect.bottom()),
+        );
         let resp = ui.interact(
-            rect,
+            drag_rect,
             ui.scope_id().with(("hdr", col_nr)),
-            Sense::click(),
+            if col_nr > 0 {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            },
         );
         if resp.clicked() && col_nr > 0 {
             self.action.toggle_sort_col = Some(col_nr);
         }
+        if col_nr > 0 && resp.drag_started_by(egui::PointerButton::Primary) {
+            self.action.set_dragging_col = Some(Some(col_nr));
+        }
+        if col_nr > 0
+            && let Some(src_col) = self.app.dragging_col
+            && src_col != col_nr
+            && ui.rect_contains_pointer(rect)
+        {
+            let x = if col_nr < src_col {
+                rect.left() + 1.0
+            } else {
+                rect.right() - 1.0
+            };
+            ui.painter().line_segment(
+                [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                egui::Stroke::new(2.5, self.tokens.accent),
+            );
+            if ui.input(|i| i.pointer.any_released()) {
+                self.action.reorder_column = Some((src_col, col_nr));
+            }
+        }
         resp.context_menu(|ui| {
             ui.label(RichText::new("Columns").small().strong());
+            if col_nr > 0 {
+                ui.separator();
+                if ui
+                    .add_enabled(col_nr > 1, egui::Button::new("Move Column Left"))
+                    .clicked()
+                {
+                    self.action.reorder_column = Some((col_nr, col_nr - 1));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        col_nr + 1 < self.app.columns.len(),
+                        egui::Button::new("Move Column Right"),
+                    )
+                    .clicked()
+                {
+                    self.action.reorder_column = Some((col_nr, col_nr + 1));
+                    ui.close();
+                }
+                if self.app.sort_col.is_some()
+                    && ui.button("Clear Sort (Manual Order)").clicked()
+                {
+                    self.action.clear_sort_col = true;
+                    ui.close();
+                }
+            }
             ui.separator();
             for &(title, pattern, width) in ColumnSpec::PRESETS {
                 let enabled = self.app.columns.iter().any(|c| {
@@ -132,6 +203,12 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .get(cell.col_nr)
             .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
 
+        let is_drag_source = self.can_reorder
+            && self.app.dragging_row.is_some_and(|src| {
+                src == row_idx
+                    || (self.app.selected_rows.contains(&src)
+                        && self.app.selected_rows.contains(&row_idx))
+            });
         let is_playing = self.app.playback.playing_track_id == Some(tid);
         if is_playing {
             ui.painter()
@@ -139,6 +216,10 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         } else if display_nr % 2 == 1 {
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, self.tokens.row_alt);
+        }
+        if is_drag_source {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, self.tokens.accent.gamma_multiply(0.14));
         }
 
         let cell_rect = ui.max_rect();
@@ -154,6 +235,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             ui,
             &resp,
             cell_rect,
+            self.table_x_range,
             row_idx,
             tid,
             track,
@@ -170,13 +252,19 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         } else {
             String::new()
         };
-        let cached_row;
         let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
             &[]
         } else {
-            cached_row = self.app.eval_track_cells(track);
-            cached_row
-                .get(cell.col_nr)
+            let needs_fetch = self
+                .last_eval_row
+                .as_ref()
+                .is_none_or(|(last_tid, _)| *last_tid != tid);
+            if needs_fetch {
+                self.last_eval_row = Some((tid, self.app.eval_track_cells(track)));
+            }
+            self.last_eval_row
+                .as_ref()
+                .and_then(|(_, row)| row.get(cell.col_nr))
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
         };
@@ -294,21 +382,30 @@ fn draw_group_header_cell(
     if resp.double_clicked() {
         action.play_row = Some(track_rows.start);
     }
-    let group_tids: Vec<TrackId> = track_rows
-        .clone()
-        .filter_map(|r| app.visible_track_ids.get(r).copied())
-        .collect();
+    let collect_group_tids = || -> Vec<TrackId> {
+        track_rows
+            .clone()
+            .filter_map(|r| app.visible_track_ids.get(r).copied())
+            .collect()
+    };
+    let collect_album_tracks = || -> Vec<Track> {
+        track_rows
+            .clone()
+            .filter_map(|r| app.visible_track_ids.get(r).copied())
+            .filter_map(|id| app.get_track(id).cloned())
+            .collect()
+    };
     resp.context_menu(|ui| {
         if ui.button("Play Album").clicked() {
             action.play_row = Some(track_rows.start);
             ui.close();
         }
         if ui.button("Add Album to Playback Queue").clicked() {
-            action.queue_add = Some((group_tids.clone(), false));
+            action.queue_add = Some((collect_group_tids(), false));
             ui.close();
         }
         if ui.button("Queue Album Next").clicked() {
-            action.queue_add = Some((group_tids.clone(), true));
+            action.queue_add = Some((collect_group_tids(), true));
             ui.close();
         }
         let toggle_lbl = if *collapsed {
@@ -321,20 +418,17 @@ fn draw_group_header_cell(
             ui.close();
         }
         ui.separator();
-        let album_tracks: Vec<_> = group_tids
-            .iter()
-            .filter_map(|id| app.get_track(*id).cloned())
-            .collect();
-        if album_tracks.len() >= 2 && ui.button("Scan ReplayGain (as Album)").clicked() {
-            action.scan_album_rg_tracks = Some(album_tracks.clone());
+        let track_count = track_rows.len();
+        if track_count >= 2 && ui.button("Scan ReplayGain (as Album)").clicked() {
+            action.scan_album_rg_tracks = Some(collect_album_tracks());
             ui.close();
         }
-        if !album_tracks.is_empty() && ui.button("Analyze Dynamic Range...").clicked() {
-            action.analyze_dr_tracks = Some((group_key.clone(), album_tracks.clone()));
+        if track_count > 0 && ui.button("Analyze Dynamic Range...").clicked() {
+            action.analyze_dr_tracks = Some((group_key.clone(), collect_album_tracks()));
             ui.close();
         }
-        if !album_tracks.is_empty() && ui.button("Lookup on MusicBrainz...").clicked() {
-            action.open_musicbrainz = Some(album_tracks);
+        if track_count > 0 && ui.button("Lookup on MusicBrainz...").clicked() {
+            action.open_musicbrainz = Some(collect_album_tracks());
             ui.close();
         }
     });
@@ -345,10 +439,9 @@ fn draw_group_header_cell(
         .show(ui, |ui| match col_nr {
             0 => {
                 let thumb_id = app.get_track(*sample_track_id).and_then(|t| {
-                    let key = ArtworkKey::for_track(t);
                     app.artwork_cache
                         .borrow_mut()
-                        .get_or_request_thumb(&key, &t.path)
+                        .get_or_request_thumb_for_track(t)
                         .map(|(id, _)| id)
                 });
                 let art_side = (rect.height() - 10.0).clamp(28.0, 44.0);
@@ -430,7 +523,7 @@ fn draw_group_header_cell(
                     )
                     .clicked()
                     {
-                        action.queue_add = Some((group_tids.clone(), false));
+                        action.queue_add = Some((collect_group_tids(), false));
                     }
                     if icon_button(
                         ui,
@@ -458,6 +551,7 @@ fn handle_track_cell_interactions(
     ui: &egui::Ui,
     resp: &egui::Response,
     cell_rect: Rect,
+    table_x_range: (f32, f32),
     row_idx: usize,
     tid: TrackId,
     track: &Track,
@@ -503,7 +597,7 @@ fn handle_track_cell_interactions(
     if resp.secondary_clicked() && !app.selected_rows.contains(&row_idx) {
         action.click_row = Some((row_idx, false, false));
     }
-    if resp.drag_started() {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         if can_reorder {
             action.set_dragging_row = Some(Some(row_idx));
         }
@@ -526,19 +620,23 @@ fn handle_track_cell_interactions(
     if can_reorder
         && let Some(src_row) = app.dragging_row
         && src_row != row_idx
-        && ui.rect_contains_pointer(ui.max_rect())
+        && let Some(pos) = ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        && (table_x_range.0..=table_x_range.1).contains(&pos.x)
+        && (cell_rect.top()..=cell_rect.bottom()).contains(&pos.y)
+        && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
     {
-        let rect = ui.max_rect();
         let y = if row_idx < src_row {
-            rect.top()
+            cell_rect.top() + 1.0
         } else {
-            rect.bottom()
+            cell_rect.bottom() - 1.0
         };
         ui.painter().line_segment(
-            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            egui::Stroke::new(2.0, tokens.accent),
+            [Pos2::new(cell_rect.left(), y), Pos2::new(cell_rect.right(), y)],
+            egui::Stroke::new(2.5, tokens.accent),
         );
-        if ui.input(|i| i.pointer.any_released()) {
+        if ui.input(|i| i.pointer.any_released()) && action.drag_drop_reorder.is_none() {
             action.drag_drop_reorder = Some((src_row, row_idx));
         }
     }
@@ -557,12 +655,17 @@ fn draw_track_context_menu(
         action.play_row = Some(row_idx);
         ui.close();
     }
-    let sel_tracks = if app.selected_rows.contains(&row_idx) {
-        app.selected_tracks()
+    let sel_ids: Vec<TrackId> = if app.selected_rows.contains(&row_idx) {
+        app.selected_track_ids()
     } else {
-        vec![track.clone()]
+        vec![track.id]
     };
-    let sel_ids: Vec<TrackId> = sel_tracks.iter().map(|t| t.id).collect();
+    let materialize_tracks = || -> Vec<Track> {
+        sel_ids
+            .iter()
+            .filter_map(|id| app.get_track(*id).cloned())
+            .collect()
+    };
     if ui.button("Add to Playback Queue").clicked() {
         action.queue_add = Some((sel_ids.clone(), false));
         ui.close();
@@ -584,50 +687,53 @@ fn draw_track_context_menu(
     }
     ui.separator();
     if ui.button("Scan ReplayGain (Track)").clicked() {
-        action.scan_rg_tracks.extend(sel_tracks.clone());
+        action.scan_rg_tracks.extend(materialize_tracks());
         ui.close();
     }
-    if sel_tracks.len() >= 2 && ui.button("Scan ReplayGain (as Album)").clicked() {
-        action.scan_album_rg_tracks = Some(sel_tracks.clone());
+    if sel_ids.len() >= 2 && ui.button("Scan ReplayGain (as Album)").clicked() {
+        action.scan_album_rg_tracks = Some(materialize_tracks());
         ui.close();
     }
     if ui.button("Analyze Dynamic Range...").clicked() {
-        let label = if sel_tracks.len() == 1 {
-            sel_tracks[0]
+        let tracks = materialize_tracks();
+        let label = if tracks.len() == 1 {
+            tracks[0]
                 .tags
                 .get_first("TITLE")
                 .unwrap_or("Single Track")
                 .to_string()
         } else {
-            format!("{} Selected Tracks", sel_tracks.len())
+            format!("{} Selected Tracks", tracks.len())
         };
-        action.analyze_dr_tracks = Some((label, sel_tracks.clone()));
+        action.analyze_dr_tracks = Some((label, tracks));
         ui.close();
     }
     if ui.button("Masstagger...").clicked() {
-        action.open_masstagger = Some(sel_tracks.clone());
+        action.open_masstagger = Some(materialize_tracks());
         ui.close();
     }
     if ui.button("Lookup on MusicBrainz...").clicked() {
-        action.open_musicbrainz = Some(sel_tracks.clone());
+        action.open_musicbrainz = Some(materialize_tracks());
         ui.close();
     }
-    if sel_tracks.len() == 2 && ui.button("ABX Comparator...").clicked() {
-        action.open_abx = Some((sel_tracks[0].clone(), sel_tracks[1].clone()));
+    if sel_ids.len() == 2 && ui.button("ABX Comparator...").clicked() {
+        let tracks = materialize_tracks();
+        if tracks.len() == 2 {
+            action.open_abx = Some((tracks[0].clone(), tracks[1].clone()));
+        }
         ui.close();
     }
     if ui.button("File Operations: Rename / Move...").clicked() {
-        action.open_file_ops = Some(sel_tracks.clone());
+        action.open_file_ops = Some(materialize_tracks());
         ui.close();
     }
     if ui.button("Convert...").clicked() {
-        action.open_converter = Some(sel_tracks.clone());
+        action.open_converter = Some(materialize_tracks());
         ui.close();
     }
     ui.menu_button("Set Rating", |ui| {
-        let ids: Vec<TrackId> = sel_tracks.iter().map(|t| t.id).collect();
         if ui.button("Clear Rating").clicked() {
-            action.set_rating = Some((ids.clone(), None));
+            action.set_rating = Some((sel_ids.clone(), None));
             ui.close();
         }
         for stars in 1..=5_u8 {
@@ -637,7 +743,7 @@ fn draw_track_context_menu(
                 format!("{stars} Stars")
             };
             if ui.button(lbl).clicked() {
-                action.set_rating = Some((ids.clone(), Some(stars)));
+                action.set_rating = Some((sel_ids.clone(), Some(stars)));
                 ui.close();
             }
         }
@@ -663,8 +769,7 @@ fn draw_track_context_menu(
                 && p_idx != app.active_playlist_idx
                 && ui.button(&pl.name).clicked()
             {
-                let ids: Vec<TrackId> = sel_tracks.iter().map(|t| t.id).collect();
-                action.send_to_playlist = Some((p_idx, ids));
+                action.send_to_playlist = Some((p_idx, sel_ids.clone()));
                 ui.close();
             }
         }

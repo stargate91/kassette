@@ -39,8 +39,12 @@ pub(crate) fn handle_modals_and_dialogs(
                 active_index: None,
                 auto_query: Some(query),
             };
-            if let Ok(pid) = app.db.save_playlist(&pl) {
-                pl.id = pid;
+            match app.db.save_playlist(&pl) {
+                Ok(pid) => pl.id = pid,
+                Err(e) => {
+                    tracing::error!("Failed to persist autoplaylist '{}': {e}", pl.name);
+                    app.log(format!("DB error saving autoplaylist '{}': {e}", pl.name));
+                }
             }
             app.playlists.push(pl);
             app.active_playlist_idx = app.playlists.len() - 1;

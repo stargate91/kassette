@@ -7,7 +7,6 @@ pub(crate) use crate::library_tree::{
 use crate::panes::{PaneKind, default_layout_tree};
 use crate::panes::spectrum::SpectrumStyle;
 use crate::panes::vumeter::VuMeterStyle;
-pub(crate) use crate::playback_order::reorder_manual_track;
 pub(crate) use crate::playlist_state::{PlaylistDisplayRow, PlaylistSortField};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 pub(crate) use crate::tag_draft::TagEditDraft;
@@ -21,9 +20,135 @@ use rb_audio::dsp::{
 use rb_core::{PlaybackOrder, ReplayGainMode, TagMap, Track, TrackId};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tracing::{error, warn};
+
+type CachedRowCells = Arc<Vec<Vec<StyledSpan>>>;
+
+pub(crate) struct CellCache {
+    map: HashMap<TrackId, (u64, CachedRowCells)>,
+    order: VecDeque<(TrackId, u64)>,
+    tick: u64,
+    max_entries: usize,
+}
+
+impl Default for CellCache {
+    fn default() -> Self {
+        Self::new(4096)
+    }
+}
+
+impl CellCache {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity(max_entries.min(512)),
+            order: VecDeque::with_capacity(max_entries.min(512)),
+            tick: 0,
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub(crate) fn get(&mut self, tid: &TrackId) -> Option<CachedRowCells> {
+        let entry = self.map.get_mut(tid)?;
+        self.tick = self.tick.wrapping_add(1);
+        entry.0 = self.tick;
+        let cloned = Arc::clone(&entry.1);
+        self.order.push_back((*tid, self.tick));
+        if self.order.len() > self.max_entries.saturating_mul(2) {
+            self.compact_order();
+        }
+        Some(cloned)
+    }
+
+    pub(crate) fn insert(&mut self, tid: TrackId, val: CachedRowCells) {
+        if !self.map.contains_key(&tid) && self.map.len() >= self.max_entries {
+            self.evict_one();
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.map.insert(tid, (self.tick, val));
+        self.order.push_back((tid, self.tick));
+        if self.order.len() > self.max_entries.saturating_mul(2) {
+            self.compact_order();
+        }
+    }
+
+    pub(crate) fn remove(&mut self, tid: &TrackId) {
+        self.map.remove(tid);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
+    fn evict_one(&mut self) {
+        while let Some((tid, gen_tick)) = self.order.pop_front() {
+            if let Some(&(cur_tick, _)) = self.map.get(&tid)
+                && cur_tick == gen_tick
+            {
+                self.map.remove(&tid);
+                return;
+            }
+        }
+        if let Some(&any_tid) = self.map.keys().next() {
+            self.map.remove(&any_tid);
+        }
+    }
+
+    fn compact_order(&mut self) {
+        let map = &self.map;
+        self.order
+            .retain(|&(tid, gen_tick)| map.get(&tid).is_some_and(|&(t, _)| t == gen_tick));
+    }
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct TrackedSelection {
+    rows: BTreeSet<usize>,
+    rev: u64,
+}
+
+impl std::ops::Deref for TrackedSelection {
+    type Target = BTreeSet<usize>;
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+impl TrackedSelection {
+    pub(crate) fn clear(&mut self) {
+        if !self.rows.is_empty() {
+            self.rows.clear();
+            self.rev = self.rev.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn insert(&mut self, value: usize) -> bool {
+        let changed = self.rows.insert(value);
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub(crate) fn remove(&mut self, value: &usize) -> bool {
+        let changed = self.rows.remove(value);
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub(crate) fn replace(&mut self, new_rows: BTreeSet<usize>) {
+        self.rows = new_rows;
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    pub(crate) fn rev(&self) -> u64 {
+        self.rev
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct AlbumGridCache {
@@ -34,12 +159,25 @@ pub(crate) struct AlbumGridCache {
     pub(crate) indices: Arc<Vec<usize>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct FlatLibraryRow {
+    pub(crate) depth: usize,
+    pub(crate) indices: Vec<usize>,
+    pub(crate) sibling_ids: Arc<Vec<TrackId>>,
+}
+
 #[derive(Default)]
 pub(crate) struct LibraryTreeCache {
     pub(crate) tree_ptr: usize,
     pub(crate) tree_len: usize,
     pub(crate) query: String,
     pub(crate) nodes: Arc<Vec<LibraryTreeNode>>,
+    pub(crate) expanded_keys: BTreeSet<String>,
+    pub(crate) flat_tree_ptr: usize,
+    pub(crate) flat_tree_len: usize,
+    pub(crate) flat_force_open: bool,
+    pub(crate) flat_dirty: bool,
+    pub(crate) flat_rows: Vec<FlatLibraryRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,7 +208,7 @@ impl ColumnSpec {
         let mut cols = vec![Self {
             title: "Playing".into(),
             pattern: String::new(),
-            width: 48.0,
+            width: 56.0,
         }];
         for &(title, pattern, width) in Self::PRESETS.iter().take(6) {
             cols.push(Self {
@@ -193,6 +331,7 @@ pub(crate) struct FacetState {
     pub(crate) compiled: Vec<Option<TitleFormat>>,
     pub(crate) selected: Vec<Option<String>>,
     pub(crate) cached_cols: Vec<Vec<(String, usize)>>,
+    pub(crate) matching_ids: Option<HashSet<TrackId>>,
 }
 
 impl FacetState {
@@ -204,6 +343,7 @@ impl FacetState {
             compiled,
             selected: vec![None; len],
             cached_cols: vec![Vec::new(); len],
+            matching_ids: None,
         }
     }
 
@@ -238,7 +378,13 @@ impl FacetState {
 fn compile_facet_patterns(patterns: &[String]) -> Vec<Option<TitleFormat>> {
     patterns
         .iter()
-        .map(|p| TitleFormat::compile(p).ok())
+        .map(|p| match TitleFormat::compile(p) {
+            Ok(tf) => Some(tf),
+            Err(e) => {
+                warn!("Invalid facet TitleFormat pattern '{p}': {e}");
+                None
+            }
+        })
         .collect()
 }
 
@@ -320,39 +466,97 @@ impl RustbarApp {
         }
         self.cached_library_count = lib_ids.len();
         self.cached_all_library_ids = Arc::new(lib_ids);
-        self.rebuild_album_tree();
-        self.rebuild_facets();
-        self.cell_cache.borrow_mut().clear();
+        self.invalidate_album_tree();
+        self.invalidate_album_cards();
+        self.invalidate_facets();
+        self.invalidate_insights();
+        self.clear_cell_caches();
+    }
+
+    pub(crate) fn invalidate_album_tree(&mut self) {
+        self.album_tree_dirty = true;
+    }
+
+    pub(crate) fn invalidate_album_cards(&mut self) {
+        self.album_cards_dirty = true;
+    }
+
+    pub(crate) fn ensure_album_tree(&mut self) {
+        if self.album_tree_dirty {
+            self.cached_album_tree = Arc::new(build_library_tree(
+                &self.tracks,
+                self.library_view_mode,
+                &self.library_roots,
+            ));
+            self.album_tree_dirty = false;
+        }
+    }
+
+    pub(crate) fn ensure_album_cards(&mut self) {
+        if self.album_cards_dirty {
+            self.cached_album_cards = Arc::new(build_album_cards(&self.tracks));
+            self.album_cards_dirty = false;
+        }
     }
 
     pub(crate) fn rebuild_album_tree(&mut self) {
-        self.cached_album_tree = Arc::new(build_library_tree(
-            &self.tracks,
-            self.library_view_mode,
-            &self.library_roots,
-        ));
-        self.cached_album_cards = Arc::new(build_album_cards(&self.tracks));
-        self.rebuild_insights();
+        self.invalidate_album_tree();
+        self.invalidate_album_cards();
+        self.invalidate_insights();
+    }
+
+    pub(crate) fn invalidate_facets(&mut self) {
+        self.facets_dirty = true;
+    }
+
+    pub(crate) fn ensure_facets(&mut self) {
+        if self.facets_dirty {
+            self.rebuild_facets();
+        }
+    }
+
+    pub(crate) fn invalidate_insights(&mut self) {
+        self.insights_dirty = true;
+    }
+
+    pub(crate) fn ensure_insights(&mut self) {
+        if self.insights_dirty {
+            self.rebuild_insights();
+        }
     }
 
     pub(crate) fn rebuild_insights(&mut self) {
         self.cached_insights = Arc::new(crate::panes::insights::compute_listening_insights(
             &self.tracks,
         ));
+        self.insights_dirty = false;
     }
 
     pub(crate) fn rebuild_facets(&mut self) {
+        self.facets_dirty = false;
         self.facets.recompile();
         let col_count = self.facets.patterns.len();
+        let mut pool: Vec<&Track> = self.tracks.iter().filter(|t| t.in_library).collect();
         for col in 0..col_count {
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             let Some(Some(tf)) = self.facets.compiled.get(col) else {
                 self.facets.cached_cols[col].clear();
                 continue;
             };
-            for t in self.tracks.iter().filter(|t| t.in_library) {
-                if self.facets.matches_track(t, col) {
-                    let pat = self.facets.patterns.get(col).map(String::as_str).unwrap_or("");
+            let pat = self.facets.patterns.get(col).map(String::as_str).unwrap_or("");
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            if let Some(target) = self.facets.selected.get(col).and_then(|s| s.as_ref()) {
+                pool.retain(|&t| {
+                    let mut matched = false;
+                    for val in eval_facet_values(pat, tf, t) {
+                        if &val == target {
+                            matched = true;
+                        }
+                        *counts.entry(val).or_insert(0) += 1;
+                    }
+                    matched
+                });
+            } else {
+                for &t in &pool {
                     for val in eval_facet_values(pat, tf, t) {
                         *counts.entry(val).or_insert(0) += 1;
                     }
@@ -360,11 +564,26 @@ impl RustbarApp {
             }
             self.facets.cached_cols[col] = counts.into_iter().collect();
         }
+        self.facets.matching_ids = if self.facets.has_active_filter() {
+            Some(pool.into_iter().map(|t| t.id).collect())
+        } else {
+            None
+        };
+    }
+
+    pub(crate) fn invalidate_cell_cache_for(&self, tid: TrackId) {
+        self.cell_cache.borrow_mut().remove(&tid);
+        self.metadata_rev.set(self.metadata_rev.get().wrapping_add(1));
+    }
+
+    pub(crate) fn clear_cell_caches(&self) {
+        self.cell_cache.borrow_mut().clear();
+        self.metadata_rev.set(self.metadata_rev.get().wrapping_add(1));
     }
 
     pub(crate) fn eval_track_cells(&self, track: &Track) -> Arc<Vec<Vec<StyledSpan>>> {
-        if let Some(cached) = self.cell_cache.borrow().get(&track.id) {
-            return Arc::clone(cached);
+        if let Some(cached) = self.cell_cache.borrow_mut().get(&track.id) {
+            return cached;
         }
         let cols = Arc::new(
             self.compiled_cols
@@ -392,7 +611,14 @@ impl RustbarApp {
             .copied()
             .filter(|tid| self.track_index.contains_key(tid))
             .collect();
-        if let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
+        if valid_ids.is_empty() {
+            return;
+        }
+        let queued = self
+            .db_writer_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(crate::jobs::DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped)).is_ok());
+        if !queued && let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
             error!("Failed to update rating for {} track(s): {e}", valid_ids.len());
             self.log(format!("DB error updating rating: {e}"));
             return;
@@ -401,20 +627,29 @@ impl RustbarApp {
             if let Some(&idx) = self.track_index.get(&tid) {
                 self.tracks[idx].rating = clamped;
             }
-            self.cell_cache.borrow_mut().remove(&tid);
+            self.invalidate_cell_cache_for(tid);
         }
-        self.rebuild_insights();
+        self.invalidate_insights();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
     }
 
     pub(crate) fn selected_total_duration_ms(&self) -> u64 {
-        self.selected_rows
+        let sel_rev = self.selected_rows.rev();
+        let meta_rev = self.metadata_rev.get();
+        let (cached_sel, cached_meta, cached_ms) = self.sel_duration_cache.get();
+        if cached_sel == sel_rev && cached_meta == meta_rev && meta_rev != 0 {
+            return cached_ms;
+        }
+        let sum: u64 = self
+            .selected_rows
             .iter()
             .filter_map(|&r| self.visible_track_ids.get(r).copied())
             .filter_map(|tid| self.get_track(tid))
             .map(Track::effective_duration_ms)
-            .sum()
+            .sum();
+        self.sel_duration_cache.set((sel_rev, meta_rev, sum));
+        sum
     }
 
     pub(crate) fn get_track(&self, id: TrackId) -> Option<&Track> {
@@ -470,6 +705,38 @@ impl RustbarApp {
         if self.console_log.len() > 250 {
             self.console_log.drain(0..50);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_cache_evicts_least_recently_used_entry() {
+        let mut cache = CellCache::new(2);
+        let v1 = Arc::new(vec![vec![StyledSpan {
+            text: "one".into(),
+            color: None,
+        }]]);
+        let v2 = Arc::new(vec![vec![StyledSpan {
+            text: "two".into(),
+            color: None,
+        }]]);
+        let v3 = Arc::new(vec![vec![StyledSpan {
+            text: "three".into(),
+            color: None,
+        }]]);
+
+        cache.insert(TrackId(1), Arc::clone(&v1));
+        cache.insert(TrackId(2), Arc::clone(&v2));
+        // Access TrackId(1) so TrackId(2) becomes the least recently used entry.
+        assert!(cache.get(&TrackId(1)).is_some());
+        cache.insert(TrackId(3), Arc::clone(&v3));
+
+        assert!(cache.get(&TrackId(1)).is_some());
+        assert!(cache.get(&TrackId(2)).is_none());
+        assert!(cache.get(&TrackId(3)).is_some());
     }
 }
 

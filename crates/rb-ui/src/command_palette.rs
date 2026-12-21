@@ -365,6 +365,7 @@ pub(crate) fn show_command_palette(
     }
 
     if app.command_palette.cached_query.as_deref() != Some(app.command_palette.query.as_str()) {
+        app.ensure_album_cards();
         let candidates = build_palette_candidates(app, &app.command_palette.query);
         let filtered = filter_palette_items(candidates, &app.command_palette.query, 24);
         app.command_palette.cached_results = std::sync::Arc::new(filtered);

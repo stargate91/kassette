@@ -225,12 +225,24 @@ pub(crate) fn fetch_release_details_and_cover(
             "https://coverartarchive.org/release/{}/front-500",
             url_encode_query(mbid.trim())
         );
-        agent
-            .get(&cover_url)
-            .call()
-            .ok()
-            .and_then(|mut r| r.body_mut().read_to_vec().ok())
-            .filter(|b| rb_library::ops::detect_image_mime(b).is_some())
+        match agent.get(&cover_url).call() {
+            Ok(mut r) => match r.body_mut().read_to_vec() {
+                Ok(bytes) if rb_library::ops::detect_image_mime(&bytes).is_some() => Some(bytes),
+                Ok(_) => {
+                    tracing::warn!("Cover Art Archive returned unrecognized image bytes for {mbid}");
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("Failed reading Cover Art Archive body for {mbid}: {e}");
+                    None
+                }
+            },
+            Err(ureq::Error::StatusCode(404)) => None,
+            Err(e) => {
+                tracing::warn!("Cover Art Archive lookup failed for {mbid}: {e}");
+                None
+            }
+        }
     } else {
         None
     };

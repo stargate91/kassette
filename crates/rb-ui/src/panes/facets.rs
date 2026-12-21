@@ -7,6 +7,45 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct CachedFacetMenuIds {
+    col_idx: usize,
+    val: String,
+    rev: u64,
+    ids: Arc<Vec<TrackId>>,
+}
+
+fn cached_facet_matching_ids(
+    app: &RustbarApp,
+    ui: &egui::Ui,
+    col_idx: usize,
+    val: &str,
+) -> Vec<TrackId> {
+    let cache_id = egui::Id::unique("facet_ctx_menu_ids");
+    let rev = app.metadata_rev.get();
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<CachedFacetMenuIds>(cache_id)
+            .filter(|c| c.col_idx == col_idx && c.val == val && c.rev == rev)
+            .map(|c| c.ids)
+    }) {
+        return hit.as_ref().clone();
+    }
+    let ids = Arc::new(facet_matching_ids(app, col_idx, val));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedFacetMenuIds {
+                col_idx,
+                val: val.to_string(),
+                rev,
+                ids: Arc::clone(&ids),
+            },
+        );
+    });
+    ids.as_ref().clone()
+}
 
 const FACET_PATTERN_PRESETS: &[(&str, &str)] = &[
     ("Genre", "%genre%"),
@@ -34,11 +73,12 @@ fn facet_matching_ids(app: &RustbarApp, col_idx: usize, val: &str) -> Vec<TrackI
 }
 
 pub(crate) fn show_facets_pane(
-    app: &RustbarApp,
+    app: &mut RustbarApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    app.ensure_facets();
     let pane_rect = ui.available_rect_before_wrap();
     block_library_os_drop(ui, action, pane_rect, tokens.danger);
     ui.horizontal_wrapped(|ui| {
@@ -92,61 +132,65 @@ pub(crate) fn show_facets_pane(
                 .unwrap_or(&[]);
             let total_entries = entries.len();
 
+            let row_h = col_ui.spacing().interact_size.y.max(18.0);
             egui::ScrollArea::vertical()
                 .id_salt(("facet_scroll", col_idx))
                 .auto_shrink([false, false])
-                .show(col_ui, |ui| {
-                    if ui
-                        .add(
-                            egui::Button::selectable(
-                                selected_val.is_none(),
-                                format!("All ({total_entries})"),
-                            )
-                            .truncate(),
-                        )
-                        .clicked()
-                    {
-                        action.facet_select = Some((col_idx, None));
-                    }
-                    for (val, count) in entries {
-                        let is_sel = selected_val.is_some_and(|s| s == val);
-                        let resp = ui.add(
-                            egui::Button::selectable(is_sel, format!("{val} ({count})"))
-                                .truncate()
-                                .sense(Sense::click_and_drag()),
-                        );
-                        if resp.clicked() {
-                            action.facet_select = Some((col_idx, Some(val.clone())));
-                        }
-                        if resp.double_clicked() {
-                            action.facet_play = Some((col_idx, val.clone()));
-                        }
-                        if resp.drag_started() {
-                            let ids = facet_matching_ids(app, col_idx, val);
-                            if !ids.is_empty() {
-                                resp.dnd_set_drag_payload(DragTracksPayload {
-                                    source_playlist_idx: None,
-                                    track_ids: ids,
-                                    label: val.clone(),
-                                });
+                .show_rows(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
+                    for r in row_range {
+                        if r == 0 {
+                            if ui
+                                .add(
+                                    egui::Button::selectable(
+                                        selected_val.is_none(),
+                                        format!("All ({total_entries})"),
+                                    )
+                                    .truncate(),
+                                )
+                                .clicked()
+                            {
+                                action.facet_select = Some((col_idx, None));
                             }
-                        }
-                        resp.context_menu(|ui| {
-                            let ids = facet_matching_ids(app, col_idx, val);
-                            if ids.is_empty() {
-                                ui.label("No matching tracks");
-                                return;
-                            }
-                            draw_library_playlist_menu(
-                                ui,
-                                action,
-                                &app.playlists,
-                                app.active_playlist_idx,
-                                val,
-                                ids,
-                                None,
+                        } else if let Some((val, count)) = entries.get(r - 1) {
+                            let is_sel = selected_val.is_some_and(|s| s == val);
+                            let resp = ui.add(
+                                egui::Button::selectable(is_sel, format!("{val} ({count})"))
+                                    .truncate()
+                                    .sense(Sense::click_and_drag()),
                             );
-                        });
+                            if resp.clicked() {
+                                action.facet_select = Some((col_idx, Some(val.clone())));
+                            }
+                            if resp.double_clicked() {
+                                action.facet_play = Some((col_idx, val.clone()));
+                            }
+                            if resp.drag_started() {
+                                let ids = facet_matching_ids(app, col_idx, val);
+                                if !ids.is_empty() {
+                                    resp.dnd_set_drag_payload(DragTracksPayload {
+                                        source_playlist_idx: None,
+                                        track_ids: ids,
+                                        label: val.clone(),
+                                    });
+                                }
+                            }
+                            resp.context_menu(|ui| {
+                                let ids = cached_facet_matching_ids(app, ui, col_idx, val);
+                                if ids.is_empty() {
+                                    ui.label("No matching tracks");
+                                    return;
+                                }
+                                draw_library_playlist_menu(
+                                    ui,
+                                    action,
+                                    &app.playlists,
+                                    app.active_playlist_idx,
+                                    val,
+                                    ids,
+                                    None,
+                                );
+                            });
+                        }
                     }
                 });
         }

@@ -1,13 +1,10 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
-use crate::jobs::BgJobMsg;
-use rb_audio::compute_waveform_peaks_range;
+use crate::jobs::{BgJobMsg, spawn_incremental_library_scan, spawn_load_waveform, spawn_tag_updates};
 use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
 use rb_library::m3u::{is_playlist_file, load_playlist_file};
-use rb_library::ops::write_track_tags;
 use rb_library::{LibraryDb, LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
-use tracing::{debug, error, warn};
+use tracing::warn;
 
 impl RustbarApp {
     pub(crate) fn trigger_rescan(&mut self, extra_roots: Vec<PathBuf>) {
@@ -25,7 +22,7 @@ impl RustbarApp {
             Err(e) => {
                 warn!("Failed to load library roots: {e}");
                 self.log(format!("DB error reading roots: {e}"));
-                extra_roots
+                return;
             }
         };
         let roots = self.library_roots.clone();
@@ -65,6 +62,14 @@ impl RustbarApp {
                 let _ = tx.send(BgJobMsg::Error(e.to_string()));
             }
         });
+    }
+
+    pub(crate) fn trigger_incremental_library_scan(&mut self, paths: Vec<PathBuf>) {
+        if self.scanning || paths.is_empty() {
+            return;
+        }
+        self.scanning = true;
+        spawn_incremental_library_scan(self.db_path.clone(), paths, self.bg_tx.clone());
     }
 
     pub(crate) fn upsert_imported_track(
@@ -148,34 +153,68 @@ impl RustbarApp {
         paths: Vec<PathBuf>,
         target_playlist_idx: Option<usize>,
     ) {
-        let has_dir_or_cue = paths.iter().any(|p| {
+        let mut playlist_files = Vec::new();
+        let mut media_paths = Vec::new();
+        for p in paths {
+            if is_playlist_file(&p) {
+                playlist_files.push(p);
+            } else {
+                media_paths.push(p);
+            }
+        }
+
+        for p in playlist_files {
+            match load_playlist_file(&p) {
+                Ok(entries) => {
+                    let mut pl_ids = Vec::new();
+                    for entry in entries {
+                        if let Some(tid) =
+                            self.upsert_imported_track(&entry.path, entry.title.as_deref())
+                        {
+                            pl_ids.push(tid);
+                        }
+                    }
+                    if !pl_ids.is_empty() {
+                        let pl_name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Imported Playlist")
+                            .to_string();
+                        self.create_playlist_with_tracks(pl_name.clone(), pl_ids);
+                        self.log(format!("Imported playlist '{pl_name}'."));
+                    }
+                }
+                Err(e) => self.log(format!("Failed to load playlist {}: {e}", p.display())),
+            }
+        }
+
+        if media_paths.is_empty() {
+            return;
+        }
+
+        let has_dir_or_cue = media_paths.iter().any(|p| {
             p.is_dir()
                 || p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
         });
 
-        if has_dir_or_cue {
+        // Route folders, CUE sheets, and multi-file drops to the background rayon scanner +
+        // single-transaction upsert, loading back only the imported track IDs.
+        if has_dir_or_cue || media_paths.len() > 1 {
             let db_path = self.db_path.clone();
             let tx = self.bg_tx.clone();
-            let label = paths
+            let label = media_paths
                 .first()
                 .and_then(|p| p.file_name().or_else(|| p.file_stem()))
                 .and_then(|s| s.to_str())
                 .unwrap_or("Imported Folder")
                 .to_string();
-            let scan_paths: Vec<PathBuf> = paths
-                .into_iter()
-                .filter(|p| !is_playlist_file(p))
-                .collect();
-            if scan_paths.is_empty() {
-                return;
-            }
             self.active_bg_jobs += 1;
-            self.log(format!("Importing {} path(s) ('{label}')...", scan_paths.len()));
+            self.log(format!("Importing {} path(s) ('{label}')...", media_paths.len()));
             std::thread::spawn(move || match LibraryDb::open(&db_path) {
-                Ok(mut db) => match db.scan_paths_collecting_ids(&scan_paths) {
-                    Ok(added_ids) => match db.load_all_tracks() {
+                Ok(mut db) => match db.scan_paths_collecting_ids(&media_paths) {
+                    Ok(added_ids) => match db.load_tracks_by_ids(&added_ids) {
                         Ok(tracks) => {
                             let _ = tx.send(BgJobMsg::ImportPathsDone {
                                 target_playlist_idx,
@@ -186,7 +225,7 @@ impl RustbarApp {
                         }
                         Err(e) => {
                             let _ = tx.send(BgJobMsg::Error(format!(
-                                "Failed to reload library after import: {e}"
+                                "Failed to load imported tracks: {e}"
                             )));
                         }
                     },
@@ -203,39 +242,10 @@ impl RustbarApp {
             return;
         }
 
-        let mut added_ids = Vec::new();
-        for p in paths {
-            if is_playlist_file(&p) {
-                match load_playlist_file(&p) {
-                    Ok(entries) => {
-                        let mut pl_ids = Vec::new();
-                        for entry in entries {
-                            if let Some(tid) =
-                                self.upsert_imported_track(&entry.path, entry.title.as_deref())
-                            {
-                                pl_ids.push(tid);
-                            }
-                        }
-                        if !pl_ids.is_empty() {
-                            let pl_name = p
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Imported Playlist")
-                                .to_string();
-                            self.create_playlist_with_tracks(pl_name.clone(), pl_ids);
-                            self.log(format!("Imported playlist '{pl_name}'."));
-                        }
-                    }
-                    Err(e) => self.log(format!("Failed to load playlist {}: {e}", p.display())),
-                }
-                continue;
-            }
-            if let Some(tid) = self.upsert_imported_track(&p, None) {
-                added_ids.push(tid);
-            }
-        }
-        if !added_ids.is_empty() {
-            self.apply_imported_track_ids(added_ids, target_playlist_idx, "Imported Files");
+        if let Some(p) = media_paths.into_iter().next()
+            && let Some(tid) = self.upsert_imported_track(&p, None)
+        {
+            self.apply_imported_track_ids(vec![tid], target_playlist_idx, "Imported Files");
         }
     }
 
@@ -267,49 +277,19 @@ impl RustbarApp {
         if self.waveform_cache.contains_key(&tid) || self.waveform_pending.contains(&tid) {
             return;
         }
-        if let Err(e) = self.db.load_waveform(tid).map(|opt| {
-            if let Some(cached) = opt {
-                self.waveform_cache.insert(tid, cached);
-                true
-            } else {
-                false
-            }
-        }) {
-            warn!("Failed to read cached waveform for track {}: {e}", tid.0);
-        } else if self.waveform_cache.contains_key(&tid) {
-            return;
-        }
         let Some(track) = self.get_track(tid).cloned() else {
             return;
         };
         self.waveform_pending.insert(tid);
-        let tx = self.bg_tx.clone();
-        std::thread::spawn(move || {
-            match compute_waveform_peaks_range(&track.path, track.start_ms, track.end_ms, 400) {
-                Ok(peaks) => {
-                    let _ = tx.send(BgJobMsg::WaveformDone {
-                        track_id: tid,
-                        peaks,
-                    });
-                }
-                Err(e) => {
-                    debug!(
-                        "Waveform peak generation skipped for {}: {e}",
-                        track.path.display()
-                    );
-                    let _ = tx.send(BgJobMsg::WaveformFailed { track_id: tid });
-                }
-            }
-        });
+        spawn_load_waveform(self.db_path.clone(), track, self.bg_tx.clone());
     }
 
     pub(crate) fn ensure_dock_artwork(&mut self, tid: TrackId) {
         if let Some(t) = self.get_track(tid) {
-            let key = ArtworkKey::for_track(t);
             let dom = self
                 .artwork_cache
                 .borrow_mut()
-                .get_or_request_thumb(&key, &t.path)
+                .get_or_request_thumb_for_track(t)
                 .and_then(|(_, d)| d);
             self.adaptive_accent_rgb = dom;
         }
@@ -366,61 +346,25 @@ impl RustbarApp {
         updated_tracks: Vec<Track>,
         context_label: &str,
     ) {
-        let mut ready_for_db = Vec::with_capacity(updated_tracks.len());
-        let mut errors = 0_usize;
-        for updated in updated_tracks {
-            if !self.track_index.contains_key(&updated.id) {
-                continue;
-            }
-            if updated.subsong_index.is_some() {
-                ready_for_db.push(updated);
-                continue;
-            }
-            match write_track_tags(&updated.path, &updated.tags) {
-                Ok(()) => ready_for_db.push(updated),
-                Err(e) => {
-                    errors += 1;
-                    warn!(
-                        "{context_label} tag write failed for {}: {e}",
-                        updated.path.display()
-                    );
-                    self.log(format!(
-                        "Failed to write tags ({}): {e}",
-                        updated.path.display()
-                    ));
-                }
-            }
+        let filtered: Vec<Track> = updated_tracks
+            .into_iter()
+            .filter(|t| self.track_index.contains_key(&t.id))
+            .collect();
+        if filtered.is_empty() {
+            return;
         }
-        let batch_len = ready_for_db.len();
-        let saved = match self.db.upsert_tracks_batch(&ready_for_db) {
-            Ok(_) => {
-                for updated in ready_for_db {
-                    if let Some(&idx) = self.track_index.get(&updated.id) {
-                        self.cell_cache.borrow_mut().remove(&updated.id);
-                        self.artwork_cache.borrow_mut().invalidate_track(&updated);
-                        self.tracks[idx] = updated;
-                    }
-                }
-                batch_len
-            }
-            Err(e) => {
-                errors += batch_len;
-                error!("{context_label} DB batch save failed: {e}");
-                self.log(format!("Tags written to file(s), but DB save failed: {e}"));
-                0
-            }
-        };
-        self.rebuild_album_tree();
-        self.rebuild_facets();
-        self.lyrics.track_id = None;
-        self.tag_draft = None;
+        self.active_bg_jobs += 1;
+        self.suppress_fs_watcher_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
         self.log(format!(
-            "{context_label} updated {saved} file(s){}.",
-            if errors > 0 {
-                format!(" ({errors} error(s))")
-            } else {
-                String::new()
-            }
+            "{context_label}: saving tags for {} file(s)...",
+            filtered.len()
         ));
+        spawn_tag_updates(
+            self.db_path.clone(),
+            filtered,
+            context_label.to_string(),
+            self.bg_tx.clone(),
+        );
     }
 }

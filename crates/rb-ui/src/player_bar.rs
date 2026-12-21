@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -75,16 +74,65 @@ pub(crate) fn draw_player_dock(
     });
 }
 
+#[derive(Clone)]
+struct DockTrackMeta {
+    track_id: rb_core::TrackId,
+    rev: u64,
+    title: String,
+    sub: String,
+    codec: String,
+    bit_depth: Option<u8>,
+}
+
+fn cached_dock_meta(
+    app: &RustbarApp,
+    ui: &egui::Ui,
+    t: &rb_core::Track,
+) -> std::sync::Arc<DockTrackMeta> {
+    let meta_id = egui::Id::unique("dock_track_meta_cache");
+    let rev = app.metadata_rev.get();
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<std::sync::Arc<DockTrackMeta>>(meta_id)
+            .filter(|m| m.track_id == t.id && m.rev == rev)
+    }) {
+        return hit;
+    }
+    let title = rb_titlefmt::resolve_field("title", t).text;
+    let artist = rb_titlefmt::resolve_field("artist", t).text;
+    let album = rb_titlefmt::resolve_field("album", t).text;
+    let sub = match (artist.is_empty(), album.is_empty()) {
+        (false, false) => format!("{artist} — {album}"),
+        (false, true) => artist,
+        (true, false) => album,
+        (true, true) => t
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Unknown")
+            .to_string(),
+    };
+    let meta = std::sync::Arc::new(DockTrackMeta {
+        track_id: t.id,
+        rev,
+        title,
+        sub,
+        codec: t.audio.codec.clone(),
+        bit_depth: t.audio.bit_depth,
+    });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(meta_id, std::sync::Arc::clone(&meta)));
+    meta
+}
+
 fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens, dock_h: f32) {
     let art_size = Vec2::splat((dock_h - 4.0).clamp(44.0, 68.0));
     let playing_tid = app.playback.playing_track_id;
 
     let thumb_tex = playing_tid.and_then(|tid| {
         app.get_track(tid).and_then(|t| {
-            let key = ArtworkKey::for_track(t);
             app.artwork_cache
                 .borrow_mut()
-                .get_or_request_thumb(&key, &t.path)
+                .get_or_request_thumb_for_track(t)
                 .map(|(id, _)| id)
         })
     });
@@ -127,27 +175,16 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
         if let Some(tid) = playing_tid
             && let Some(t) = app.get_track(tid)
         {
-            let title = rb_titlefmt::resolve_field("title", t).text;
-            let artist = rb_titlefmt::resolve_field("artist", t).text;
-            let album = rb_titlefmt::resolve_field("album", t).text;
-            let sub = match (artist.is_empty(), album.is_empty()) {
-                (false, false) => format!("{artist} — {album}"),
-                (false, true) => artist,
-                (true, false) => album,
-                (true, true) => t
-                    .path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Unknown")
-                    .to_string(),
-            };
-            let codec = t.audio.codec.clone();
-            let track_bit_depth = t.audio.bit_depth;
+            let dock_meta = cached_dock_meta(app, ui, t);
 
             let title_resp = ui.add(
-                egui::Label::new(RichText::new(title).strong().color(tokens.text_primary))
-                    .truncate()
-                    .sense(Sense::click()),
+                egui::Label::new(
+                    RichText::new(dock_meta.title.as_str())
+                        .strong()
+                        .color(tokens.text_primary),
+                )
+                .truncate()
+                .sense(Sense::click()),
             );
             if title_resp.clicked()
                 && let Some(row) = app.playback.playing_row_idx
@@ -159,10 +196,15 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
             }
 
             ui.add(
-                egui::Label::new(RichText::new(sub).small().color(tokens.text_muted)).truncate(),
+                egui::Label::new(
+                    RichText::new(dock_meta.sub.as_str())
+                        .small()
+                        .color(tokens.text_muted),
+                )
+                .truncate(),
             );
 
-            draw_signal_path_chips(app, ui, tokens, &codec, track_bit_depth);
+            draw_signal_path_chips(app, ui, tokens, &dock_meta.codec, dock_meta.bit_depth);
         } else {
             ui.label(RichText::new("Kassette").strong().color(tokens.text_primary));
             ui.label(

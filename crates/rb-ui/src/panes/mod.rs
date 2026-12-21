@@ -301,7 +301,7 @@ pub(crate) fn default_layout_tree() -> Tree<PaneKind> {
     let right_col = tiles.insert_vertical_tile(vec![playlist, right_bottom]);
 
     let root = tiles.insert_horizontal_tile(vec![left_col, right_col]);
-    Tree::new(egui::Id::unique("rustbar_layout"), root, tiles)
+    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
 }
 
 pub(crate) fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
@@ -317,7 +317,7 @@ pub(crate) fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
     let right = tiles.insert_tab_tile(vec![lyrics, artwork, queue, vu]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
-    Tree::new(egui::Id::unique("rustbar_layout"), root, tiles)
+    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
 }
 
 pub(crate) fn preset_compact_tree() -> Tree<PaneKind> {
@@ -328,7 +328,7 @@ pub(crate) fn preset_compact_tree() -> Tree<PaneKind> {
     let queue = tiles.insert_pane(PaneKind::Queue);
     let bottom = tiles.insert_tab_tile(vec![spectrum, vu, queue]);
     let root = tiles.insert_vertical_tile(vec![playlist, bottom]);
-    Tree::new(egui::Id::unique("rustbar_layout"), root, tiles)
+    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
 }
 
 pub(crate) fn preset_cover_grid_tree() -> Tree<PaneKind> {
@@ -343,7 +343,7 @@ pub(crate) fn preset_cover_grid_tree() -> Tree<PaneKind> {
     let right = tiles.insert_tab_tile(vec![artwork, lyrics, queue]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
-    Tree::new(egui::Id::unique("rustbar_layout"), root, tiles)
+    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
 }
 
 #[cfg(test)]

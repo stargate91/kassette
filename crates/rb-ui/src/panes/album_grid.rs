@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, block_library_os_drop,
@@ -38,21 +37,33 @@ pub(crate) fn show_album_grid(
             });
 
         let filter_w = (ui.available_width() * 0.35).clamp(90.0, 200.0);
-        ui.add_sized(
+        let search_resp = ui.add_sized(
             [filter_w, 22.0],
             egui::TextEdit::singleline(&mut app.library_search_query)
                 .hint_text("Filter albums / artists..."),
         );
+        if search_resp.changed() {
+            if app.tracks.len() > 1500 {
+                app.pending_library_filter_at =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+            } else {
+                app.applied_library_search_query = app.library_search_query.clone();
+                app.pending_library_filter_at = None;
+            }
+        }
         if !app.library_search_query.trim().is_empty()
             && clear_icon_button(ui, "Clear Album Filter").clicked()
         {
             app.library_search_query.clear();
+            app.applied_library_search_query.clear();
+            app.pending_library_filter_at = None;
         }
 
         if app.album_filter.is_some() && ui.small_button("Show All").clicked() {
             action.album_filter = Some(None);
         }
 
+        app.ensure_album_cards();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 RichText::new(format!("{} albums", app.cached_album_cards.len()))
@@ -66,7 +77,7 @@ pub(crate) fn show_album_grid(
     let cards_arc = Arc::clone(&app.cached_album_cards);
     let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
     let cards_len = cards_arc.len();
-    let q_trimmed = app.library_search_query.trim();
+    let q_trimmed = app.applied_library_search_query.trim();
     if app.album_grid_cache.cards_ptr != cards_ptr
         || app.album_grid_cache.cards_len != cards_len
         || app.album_grid_cache.sort_mode != app.album_grid_sort
@@ -80,9 +91,9 @@ pub(crate) fn show_album_grid(
                 if q.is_empty() || q.starts_with('%') {
                     return true;
                 }
-                c.artist.to_ascii_lowercase().contains(&q)
-                    || c.album.to_ascii_lowercase().contains(&q)
-                    || c.year.to_ascii_lowercase().contains(&q)
+                c.artist_lower.contains(&q)
+                    || c.album_lower.contains(&q)
+                    || c.year.contains(&q)
             })
             .map(|(i, _)| i)
             .collect();
@@ -136,28 +147,26 @@ fn sort_album_indices(cards: &[AlbumCard], indices: &mut [usize], mode: AlbumSor
         let cb = &cards[b];
         match mode {
             AlbumSortMode::Artist => ca
-                .artist
-                .to_ascii_lowercase()
-                .cmp(&cb.artist.to_ascii_lowercase())
+                .artist_lower
+                .cmp(&cb.artist_lower)
                 .then_with(|| ca.year.cmp(&cb.year))
-                .then_with(|| ca.album.to_ascii_lowercase().cmp(&cb.album.to_ascii_lowercase())),
+                .then_with(|| ca.album_lower.cmp(&cb.album_lower)),
             AlbumSortMode::Album => ca
-                .album
-                .to_ascii_lowercase()
-                .cmp(&cb.album.to_ascii_lowercase())
-                .then_with(|| ca.artist.to_ascii_lowercase().cmp(&cb.artist.to_ascii_lowercase())),
+                .album_lower
+                .cmp(&cb.album_lower)
+                .then_with(|| ca.artist_lower.cmp(&cb.artist_lower)),
             AlbumSortMode::YearDesc => cb
                 .year
                 .cmp(&ca.year)
-                .then_with(|| ca.artist.to_ascii_lowercase().cmp(&cb.artist.to_ascii_lowercase())),
+                .then_with(|| ca.artist_lower.cmp(&cb.artist_lower)),
             AlbumSortMode::RecentlyAdded => cb
                 .added_max
                 .cmp(&ca.added_max)
-                .then_with(|| ca.album.to_ascii_lowercase().cmp(&cb.album.to_ascii_lowercase())),
+                .then_with(|| ca.album_lower.cmp(&cb.album_lower)),
             AlbumSortMode::MostPlayed => cb
                 .play_count_sum
                 .cmp(&ca.play_count_sum)
-                .then_with(|| ca.album.to_ascii_lowercase().cmp(&cb.album.to_ascii_lowercase())),
+                .then_with(|| ca.album_lower.cmp(&cb.album_lower)),
         }
     });
 }
@@ -206,10 +215,9 @@ fn draw_album_card(
         Vec2::splat(art_side),
     );
     let thumb_id = app.get_track(card.sample_track_id).and_then(|t| {
-        let key = ArtworkKey::for_track(t);
         app.artwork_cache
             .borrow_mut()
-            .get_or_request_thumb(&key, &t.path)
+            .get_or_request_thumb_for_track(t)
             .map(|(id, _)| id)
     });
 
@@ -337,14 +345,16 @@ fn draw_album_card(
         }
     }
 
-    let resp = resp.on_hover_text(format!(
-        "{} — {}\n{} tracks · {} · {}",
-        card.artist,
-        card.album,
-        card.track_ids.len(),
-        format_duration_ms(card.total_ms),
-        card.codec,
-    ));
+    let resp = resp.on_hover_ui(|ui| {
+        ui.label(format!(
+            "{} — {}\n{} tracks · {} · {}",
+            card.artist,
+            card.album,
+            card.track_ids.len(),
+            format_duration_ms(card.total_ms),
+            card.codec,
+        ));
+    });
 
     resp.context_menu(|ui| {
         let label = format!("{} - {}", card.artist, card.album);

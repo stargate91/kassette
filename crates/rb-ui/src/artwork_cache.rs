@@ -6,7 +6,7 @@ use rb_core::{Track, TrackId};
 use rb_library::ops::extract_album_art;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tracing::debug;
+use tracing::{debug, error, warn};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ArtworkKey {
@@ -41,6 +41,7 @@ struct CachedEntry<T> {
 
 pub(crate) struct ArtworkCache {
     thumbs: HashMap<ArtworkKey, CachedEntry<TextureHandle>>,
+    track_keys: HashMap<TrackId, ArtworkKey>,
     pending_thumbs: HashSet<ArtworkKey>,
     failed_thumbs: HashSet<ArtworkKey>,
     full: HashMap<TrackId, CachedEntry<TextureHandle>>,
@@ -58,7 +59,7 @@ impl ArtworkCache {
         for idx in 0..2 {
             let rx = req_rx.clone();
             let tx = bg_tx.clone();
-            let _ = std::thread::Builder::new()
+            if let Err(e) = std::thread::Builder::new()
                 .name(format!("rb-art-worker-{idx}"))
                 .spawn(move || {
                     while let Ok(req) = rx.recv() {
@@ -69,30 +70,44 @@ impl ArtworkCache {
                                     Some((img, dom)) => (Some(img), dom),
                                     None => (None, None),
                                 };
-                                let _ = tx.send(BgJobMsg::ThumbArtworkDone {
-                                    key,
-                                    image,
-                                    dominant_rgb,
-                                });
+                                if tx
+                                    .send(BgJobMsg::ThumbArtworkDone {
+                                        key,
+                                        image,
+                                        dominant_rgb,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
                             }
                             ArtworkRequest::Full { track_id, path } => {
                                 let image = decode_full(&path);
-                                let _ = tx.send(BgJobMsg::FullArtworkDone { track_id, image });
+                                if tx
+                                    .send(BgJobMsg::FullArtworkDone { track_id, image })
+                                    .is_err()
+                                {
+                                    break;
+                                }
                             }
                         }
                     }
-                });
+                })
+            {
+                error!("Failed to spawn artwork worker thread {idx}: {e}");
+            }
         }
 
         Self {
             thumbs: HashMap::new(),
+            track_keys: HashMap::new(),
             pending_thumbs: HashSet::new(),
             failed_thumbs: HashSet::new(),
             full: HashMap::new(),
             pending_full: HashSet::new(),
             failed_full: HashSet::new(),
             tick: 1,
-            max_thumbs: 160,
+            max_thumbs: 400,
             max_full: 8,
             req_tx,
         }
@@ -100,6 +115,35 @@ impl ArtworkCache {
 
     pub(crate) fn begin_frame(&mut self) {
         self.tick = self.tick.saturating_add(1);
+    }
+
+    pub(crate) fn get_or_request_thumb_for_track(
+        &mut self,
+        track: &Track,
+    ) -> Option<(TextureId, Option<[u8; 3]>)> {
+        if let Some(key) = self.track_keys.get(&track.id) {
+            if let Some(entry) = self.thumbs.get_mut(key) {
+                entry.last_used = self.tick;
+                return Some((entry.value.id(), entry.dominant_rgb));
+            }
+            if !self.pending_thumbs.contains(key) && !self.failed_thumbs.contains(key) {
+                if let Err(e) = self.req_tx.send(ArtworkRequest::Thumb {
+                    key: key.clone(),
+                    path: track.path.clone(),
+                }) {
+                    warn!("Artwork worker channel closed while queuing thumb: {e}");
+                } else {
+                    self.pending_thumbs.insert(key.clone());
+                }
+            }
+            return None;
+        }
+        let key = ArtworkKey::for_track(track);
+        if self.track_keys.len() >= 8192 {
+            self.track_keys.clear();
+        }
+        self.track_keys.insert(track.id, key.clone());
+        self.get_or_request_thumb(&key, &track.path)
     }
 
     pub(crate) fn get_or_request_thumb(
@@ -112,11 +156,14 @@ impl ArtworkCache {
             return Some((entry.value.id(), entry.dominant_rgb));
         }
         if !self.pending_thumbs.contains(key) && !self.failed_thumbs.contains(key) {
-            self.pending_thumbs.insert(key.clone());
-            let _ = self.req_tx.send(ArtworkRequest::Thumb {
+            if let Err(e) = self.req_tx.send(ArtworkRequest::Thumb {
                 key: key.clone(),
                 path: path.to_path_buf(),
-            });
+            }) {
+                warn!("Artwork worker channel closed while queuing thumb: {e}");
+            } else {
+                self.pending_thumbs.insert(key.clone());
+            }
         }
         None
     }
@@ -131,11 +178,14 @@ impl ArtworkCache {
             return Some(entry.value.id());
         }
         if !self.pending_full.contains(&track_id) && !self.failed_full.contains(&track_id) {
-            self.pending_full.insert(track_id);
-            let _ = self.req_tx.send(ArtworkRequest::Full {
+            if let Err(e) = self.req_tx.send(ArtworkRequest::Full {
                 track_id,
                 path: path.to_path_buf(),
-            });
+            }) {
+                warn!("Artwork worker channel closed while queuing full cover: {e}");
+            } else {
+                self.pending_full.insert(track_id);
+            }
         }
         None
     }
@@ -149,6 +199,9 @@ impl ArtworkCache {
     ) {
         self.pending_thumbs.remove(&key);
         let Some(img) = image else {
+            if self.failed_thumbs.len() >= 2048 {
+                self.failed_thumbs.clear();
+            }
             self.failed_thumbs.insert(key);
             return;
         };
@@ -179,6 +232,9 @@ impl ArtworkCache {
     ) {
         self.pending_full.remove(&track_id);
         let Some(img) = image else {
+            if self.failed_full.len() >= 512 {
+                self.failed_full.clear();
+            }
             self.failed_full.insert(track_id);
             return;
         };
@@ -199,13 +255,17 @@ impl ArtworkCache {
 
     pub(crate) fn invalidate_all(&mut self) {
         self.thumbs.clear();
+        self.track_keys.clear();
         self.failed_thumbs.clear();
         self.full.clear();
         self.failed_full.clear();
     }
 
     pub(crate) fn invalidate_track(&mut self, track: &Track) {
-        let key = ArtworkKey::for_track(track);
+        let key = self
+            .track_keys
+            .remove(&track.id)
+            .unwrap_or_else(|| ArtworkKey::for_track(track));
         self.thumbs.remove(&key);
         self.failed_thumbs.remove(&key);
         self.full.remove(&track.id);
@@ -245,7 +305,12 @@ fn decode_full(path: &Path) -> Option<ColorImage> {
     let bytes = extract_album_art(path)?;
     match image::load_from_memory(&bytes) {
         Ok(img) => {
-            let rgba = img.to_rgba8();
+            let scaled = if img.width() > 1024 || img.height() > 1024 {
+                img.thumbnail(1024, 1024)
+            } else {
+                img
+            };
+            let rgba = scaled.to_rgba8();
             let size = [rgba.width() as usize, rgba.height() as usize];
             Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
         }

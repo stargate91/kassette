@@ -3,12 +3,13 @@ use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
 };
-use crate::state::{LibraryTreeNode, LibraryViewMode, filter_library_tree};
+use crate::state::{FlatLibraryRow, LibraryTreeNode, LibraryViewMode, filter_library_tree};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn node_context_menu(
@@ -28,7 +29,7 @@ fn node_context_menu(
             };
             (ids, Some(tid))
         } else {
-            (node.track_ids.clone(), None)
+            (node.track_ids.as_ref().clone(), None)
         };
         if ui.button("Play").clicked() {
             action.play_library_tracks = Some((play_ids, start_tid));
@@ -36,27 +37,36 @@ fn node_context_menu(
             return;
         }
         if ui.button("Add to Playback Queue").clicked() {
-            action.queue_add = Some((node.track_ids.clone(), false));
+            action.queue_add = Some((node.track_ids.as_ref().clone(), false));
             ui.close();
             return;
         }
         if ui.button("Queue Next").clicked() {
-            action.queue_add = Some((node.track_ids.clone(), true));
+            action.queue_add = Some((node.track_ids.as_ref().clone(), true));
             ui.close();
             return;
         }
         ui.separator();
         for (kind, txt) in [
-            (crate::panes::AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
-            (crate::panes::AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
-            (crate::panes::AlbumContextAction::SendToNew, "Send to New Playlist"),
+            (
+                crate::panes::AlbumContextAction::AddToCurrent,
+                "Add to Current Playlist",
+            ),
+            (
+                crate::panes::AlbumContextAction::SendToCurrent,
+                "Send to Current Playlist",
+            ),
+            (
+                crate::panes::AlbumContextAction::SendToNew,
+                "Send to New Playlist",
+            ),
         ] {
             if ui.button(txt).clicked() {
                 if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
                     action.album_context = Some((kind, art.clone(), alb_opt.clone()));
                 } else {
                     action.library_node_context =
-                        Some((kind, label.to_string(), node.track_ids.clone()));
+                        Some((kind, label.to_string(), node.track_ids.as_ref().clone()));
                 }
                 ui.close();
             }
@@ -72,7 +82,7 @@ fn node_context_menu(
                             pl.name.clone()
                         };
                         if ui.button(item_label).clicked() {
-                            action.send_to_playlist = Some((p_idx, node.track_ids.clone()));
+                            action.send_to_playlist = Some((p_idx, node.track_ids.as_ref().clone()));
                             ui.close();
                         }
                     }
@@ -82,15 +92,65 @@ fn node_context_menu(
     });
 }
 
-fn draw_library_node(
+fn flatten_nodes_into(
+    nodes: &[LibraryTreeNode],
+    depth: usize,
+    prefix: &mut Vec<usize>,
+    sibling_ids: &Arc<Vec<TrackId>>,
+    expanded: &BTreeSet<String>,
+    force_open: bool,
+    out: &mut Vec<FlatLibraryRow>,
+) {
+    for (idx, node) in nodes.iter().enumerate() {
+        prefix.push(idx);
+        out.push(FlatLibraryRow {
+            depth,
+            indices: prefix.clone(),
+            sibling_ids: Arc::clone(sibling_ids),
+        });
+        if !node.children.is_empty() && (force_open || expanded.contains(&node.key)) {
+            let child_siblings: Vec<TrackId> =
+                node.children.iter().filter_map(|c| c.track_id).collect();
+            let sibs = if child_siblings.is_empty() {
+                Arc::clone(&node.track_ids)
+            } else {
+                Arc::new(child_siblings)
+            };
+            flatten_nodes_into(
+                &node.children,
+                depth + 1,
+                prefix,
+                &sibs,
+                expanded,
+                force_open,
+                out,
+            );
+        }
+        prefix.pop();
+    }
+}
+
+fn resolve_node<'a>(mut slice: &'a [LibraryTreeNode], indices: &[usize]) -> Option<&'a LibraryTreeNode> {
+    let (&last, parents) = indices.split_last()?;
+    for &idx in parents {
+        slice = &slice.get(idx)?.children;
+    }
+    slice.get(last)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_flat_library_row(
     app: &RustbarApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     tokens: ThemeTokens,
+    row: &FlatLibraryRow,
     node: &LibraryTreeNode,
-    sibling_track_ids: &[TrackId],
     force_open: bool,
+    is_open: bool,
+    toggled_key: &mut Option<String>,
 ) {
+    let indent = row.depth as f32 * 14.0;
     if let Some(tid) = node.track_id {
         let is_selected = app.selected_library_key.as_deref() == Some(&node.key)
             || app.selected_library_track_id == Some(tid);
@@ -102,15 +162,27 @@ fn draw_library_node(
         });
         let mut resp = ui
             .horizontal(|ui| {
-                ui.add_space(14.0);
+                ui.add_space(indent + 14.0);
                 let (ico_r, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), Sense::hover());
                 paint_icon(
                     ui.painter(),
                     ico_r.shrink(1.0),
-                    if is_playing { IconKind::Play } else { IconKind::Note },
-                    if is_playing { tokens.accent } else { tokens.text_muted },
+                    if is_playing {
+                        IconKind::Play
+                    } else {
+                        IconKind::Note
+                    },
+                    if is_playing {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    },
                 );
-                ui.add(egui::Button::selectable(is_selected, display).sense(Sense::click_and_drag()))
+                ui.add(
+                    egui::Button::selectable(is_selected, display)
+                        .truncate()
+                        .sense(Sense::click_and_drag()),
+                )
             })
             .inner;
         if let Some(ref tip) = node.tooltip {
@@ -120,10 +192,10 @@ fn draw_library_node(
             action.select_library_node = Some((Some(node.key.clone()), Some(tid)));
         }
         if resp.double_clicked() {
-            let ids = if sibling_track_ids.is_empty() {
+            let ids = if row.sibling_ids.is_empty() {
                 vec![tid]
             } else {
-                sibling_track_ids.to_vec()
+                row.sibling_ids.as_ref().clone()
             };
             action.play_library_tracks = Some((ids, Some(tid)));
         }
@@ -134,79 +206,59 @@ fn draw_library_node(
                 label: node.label.clone(),
             });
         }
-        node_context_menu(app, action, &resp, &node.label, node, sibling_track_ids);
+        node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
         return;
     }
 
     let is_selected = app.selected_library_key.as_deref() == Some(&node.key);
     let row_label = format!("{} ({})", node.label, node.track_ids.len());
-    if node.children.is_empty() {
-        let resp = ui
-            .horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.add(egui::Button::selectable(is_selected, &row_label).sense(Sense::click_and_drag()))
-            })
-            .inner;
-        if resp.clicked() {
-            action.select_library_node =
-                Some((Some(node.key.clone()), node.track_ids.first().copied()));
-        }
-        if resp.double_clicked() {
-            action.play_library_tracks = Some((node.track_ids.clone(), None));
-        }
-        if resp.drag_started() {
-            resp.dnd_set_drag_payload(DragTracksPayload {
-                source_playlist_idx: None,
-                track_ids: node.track_ids.clone(),
-                label: node.label.clone(),
-            });
-        }
-        node_context_menu(app, action, &resp, &node.label, node, sibling_track_ids);
-    } else {
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            ui.make_persistent_id(&node.key),
-            false,
-        );
-        if force_open {
-            state.set_open(true);
-        }
-        let header_res = state.show_header(ui, |ui| {
-            let resp = ui.add(
-                egui::Button::selectable(is_selected, &row_label).sense(Sense::click_and_drag()),
-            );
-            if resp.clicked() {
-                action.select_library_node =
-                    Some((Some(node.key.clone()), node.track_ids.first().copied()));
+    let has_children = !node.children.is_empty();
+    let resp = ui
+        .horizontal(|ui| {
+            if indent > 0.0 {
+                ui.add_space(indent);
             }
-            if resp.double_clicked() {
-                action.play_library_tracks = Some((node.track_ids.clone(), None));
-            }
-            if resp.drag_started() {
-                resp.dnd_set_drag_payload(DragTracksPayload {
-                    source_playlist_idx: None,
-                    track_ids: node.track_ids.clone(),
-                    label: node.label.clone(),
-                });
-            }
-            node_context_menu(app, action, &resp, &node.label, node, sibling_track_ids);
-        });
-        header_res.body(|ui| {
-            let child_siblings: Vec<TrackId> = node
-                .children
-                .iter()
-                .filter_map(|c| c.track_id)
-                .collect();
-            let sibs = if child_siblings.is_empty() {
-                &node.track_ids
+            if has_children {
+                let (chev_r, chev_resp) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::click());
+                paint_icon(
+                    ui.painter(),
+                    chev_r.shrink(1.5),
+                    if is_open {
+                        IconKind::ChevronDown
+                    } else {
+                        IconKind::ChevronRight
+                    },
+                    tokens.text_muted,
+                );
+                if chev_resp.clicked() && !force_open {
+                    *toggled_key = Some(node.key.clone());
+                }
             } else {
-                &child_siblings
-            };
-            for child in &node.children {
-                draw_library_node(app, action, ui, tokens, child, sibs, force_open);
+                ui.add_space(16.0);
             }
+            ui.add(
+                egui::Button::selectable(is_selected, &row_label)
+                    .truncate()
+                    .sense(Sense::click_and_drag()),
+            )
+        })
+        .inner;
+    if resp.clicked() {
+        action.select_library_node =
+            Some((Some(node.key.clone()), node.track_ids.first().copied()));
+    }
+    if resp.double_clicked() {
+        action.play_library_tracks = Some((node.track_ids.as_ref().clone(), None));
+    }
+    if resp.drag_started() {
+        resp.dnd_set_drag_payload(DragTracksPayload {
+            source_playlist_idx: None,
+            track_ids: node.track_ids.as_ref().clone(),
+            label: node.label.clone(),
         });
     }
+    node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
 }
 
 pub(crate) fn show_album_list(
@@ -237,19 +289,31 @@ pub(crate) fn show_album_list(
 
     ui.horizontal(|ui| {
         ui.label("Filter:");
-        ui.add_sized(
+        let resp = ui.add_sized(
             [(ui.available_width() - 32.0).max(60.0), 22.0],
             egui::TextEdit::singleline(&mut app.library_search_query)
                 .hint_text("Filter files/folders (%artist% HAS ... or text)"),
         );
+        if resp.changed() {
+            if app.tracks.len() > 1500 {
+                app.pending_library_filter_at =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+            } else {
+                app.applied_library_search_query = app.library_search_query.clone();
+                app.pending_library_filter_at = None;
+            }
+        }
         if clear_icon_button(ui, "Clear Library Filter").clicked() {
             app.library_search_query.clear();
+            app.applied_library_search_query.clear();
+            app.pending_library_filter_at = None;
         }
     });
     ui.separator();
 
+    app.ensure_album_tree();
     let tree = Arc::clone(&app.cached_album_tree);
-    let q_trim = app.library_search_query.trim();
+    let q_trim = app.applied_library_search_query.trim();
     let filtering = !q_trim.is_empty();
     let nodes_arc: Arc<Vec<LibraryTreeNode>> = if filtering {
         let tree_ptr = Arc::as_ptr(&tree) as usize;
@@ -263,48 +327,105 @@ pub(crate) fn show_album_list(
             app.library_tree_cache.tree_len = tree_len;
             app.library_tree_cache.query = q_trim.to_string();
             app.library_tree_cache.nodes = Arc::new(filtered);
+            app.library_tree_cache.flat_dirty = true;
         }
         Arc::clone(&app.library_tree_cache.nodes)
     } else {
         tree
     };
-    let nodes: &[LibraryTreeNode] = &nodes_arc;
 
     let all_ids = Arc::clone(&app.cached_all_library_ids);
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        let all_selected = app.selected_library_key.is_none();
-        let all_resp = ui.add(
-            egui::Button::selectable(all_selected, format!("All Music ({})", all_ids.len()))
-                .sense(Sense::click_and_drag()),
+    let nodes_ptr = Arc::as_ptr(&nodes_arc) as usize;
+    let nodes_len = nodes_arc.len();
+    if app.library_tree_cache.flat_dirty
+        || app.library_tree_cache.flat_tree_ptr != nodes_ptr
+        || app.library_tree_cache.flat_tree_len != nodes_len
+        || app.library_tree_cache.flat_force_open != filtering
+    {
+        app.library_tree_cache.flat_rows.clear();
+        let mut prefix = Vec::with_capacity(6);
+        flatten_nodes_into(
+            &nodes_arc,
+            0,
+            &mut prefix,
+            &all_ids,
+            &app.library_tree_cache.expanded_keys,
+            filtering,
+            &mut app.library_tree_cache.flat_rows,
         );
-        if all_resp.clicked() {
-            action.select_library_node = Some((None, None));
-        }
-        if all_resp.double_clicked() && !all_ids.is_empty() {
-            action.play_library_tracks = Some((all_ids.as_ref().clone(), None));
-        }
-        if all_resp.drag_started() {
-            all_resp.dnd_set_drag_payload(DragTracksPayload {
-                source_playlist_idx: None,
-                track_ids: all_ids.as_ref().clone(),
-                label: "All Music".into(),
-            });
-        }
-        all_resp.context_menu(|ui| {
-            draw_library_playlist_menu(
-                ui,
-                action,
-                &app.playlists,
-                app.active_playlist_idx,
-                "All Music",
-                all_ids.as_ref().clone(),
-                None,
-            );
+        app.library_tree_cache.flat_tree_ptr = nodes_ptr;
+        app.library_tree_cache.flat_tree_len = nodes_len;
+        app.library_tree_cache.flat_force_open = filtering;
+        app.library_tree_cache.flat_dirty = false;
+    }
+
+    let row_h = ui.spacing().interact_size.y.max(18.0);
+    let total_rows = 1 + app.library_tree_cache.flat_rows.len();
+    let mut toggled_key: Option<String> = None;
+
+    egui::ScrollArea::vertical()
+        .id_salt("album_list_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, total_rows, |ui, row_range| {
+            for r in row_range {
+                if r == 0 {
+                    let all_selected = app.selected_library_key.is_none();
+                    let all_resp = ui.add(
+                        egui::Button::selectable(
+                            all_selected,
+                            format!("All Music ({})", all_ids.len()),
+                        )
+                        .truncate()
+                        .sense(Sense::click_and_drag()),
+                    );
+                    if all_resp.clicked() {
+                        action.select_library_node = Some((None, None));
+                    }
+                    if all_resp.double_clicked() && !all_ids.is_empty() {
+                        action.play_library_tracks = Some((all_ids.as_ref().clone(), None));
+                    }
+                    if all_resp.drag_started() {
+                        all_resp.dnd_set_drag_payload(DragTracksPayload {
+                            source_playlist_idx: None,
+                            track_ids: all_ids.as_ref().clone(),
+                            label: "All Music".into(),
+                        });
+                    }
+                    all_resp.context_menu(|ui| {
+                        draw_library_playlist_menu(
+                            ui,
+                            action,
+                            &app.playlists,
+                            app.active_playlist_idx,
+                            "All Music",
+                            all_ids.as_ref().clone(),
+                            None,
+                        );
+                    });
+                } else if let Some(flat_row) = app.library_tree_cache.flat_rows.get(r - 1)
+                    && let Some(node) = resolve_node(&nodes_arc, &flat_row.indices)
+                {
+                    let is_open =
+                        filtering || app.library_tree_cache.expanded_keys.contains(&node.key);
+                    draw_flat_library_row(
+                        app,
+                        action,
+                        ui,
+                        tokens,
+                        flat_row,
+                        node,
+                        filtering,
+                        is_open,
+                        &mut toggled_key,
+                    );
+                }
+            }
         });
 
-        for node in nodes {
-            draw_library_node(app, action, ui, tokens, node, &all_ids, filtering);
+    if let Some(key) = toggled_key {
+        if !app.library_tree_cache.expanded_keys.remove(&key) {
+            app.library_tree_cache.expanded_keys.insert(key);
         }
-    });
+        app.library_tree_cache.flat_dirty = true;
+    }
 }
-

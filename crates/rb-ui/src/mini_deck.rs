@@ -1,13 +1,40 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::theme::ThemeTokens;
 use crate::widgets::{draw_waveform_seekbar, mute_button};
 use crate::window_chrome::handle_window_resize_edges;
 use eframe::egui;
 use egui::{Color32, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand};
-use rb_core::{PlaybackState, format_duration_ms};
+use rb_core::{PlaybackState, Track, TrackId, format_duration_ms};
+use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Clone)]
+struct MiniDeckTrackMeta {
+    track_id: TrackId,
+    rev: u64,
+    title: String,
+    artist: String,
+}
+
+fn cached_mini_deck_meta(app: &RustbarApp, ui: &egui::Ui, t: &Track) -> Arc<MiniDeckTrackMeta> {
+    let cache_id = egui::Id::unique("mini_deck_track_meta");
+    let rev = app.metadata_rev.get();
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<Arc<MiniDeckTrackMeta>>(cache_id)
+            .filter(|m| m.track_id == t.id && m.rev == rev)
+    }) {
+        return hit;
+    }
+    let meta = Arc::new(MiniDeckTrackMeta {
+        track_id: t.id,
+        rev,
+        title: rb_titlefmt::resolve_field("title", t).text,
+        artist: rb_titlefmt::resolve_field("artist", t).text,
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(cache_id, Arc::clone(&meta)));
+    meta
+}
 
 pub(crate) fn compute_restored_window_rect(
     saved_size: Option<Vec2>,
@@ -111,7 +138,15 @@ pub(crate) fn draw_mini_deck(
         .show(ui, |ui| {
             // Compact drag titlebar + Expand + Close
             ui.horizontal(|ui| {
-                ui.label(RichText::new("KASSETTE").small().strong().color(tokens.accent));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("KASSETTE")
+                            .small()
+                            .strong()
+                            .color(tokens.accent),
+                    )
+                    .selectable(false),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_button(
                         ui,
@@ -155,17 +190,20 @@ pub(crate) fn draw_mini_deck(
                     if let Some(tid) = app.playback.playing_track_id
                         && let Some(t) = app.get_track(tid)
                     {
-                        let title = rb_titlefmt::resolve_field("title", t).text;
-                        let artist = rb_titlefmt::resolve_field("artist", t).text;
+                        let meta = cached_mini_deck_meta(app, ui, t);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(title).strong().color(tokens.text_primary),
+                                RichText::new(meta.title.as_str())
+                                    .strong()
+                                    .color(tokens.text_primary),
                             )
                             .truncate(),
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new(artist).small().color(tokens.text_muted),
+                                RichText::new(meta.artist.as_str())
+                                    .small()
+                                    .color(tokens.text_muted),
                             )
                             .truncate(),
                         );
@@ -295,10 +333,9 @@ fn draw_cassette_deck_graphic(app: &RustbarApp, ui: &mut egui::Ui, tokens: &Them
     );
     let thumb_id = app.playback.playing_track_id.and_then(|tid| {
         app.get_track(tid).and_then(|t| {
-            let key = ArtworkKey::for_track(t);
             app.artwork_cache
                 .borrow_mut()
-                .get_or_request_thumb(&key, &t.path)
+                .get_or_request_thumb_for_track(t)
                 .map(|(id, _)| id)
         })
     });

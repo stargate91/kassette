@@ -148,7 +148,12 @@ fn handle_client(
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let mut reader = BufReader::new(&stream);
     let mut first = String::new();
-    if reader.read_line(&mut first).is_err() || first.trim() != IPC_MAGIC {
+    if let Err(e) = reader.read_line(&mut first) {
+        debug!("IPC client read failed: {e}");
+        return;
+    }
+    if first.trim() != IPC_MAGIC {
+        debug!("Ignoring non-Kassette IPC handshake");
         return;
     }
     let mut paths = Vec::new();
@@ -164,11 +169,15 @@ fn handle_client(
                 }
                 paths.push(PathBuf::from(unescape_component(trimmed)));
             }
-            Err(_) => break,
+            Err(e) => {
+                debug!("IPC client payload read failed: {e}");
+                break;
+            }
         }
     }
-    let _ = stream.write_all(IPC_ACK);
-    let _ = stream.flush();
+    if let Err(e) = stream.write_all(IPC_ACK).and_then(|()| stream.flush()) {
+        debug!("Failed to send IPC ack: {e}");
+    }
     if tx.send(paths).is_ok()
         && let Ok(guard) = wake.lock()
         && let Some(ref ctx) = *guard
@@ -195,8 +204,14 @@ pub fn start_ipc_listener(
             return None;
         }
     };
-    if let Some(parent) = port_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(parent) = port_file.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        warn!(
+            "Failed to create IPC directory {}: {e}",
+            parent.display()
+        );
+        return None;
     }
     if let Err(e) = std::fs::write(&port_file, port.to_string()) {
         warn!(
@@ -211,18 +226,23 @@ pub fn start_ipc_listener(
     let (tx, rx) = channel();
     debug!("Single-instance IPC listening on 127.0.0.1:{port}");
 
-    let _ = std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("kassette-ipc".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 if stop_clone.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Ok(s) = stream {
-                    handle_client(s, &tx, &wake);
+                match stream {
+                    Ok(s) => handle_client(s, &tx, &wake),
+                    Err(e) => warn!("IPC listener accept error: {e}"),
                 }
             }
-        });
+        })
+    {
+        warn!("Failed to spawn IPC listener thread: {e}");
+        return None;
+    }
 
     Some((
         IpcGuard {

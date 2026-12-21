@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
@@ -163,7 +162,7 @@ pub(crate) fn show_properties(
             let thumb = app
                 .artwork_cache
                 .borrow_mut()
-                .get_or_request_thumb(&ArtworkKey::for_track(first_track), &first_track.path)
+                .get_or_request_thumb_for_track(first_track)
                 .map(|(id, _)| id);
             if let Some(tid) = thumb {
                 ui.add(egui::Image::new((tid, egui::Vec2::splat(42.0))).corner_radius(4.0));

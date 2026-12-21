@@ -6,11 +6,13 @@ use std::fs::File;
 use std::path::Path;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
+use tracing::{debug, warn};
 
 #[derive(Debug, Clone)]
 pub struct TrackReplayGainUpdate {
@@ -163,7 +165,19 @@ pub fn compute_track_dr_range(
     let start_offset = track.start_ms.unwrap_or(0);
     let mut frames_seen = (start_offset * opened.rate as u64) / 1000;
 
-    while let Ok(Some(pkt)) = opened.reader.next_packet() {
+    loop {
+        let pkt = match opened.reader.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymphoniaError::ResetRequired) => {
+                opened.decoder.reset();
+                continue;
+            }
+            Err(e) => {
+                warn!("DR demux error for {}: {e}", track.path.display());
+                break;
+            }
+        };
         if pkt.track_id != opened.track_idx {
             continue;
         }
@@ -172,11 +186,17 @@ pub fn compute_track_dr_range(
         {
             break;
         }
-        if let Ok(decoded) = opened.decoder.decode(&pkt) {
-            frames_seen += decoded.frames() as u64;
-            pcm.clear();
-            decoded.copy_to_vec_interleaved(&mut pcm);
-            acc.push_interleaved(&pcm);
+        match opened.decoder.decode(&pkt) {
+            Ok(decoded) => {
+                frames_seen += decoded.frames() as u64;
+                pcm.clear();
+                decoded.copy_to_vec_interleaved(&mut pcm);
+                acc.push_interleaved(&pcm);
+            }
+            Err(SymphoniaError::DecodeError(msg)) => {
+                debug!("DR skipping corrupted packet in {}: {msg}", track.path.display());
+            }
+            Err(e) => return Err(AudioError::Decode(e.to_string())),
         }
     }
 
@@ -260,8 +280,15 @@ pub(crate) fn open_symphonia_track(path: &Path, start_ms: Option<u64>) -> Result
         (st.id, p, st.num_frames.unwrap_or(0))
     };
 
-    let rate = params.sample_rate.unwrap_or(44100);
-    let channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(2).max(1);
+    let rate = params
+        .sample_rate
+        .ok_or_else(|| AudioError::Decode("missing audio sample rate".into()))?;
+    let channels = params
+        .channels
+        .as_ref()
+        .map(|c| c.count())
+        .filter(|&c| c > 0)
+        .ok_or_else(|| AudioError::Decode("missing audio channel layout".into()))?;
     let decoder = opus_codec::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|e| AudioError::Decode(e.to_string()))?;
@@ -269,14 +296,28 @@ pub(crate) fn open_symphonia_track(path: &Path, start_ms: Option<u64>) -> Result
     if let Some(start_offset) = start_ms
         && start_offset > 0
     {
-        let time = Time::try_from_secs_f64(start_offset as f64 / 1000.0).unwrap_or_default();
-        let _ = reader.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time,
-                track_id: Some(track_idx),
-            },
-        );
+        match Time::try_from_secs_f64(start_offset as f64 / 1000.0) {
+            Some(time) => {
+                if let Err(e) = reader.seek(
+                    SeekMode::Accurate,
+                    SeekTo::Time {
+                        time,
+                        track_id: Some(track_idx),
+                    },
+                ) {
+                    warn!(
+                        "Analysis seek to {start_offset} ms failed for {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+            None => {
+                warn!(
+                    "Invalid analysis start timestamp ({start_offset} ms) for {}",
+                    path.display()
+                );
+            }
+        }
     }
 
     Ok(OpenedAnalysisTrack {
@@ -302,7 +343,19 @@ fn analyze_track_ebu(
     let start_offset = start_ms.unwrap_or(0);
     let mut frames_seen = (start_offset * opened.rate as u64) / 1000;
 
-    while let Ok(Some(pkt)) = opened.reader.next_packet() {
+    loop {
+        let pkt = match opened.reader.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymphoniaError::ResetRequired) => {
+                opened.decoder.reset();
+                continue;
+            }
+            Err(e) => {
+                warn!("ReplayGain demux error for {}: {e}", path.display());
+                break;
+            }
+        };
         if pkt.track_id != opened.track_idx {
             continue;
         }
@@ -311,11 +364,19 @@ fn analyze_track_ebu(
         {
             break;
         }
-        if let Ok(decoded) = opened.decoder.decode(&pkt) {
-            frames_seen += decoded.frames() as u64;
-            pcm.clear();
-            decoded.copy_to_vec_interleaved(&mut pcm);
-            let _ = ebu.add_frames_f32(&pcm);
+        match opened.decoder.decode(&pkt) {
+            Ok(decoded) => {
+                frames_seen += decoded.frames() as u64;
+                pcm.clear();
+                decoded.copy_to_vec_interleaved(&mut pcm);
+                if let Err(e) = ebu.add_frames_f32(&pcm) {
+                    warn!("EBU R128 frame accumulation error for {}: {e}", path.display());
+                }
+            }
+            Err(SymphoniaError::DecodeError(msg)) => {
+                debug!("ReplayGain skipping corrupted packet in {}: {msg}", path.display());
+            }
+            Err(e) => return Err(AudioError::Decode(e.to_string())),
         }
     }
 

@@ -31,6 +31,8 @@ pub struct PreferencesState {
     pub open: bool,
     pub tab: PrefTab,
     pub available_devices: Vec<String>,
+    pub devices_loaded: bool,
+    pub devices_loading: bool,
     pub new_col_title: String,
     pub new_col_pattern: String,
     pub pending_scale_commit_at: Option<std::time::Instant>,
@@ -41,6 +43,7 @@ pub struct PreferencesState {
 #[derive(Default)]
 pub(crate) struct PrefActions {
     pub(crate) set_output_config: Option<(Option<String>, OutputMode)>,
+    pub(crate) refresh_devices: bool,
     pub(crate) eq_changed: bool,
     pub(crate) peq_changed: bool,
     pub(crate) crossfeed_changed: bool,

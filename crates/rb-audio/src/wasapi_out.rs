@@ -2,7 +2,7 @@ use crate::{AudioError, SharedPlaybackMetrics, SmoothGain};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 use wasapi::{
     DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, calculate_period_100ns,
     initialize_mta,
@@ -58,7 +58,12 @@ pub fn start_wasapi_exclusive(
         }) {
         Ok(j) => j,
         Err(e) => {
-            panic!("failed to spawn WASAPI thread: {e}");
+            error!("Failed to spawn WASAPI Exclusive thread: {e}");
+            let (_, fallback_consumer) = rtrb::RingBuffer::<f32>::new(4096);
+            return Err(Box::new((
+                AudioError::Cpal(format!("failed to spawn WASAPI thread: {e}")),
+                fallback_consumer,
+            )));
         }
     };
 
@@ -77,6 +82,7 @@ pub fn start_wasapi_exclusive(
             Err(Box::new((err, returned_consumer)))
         }
         Err(_) => {
+            error!("WASAPI Exclusive init thread aborted unexpectedly");
             let _ = join.join();
             let (_, fallback_consumer) = rtrb::RingBuffer::<f32>::new(4096);
             Err(Box::new((
@@ -162,14 +168,22 @@ fn run_wasapi_thread(
         candidates.push(WaveFormat::new(16, 16, SampleType::Int, r, 2, None));
     }
 
-    let mut chosen: Option<WaveFormat> = None;
+    let mut chosen: Option<(WaveFormat, SampleType, u16)> = None;
     for cand in &candidates {
-        if let Ok(supported) = audio_client.is_supported_exclusive_with_quirks(cand) {
-            chosen = Some(supported);
-            break;
+        if let Ok(supported) = audio_client.is_supported_exclusive_with_quirks(cand)
+            && let Ok(st) = supported.get_subformat()
+        {
+            let bps = supported.get_bitspersample();
+            if matches!(
+                (st, bps),
+                (SampleType::Float, 32) | (SampleType::Int, 32) | (SampleType::Int, 16)
+            ) {
+                chosen = Some((supported, st, bps));
+                break;
+            }
         }
     }
-    let Some(format) = chosen else {
+    let Some((format, sample_type, bits_per_sample)) = chosen else {
         let _ = init_tx.send(Err((
             AudioError::Cpal("No supported WASAPI Exclusive stereo format found".into()),
             consumer,
@@ -179,8 +193,6 @@ fn run_wasapi_thread(
 
     let out_rate = format.get_samplespersec();
     let out_channels = format.get_nchannels() as usize;
-    let bits_per_sample = format.get_bitspersample();
-    let sample_type = format.get_subformat().unwrap_or(SampleType::Int);
     let blockalign = format.get_blockalign() as usize;
 
     let (_, min_period) = audio_client.get_device_period().unwrap_or((100_000, 30_000));
@@ -369,8 +381,8 @@ fn encode_wasapi_samples(
                 *chunk = v.to_le_bytes();
             }
         }
-        _ => {
-            dst.fill(0);
+        other => {
+            unreachable!("unsupported WASAPI sample format negotiated: {other:?}");
         }
     }
 }

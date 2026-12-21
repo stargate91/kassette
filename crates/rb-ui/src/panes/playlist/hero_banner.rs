@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
@@ -97,11 +96,10 @@ fn draw_album_hero_banner(
         return;
     };
 
-    let key = ArtworkKey::for_track(first);
     let art_res = app
         .artwork_cache
         .borrow_mut()
-        .get_or_request_thumb(&key, &first.path);
+        .get_or_request_thumb_for_track(first);
     let thumb_id = art_res.map(|(id, _)| id);
     let hero_accent = art_res
         .and_then(|(_, rgb)| rgb.map(|c| Color32::from_rgb(c[0], c[1], c[2])))

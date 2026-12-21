@@ -4,6 +4,8 @@ use std::io::Write;
 use std::io::BufWriter;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use symphonia::core::errors::Error as SymphoniaError;
+use tracing::{debug, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConverterFormat {
@@ -61,20 +63,38 @@ pub fn stream_as_wav(path: &Path, writer: &mut impl Write) -> Result<(u32, u16),
 
     let mut pcm: Vec<f32> = Vec::new();
     let mut bytes_buf = Vec::new();
-    while let Ok(Some(pkt)) = opened.reader.next_packet() {
+    loop {
+        let pkt = match opened.reader.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymphoniaError::ResetRequired) => {
+                opened.decoder.reset();
+                continue;
+            }
+            Err(e) => {
+                warn!("WAV stream demux error for {}: {e}", path.display());
+                break;
+            }
+        };
         if pkt.track_id != opened.track_idx {
             continue;
         }
-        if let Ok(decoded) = opened.decoder.decode(&pkt) {
-            pcm.clear();
-            decoded.copy_to_vec_interleaved(&mut pcm);
-            bytes_buf.clear();
-            bytes_buf.reserve(pcm.len() * 2);
-            for &s in &pcm {
-                let sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                bytes_buf.extend_from_slice(&sample.to_le_bytes());
+        match opened.decoder.decode(&pkt) {
+            Ok(decoded) => {
+                pcm.clear();
+                decoded.copy_to_vec_interleaved(&mut pcm);
+                bytes_buf.clear();
+                bytes_buf.reserve(pcm.len() * 2);
+                for &s in &pcm {
+                    let sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    bytes_buf.extend_from_slice(&sample.to_le_bytes());
+                }
+                writer.write_all(&bytes_buf)?;
             }
-            writer.write_all(&bytes_buf)?;
+            Err(SymphoniaError::DecodeError(msg)) => {
+                debug!("WAV converter skipping corrupted packet in {}: {msg}", path.display());
+            }
+            Err(e) => return Err(AudioError::Decode(e.to_string())),
         }
     }
     writer.flush()?;

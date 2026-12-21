@@ -97,48 +97,6 @@ impl LibraryDb {
             );
             ",
         )?;
-
-        // Idempotent migration for databases created before playback timestamps existed.
-        let mut stmt = self.conn.prepare("PRAGMA table_info(tracks)")?;
-        let cols: Vec<String> = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-
-        if !cols.iter().any(|c| c == "added_unix") {
-            self.conn.execute(
-                "ALTER TABLE tracks ADD COLUMN added_unix INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-            self.conn.execute(
-                "UPDATE tracks SET added_unix = CASE WHEN modified_unix > 0 THEN modified_unix ELSE strftime('%s', 'now') END WHERE added_unix = 0",
-                [],
-            )?;
-        }
-        if !cols.iter().any(|c| c == "last_played_unix") {
-            self.conn
-                .execute("ALTER TABLE tracks ADD COLUMN last_played_unix INTEGER", [])?;
-        }
-        if !cols.iter().any(|c| c == "in_library") {
-            self.conn.execute(
-                "ALTER TABLE tracks ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1",
-                [],
-            )?;
-            self.conn.execute(
-                "UPDATE tracks SET in_library = 0 WHERE path LIKE 'http://%' OR path LIKE 'https://%'",
-                [],
-            )?;
-        }
-
-        // One-time migration for DBs created before multi-value tag preservation (ARTIST/GENRE/etc.):
-        // resets modified_unix to force a lossless metadata re-read on next scan without losing ratings/plays.
-        let user_ver: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if user_ver < 2 {
-            self.conn.execute("UPDATE tracks SET modified_unix = -1", [])?;
-            self.conn.execute("PRAGMA user_version = 2", [])?;
-        }
         Ok(())
     }
 
@@ -172,8 +130,8 @@ impl LibraryDb {
 
     /// Loads all tracks and their tags into memory for instant UI filtering and sorting.
     pub fn load_all_tracks(&self) -> Result<Vec<Track>, LibraryError> {
-        let mut tracks_map: HashMap<i64, Track> = HashMap::new();
-        let mut ordered_ids: Vec<i64> = Vec::new();
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut id_to_idx: HashMap<i64, usize> = HashMap::new();
 
         {
             let mut stmt = self.conn.prepare(
@@ -183,43 +141,12 @@ impl LibraryDb {
                         added_unix, last_played_unix, in_library
                  FROM tracks ORDER BY path, subsong_index",
             )?;
-            let rows = stmt.query_map([], |row| {
-                let id = row.get::<_, i64>(0)?;
-                let sub_idx = row.get::<_, i64>(2)?;
-                Ok(Track {
-                    id: TrackId(id),
-                    path: PathBuf::from(row.get::<_, String>(1)?),
-                    subsong_index: if sub_idx > 0 { Some(sub_idx as u32) } else { None },
-                    start_ms: row.get::<_, Option<i64>>(3)?.map(|v| v as u64),
-                    end_ms: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
-                    file_size: row.get::<_, i64>(5)? as u64,
-                    modified_unix_secs: row.get::<_, i64>(6)?,
-                    added_unix_secs: row.get::<_, i64>(19)?,
-                    last_played_unix_secs: row.get::<_, Option<i64>>(20)?,
-                    in_library: row.get::<_, i64>(21)? != 0,
-                    audio: AudioProperties {
-                        sample_rate: row.get::<_, i64>(7)? as u32,
-                        channels: row.get::<_, i64>(8)? as u16,
-                        bit_depth: row.get::<_, Option<i64>>(9)?.map(|v| v as u8),
-                        bitrate_kbps: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
-                        duration_ms: row.get::<_, i64>(11)? as u64,
-                        codec: row.get(12)?,
-                    },
-                    replay_gain: ReplayGainInfo {
-                        track_gain_db: row.get::<_, Option<f64>>(13)?.map(|v| v as f32),
-                        track_peak: row.get::<_, Option<f64>>(14)?.map(|v| v as f32),
-                        album_gain_db: row.get::<_, Option<f64>>(15)?.map(|v| v as f32),
-                        album_peak: row.get::<_, Option<f64>>(16)?.map(|v| v as f32),
-                    },
-                    tags: TagMap::new(),
-                    rating: row.get::<_, Option<i64>>(17)?.map(|v| v as u8),
-                    play_count: row.get::<_, i64>(18)? as u32,
-                })
-            })?;
+            let rows = stmt.query_map([], track_from_row)?;
             for r in rows {
                 let t = r?;
-                ordered_ids.push(t.id.0);
-                tracks_map.insert(t.id.0, t);
+                let idx = tracks.len();
+                id_to_idx.insert(t.id.0, idx);
+                tracks.push(t);
             }
         }
 
@@ -227,25 +154,66 @@ impl LibraryDb {
             let mut stmt = self
                 .conn
                 .prepare("SELECT track_id, key, value FROM track_tags")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?;
-            for r in rows {
-                let (tid, key, val) = r?;
-                if let Some(track) = tracks_map.get_mut(&tid) {
-                    track.tags.add_multi(key, &val);
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let tid: i64 = row.get(0)?;
+                if let Some(&idx) = id_to_idx.get(&tid) {
+                    let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+                    let val = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                    tracks[idx].tags.add_multi(key, val);
                 }
             }
         }
 
-        Ok(ordered_ids
-            .into_iter()
-            .filter_map(|id| tracks_map.remove(&id))
-            .collect())
+        Ok(tracks)
+    }
+
+    /// Loads only the requested track IDs and their tags without rescanning the full library.
+    pub fn load_tracks_by_ids(&self, ids: &[TrackId]) -> Result<Vec<Track>, LibraryError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tracks: Vec<Track> = Vec::with_capacity(ids.len());
+        let mut id_to_idx: HashMap<i64, usize> = HashMap::with_capacity(ids.len());
+
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let track_sql = format!(
+                "SELECT id, path, subsong_index, start_ms, end_ms, file_size, modified_unix,
+                        sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
+                        rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rating, play_count,
+                        added_unix, last_played_unix, in_library
+                 FROM tracks WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&track_sql)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(chunk.iter().map(|t| t.0)),
+                track_from_row,
+            )?;
+            for r in rows {
+                let t = r?;
+                let idx = tracks.len();
+                id_to_idx.insert(t.id.0, idx);
+                tracks.push(t);
+            }
+
+            let tag_sql = format!(
+                "SELECT track_id, key, value FROM track_tags WHERE track_id IN ({placeholders})"
+            );
+            let mut tag_stmt = self.conn.prepare(&tag_sql)?;
+            let mut tag_rows =
+                tag_stmt.query(rusqlite::params_from_iter(chunk.iter().map(|t| t.0)))?;
+            while let Some(row) = tag_rows.next()? {
+                let tid: i64 = row.get(0)?;
+                if let Some(&idx) = id_to_idx.get(&tid) {
+                    let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+                    let val = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                    tracks[idx].tags.add_multi(key, val);
+                }
+            }
+        }
+
+        Ok(tracks)
     }
 
     pub fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError> {
@@ -306,34 +274,43 @@ impl LibraryDb {
     }
 
     pub fn load_playlists(&self) -> Result<Vec<Playlist>, LibraryError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, auto_query FROM playlists ORDER BY id")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?;
         let mut playlists = Vec::new();
-        for r in rows {
-            let (id, name, auto_query) = r?;
-            let mut item_stmt = self.conn.prepare(
-                "SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position",
-            )?;
-            let item_rows = item_stmt.query_map(params![id], |r| Ok(TrackId(r.get(0)?)))?;
-            let mut tracks = Vec::new();
-            for tr in item_rows {
-                tracks.push(tr?);
+        let mut id_to_idx: HashMap<i64, usize> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, name, auto_query FROM playlists ORDER BY id")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, name, auto_query) = r?;
+                id_to_idx.insert(id, playlists.len());
+                playlists.push(Playlist {
+                    id: PlaylistId(id),
+                    name,
+                    tracks: Vec::new(),
+                    active_index: None,
+                    auto_query,
+                });
             }
-            playlists.push(Playlist {
-                id: PlaylistId(id),
-                name,
-                tracks,
-                active_index: None,
-                auto_query,
-            });
+        }
+        if playlists.is_empty() {
+            return Ok(playlists);
+        }
+        let mut item_stmt = self.conn.prepare(
+            "SELECT playlist_id, track_id FROM playlist_items ORDER BY playlist_id, position",
+        )?;
+        let item_rows = item_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, TrackId(r.get(1)?))))?;
+        for r in item_rows {
+            let (pid, tid) = r?;
+            if let Some(&idx) = id_to_idx.get(&pid) {
+                playlists[idx].tracks.push(tid);
+            }
         }
         Ok(playlists)
     }
@@ -550,5 +527,39 @@ pub(crate) fn upsert_track_tx(
         }
     }
     Ok(TrackId(id))
+}
+
+fn track_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+    let id = row.get::<_, i64>(0)?;
+    let sub_idx = row.get::<_, i64>(2)?;
+    Ok(Track {
+        id: TrackId(id),
+        path: PathBuf::from(row.get_ref(1)?.as_str()?),
+        subsong_index: if sub_idx > 0 { Some(sub_idx as u32) } else { None },
+        start_ms: row.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+        end_ms: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+        file_size: row.get::<_, i64>(5)? as u64,
+        modified_unix_secs: row.get::<_, i64>(6)?,
+        added_unix_secs: row.get::<_, i64>(19)?,
+        last_played_unix_secs: row.get::<_, Option<i64>>(20)?,
+        in_library: row.get::<_, i64>(21)? != 0,
+        audio: AudioProperties {
+            sample_rate: row.get::<_, i64>(7)? as u32,
+            channels: row.get::<_, i64>(8)? as u16,
+            bit_depth: row.get::<_, Option<i64>>(9)?.map(|v| v as u8),
+            bitrate_kbps: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+            duration_ms: row.get::<_, i64>(11)? as u64,
+            codec: row.get(12)?,
+        },
+        replay_gain: ReplayGainInfo {
+            track_gain_db: row.get::<_, Option<f64>>(13)?.map(|v| v as f32),
+            track_peak: row.get::<_, Option<f64>>(14)?.map(|v| v as f32),
+            album_gain_db: row.get::<_, Option<f64>>(15)?.map(|v| v as f32),
+            album_peak: row.get::<_, Option<f64>>(16)?.map(|v| v as f32),
+        },
+        tags: TagMap::new(),
+        rating: row.get::<_, Option<i64>>(17)?.map(|v| v as u8),
+        play_count: row.get::<_, i64>(18)? as u32,
+    })
 }
 

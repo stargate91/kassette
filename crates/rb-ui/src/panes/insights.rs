@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::theme::ThemeTokens;
@@ -114,6 +113,7 @@ pub(crate) fn show_insights_pane(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    app.ensure_insights();
     let insights = Arc::clone(&app.cached_insights);
 
     ui.strong("Listening Insights & Library Stats");
@@ -163,10 +163,9 @@ pub(crate) fn show_insights_pane(
                             .show(ui, |ui| {
                                 ui.set_width(card_w);
                                 let thumb = app.get_track(alb.sample_track_id).and_then(|t| {
-                                    let key = ArtworkKey::for_track(t);
                                     app.artwork_cache
                                         .borrow_mut()
-                                        .get_or_request_thumb(&key, &t.path)
+                                        .get_or_request_thumb_for_track(t)
                                         .map(|(id, _)| id)
                                 });
                                 ui.horizontal(|ui| {

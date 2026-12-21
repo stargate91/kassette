@@ -12,6 +12,10 @@ pub(super) fn show_playback_tab(
     playback: &mut PlaybackController,
     actions: &mut PrefActions,
 ) {
+    if !state.devices_loaded && !state.devices_loading {
+        state.devices_loading = true;
+        actions.refresh_devices = true;
+    }
     ui.heading("Output Device");
     ui.horizontal(|ui| {
         let current_label = audio_cfg
@@ -39,8 +43,12 @@ pub(super) fn show_playback_tab(
                     }
                 }
             });
-        if ui.button("Refresh").clicked() {
-            state.available_devices = rb_audio::list_output_devices();
+        if ui
+            .add_enabled(!state.devices_loading, egui::Button::new("Refresh"))
+            .clicked()
+        {
+            state.devices_loading = true;
+            actions.refresh_devices = true;
         }
     });
     #[cfg(target_os = "windows")]

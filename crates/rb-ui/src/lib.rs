@@ -33,6 +33,7 @@ mod window_chrome;
 pub use panes::PaneKind;
 pub use state::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
+pub use window_chrome::{build_cassette_icon_data, build_cassette_icon_rgba};
 
 use abx::AbxState;
 use actions::PendingAction;
@@ -44,7 +45,7 @@ use eframe::egui;
 use egui::RichText;
 use egui_tiles::{TileId, Tiles, Tree};
 use file_dialogs::{FileDialogTarget, spawn_import_autoeq, spawn_pick_folder};
-use jobs::{BgJobMsg, spawn_playlist_writer};
+use jobs::{BgJobMsg, DbWriteMsg, spawn_playlist_writer};
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{compute_restored_window_rect, draw_mini_deck};
@@ -62,18 +63,18 @@ use panes::{RustbarTileBehavior, has_live_visualizer};
 use playback::PlaybackController;
 use playback_order::PlaylistSnapshot;
 use playlist_state::PlaylistDisplayRow;
-use rb_audio::{AudioEngine, list_output_devices};
+use rb_audio::AudioEngine;
 use rb_core::{PlaybackState, Playlist, PlaylistId, Track, TrackId};
 use rb_library::{LibraryDb, LibraryWatcher};
 use rb_titlefmt::TitleFormat;
 use shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use state::{
     AlbumCard, AlbumSortMode, FacetState, LibraryTreeNode, LibraryViewMode, PersistedUiState,
-    TagEditDraft, compile_columns,
+    TagEditDraft, TrackedSelection, compile_columns,
 };
 use status_bar::draw_status_bar;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -92,6 +93,9 @@ pub struct RustbarApp {
     pub(crate) window_hidden: bool,
     pub(crate) watcher: Option<LibraryWatcher>,
     pub(crate) last_fs_event: Option<std::time::Instant>,
+    pub(crate) pending_fs_paths: HashSet<PathBuf>,
+    pub(crate) fs_full_rescan_needed: bool,
+    pub(crate) suppress_fs_watcher_until: Option<std::time::Instant>,
 
     pub(crate) tracks: Vec<Track>,
     pub(crate) track_index: HashMap<TrackId, usize>,
@@ -99,8 +103,11 @@ pub struct RustbarApp {
     pub(crate) active_playlist_idx: usize,
     pub(crate) visible_track_ids: Vec<TrackId>,
 
-    pub(crate) selected_rows: BTreeSet<usize>,
+    pub(crate) selected_rows: TrackedSelection,
     pub(crate) primary_row: Option<usize>,
+    pub(crate) sel_duration_cache: Cell<(u64, u64, u64)>,
+    pub(crate) metadata_rev: Cell<u64>,
+    pub(crate) stale_autoplaylists: HashSet<PlaylistId>,
     pub(crate) playback: PlaybackController,
     pub(crate) undo_stack: Vec<PlaylistSnapshot>,
     pub(crate) redo_stack: Vec<PlaylistSnapshot>,
@@ -110,18 +117,26 @@ pub struct RustbarApp {
     pub(crate) scroll_to_row: Option<usize>,
     pub(crate) dragging_row: Option<usize>,
     pub(crate) dragging_tab: Option<usize>,
+    pub(crate) dragging_col: Option<usize>,
     pub(crate) search_query: String,
+    pub(crate) pending_playlist_filter_at: Option<Instant>,
     pub(crate) focus_search_requested: bool,
     pub(crate) album_filter: Option<(String, Option<String>)>,
     pub(crate) library_node_filter: Option<(String, Vec<TrackId>)>,
     pub(crate) library_search_query: String,
+    pub(crate) applied_library_search_query: String,
+    pub(crate) pending_library_filter_at: Option<Instant>,
     pub(crate) selected_library_key: Option<String>,
     pub(crate) selected_library_track_id: Option<TrackId>,
     pub(crate) os_drop_consumed: bool,
     pub(crate) library_roots: Vec<PathBuf>,
     pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
+    pub(crate) album_tree_dirty: bool,
     pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
+    pub(crate) album_cards_dirty: bool,
     pub(crate) cached_insights: Arc<ListeningInsights>,
+    pub(crate) insights_dirty: bool,
+    pub(crate) facets_dirty: bool,
     pub(crate) cached_all_library_ids: Arc<Vec<TrackId>>,
     pub(crate) cached_library_count: usize,
     pub(crate) album_grid_cache: state::AlbumGridCache,
@@ -134,7 +149,7 @@ pub struct RustbarApp {
     pub(crate) display_rows: Vec<PlaylistDisplayRow>,
     pub(crate) display_row_offsets: Vec<f32>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
-    pub(crate) cell_cache: RefCell<HashMap<TrackId, Arc<Vec<Vec<rb_titlefmt::StyledSpan>>>>>,
+    pub(crate) cell_cache: RefCell<state::CellCache>,
     pub(crate) layout_editing_mode: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
 
@@ -151,6 +166,7 @@ pub struct RustbarApp {
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],
+    pub(crate) window_icon_accent: Option<[u8; 3]>,
     pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
     pub(crate) seeking_ms: Option<u64>,
     pub(crate) last_live_seek: Instant,
@@ -198,7 +214,7 @@ pub struct RustbarApp {
     pub(crate) last_os_media_pos_ms: u64,
     pub(crate) last_os_media_sync: Instant,
 
-    pub(crate) db_writer_tx: Option<Sender<Playlist>>,
+    pub(crate) db_writer_tx: Option<Sender<DbWriteMsg>>,
     pub(crate) db_writer_join: Option<JoinHandle<()>>,
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
 }
@@ -238,9 +254,12 @@ impl RustbarApp {
             .map(|n| n.get())
             .unwrap_or(4);
         let bg_threads = cores.saturating_sub(1).max(1);
-        let _ = rayon::ThreadPoolBuilder::new()
+        if let Err(e) = rayon::ThreadPoolBuilder::new()
             .num_threads(bg_threads)
-            .build_global();
+            .build_global()
+        {
+            tracing::debug!("Rayon global thread pool already initialized: {e}");
+        }
 
         let mut db = LibraryDb::open(&db_path).expect("failed to open library database");
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
@@ -250,8 +269,11 @@ impl RustbarApp {
         let mut p: PersistedUiState = cc
             .storage
             .and_then(|s| {
-                eframe::get_value::<PersistedUiState>(s, "kassette_ui_state")
-                    .or_else(|| eframe::get_value::<PersistedUiState>(s, "rustbar_ui_state"))
+                let loaded = eframe::get_value::<PersistedUiState>(s, "kassette_ui_state");
+                if loaded.is_none() && s.get_string("kassette_ui_state").is_some() {
+                    warn!("Failed to deserialize persisted UI state ('kassette_ui_state'); falling back to defaults");
+                }
+                loaded
             })
             .unwrap_or_default();
 
@@ -288,35 +310,12 @@ impl RustbarApp {
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
 
-        let tracks = match db.load_all_tracks() {
-            Ok(t) => t,
-            Err(e) => {
-                error!("Failed to load library tracks: {e}");
-                startup_logs.push(format!("Warning: failed to load tracks from DB: {e}"));
-                Vec::new()
-            }
-        };
-        let mut playlists = match db.load_playlists() {
-            Ok(p) => p,
-            Err(e) => {
-                error!("Failed to load playlists: {e}");
-                startup_logs.push(format!("Warning: failed to load playlists from DB: {e}"));
-                Vec::new()
-            }
-        };
-        // Migrate away legacy auto-generated "All Library" mirror playlist so the right
-        // playlist pane holds exclusively user-editable/custom playlists.
-        playlists.retain(|pl| {
-            let is_legacy_mirror = pl.name == "All Library" && pl.auto_query.is_none();
-            if is_legacy_mirror {
-                if pl.id.0 > 0 {
-                    let _ = db.delete_playlist(pl.id);
-                }
-                false
-            } else {
-                true
-            }
-        });
+        let tracks = db
+            .load_all_tracks()
+            .expect("failed to load library tracks from SQLite database");
+        let mut playlists = db
+            .load_playlists()
+            .expect("failed to load playlists from SQLite database");
         if playlists.is_empty() {
             let mut pl = Playlist {
                 id: PlaylistId(0),
@@ -325,8 +324,12 @@ impl RustbarApp {
                 active_index: None,
                 auto_query: None,
             };
-            if let Ok(pid) = db.save_playlist(&pl) {
-                pl.id = pid;
+            match db.save_playlist(&pl) {
+                Ok(pid) => pl.id = pid,
+                Err(e) => {
+                    error!("Failed to persist default playlist: {e}");
+                    startup_logs.push(format!("Warning: failed to persist default playlist: {e}"));
+                }
             }
             playlists.push(pl);
         }
@@ -368,13 +371,19 @@ impl RustbarApp {
             window_hidden: false,
             watcher,
             last_fs_event: None,
+            pending_fs_paths: HashSet::new(),
+            fs_full_rescan_needed: false,
+            suppress_fs_watcher_until: None,
             tracks,
             track_index: HashMap::new(),
             playlists,
             active_playlist_idx: 0,
             visible_track_ids: Vec::new(),
-            selected_rows: BTreeSet::new(),
+            selected_rows: TrackedSelection::default(),
             primary_row: None,
+            sel_duration_cache: Cell::new((0, 0, 0)),
+            metadata_rev: Cell::new(1),
+            stale_autoplaylists: HashSet::new(),
             playback,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -383,18 +392,26 @@ impl RustbarApp {
             scroll_to_row: None,
             dragging_row: None,
             dragging_tab: None,
+            dragging_col: None,
             search_query: String::new(),
+            pending_playlist_filter_at: None,
             focus_search_requested: false,
             album_filter: None,
             library_node_filter: None,
             library_search_query: String::new(),
+            applied_library_search_query: String::new(),
+            pending_library_filter_at: None,
             selected_library_key: None,
             selected_library_track_id: None,
             os_drop_consumed: false,
             library_roots: roots,
             cached_album_tree: Arc::new(Vec::new()),
+            album_tree_dirty: true,
             cached_album_cards: Arc::new(Vec::new()),
+            album_cards_dirty: true,
             cached_insights: Arc::new(ListeningInsights::default()),
+            insights_dirty: true,
+            facets_dirty: true,
             cached_all_library_ids: Arc::new(Vec::new()),
             cached_library_count: 0,
             album_grid_cache: state::AlbumGridCache::default(),
@@ -407,7 +424,7 @@ impl RustbarApp {
             display_rows: Vec::new(),
             display_row_offsets: Vec::new(),
             shortcuts: p.shortcuts,
-            cell_cache: RefCell::new(HashMap::new()),
+            cell_cache: RefCell::new(state::CellCache::default()),
             layout_editing_mode: false,
             playlist_table_id: None,
             tree: p.tree,
@@ -428,6 +445,7 @@ impl RustbarApp {
             theme: p.theme,
             active_tokens,
             last_effective_accent,
+            window_icon_accent: None,
             adaptive_accent_rgb: None,
             seeking_ms: None,
             last_live_seek: now,
@@ -448,10 +466,7 @@ impl RustbarApp {
             reel_angle: 0.0,
             mini_last_frame: None,
             tag_draft: None,
-            prefs_state: PreferencesState {
-                available_devices: list_output_devices(),
-                ..Default::default()
-            },
+            prefs_state: PreferencesState::default(),
             autoplaylist_dlg: AutoplaylistDialog::default(),
             rename_playlist_dlg: RenamePlaylistDialog::default(),
             file_ops_dlg: FileOpsDialog::default(),
@@ -549,6 +564,10 @@ impl RustbarApp {
 }
 
 impl eframe::App for RustbarApp {
+    fn auto_save_interval(&self) -> Duration {
+        Duration::from_secs(120)
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let state = PersistedUiState {
             tree: self.tree.clone(),
@@ -629,6 +648,13 @@ impl eframe::App for RustbarApp {
             self.last_effective_accent = effective_accent;
             self.active_tokens = apply_theme(&ctx, &self.theme, Some(effective_accent));
         }
+        if self.window_icon_accent != Some(effective_accent) {
+            self.window_icon_accent = Some(effective_accent);
+            self.tray.set_accent(effective_accent);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
+                build_cassette_icon_data(effective_accent, 64),
+            ))));
+        }
         let tokens = self.active_tokens;
 
         let border_col = egui::Color32::from_rgba_unmultiplied(
@@ -643,7 +669,7 @@ impl eframe::App for RustbarApp {
             draw_mini_deck(self, &ctx, ui, &tokens);
             show_command_palette(self, &ctx, &tokens);
             if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
-                ctx.request_repaint();
+                ctx.request_repaint_after(Duration::from_millis(16));
             } else if self.scanning || self.active_bg_jobs > 0 {
                 ctx.request_repaint_after(Duration::from_millis(80));
             }
@@ -718,11 +744,36 @@ impl eframe::App for RustbarApp {
                                 .strong()
                                 .color(tokens.accent),
                             );
+                            if payload.source_playlist_idx == Some(self.active_playlist_idx)
+                                && !self.manual_reorder_allowed()
+                            {
+                                let reason = if self.sort_col.is_some() {
+                                    "Sorted by column — click header again to clear sort"
+                                } else if self.group_by_album {
+                                    "Grouped by album — ungroup to reorder tracks"
+                                } else if !self.search_query.trim().is_empty()
+                                    || self.has_library_browse_filter()
+                                {
+                                    "Filtered view — clear filter to reorder tracks"
+                                } else {
+                                    "Autoplaylist cannot be manually reordered"
+                                };
+                                ui.label(
+                                    RichText::new(reason)
+                                        .small()
+                                        .color(tokens.text_muted),
+                                );
+                            }
                         });
                 });
         }
 
         // Preferences & Tool Modals (read from cached `library_roots`, never hitting SQLite per frame)
+        let prev_sort_col = self.sort_col.and_then(|(idx, asc)| {
+            self.columns
+                .get(idx)
+                .map(|c| (c.title.clone(), c.pattern.clone(), asc))
+        });
         let pref_actions = show_preferences_window(
             &ctx,
             &mut self.prefs_state,
@@ -735,11 +786,20 @@ impl eframe::App for RustbarApp {
             &tokens,
         );
         self.audio_cfg.apply_pref_actions(&pref_actions, &self.audio);
+        if pref_actions.refresh_devices {
+            jobs::spawn_list_output_devices(self.bg_tx.clone());
+        }
         if pref_actions.columns_changed {
+            self.sort_col = prev_sort_col.and_then(|(t, p, asc)| {
+                self.columns
+                    .iter()
+                    .position(|c| c.title == t && c.pattern == p)
+                    .map(|idx| (idx, asc))
+            });
             self.compiled_cols = compile_columns(&self.columns);
-            self.cell_cache.borrow_mut().clear();
+            self.clear_cell_caches();
             if let Some(tid) = self.playlist_table_id {
-                egui_table::TableState::reset(&ctx, tid);
+                panes::playlist::sync_playlist_table_state(&ctx, tid, &self.columns);
             }
         }
         if pref_actions.theme_changed {
@@ -785,10 +845,10 @@ impl eframe::App for RustbarApp {
 
         handle_modals_and_dialogs(self, &ctx, &tokens);
 
-        // Adaptive vsync FPS when visualizers/scrubbing are active; lightweight 10 Hz for time/lyrics otherwise.
+        // Adaptive ~60 Hz FPS when visualizers/scrubbing are active; lightweight 10 Hz for time/lyrics otherwise.
         if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
             if has_live_visualizer(&self.tree) || self.seeking_ms.is_some() {
-                ctx.request_repaint();
+                ctx.request_repaint_after(Duration::from_millis(16));
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }

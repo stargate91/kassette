@@ -1,0 +1,203 @@
+use crate::RustbarApp;
+use crate::artwork_cache::ArtworkKey;
+use crate::icons::{IconKind, icon_button};
+use crate::panes::PendingAction;
+use crate::theme::ThemeTokens;
+use eframe::egui;
+use egui::{Align, Color32, RichText, Sense, Vec2};
+use rb_core::format_duration_ms;
+
+pub(super) fn draw_active_filter_banner(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    if let Some((filter_artist, filter_album_opt)) = app.album_filter.clone()
+        && !app.visible_track_ids.is_empty()
+    {
+        draw_album_hero_banner(
+            app,
+            action,
+            tokens,
+            ui,
+            &filter_artist,
+            filter_album_opt.as_deref(),
+        );
+        ui.add_space(4.0);
+    } else if let Some((ref node_label, _)) = app.library_node_filter {
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui.small_button("Show All").clicked() {
+                action.library_node_filter = Some(None);
+            }
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Library Filter: {node_label} ({} tracks)",
+                            app.visible_track_ids.len()
+                        ))
+                        .small()
+                        .color(tokens.accent),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    } else if app.facets.has_active_filter() {
+        let active_parts: Vec<&str> = app
+            .facets
+            .selected
+            .iter()
+            .filter_map(|s| s.as_deref())
+            .collect();
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui.small_button("Show All").clicked() {
+                action.facet_reset = true;
+            }
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Facets Filter: {} ({} tracks)",
+                            active_parts.join(" · "),
+                            app.visible_track_ids.len()
+                        ))
+                        .small()
+                        .color(tokens.accent),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    }
+}
+
+fn draw_album_hero_banner(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+    filter_artist: &str,
+    filter_album: Option<&str>,
+) {
+    let visible_ids = app.visible_track_ids.clone();
+    let tracks: Vec<_> = visible_ids
+        .iter()
+        .filter_map(|id| app.get_track(*id).cloned())
+        .collect();
+    if tracks.is_empty() {
+        return;
+    }
+
+    let total_ms: u64 = tracks.iter().map(|t| t.effective_duration_ms()).sum();
+    let track_count = tracks.len();
+    let first = &tracks[0];
+    let key = ArtworkKey::for_track(first);
+    let art_res = app
+        .artwork_cache
+        .borrow_mut()
+        .get_or_request_thumb(&key, &first.path);
+    let thumb_id = art_res.map(|(id, _)| id);
+    let hero_accent = art_res
+        .and_then(|(_, rgb)| rgb.map(|c| Color32::from_rgb(c[0], c[1], c[2])))
+        .unwrap_or(tokens.accent);
+
+    let title = filter_album
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(filter_artist);
+    let year = first.tags.get_first("DATE").unwrap_or("").trim().to_string();
+    let genre = first.tags.get_first("GENRE").unwrap_or("").trim().to_string();
+    let sample_rate = first.audio.sample_rate;
+    let codec = if first.audio.codec.trim().is_empty() {
+        "PCM".to_string()
+    } else {
+        first.audio.codec.to_ascii_uppercase()
+    };
+
+    let bg = Color32::from_rgba_unmultiplied(
+        hero_accent.r(),
+        hero_accent.g(),
+        hero_accent.b(),
+        22,
+    );
+    egui::Frame::new()
+        .fill(tokens.bg_surface)
+        .stroke(egui::Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(hero_accent.r(), hero_accent.g(), hero_accent.b(), 110),
+        ))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.painter().rect_filled(ui.max_rect(), 6.0, bg);
+            ui.horizontal(|ui| {
+                if let Some(tid) = thumb_id {
+                    ui.add(egui::Image::new((tid, Vec2::splat(62.0))).corner_radius(5.0));
+                } else {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
+                    ui.painter().rect_filled(r, 5.0, tokens.bg_elevated);
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(16.0)
+                            .strong()
+                            .color(tokens.text_primary),
+                    );
+                    let mut meta_parts = Vec::new();
+                    if filter_album.is_some() && !filter_artist.trim().is_empty() {
+                        meta_parts.push(filter_artist.to_string());
+                    }
+                    if !year.is_empty() {
+                        meta_parts.push(year);
+                    }
+                    if !genre.is_empty() {
+                        meta_parts.push(genre);
+                    }
+                    meta_parts.push(format!("{codec} {sample_rate} Hz"));
+                    meta_parts.push(format!(
+                        "{track_count} tracks · {}",
+                        format_duration_ms(total_ms)
+                    ));
+                    ui.label(
+                        RichText::new(meta_parts.join(" · "))
+                            .small()
+                            .color(tokens.text_muted),
+                    );
+                    ui.horizontal(|ui| {
+                        if icon_button(
+                            ui,
+                            IconKind::Play,
+                            Vec2::splat(20.0),
+                            "Play Album",
+                            true,
+                            tokens.accent,
+                        )
+                        .clicked()
+                        {
+                            action.play_tracks_ids = Some((visible_ids.clone(), false));
+                        }
+                        if ui.small_button("Shuffle").clicked() {
+                            action.play_tracks_ids = Some((visible_ids.clone(), true));
+                        }
+                        if ui.small_button("+ Queue").clicked() {
+                            action.queue_add = Some((visible_ids.clone(), false));
+                        }
+                        if ui
+                            .small_button("DR")
+                            .on_hover_text("Analyze Dynamic Range")
+                            .clicked()
+                        {
+                            action.analyze_dr_tracks = Some((title.to_string(), tracks));
+                        }
+                        if ui.small_button("Show All").clicked() {
+                            action.album_filter = Some(None);
+                        }
+                    });
+                });
+            });
+        });
+}
+

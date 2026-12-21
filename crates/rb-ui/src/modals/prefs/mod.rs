@@ -1,0 +1,118 @@
+mod appearance;
+mod columns;
+mod equalizer;
+mod library;
+mod playback;
+mod shortcuts;
+
+use crate::ColumnSpec;
+use crate::audio_config::AudioChainConfig;
+use crate::playback::PlaybackController;
+use crate::shortcuts::{ShortcutAction, ShortcutCombo};
+use crate::theme::{ThemeConfig, ThemeTokens};
+use eframe::egui;
+use rb_audio::OutputMode;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrefTab {
+    #[default]
+    Playback,
+    Equalizer,
+    Columns,
+    Appearance,
+    Shortcuts,
+    Library,
+}
+
+#[derive(Default)]
+pub struct PreferencesState {
+    pub open: bool,
+    pub tab: PrefTab,
+    pub available_devices: Vec<String>,
+    pub new_col_title: String,
+    pub new_col_pattern: String,
+    pub pending_scale_commit_at: Option<std::time::Instant>,
+    pub capturing_shortcut: Option<ShortcutAction>,
+    pub peq_import_error: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct PrefActions {
+    pub(crate) set_output_config: Option<(Option<String>, OutputMode)>,
+    pub(crate) eq_changed: bool,
+    pub(crate) peq_changed: bool,
+    pub(crate) crossfeed_changed: bool,
+    pub(crate) skip_silence_changed: bool,
+    pub(crate) downmix_changed: bool,
+    pub(crate) dsp_order_changed: bool,
+    pub(crate) limiter_changed: bool,
+    pub(crate) track_crossfade_changed: bool,
+    pub(crate) columns_changed: bool,
+    pub(crate) theme_changed: bool,
+    pub(crate) import_autoeq: bool,
+    pub(crate) pick_add_root: bool,
+    pub(crate) remove_root: Option<PathBuf>,
+    pub(crate) rescan_now: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_preferences_window(
+    ctx: &egui::Context,
+    state: &mut PreferencesState,
+    audio_cfg: &mut AudioChainConfig,
+    playback: &mut PlaybackController,
+    columns: &mut Vec<ColumnSpec>,
+    theme: &mut ThemeConfig,
+    shortcuts: &mut BTreeMap<ShortcutAction, ShortcutCombo>,
+    roots: &[PathBuf],
+    tokens: &ThemeTokens,
+) -> PrefActions {
+    let mut actions = PrefActions::default();
+    if !state.open {
+        return actions;
+    }
+
+    let mut open = state.open;
+    egui::Window::new("Preferences")
+        .open(&mut open)
+        .default_size([590.0, 440.0])
+        .resizable(true)
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut state.tab, PrefTab::Playback, "Playback & Output");
+                ui.selectable_value(&mut state.tab, PrefTab::Equalizer, "Equalizer (DSP)");
+                ui.selectable_value(&mut state.tab, PrefTab::Columns, "Playlist Columns");
+                ui.selectable_value(&mut state.tab, PrefTab::Appearance, "Appearance");
+                ui.selectable_value(&mut state.tab, PrefTab::Shortcuts, "Shortcuts");
+                ui.selectable_value(&mut state.tab, PrefTab::Library, "Media Library");
+            });
+            ui.separator();
+
+            match state.tab {
+                PrefTab::Playback => {
+                    playback::show_playback_tab(ui, state, audio_cfg, playback, &mut actions);
+                }
+                PrefTab::Equalizer => {
+                    equalizer::show_equalizer_tab(ui, state, audio_cfg, tokens, &mut actions);
+                }
+                PrefTab::Columns => {
+                    columns::show_columns_tab(ui, state, columns, tokens, &mut actions);
+                }
+                PrefTab::Appearance => {
+                    appearance::show_appearance_tab(ui, ctx, state, theme, tokens, &mut actions);
+                }
+                PrefTab::Shortcuts => {
+                    shortcuts::show_shortcuts_tab(ui, ctx, state, shortcuts);
+                }
+                PrefTab::Library => {
+                    library::show_library_tab(ui, roots, &mut actions);
+                }
+            }
+        });
+
+    state.open = open;
+    actions
+}
+

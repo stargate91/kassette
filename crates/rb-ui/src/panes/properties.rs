@@ -1,7 +1,7 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button};
-use crate::jobs::{spawn_export_cover, spawn_pick_cover_embed};
+use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
 use crate::panes::PendingAction;
 use crate::state::TagEditDraft;
 use crate::theme::ThemeTokens;

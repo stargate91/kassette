@@ -6,7 +6,7 @@ use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Key, RichText, Sense, Stroke, Vec2};
-use rb_audio::{AudioCommand, OutputMode};
+use rb_audio::OutputMode;
 use rb_core::{PlaybackOrder, TrackId};
 
 #[derive(Default)]
@@ -180,7 +180,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         },
         PaletteItem {
             category: "DSP",
-            label: if app.eq_config.enabled {
+            label: if app.audio_cfg.eq_config.enabled {
                 "Disable 10-Band Equalizer"
             } else {
                 "Enable 10-Band Equalizer"
@@ -191,7 +191,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         },
         PaletteItem {
             category: "DSP",
-            label: if app.crossfeed.enabled {
+            label: if app.audio_cfg.crossfeed.enabled {
                 "Disable BS2B Crossfeed"
             } else {
                 "Enable BS2B Crossfeed"
@@ -202,7 +202,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         },
         PaletteItem {
             category: "DSP",
-            label: if app.limiter_enabled {
+            label: if app.audio_cfg.limiter_enabled {
                 "Disable Soft Peak Limiter"
             } else {
                 "Enable Soft Peak Limiter"
@@ -213,7 +213,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         },
         PaletteItem {
             category: "DSP",
-            label: if app.skip_silence.enabled {
+            label: if app.audio_cfg.skip_silence.enabled {
                 "Disable Skip Silence"
             } else {
                 "Enable Skip Silence"
@@ -536,29 +536,19 @@ fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
             app.queue_next_track();
         }
         PaletteAction::SetOutputMode(mode) => {
-            app.output_mode = mode;
-            app.audio.send(AudioCommand::SetOutputConfig {
-                device: app.output_device.clone(),
-                mode,
-            });
+            app.audio_cfg.set_output_mode(mode, &app.audio);
         }
         PaletteAction::ToggleEq => {
-            app.eq_config.enabled = !app.eq_config.enabled;
-            app.audio.send(AudioCommand::SetEq(app.eq_config.clone()));
+            app.audio_cfg.toggle_eq(&app.audio);
         }
         PaletteAction::ToggleCrossfeed => {
-            app.crossfeed.enabled = !app.crossfeed.enabled;
-            app.audio
-                .send(AudioCommand::SetCrossfeed(app.crossfeed.clone()));
+            app.audio_cfg.toggle_crossfeed(&app.audio);
         }
         PaletteAction::ToggleLimiter => {
-            app.limiter_enabled = !app.limiter_enabled;
-            app.audio.send(AudioCommand::SetLimiter(app.limiter_enabled));
+            app.audio_cfg.toggle_limiter(&app.audio);
         }
         PaletteAction::ToggleSkipSilence => {
-            app.skip_silence.enabled = !app.skip_silence.enabled;
-            app.audio
-                .send(AudioCommand::SetSkipSilence(app.skip_silence.clone()));
+            app.audio_cfg.toggle_skip_silence(&app.audio);
         }
         PaletteAction::ApplyLayoutPreset(kind) => {
             app.tree = kind.build_tree();

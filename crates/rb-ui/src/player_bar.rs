@@ -234,9 +234,13 @@ fn draw_signal_path_chips(
         }
 
         for (active, tag) in [
-            (app.eq_config.enabled, "EQ"),
-            (app.parametric_eq.enabled && !app.parametric_eq.bands.is_empty(), "PEQ"),
-            (app.crossfeed.enabled, "BS2B"),
+            (app.audio_cfg.eq_config.enabled, "EQ"),
+            (
+                app.audio_cfg.parametric_eq.enabled
+                    && !app.audio_cfg.parametric_eq.bands.is_empty(),
+                "PEQ",
+            ),
+            (app.audio_cfg.crossfeed.enabled, "BS2B"),
             (app.playback.replay_gain_mode != ReplayGainMode::Off, "RG"),
         ] {
             if active
@@ -465,7 +469,7 @@ fn draw_dock_right_controls(
         IconKind::Equalizer,
         Vec2::new(24.0, 24.0),
         "Equalizer & DSP Chain",
-        app.eq_config.enabled || app.crossfeed.enabled,
+        app.audio_cfg.eq_config.enabled || app.audio_cfg.crossfeed.enabled,
         tokens.accent,
     )
     .clicked()

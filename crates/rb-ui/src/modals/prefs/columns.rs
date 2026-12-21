@@ -1,0 +1,144 @@
+use super::{PrefActions, PreferencesState};
+use crate::ColumnSpec;
+use crate::icons::{IconKind, icon_button, paint_icon};
+use crate::theme::ThemeTokens;
+use eframe::egui;
+use rb_titlefmt::TitleFormat;
+
+pub(super) fn show_columns_tab(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    columns: &mut Vec<ColumnSpec>,
+    tokens: &ThemeTokens,
+    actions: &mut PrefActions,
+) {
+    let accent = tokens.accent;
+
+    ui.label("Configure custom Title Formatting columns (column 0 is always Playing indicator):");
+    ui.separator();
+    let mut remove_idx: Option<usize> = None;
+    let mut swap_indices: Option<(usize, usize)> = None;
+    let col_count = columns.len();
+    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+        for (i, col) in columns.iter_mut().enumerate().skip(1) {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled_ui(i > 1, |ui| {
+                        icon_button(
+                            ui,
+                            IconKind::ChevronUp,
+                            egui::vec2(20.0, 20.0),
+                            "Move Left",
+                            false,
+                            accent,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    swap_indices = Some((i, i - 1));
+                }
+                if ui
+                    .add_enabled_ui(i + 1 < col_count, |ui| {
+                        icon_button(
+                            ui,
+                            IconKind::ChevronDown,
+                            egui::vec2(20.0, 20.0),
+                            "Move Right",
+                            false,
+                            accent,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    swap_indices = Some((i, i + 1));
+                }
+                let row_avail = ui.available_width();
+                let fixed_tail = 148.0;
+                let fields_w = (row_avail - fixed_tail).max(120.0);
+                let title_w = (fields_w * 0.30).clamp(64.0, 115.0);
+                let pat_w = (fields_w - title_w - 8.0).clamp(80.0, 240.0);
+                if ui
+                    .add_sized([title_w, 20.0], egui::TextEdit::singleline(&mut col.title))
+                    .changed()
+                {
+                    actions.columns_changed = true;
+                }
+                let pat_resp = ui.add_sized(
+                    [pat_w, 20.0],
+                    egui::TextEdit::singleline(&mut col.pattern),
+                );
+                if pat_resp.changed() {
+                    actions.columns_changed = true;
+                }
+                if !col.pattern.is_empty()
+                    && let Err(err) = TitleFormat::compile(&col.pattern)
+                {
+                    let (warn_r, warn_resp) =
+                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                    paint_icon(
+                        ui.painter(),
+                        warn_r.shrink(1.0),
+                        IconKind::Warning,
+                        tokens.danger,
+                    );
+                    warn_resp.on_hover_text(format!("Pattern error: {err}"));
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut col.width)
+                            .range(24.0..=600.0)
+                            .suffix("px"),
+                    )
+                    .changed()
+                {
+                    actions.columns_changed = true;
+                }
+                if ui.button("Remove").clicked() {
+                    remove_idx = Some(i);
+                }
+            });
+        }
+    });
+    if let Some((a, b)) = swap_indices {
+        columns.swap(a, b);
+        actions.columns_changed = true;
+    }
+    if let Some(idx) = remove_idx {
+        columns.remove(idx);
+        actions.columns_changed = true;
+    }
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        let avail = ui.available_width();
+        let title_w = (avail * 0.24).clamp(80.0, 120.0);
+        let pat_w = (avail - title_w - 105.0).clamp(110.0, 280.0);
+        ui.add_sized(
+            [title_w, 20.0],
+            egui::TextEdit::singleline(&mut state.new_col_title).hint_text("Title"),
+        );
+        ui.add_sized(
+            [pat_w, 20.0],
+            egui::TextEdit::singleline(&mut state.new_col_pattern)
+                .hint_text("%genre% / %date%"),
+        );
+        let new_valid = state.new_col_pattern.is_empty()
+            || TitleFormat::compile(&state.new_col_pattern).is_ok();
+        let can_add = !state.new_col_title.trim().is_empty() && new_valid;
+        if ui.add_enabled(can_add, egui::Button::new("Add Column")).clicked() {
+            columns.push(ColumnSpec {
+                title: std::mem::take(&mut state.new_col_title),
+                pattern: std::mem::take(&mut state.new_col_pattern),
+                width: 140.0,
+            });
+            actions.columns_changed = true;
+        }
+    });
+    if !state.new_col_pattern.is_empty()
+        && let Err(err) = TitleFormat::compile(&state.new_col_pattern)
+    {
+        ui.colored_label(tokens.danger, format!("Pattern error: {err}"));
+    }
+}
+

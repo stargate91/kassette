@@ -1,5 +1,7 @@
 pub mod album_grid;
 pub mod album_list;
+pub mod artwork;
+pub mod console;
 pub mod facets;
 pub mod insights;
 pub mod lyrics;
@@ -7,7 +9,7 @@ pub mod playlist;
 pub mod properties;
 pub mod queue;
 pub mod radio;
-pub mod visuals;
+pub mod spectrum;
 pub mod vumeter;
 
 pub(crate) use crate::actions::{AlbumContextAction, PendingAction};
@@ -231,9 +233,9 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
                 PaneKind::TrackProperties => {
                     properties::show_properties(self.app, self.action, self.tokens, ui)
                 }
-                PaneKind::Artwork => visuals::show_artwork(self.app, ui),
-                PaneKind::Spectrum => visuals::show_spectrum(self.app, self.tokens, ui),
-                PaneKind::Console => visuals::show_console(self.app, ui),
+                PaneKind::Artwork => artwork::show_artwork(self.app, ui),
+                PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.tokens, ui),
+                PaneKind::Console => console::show_console(self.app, ui),
                 PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::Facets => show_facets_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),

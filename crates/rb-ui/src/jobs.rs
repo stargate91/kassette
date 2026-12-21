@@ -1,7 +1,8 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
+use crate::file_dialogs::FileDialogTarget;
 use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Sender, unbounded};
 use eframe::egui;
 use egui::ColorImage;
 use rayon::prelude::*;
@@ -9,196 +10,18 @@ use rb_audio::{
     ConverterFormat, TrackReplayGainUpdate, convert_track_range, scan_album_replay_gain,
     scan_replay_gain,
 };
-use rb_core::{Track, TrackId};
+use rb_core::{Playlist, Track, TrackId};
 use rb_library::ops::{
-    apply_replay_gain_to_track, embed_album_art, export_album_art, move_track_file,
-    preview_target_path, write_track_tags,
+    apply_replay_gain_to_track, embed_album_art, move_track_file, preview_target_path,
+    sanitize_filename, write_track_tags,
 };
 use rb_library::{LibraryDb, ScanStats};
 use rb_titlefmt::TitleFormat;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use tracing::{error, warn};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileDialogTarget {
-    ImportAudioFiles,
-    AddLibraryRoot,
-    FileOpsTargetDir,
-    ConverterOutputDir,
-}
-
-static FILE_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-fn run_file_dialog_thread(f: impl FnOnce() + Send + 'static) {
-    if FILE_DIALOG_ACTIVE
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    std::thread::spawn(move || {
-        f();
-        FILE_DIALOG_ACTIVE.store(false, Ordering::Release);
-    });
-}
-
-pub(crate) fn spawn_pick_files(
-    target: FileDialogTarget,
-    filter: Option<(&'static str, &'static [&'static str])>,
-    tx: Sender<BgJobMsg>,
-) {
-    run_file_dialog_thread(move || {
-        let mut dlg = rfd::FileDialog::new();
-        if let Some((name, exts)) = filter {
-            dlg = dlg.add_filter(name, exts);
-        }
-        if let Some(paths) = dlg.pick_files()
-            && !paths.is_empty()
-        {
-            let _ = tx.send(BgJobMsg::FileDialogPaths { target, paths });
-        }
-    });
-}
-
-pub(crate) fn spawn_pick_folder(target: FileDialogTarget, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
-        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            let _ = tx.send(BgJobMsg::FileDialogPaths {
-                target,
-                paths: vec![dir],
-            });
-        }
-    });
-}
-
-pub(crate) fn spawn_export_playlist(
-    raw_name: String,
-    visible_tracks: Vec<Track>,
-    tx: Sender<BgJobMsg>,
-) {
-    let safe_stem: String = raw_name
-        .trim()
-        .chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    let default_name = if safe_stem.is_empty() {
-        "playlist.m3u8".to_string()
-    } else {
-        format!("{safe_stem}.m3u8")
-    };
-    run_file_dialog_thread(move || {
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("M3U8 Playlist", &["m3u8"])
-            .add_filter("PLS Playlist", &["pls"])
-            .save_file()
-        {
-            let is_pls = dest
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("pls"));
-            let res = if is_pls {
-                rb_library::m3u::export_pls(&dest, &visible_tracks)
-            } else {
-                rb_library::m3u::export_m3u8(&dest, &visible_tracks)
-            };
-            match res {
-                Ok(()) => {
-                    let _ = tx.send(BgJobMsg::Info(format!(
-                        "Saved playlist to {}",
-                        dest.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!("Playlist export error: {e}")));
-                }
-            }
-        }
-    });
-}
-
-pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("AutoEQ / Peace Preset", &["txt"])
-            .pick_file()
-        {
-            let res = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|raw| rb_audio::parse_autoeq_txt(&raw));
-            let _ = tx.send(BgJobMsg::AutoEqImported(res));
-        }
-    });
-}
-
-pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
-        if let Some(img_path) = rfd::FileDialog::new()
-            .add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"])
-            .pick_file()
-        {
-            match std::fs::read(&img_path) {
-                Ok(img_bytes) => {
-                    let _ = tx.send(BgJobMsg::CoverBytesPicked { tracks, img_bytes });
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!(
-                        "Failed to read cover image {}: {e}",
-                        img_path.display()
-                    )));
-                }
-            }
-        }
-    });
-}
-
-pub(crate) fn spawn_export_cover(src_path: PathBuf, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_file_name("cover.jpg")
-            .save_file()
-        {
-            match export_album_art(&src_path, &dest) {
-                Ok(()) => {
-                    let _ = tx.send(BgJobMsg::Info(format!(
-                        "Exported cover art to {}",
-                        dest.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!("Export cover failed: {e}")));
-                }
-            }
-        }
-    });
-}
-
-pub(crate) fn spawn_save_dr_report(report_text: String, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
-        if let Some(dest) = rfd::FileDialog::new()
-            .set_file_name("dr_report.txt")
-            .save_file()
-        {
-            match std::fs::write(&dest, report_text) {
-                Ok(()) => {
-                    let _ = tx.send(BgJobMsg::Info(format!(
-                        "Saved DR report to {}",
-                        dest.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!("Save DR report failed: {e}")));
-                }
-            }
-        }
-    });
-}
 
 pub(crate) enum BgJobMsg {
     ScanDone {
@@ -279,6 +102,49 @@ pub(crate) enum BgJobMsg {
     Info(String),
     Warning(String),
     Error(String),
+}
+
+pub(crate) fn spawn_playlist_writer(
+    db_path: PathBuf,
+    bg_tx: Sender<BgJobMsg>,
+) -> (Sender<Playlist>, JoinHandle<()>) {
+    let (tx, rx) = unbounded::<Playlist>();
+    let join = std::thread::Builder::new()
+        .name("rb-db-writer".into())
+        .spawn(move || {
+            let mut db = match LibraryDb::open(&db_path) {
+                Ok(db) => db,
+                Err(e) => {
+                    error!("Playlist writer failed to open DB: {e}");
+                    let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                        "Playlist background writer unavailable: {e}"
+                    )));
+                    return;
+                }
+            };
+            while let Ok(first) = rx.recv() {
+                // Coalesce rapid updates targeting the same playlist ID.
+                let mut batch: Vec<Playlist> = vec![first];
+                for next in rx.try_iter() {
+                    if let Some(pos) = batch.iter().position(|p| p.id == next.id && p.id.0 > 0) {
+                        batch[pos] = next;
+                    } else {
+                        batch.push(next);
+                    }
+                }
+                for pl in batch {
+                    if let Err(e) = db.save_playlist(&pl) {
+                        error!("Failed to persist playlist '{}': {e}", pl.name);
+                        let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                            "Failed to save playlist '{}': {e}",
+                            pl.name
+                        )));
+                    }
+                }
+            }
+        })
+        .expect("failed to spawn playlist writer thread");
+    (tx, join)
 }
 
 pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
@@ -454,6 +320,49 @@ pub(crate) fn spawn_file_ops(
     });
 }
 
+pub(crate) fn plan_converter_jobs(
+    out_dir: &Path,
+    fmt: ConverterFormat,
+    tracks: Vec<Track>,
+) -> Vec<(Track, PathBuf)> {
+    let mut used_names: HashMap<String, usize> = HashMap::new();
+    tracks
+        .into_iter()
+        .map(|t| {
+            let base_stem = if let Some(sub) = t.subsong_index {
+                let raw_title = t
+                    .tags
+                    .get_first("TITLE")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("track");
+                let safe_title = sanitize_filename(raw_title);
+                let title_part = if safe_title.is_empty() {
+                    "track"
+                } else {
+                    safe_title.as_str()
+                };
+                format!("{sub:02} - {title_part}")
+            } else {
+                t.path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("track")
+                    .to_string()
+            };
+            let key = base_stem.to_lowercase();
+            let count = used_names.entry(key).or_insert(0);
+            *count += 1;
+            let unique_stem = if *count == 1 {
+                base_stem
+            } else {
+                format!("{base_stem} ({})", *count)
+            };
+            let dest = out_dir.join(format!("{unique_stem}.{}", fmt.extension()));
+            (t, dest)
+        })
+        .collect()
+}
+
 pub(crate) fn spawn_converter(
     out_dir: PathBuf,
     fmt: ConverterFormat,
@@ -461,46 +370,7 @@ pub(crate) fn spawn_converter(
     tx: Sender<BgJobMsg>,
 ) {
     let total = tracks.len();
-    let jobs: Vec<(Track, PathBuf)> = {
-        let mut used_names: HashMap<String, usize> = HashMap::new();
-        tracks
-            .into_iter()
-            .map(|t| {
-                let base_stem = if let Some(sub) = t.subsong_index {
-                    let raw_title = t
-                        .tags
-                        .get_first("TITLE")
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("track");
-                    let safe_title: String = raw_title
-                        .chars()
-                        .map(|c| match c {
-                            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-                            c if c.is_control() => '_',
-                            c => c,
-                        })
-                        .collect();
-                    format!("{sub:02} - {}", safe_title.trim())
-                } else {
-                    t.path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("track")
-                        .to_string()
-                };
-                let key = base_stem.to_lowercase();
-                let count = used_names.entry(key).or_insert(0);
-                *count += 1;
-                let unique_stem = if *count == 1 {
-                    base_stem
-                } else {
-                    format!("{base_stem} ({})", *count)
-                };
-                let dest = out_dir.join(format!("{unique_stem}.{}", fmt.extension()));
-                (t, dest)
-            })
-            .collect()
-    };
+    let jobs = plan_converter_jobs(&out_dir, fmt, tracks);
     std::thread::spawn(move || {
         let done_counter = AtomicUsize::new(0);
         let results: Vec<(String, Result<(), String>)> = jobs
@@ -614,52 +484,9 @@ impl RustbarApp {
                         stats.cue_tracks_added
                     ));
                 }
-                BgJobMsg::ReplayGainDone { mut track } => {
-                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    match self.db.upsert_single_track(&track) {
-                        Ok(tid) => {
-                            track.id = tid;
-                            if let Some(&idx) = self.track_index.get(&tid) {
-                                self.tracks[idx] = track.clone();
-                            }
-                            self.cell_cache.borrow_mut().remove(&tid);
-                            self.log(format!(
-                                "ReplayGain scanned: {:+.2} dB (peak {:.4})",
-                                track.replay_gain.track_gain_db.unwrap_or(0.0),
-                                track.replay_gain.track_peak.unwrap_or(0.0),
-                            ));
-                        }
-                        Err(e) => {
-                            error!("Failed to persist ReplayGain in DB: {e}");
-                            self.log(format!("DB error saving ReplayGain: {e}"));
-                        }
-                    }
-                }
+                BgJobMsg::ReplayGainDone { track } => self.handle_replay_gain_done(track),
                 BgJobMsg::AlbumReplayGainDone { updates } => {
-                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    let count = updates.len();
-                    for u in updates {
-                        if let Some(&idx) = self.track_index.get(&u.track_id) {
-                            let mut t = self.tracks[idx].clone();
-                            apply_replay_gain_to_track(
-                                &mut t,
-                                u.track_gain_db,
-                                u.track_peak,
-                                u.album_gain_db,
-                                u.album_peak,
-                            );
-                            if let Err(e) = self.db.upsert_single_track(&t) {
-                                error!(
-                                    "Failed to persist Album ReplayGain for track {}: {e}",
-                                    t.id.0
-                                );
-                                self.log(format!("DB error saving ReplayGain: {e}"));
-                            }
-                            self.cell_cache.borrow_mut().remove(&t.id);
-                            self.tracks[idx] = t;
-                        }
-                    }
-                    self.log(format!("Album ReplayGain updated for {count} track(s)."));
+                    self.handle_album_replay_gain_done(updates);
                 }
                 BgJobMsg::WaveformDone { track_id, peaks } => {
                     self.waveform_pending.remove(&track_id);
@@ -729,41 +556,7 @@ impl RustbarApp {
                     }
                 }
                 BgJobMsg::LyricsFetched { track_id, result } => {
-                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    if self.lyrics.fetching == Some(track_id) {
-                        self.lyrics.fetching = None;
-                    }
-                    match result {
-                        Ok(Some(raw)) => {
-                            if let Err(e) = self.db.save_lyrics_cache(track_id, &raw) {
-                                warn!("Failed to cache lyrics in DB: {e}");
-                            }
-                            if let Some(t) = self.get_track(track_id)
-                                && !t.is_stream()
-                            {
-                                let lrc_path = t.path.with_extension("lrc");
-                                if !lrc_path.exists()
-                                    && let Err(e) = std::fs::write(&lrc_path, &raw)
-                                {
-                                    warn!("Failed to write {}: {e}", lrc_path.display());
-                                }
-                            }
-                            if self.lyrics.track_id == Some(track_id) {
-                                let (lines, synced) = crate::panes::lyrics::parse_lyrics(&raw);
-                                self.lyrics.lines = lines;
-                                self.lyrics.is_synced = synced;
-                                self.lyrics.last_scrolled = None;
-                            }
-                            self.log("Fetched lyrics from LRCLIB.");
-                        }
-                        Ok(None) => {
-                            self.log("No matching lyrics found on LRCLIB.");
-                        }
-                        Err(e) => {
-                            warn!("LRCLIB lookup failed: {e}");
-                            self.log(format!("Lyrics fetch failed: {e}"));
-                        }
-                    }
+                    self.handle_lyrics_fetched(track_id, result);
                 }
                 BgJobMsg::DrAnalysisDone { title, summary } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
@@ -777,25 +570,7 @@ impl RustbarApp {
                     self.dr_report_dlg.summary = Some(summary);
                     self.dr_report_dlg.open = true;
                 }
-                BgJobMsg::RadioSearchDone(res) => {
-                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.radio.searching = false;
-                    match res {
-                        Ok(stations) => {
-                            self.radio.error = None;
-                            self.log(format!(
-                                "Radio Browser returned {} station(s).",
-                                stations.len()
-                            ));
-                            self.radio.stations = stations;
-                        }
-                        Err(e) => {
-                            warn!("Radio Browser search failed: {e}");
-                            self.radio.error = Some(e.clone());
-                            self.log(format!("Radio Browser search failed: {e}"));
-                        }
-                    }
-                }
+                BgJobMsg::RadioSearchDone(res) => self.handle_radio_search_done(res),
                 BgJobMsg::CoverEmbedded { track_ids, errors } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
                     let count = track_ids.len();
@@ -820,9 +595,7 @@ impl RustbarApp {
                             self.musicbrainz_dlg.error = None;
                             self.musicbrainz_dlg.candidates = candidates;
                         }
-                        Err(e) => {
-                            self.musicbrainz_dlg.error = Some(e);
-                        }
+                        Err(e) => self.musicbrainz_dlg.error = Some(e),
                     }
                 }
                 BgJobMsg::MbDetailDone(res) => {
@@ -833,35 +606,13 @@ impl RustbarApp {
                             self.musicbrainz_dlg.error = None;
                             self.musicbrainz_dlg.detail = Some(pair);
                         }
-                        Err(e) => {
-                            self.musicbrainz_dlg.error = Some(e);
-                        }
+                        Err(e) => self.musicbrainz_dlg.error = Some(e),
                     }
                 }
                 BgJobMsg::MbApplyDone {
                     updated_tracks,
                     errors,
-                } => {
-                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    let count = updated_tracks.len();
-                    for t in updated_tracks {
-                        self.cell_cache.borrow_mut().remove(&t.id);
-                        self.artwork_cache.borrow_mut().invalidate_track(&t);
-                        if let Some(&idx) = self.track_index.get(&t.id) {
-                            self.tracks[idx] = t;
-                        }
-                    }
-                    self.rebuild_album_tree();
-                    self.rebuild_visible_rows();
-                    self.tag_draft = None;
-                    self.log(format!(
-                        "MusicBrainz tagged {count} file(s) ({} error(s)).",
-                        errors.len()
-                    ));
-                    for e in errors.into_iter().take(5) {
-                        self.log(format!("  [MusicBrainz] {e}"));
-                    }
-                }
+                } => self.handle_mb_apply_done(updated_tracks, errors),
                 BgJobMsg::ImportPathsDone {
                     target_playlist_idx,
                     tracks,
@@ -873,32 +624,13 @@ impl RustbarApp {
                     self.rebuild_track_index();
                     self.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
                 }
-                BgJobMsg::FileDialogPaths { target, paths } => match target {
-                    FileDialogTarget::ImportAudioFiles => {
-                        self.import_files(paths);
-                    }
-                    FileDialogTarget::AddLibraryRoot => {
-                        if let Some(dir) = paths.into_iter().next() {
-                            self.trigger_rescan(vec![dir]);
-                        }
-                    }
-                    FileDialogTarget::FileOpsTargetDir => {
-                        if let Some(dir) = paths.into_iter().next() {
-                            self.file_ops_dlg.target_dir = dir.to_string_lossy().into_owned();
-                        }
-                    }
-                    FileDialogTarget::ConverterOutputDir => {
-                        if let Some(dir) = paths.into_iter().next() {
-                            self.converter_dlg.output_dir = dir.to_string_lossy().into_owned();
-                        }
-                    }
-                },
+                BgJobMsg::FileDialogPaths { target, paths } => {
+                    self.handle_file_dialog_paths(target, paths);
+                }
                 BgJobMsg::AutoEqImported(res) => match res {
                     Ok(parsed) => {
-                        self.parametric_eq = parsed;
+                        self.audio_cfg.set_parametric_eq(parsed, &self.audio);
                         self.prefs_state.peq_import_error = None;
-                        self.audio
-                            .send(rb_audio::AudioCommand::SetParametricEq(self.parametric_eq.clone()));
                     }
                     Err(e) => {
                         self.prefs_state.peq_import_error = Some(e);
@@ -930,5 +662,198 @@ impl RustbarApp {
                 }
             }
         }
+    }
+
+    fn handle_replay_gain_done(&mut self, mut track: Track) {
+        self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+        match self.db.upsert_single_track(&track) {
+            Ok(tid) => {
+                track.id = tid;
+                if let Some(&idx) = self.track_index.get(&tid) {
+                    self.tracks[idx] = track.clone();
+                }
+                self.cell_cache.borrow_mut().remove(&tid);
+                self.log(format!(
+                    "ReplayGain scanned: {:+.2} dB (peak {:.4})",
+                    track.replay_gain.track_gain_db.unwrap_or(0.0),
+                    track.replay_gain.track_peak.unwrap_or(0.0),
+                ));
+            }
+            Err(e) => {
+                error!("Failed to persist ReplayGain in DB: {e}");
+                self.log(format!("DB error saving ReplayGain: {e}"));
+            }
+        }
+    }
+
+    fn handle_album_replay_gain_done(&mut self, updates: Vec<TrackReplayGainUpdate>) {
+        self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+        let count = updates.len();
+        for u in updates {
+            if let Some(&idx) = self.track_index.get(&u.track_id) {
+                let mut t = self.tracks[idx].clone();
+                apply_replay_gain_to_track(
+                    &mut t,
+                    u.track_gain_db,
+                    u.track_peak,
+                    u.album_gain_db,
+                    u.album_peak,
+                );
+                if let Err(e) = self.db.upsert_single_track(&t) {
+                    error!(
+                        "Failed to persist Album ReplayGain for track {}: {e}",
+                        t.id.0
+                    );
+                    self.log(format!("DB error saving ReplayGain: {e}"));
+                }
+                self.cell_cache.borrow_mut().remove(&t.id);
+                self.tracks[idx] = t;
+            }
+        }
+        self.log(format!("Album ReplayGain updated for {count} track(s)."));
+    }
+
+    fn handle_lyrics_fetched(&mut self, track_id: TrackId, result: Result<Option<String>, String>) {
+        self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+        if self.lyrics.fetching == Some(track_id) {
+            self.lyrics.fetching = None;
+        }
+        match result {
+            Ok(Some(raw)) => {
+                if let Err(e) = self.db.save_lyrics_cache(track_id, &raw) {
+                    warn!("Failed to cache lyrics in DB: {e}");
+                }
+                if let Some(t) = self.get_track(track_id)
+                    && !t.is_stream()
+                {
+                    let lrc_path = t.path.with_extension("lrc");
+                    if !lrc_path.exists()
+                        && let Err(e) = std::fs::write(&lrc_path, &raw)
+                    {
+                        warn!("Failed to write {}: {e}", lrc_path.display());
+                    }
+                }
+                if self.lyrics.track_id == Some(track_id) {
+                    let (lines, synced) = crate::panes::lyrics::parse_lyrics(&raw);
+                    self.lyrics.lines = lines;
+                    self.lyrics.is_synced = synced;
+                    self.lyrics.last_scrolled = None;
+                }
+                self.log("Fetched lyrics from LRCLIB.");
+            }
+            Ok(None) => {
+                self.log("No matching lyrics found on LRCLIB.");
+            }
+            Err(e) => {
+                warn!("LRCLIB lookup failed: {e}");
+                self.log(format!("Lyrics fetch failed: {e}"));
+            }
+        }
+    }
+
+    fn handle_radio_search_done(&mut self, res: Result<Vec<crate::radio::RadioStation>, String>) {
+        self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+        self.radio.searching = false;
+        match res {
+            Ok(stations) => {
+                self.radio.error = None;
+                self.log(format!(
+                    "Radio Browser returned {} station(s).",
+                    stations.len()
+                ));
+                self.radio.stations = stations;
+            }
+            Err(e) => {
+                warn!("Radio Browser search failed: {e}");
+                self.radio.error = Some(e.clone());
+                self.log(format!("Radio Browser search failed: {e}"));
+            }
+        }
+    }
+
+    fn handle_mb_apply_done(&mut self, updated_tracks: Vec<Track>, errors: Vec<String>) {
+        self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+        let count = updated_tracks.len();
+        for t in updated_tracks {
+            self.cell_cache.borrow_mut().remove(&t.id);
+            self.artwork_cache.borrow_mut().invalidate_track(&t);
+            if let Some(&idx) = self.track_index.get(&t.id) {
+                self.tracks[idx] = t;
+            }
+        }
+        self.rebuild_album_tree();
+        self.rebuild_visible_rows();
+        self.tag_draft = None;
+        self.log(format!(
+            "MusicBrainz tagged {count} file(s) ({} error(s)).",
+            errors.len()
+        ));
+        for e in errors.into_iter().take(5) {
+            self.log(format!("  [MusicBrainz] {e}"));
+        }
+    }
+
+    fn handle_file_dialog_paths(&mut self, target: FileDialogTarget, paths: Vec<PathBuf>) {
+        match target {
+            FileDialogTarget::ImportAudioFiles => self.import_files(paths),
+            FileDialogTarget::AddLibraryRoot => {
+                if let Some(dir) = paths.into_iter().next() {
+                    self.trigger_rescan(vec![dir]);
+                }
+            }
+            FileDialogTarget::FileOpsTargetDir => {
+                if let Some(dir) = paths.into_iter().next() {
+                    self.file_ops_dlg.target_dir = dir.to_string_lossy().into_owned();
+                }
+            }
+            FileDialogTarget::ConverterOutputDir => {
+                if let Some(dir) = paths.into_iter().next() {
+                    self.converter_dlg.output_dir = dir.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap};
+
+    fn make_track(id: i64, path: &str, subsong: Option<u32>, title: &str) -> Track {
+        let mut tags = TagMap::new();
+        if !title.is_empty() {
+            tags.set_single("TITLE", title);
+        }
+        Track {
+            id: TrackId(id),
+            path: PathBuf::from(path),
+            subsong_index: subsong,
+            start_ms: None,
+            end_ms: None,
+            file_size: 0,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        }
+    }
+
+    #[test]
+    fn plan_converter_jobs_deduplicates_stems_and_sanitizes_subsongs() {
+        let tracks = vec![
+            make_track(1, "/a/song.flac", None, "A"),
+            make_track(2, "/b/song.wav", None, "B"),
+            make_track(3, "/cue/album.flac", Some(2), "Track: Two?"),
+        ];
+        let planned = plan_converter_jobs(Path::new("/out"), ConverterFormat::Mp3Lame, tracks);
+        assert_eq!(planned[0].1, PathBuf::from("/out/song.mp3"));
+        assert_eq!(planned[1].1, PathBuf::from("/out/song (2).mp3"));
+        assert_eq!(planned[2].1, PathBuf::from("/out/02 - Track_ Two_.mp3"));
     }
 }

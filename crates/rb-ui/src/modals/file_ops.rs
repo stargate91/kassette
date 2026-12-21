@@ -1,4 +1,5 @@
-use crate::jobs::{BgJobMsg, FileDialogTarget, spawn_pick_folder};
+use crate::file_dialogs::{FileDialogTarget, spawn_pick_folder};
+use crate::jobs::BgJobMsg;
 use crate::theme::ThemeTokens;
 use crossbeam_channel::Sender;
 use eframe::egui;

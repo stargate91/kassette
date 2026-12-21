@@ -1,0 +1,132 @@
+use super::{PrefActions, PreferencesState};
+use crate::audio_config::AudioChainConfig;
+use crate::playback::PlaybackController;
+use eframe::egui;
+use rb_audio::OutputMode;
+use rb_core::{PlaybackOrder, ReplayGainMode};
+
+pub(super) fn show_playback_tab(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    audio_cfg: &mut AudioChainConfig,
+    playback: &mut PlaybackController,
+    actions: &mut PrefActions,
+) {
+    ui.heading("Output Device");
+    ui.horizontal(|ui| {
+        let current_label = audio_cfg
+            .output_device
+            .as_deref()
+            .unwrap_or("System Default");
+        let combo_w = (ui.available_width() - 80.0).clamp(140.0, 360.0);
+        egui::ComboBox::from_id_salt("output_device_combo")
+            .selected_text(current_label)
+            .width(combo_w)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(audio_cfg.output_device.is_none(), "System Default")
+                    .clicked()
+                {
+                    audio_cfg.output_device = None;
+                    actions.set_output_config = Some((None, audio_cfg.output_mode));
+                }
+                for dev in &state.available_devices {
+                    let is_sel = audio_cfg.output_device.as_deref() == Some(dev.as_str());
+                    if ui.selectable_label(is_sel, dev).clicked() {
+                        audio_cfg.output_device = Some(dev.clone());
+                        actions.set_output_config =
+                            Some((Some(dev.clone()), audio_cfg.output_mode));
+                    }
+                }
+            });
+        if ui.button("Refresh").clicked() {
+            state.available_devices = rb_audio::list_output_devices();
+        }
+    });
+    #[cfg(target_os = "windows")]
+    ui.horizontal(|ui| {
+        ui.label("Output Mode:");
+        if ui
+            .radio_value(&mut audio_cfg.output_mode, OutputMode::Shared, "Shared (Mixer)")
+            .clicked()
+        {
+            actions.set_output_config =
+                Some((audio_cfg.output_device.clone(), OutputMode::Shared));
+        }
+        if ui
+            .radio_value(
+                &mut audio_cfg.output_mode,
+                OutputMode::WasapiExclusive,
+                "WASAPI Exclusive (Bit-Perfect)",
+            )
+            .clicked()
+        {
+            actions.set_output_config =
+                Some((audio_cfg.output_device.clone(), OutputMode::WasapiExclusive));
+        }
+    });
+    #[cfg(not(target_os = "windows"))]
+    let _ = &audio_cfg.output_mode;
+
+    ui.add_space(12.0);
+    ui.heading("ReplayGain");
+    ui.horizontal(|ui| {
+        ui.label("Mode:");
+        ui.radio_value(&mut playback.replay_gain_mode, ReplayGainMode::Off, "Off");
+        ui.radio_value(&mut playback.replay_gain_mode, ReplayGainMode::Track, "Track");
+        ui.radio_value(&mut playback.replay_gain_mode, ReplayGainMode::Album, "Album");
+    });
+    ui.add(
+        egui::Slider::new(&mut playback.rg_preamp_db, -12.0..=12.0)
+            .text("Preamp (dB)")
+            .fixed_decimals(1),
+    );
+    ui.checkbox(
+        &mut playback.rg_prevent_clipping,
+        "Prevent clipping according to peak",
+    );
+
+    ui.add_space(12.0);
+    ui.heading("Playback Order");
+    ui.horizontal_wrapped(|ui| {
+        for ord in PlaybackOrder::ALL {
+            ui.radio_value(&mut playback.order, ord, ord.label());
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.heading("Track Crossfade");
+    if ui
+        .checkbox(
+            &mut audio_cfg.track_crossfade.enabled,
+            "Enable smooth equal-power crossfade between tracks",
+        )
+        .changed()
+    {
+        actions.track_crossfade_changed = true;
+    }
+    ui.add_enabled_ui(audio_cfg.track_crossfade.enabled, |ui| {
+        let mut secs = audio_cfg.track_crossfade.duration_ms as f32 / 1000.0;
+        if ui
+            .add(
+                egui::Slider::new(&mut secs, 0.5..=10.0)
+                    .text("Duration (s)")
+                    .fixed_decimals(1),
+            )
+            .changed()
+        {
+            audio_cfg.track_crossfade.duration_ms = (secs * 1000.0).round() as u32;
+            actions.track_crossfade_changed = true;
+        }
+        if ui
+            .checkbox(
+                &mut audio_cfg.track_crossfade.skip_same_album,
+                "Preserve gapless playback on consecutive tracks from the same album",
+            )
+            .changed()
+        {
+            actions.track_crossfade_changed = true;
+        }
+    });
+}
+

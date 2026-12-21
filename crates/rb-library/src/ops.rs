@@ -280,7 +280,7 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn sanitize_filename(name: &str) -> String {
+pub fn sanitize_filename(name: &str) -> String {
     name.trim()
         .chars()
         .map(|c| match c {

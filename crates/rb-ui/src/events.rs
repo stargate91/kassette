@@ -168,7 +168,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                 }
             }
             AudioEvent::OutputDeviceChanged(name) => {
-                app.active_output_device = Some(name.clone());
+                app.audio_cfg.active_output_device = Some(name.clone());
                 app.log(format!("Audio output switched to: {name}"));
             }
             AudioEvent::Error(e) => {

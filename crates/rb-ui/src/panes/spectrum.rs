@@ -5,7 +5,6 @@ use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_audio::SPECTRUM_BANDS;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
-use tracing::warn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SpectrumStyle {
@@ -65,55 +64,6 @@ impl SpectrumVisualState {
                 self.peaks[i] = (self.peaks[i] - dt * 0.65).max(next);
             }
         }
-    }
-}
-
-pub(crate) fn show_artwork(app: &mut RustbarApp, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        let lbl = if app.artwork_follow_selection {
-            "Follow: Selection"
-        } else {
-            "Follow: Playing"
-        };
-        if ui
-            .small_button(lbl)
-            .on_hover_text("Toggle whether artwork follows selected track or playing track")
-            .clicked()
-        {
-            app.artwork_follow_selection = !app.artwork_follow_selection;
-        }
-    });
-
-    let selected_tid = app
-        .primary_row
-        .and_then(|r| app.visible_track_ids.get(r).copied())
-        .or(app.selected_library_track_id);
-    let target_tid = if app.artwork_follow_selection {
-        selected_tid.or(app.playback.playing_track_id)
-    } else {
-        app.playback.playing_track_id.or(selected_tid)
-    };
-    let tex_id = target_tid.and_then(|tid| {
-        app.get_track(tid).and_then(|t| {
-            app.artwork_cache
-                .borrow_mut()
-                .get_or_request_full(tid, &t.path)
-        })
-    });
-
-    if let Some(tid) = tex_id {
-        let avail = ui.available_size();
-        let side = avail.x.min(avail.y).max(32.0);
-        ui.centered_and_justified(|ui| {
-            ui.add(
-                egui::Image::new((tid, Vec2::splat(side)))
-                    .corner_radius(6.0),
-            );
-        });
-    } else {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("No Cover Art").weak());
-        });
     }
 }
 
@@ -183,7 +133,13 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
     // Frequency scale markers
     let font = egui::FontId::monospace(9.5);
     let markers: &[(f32, &str)] = if plot_rect.width() >= 180.0 {
-        &[(0.08, "60"), (0.28, "250"), (0.50, "1k"), (0.72, "4k"), (0.93, "16k")]
+        &[
+            (0.08, "60"),
+            (0.28, "250"),
+            (0.50, "1k"),
+            (0.72, "4k"),
+            (0.93, "16k"),
+        ]
     } else if plot_rect.width() >= 95.0 {
         &[(0.08, "60"), (0.50, "1k"), (0.92, "16k")]
     } else {
@@ -222,20 +178,16 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
                 while y - seg_h >= plot_rect.bottom() - fill_h {
                     let frac_y = (plot_rect.bottom() - y) / plot_rect.height().max(1.0);
                     let color = band_color(frac_y, tokens);
-                    let seg = Rect::from_min_max(
-                        Pos2::new(x, y - seg_h),
-                        Pos2::new(x + bar_w, y),
-                    );
+                    let seg =
+                        Rect::from_min_max(Pos2::new(x, y - seg_h), Pos2::new(x + bar_w, y));
                     painter.rect_filled(seg, 0.8, color);
                     y -= step_h;
                 }
                 if pk > 0.02 {
                     let pk_y = (plot_rect.bottom() - plot_rect.height() * pk)
                         .clamp(plot_rect.top(), plot_rect.bottom() - 2.0);
-                    let cap = Rect::from_min_max(
-                        Pos2::new(x, pk_y),
-                        Pos2::new(x + bar_w, pk_y + 2.0),
-                    );
+                    let cap =
+                        Rect::from_min_max(Pos2::new(x, pk_y), Pos2::new(x + bar_w, pk_y + 2.0));
                     painter.rect_filled(cap, 0.5, band_color(pk, tokens));
                 }
             }
@@ -244,7 +196,8 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
             let mut pts = Vec::with_capacity(n);
             let mut pk_pts = Vec::with_capacity(n);
             for i in 0..n {
-                let x = plot_rect.left() + (i as f32 / (n - 1).max(1) as f32) * plot_rect.width();
+                let x =
+                    plot_rect.left() + (i as f32 / (n - 1).max(1) as f32) * plot_rect.width();
                 let y = plot_rect.bottom() - plot_rect.height() * bands[i];
                 let py = plot_rect.bottom() - plot_rect.height() * peaks[i];
                 pts.push(Pos2::new(x, y));
@@ -289,12 +242,18 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
                 if pk > 0.03 {
                     let ph = half_max * pk;
                     painter.rect_filled(
-                        Rect::from_min_max(Pos2::new(x, mid_y - ph - 1.5), Pos2::new(x + bar_w, mid_y - ph)),
+                        Rect::from_min_max(
+                            Pos2::new(x, mid_y - ph - 1.5),
+                            Pos2::new(x + bar_w, mid_y - ph),
+                        ),
                         0.5,
                         tokens.text_primary.gamma_multiply(0.85),
                     );
                     painter.rect_filled(
-                        Rect::from_min_max(Pos2::new(x, mid_y + ph), Pos2::new(x + bar_w, mid_y + ph + 1.5)),
+                        Rect::from_min_max(
+                            Pos2::new(x, mid_y + ph),
+                            Pos2::new(x + bar_w, mid_y + ph + 1.5),
+                        ),
                         0.5,
                         tokens.text_primary.gamma_multiply(0.85),
                     );
@@ -312,45 +271,6 @@ fn band_color(level: f32, tokens: ThemeTokens) -> Color32 {
     } else {
         tokens.accent
     }
-}
-
-pub(crate) fn show_console(app: &mut RustbarApp, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        if ui.small_button("Open Log Folder").clicked() {
-            let log_dir = app
-                .db_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("logs");
-            if let Err(e) = std::fs::create_dir_all(&log_dir) {
-                warn!("Failed to create log folder {}: {e}", log_dir.display());
-                app.log(format!("Failed to create log folder: {e}"));
-            } else {
-                #[cfg(target_os = "windows")]
-                let res = std::process::Command::new("explorer").arg(&log_dir).spawn();
-                #[cfg(target_os = "macos")]
-                let res = std::process::Command::new("open").arg(&log_dir).spawn();
-                #[cfg(all(unix, not(target_os = "macos")))]
-                let res = std::process::Command::new("xdg-open").arg(&log_dir).spawn();
-
-                if let Err(e) = res {
-                    warn!("Failed to open log folder {}: {e}", log_dir.display());
-                    app.log(format!("Failed to open log folder: {e}"));
-                }
-            }
-        }
-        if ui.small_button("Clear").clicked() {
-            app.console_log.clear();
-        }
-    });
-    ui.separator();
-    egui::ScrollArea::vertical()
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            for line in &app.console_log {
-                ui.label(RichText::new(line).monospace().small());
-            }
-        });
 }
 
 #[cfg(test)]
@@ -376,3 +296,4 @@ mod tests {
         assert!(st.smoothed[4] < peak_after_burst);
     }
 }
+

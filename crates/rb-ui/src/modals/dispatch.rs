@@ -135,17 +135,13 @@ pub(crate) fn handle_modals_and_dialogs(
         let mut sp_open = app.signal_path_open;
         let playing_track = app.playback.playing_track_id.and_then(|id| app.get_track(id));
         let sp = app.audio.metrics.signal_path();
-        let dev_label = app
-            .active_output_device
-            .as_deref()
-            .or(app.output_device.as_deref())
-            .unwrap_or("Default Output Device");
+        let dev_label = app.audio_cfg.active_device_label();
         draw_signal_path_popover(
             ctx,
             &mut sp_open,
             playing_track,
             &sp,
-            &app.dsp_order,
+            &app.audio_cfg.dsp_order,
             dev_label,
             tokens,
         );

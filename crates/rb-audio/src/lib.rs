@@ -5,6 +5,7 @@ pub mod dsp;
 mod engine;
 pub mod opus_codec;
 mod output;
+pub mod spectrum;
 #[cfg(target_os = "windows")]
 pub mod wasapi_out;
 
@@ -18,9 +19,10 @@ pub use convert::{
 };
 pub use dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,
-    ParametricEqConfig, ParametricFilterKind, SPECTRUM_BANDS, SkipSilenceConfig,
-    TrackCrossfadeConfig, equal_power_gains, parse_autoeq_txt,
+    ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig, TrackCrossfadeConfig,
+    equal_power_gains, parse_autoeq_txt,
 };
+pub use spectrum::SPECTRUM_BANDS;
 pub use output::list_output_devices;
 
 pub const SCOPE_SAMPLES: usize = 128;

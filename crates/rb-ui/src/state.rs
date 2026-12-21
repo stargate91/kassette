@@ -4,8 +4,8 @@ pub(crate) use crate::library_tree::{
     build_library_tree, filter_library_tree, push_unique_ci, resolve_library_artists,
     tracks_matching_album,
 };
-use crate::panes::PaneKind;
-use crate::panes::visuals::SpectrumStyle;
+use crate::panes::{PaneKind, default_layout_tree};
+use crate::panes::spectrum::SpectrumStyle;
 use crate::panes::vumeter::VuMeterStyle;
 pub(crate) use crate::playback_order::reorder_manual_track;
 pub(crate) use crate::playlist_state::{PlaylistDisplayRow, PlaylistSortField};
@@ -130,6 +130,42 @@ pub(crate) struct PersistedUiState {
     pub(crate) facet_patterns: Vec<String>,
     #[serde(default = "default_shortcuts")]
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
+}
+
+impl Default for PersistedUiState {
+    fn default() -> Self {
+        Self {
+            tree: default_layout_tree(),
+            columns: ColumnSpec::defaults(),
+            replay_gain_mode: ReplayGainMode::Track,
+            rg_preamp_db: 0.0,
+            rg_prevent_clipping: true,
+            playback_order: PlaybackOrder::Default,
+            volume: 1.0,
+            muted: false,
+            eq_config: EqConfig::default(),
+            parametric_eq: ParametricEqConfig::default(),
+            crossfeed: CrossfeedConfig::default(),
+            skip_silence: SkipSilenceConfig::default(),
+            downmix_mode: DownmixMode::Off,
+            dsp_order: default_dsp_order(),
+            limiter_enabled: false,
+            track_crossfade: TrackCrossfadeConfig::default(),
+            output_device: None,
+            output_mode: OutputMode::Shared,
+            theme: ThemeConfig::default(),
+            playback_follows_cursor: false,
+            group_by_album: false,
+            collapsed_album_groups: BTreeSet::new(),
+            album_grid_sort: AlbumSortMode::Artist,
+            library_view_mode: LibraryViewMode::default(),
+            spectrum_style: SpectrumStyle::default(),
+            vu_meter_style: VuMeterStyle::default(),
+            lyrics_backdrop: true,
+            facet_patterns: default_facet_patterns(),
+            shortcuts: default_shortcuts(),
+        }
+    }
 }
 
 pub(crate) fn default_facet_patterns() -> Vec<String> {

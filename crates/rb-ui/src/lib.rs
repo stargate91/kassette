@@ -1,8 +1,10 @@
 mod abx;
 mod actions;
 mod artwork_cache;
+mod audio_config;
 mod command_palette;
 mod events;
+mod file_dialogs;
 mod icons;
 mod jobs;
 mod library_import;
@@ -21,6 +23,7 @@ mod playlist_state;
 mod radio;
 mod shortcuts;
 mod state;
+mod status_bar;
 mod tag_draft;
 mod theme;
 mod tray;
@@ -34,45 +37,41 @@ pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 use abx::AbxState;
 use actions::PendingAction;
 use artwork_cache::ArtworkCache;
+use audio_config::AudioChainConfig;
 use command_palette::{CommandPaletteState, show_command_palette};
-use panes::insights::ListeningInsights;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
 use egui::RichText;
 use egui_tiles::{TileId, Tiles, Tree};
-use jobs::{BgJobMsg, FileDialogTarget, spawn_import_autoeq, spawn_pick_folder};
+use file_dialogs::{FileDialogTarget, spawn_import_autoeq, spawn_pick_folder};
+use jobs::{BgJobMsg, spawn_playlist_writer};
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{compute_restored_window_rect, draw_mini_deck};
 use modals::{
     AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerDialog,
-    MusicBrainzDialog, OpenLocationDialog, PrefWindowArgs, PreferencesState, RenamePlaylistDialog,
+    MusicBrainzDialog, OpenLocationDialog, PreferencesState, RenamePlaylistDialog,
     handle_modals_and_dialogs, show_preferences_window,
 };
+use panes::insights::ListeningInsights;
 use panes::lyrics::LyricsState;
 use panes::radio::RadioState;
-use panes::visuals::{SpectrumStyle, SpectrumVisualState};
+use panes::spectrum::{SpectrumStyle, SpectrumVisualState};
 use panes::vumeter::{VuBallistics, VuMeterStyle};
-use panes::{RustbarTileBehavior, default_layout_tree, has_live_visualizer};
+use panes::{RustbarTileBehavior, has_live_visualizer};
 use playback::PlaybackController;
 use playback_order::PlaylistSnapshot;
 use playlist_state::PlaylistDisplayRow;
-use rb_audio::dsp::{
-    CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
-    TrackCrossfadeConfig,
-};
-use rb_audio::{AudioCommand, AudioEngine, OutputMode, list_output_devices};
-use rb_core::{
-    PlaybackOrder, PlaybackState, Playlist, PlaylistId, ReplayGainMode, Track, TrackId,
-    format_duration_ms,
-};
+use rb_audio::{AudioEngine, list_output_devices};
+use rb_core::{PlaybackState, Playlist, PlaylistId, Track, TrackId};
 use rb_library::{LibraryDb, LibraryWatcher};
-use rb_titlefmt::{StyledSpan, TitleFormat};
+use rb_titlefmt::TitleFormat;
 use shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use state::{
     AlbumCard, AlbumSortMode, FacetState, LibraryTreeNode, LibraryViewMode, PersistedUiState,
-    TagEditDraft, compile_columns, default_dsp_order, default_facet_patterns,
+    TagEditDraft, compile_columns,
 };
+use status_bar::draw_status_bar;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -132,7 +131,7 @@ pub struct RustbarApp {
     pub(crate) display_rows: Vec<PlaylistDisplayRow>,
     pub(crate) display_row_offsets: Vec<f32>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
-    pub(crate) cell_cache: RefCell<HashMap<TrackId, Arc<Vec<Vec<StyledSpan>>>>>,
+    pub(crate) cell_cache: RefCell<HashMap<TrackId, Arc<Vec<Vec<rb_titlefmt::StyledSpan>>>>>,
     pub(crate) layout_editing_mode: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
 
@@ -143,17 +142,7 @@ pub struct RustbarApp {
     pub(crate) window_title_pattern: TitleFormat,
     pub(crate) current_window_title: String,
 
-    pub(crate) eq_config: EqConfig,
-    pub(crate) parametric_eq: ParametricEqConfig,
-    pub(crate) crossfeed: CrossfeedConfig,
-    pub(crate) skip_silence: SkipSilenceConfig,
-    pub(crate) downmix_mode: DownmixMode,
-    pub(crate) dsp_order: Vec<DspKind>,
-    pub(crate) limiter_enabled: bool,
-    pub(crate) track_crossfade: TrackCrossfadeConfig,
-    pub(crate) output_device: Option<String>,
-    pub(crate) active_output_device: Option<String>,
-    pub(crate) output_mode: OutputMode,
+    pub(crate) audio_cfg: AudioChainConfig,
     pub(crate) signal_path_open: bool,
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
@@ -210,49 +199,6 @@ pub struct RustbarApp {
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
 }
 
-fn spawn_playlist_writer(
-    db_path: PathBuf,
-    bg_tx: Sender<BgJobMsg>,
-) -> (Sender<Playlist>, JoinHandle<()>) {
-    let (tx, rx) = unbounded::<Playlist>();
-    let join = std::thread::Builder::new()
-        .name("rb-db-writer".into())
-        .spawn(move || {
-            let mut db = match LibraryDb::open(&db_path) {
-                Ok(db) => db,
-                Err(e) => {
-                    error!("Playlist writer failed to open DB: {e}");
-                    let _ = bg_tx.send(BgJobMsg::Warning(format!(
-                        "Playlist background writer unavailable: {e}"
-                    )));
-                    return;
-                }
-            };
-            while let Ok(first) = rx.recv() {
-                // Coalesce rapid updates targeting the same playlist ID.
-                let mut batch: Vec<Playlist> = vec![first];
-                for next in rx.try_iter() {
-                    if let Some(pos) = batch.iter().position(|p| p.id == next.id && p.id.0 > 0) {
-                        batch[pos] = next;
-                    } else {
-                        batch.push(next);
-                    }
-                }
-                for pl in batch {
-                    if let Err(e) = db.save_playlist(&pl) {
-                        error!("Failed to persist playlist '{}': {e}", pl.name);
-                        let _ = bg_tx.send(BgJobMsg::Warning(format!(
-                            "Failed to save playlist '{}': {e}",
-                            pl.name
-                        )));
-                    }
-                }
-            }
-        })
-        .expect("failed to spawn playlist writer thread");
-    (tx, join)
-}
-
 impl Drop for RustbarApp {
     fn drop(&mut self) {
         self.db_writer_tx.take();
@@ -297,130 +243,44 @@ impl RustbarApp {
         let os_media = OsMediaControls::new(cc);
         let tray = SystemTray::new();
 
-        let persisted: Option<PersistedUiState> = cc.storage.and_then(|s| {
-            eframe::get_value::<PersistedUiState>(s, "kassette_ui_state")
-                .or_else(|| eframe::get_value::<PersistedUiState>(s, "rustbar_ui_state"))
-        });
-
-        let (
-            tree,
-            columns,
-            replay_gain_mode,
-            rg_preamp_db,
-            rg_prevent_clipping,
-            playback_order,
-            volume,
-            muted,
-            eq_config,
-            parametric_eq,
-            crossfeed,
-            skip_silence,
-            downmix_mode,
-            mut dsp_order,
-            limiter_enabled,
-            track_crossfade,
-            output_device,
-            output_mode,
-            theme,
-            playback_follows_cursor,
-            group_by_album,
-            collapsed_album_groups,
-            album_grid_sort,
-            library_view_mode,
-            spectrum_style,
-            vu_meter_style,
-            lyrics_backdrop,
-            facet_patterns,
-            mut shortcuts,
-        ) = match persisted {
-            Some(p) => (
-                p.tree,
-                p.columns,
-                p.replay_gain_mode,
-                p.rg_preamp_db,
-                p.rg_prevent_clipping,
-                p.playback_order,
-                p.volume,
-                p.muted,
-                p.eq_config,
-                p.parametric_eq,
-                p.crossfeed,
-                p.skip_silence,
-                p.downmix_mode,
-                p.dsp_order,
-                p.limiter_enabled,
-                p.track_crossfade,
-                p.output_device,
-                p.output_mode,
-                p.theme,
-                p.playback_follows_cursor,
-                p.group_by_album,
-                p.collapsed_album_groups,
-                p.album_grid_sort,
-                p.library_view_mode,
-                p.spectrum_style,
-                p.vu_meter_style,
-                p.lyrics_backdrop,
-                p.facet_patterns,
-                p.shortcuts,
-            ),
-            None => (
-                default_layout_tree(),
-                ColumnSpec::defaults(),
-                ReplayGainMode::Track,
-                0.0,
-                true,
-                PlaybackOrder::Default,
-                1.0,
-                false,
-                EqConfig::default(),
-                ParametricEqConfig::default(),
-                CrossfeedConfig::default(),
-                SkipSilenceConfig::default(),
-                DownmixMode::Off,
-                default_dsp_order(),
-                false,
-                TrackCrossfadeConfig::default(),
-                None,
-                OutputMode::Shared,
-                ThemeConfig::default(),
-                false,
-                false,
-                BTreeSet::new(),
-                AlbumSortMode::Artist,
-                LibraryViewMode::default(),
-                SpectrumStyle::default(),
-                VuMeterStyle::default(),
-                true,
-                default_facet_patterns(),
-                default_shortcuts(),
-            ),
-        };
-
-        DspKind::ensure_complete(&mut dsp_order);
+        let mut p: PersistedUiState = cc
+            .storage
+            .and_then(|s| {
+                eframe::get_value::<PersistedUiState>(s, "kassette_ui_state")
+                    .or_else(|| eframe::get_value::<PersistedUiState>(s, "rustbar_ui_state"))
+            })
+            .unwrap_or_default();
 
         for (act, combo) in default_shortcuts() {
-            shortcuts.entry(act).or_insert(combo);
+            p.shortcuts.entry(act).or_insert(combo);
         }
 
         install_fonts(&cc.egui_ctx);
-        let active_tokens = apply_theme(&cc.egui_ctx, &theme, None);
-        let last_effective_accent = theme.accent_rgb;
-        audio.send(AudioCommand::SetVolume(if muted { 0.0 } else { volume }));
-        audio.send(AudioCommand::SetEq(eq_config.clone()));
-        audio.send(AudioCommand::SetParametricEq(parametric_eq.clone()));
-        audio.send(AudioCommand::SetCrossfeed(crossfeed.clone()));
-        audio.send(AudioCommand::SetSkipSilence(skip_silence.clone()));
-        audio.send(AudioCommand::SetDownmix(downmix_mode));
-        audio.send(AudioCommand::SetDspOrder(dsp_order.clone()));
-        audio.send(AudioCommand::SetLimiter(limiter_enabled));
-        audio.send(AudioCommand::SetTrackCrossfade(track_crossfade.clone()));
-        if output_device.is_some() || output_mode != OutputMode::Shared {
-            audio.send(AudioCommand::SetOutputConfig {
-                device: output_device.clone(),
-                mode: output_mode,
-            });
-        }
+        let active_tokens = apply_theme(&cc.egui_ctx, &p.theme, None);
+        let last_effective_accent = p.theme.accent_rgb;
+        let audio_cfg = AudioChainConfig::new(
+            p.eq_config,
+            p.parametric_eq,
+            p.crossfeed,
+            p.skip_silence,
+            p.downmix_mode,
+            p.dsp_order,
+            p.limiter_enabled,
+            p.track_crossfade,
+            p.output_device,
+            p.output_mode,
+        );
+        let playback = PlaybackController::new(
+            p.replay_gain_mode,
+            p.rg_preamp_db,
+            p.rg_prevent_clipping,
+            p.playback_order,
+            p.volume,
+            p.muted,
+            p.playback_follows_cursor,
+        );
+        audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
+        audio_cfg.send_all(&audio);
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
 
@@ -492,7 +352,7 @@ impl RustbarApp {
         let artwork_cache = RefCell::new(ArtworkCache::new(bg_tx.clone()));
         let (db_writer_tx, db_writer_join) =
             spawn_playlist_writer(db_path.clone(), bg_tx.clone());
-        let compiled_cols = compile_columns(&columns);
+        let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
 
         let mut app = Self {
@@ -511,15 +371,7 @@ impl RustbarApp {
             visible_track_ids: Vec::new(),
             selected_rows: BTreeSet::new(),
             primary_row: None,
-            playback: PlaybackController::new(
-                replay_gain_mode,
-                rg_preamp_db,
-                rg_prevent_clipping,
-                playback_order,
-                volume,
-                muted,
-                playback_follows_cursor,
-            ),
+            playback,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             portable_mode,
@@ -540,19 +392,19 @@ impl RustbarApp {
             cached_album_cards: Arc::new(Vec::new()),
             cached_insights: Arc::new(ListeningInsights::default()),
             album_grid_cache: state::AlbumGridCache::default(),
-            album_grid_sort,
-            library_view_mode,
-            facets: FacetState::new(facet_patterns),
-            group_by_album,
-            collapsed_album_groups,
+            album_grid_sort: p.album_grid_sort,
+            library_view_mode: p.library_view_mode,
+            facets: FacetState::new(p.facet_patterns),
+            group_by_album: p.group_by_album,
+            collapsed_album_groups: p.collapsed_album_groups,
             display_rows: Vec::new(),
             display_row_offsets: Vec::new(),
-            shortcuts,
+            shortcuts: p.shortcuts,
             cell_cache: RefCell::new(HashMap::new()),
             layout_editing_mode: false,
             playlist_table_id: None,
-            tree,
-            columns,
+            tree: p.tree,
+            columns: p.columns,
             compiled_cols,
             status_pattern: TitleFormat::compile(
                 "[%codec% | ][%bitrate% kbps | ][%samplerate% Hz | ][%channels% | ]%artist% - %title%",
@@ -563,19 +415,9 @@ impl RustbarApp {
             )
             .unwrap(),
             current_window_title: String::new(),
-            eq_config,
-            parametric_eq,
-            crossfeed,
-            skip_silence,
-            downmix_mode,
-            dsp_order,
-            limiter_enabled,
-            track_crossfade,
-            output_device,
-            active_output_device: None,
-            output_mode,
+            audio_cfg,
             signal_path_open: false,
-            theme,
+            theme: p.theme,
             active_tokens,
             last_effective_accent,
             adaptive_accent_rgb: None,
@@ -586,10 +428,10 @@ impl RustbarApp {
             waveform_pending: BTreeSet::new(),
             artwork_cache,
             artwork_follow_selection: false,
-            lyrics: LyricsState::new(lyrics_backdrop),
-            spectrum_style,
+            lyrics: LyricsState::new(p.lyrics_backdrop),
+            spectrum_style: p.spectrum_style,
             spectrum_visual: SpectrumVisualState::default(),
-            vu_meter_style,
+            vu_meter_style: p.vu_meter_style,
             vu_ballistics: VuBallistics::default(),
             mini_mode: false,
             normal_window_size: None,
@@ -680,16 +522,16 @@ impl eframe::App for RustbarApp {
             playback_order: self.playback.order,
             volume: self.playback.volume,
             muted: self.playback.muted,
-            eq_config: self.eq_config.clone(),
-            parametric_eq: self.parametric_eq.clone(),
-            crossfeed: self.crossfeed.clone(),
-            skip_silence: self.skip_silence.clone(),
-            downmix_mode: self.downmix_mode,
-            dsp_order: self.dsp_order.clone(),
-            limiter_enabled: self.limiter_enabled,
-            track_crossfade: self.track_crossfade.clone(),
-            output_device: self.output_device.clone(),
-            output_mode: self.output_mode,
+            eq_config: self.audio_cfg.eq_config.clone(),
+            parametric_eq: self.audio_cfg.parametric_eq.clone(),
+            crossfeed: self.audio_cfg.crossfeed.clone(),
+            skip_silence: self.audio_cfg.skip_silence.clone(),
+            downmix_mode: self.audio_cfg.downmix_mode,
+            dsp_order: self.audio_cfg.dsp_order.clone(),
+            limiter_enabled: self.audio_cfg.limiter_enabled,
+            track_crossfade: self.audio_cfg.track_crossfade.clone(),
+            output_device: self.audio_cfg.output_device.clone(),
+            output_mode: self.audio_cfg.output_mode,
             theme: self.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
             group_by_album: self.group_by_album,
@@ -760,8 +602,6 @@ impl eframe::App for RustbarApp {
         );
         handle_window_resize_edges(&ctx, border_col);
 
-        let accent = tokens.accent;
-
         if self.mini_mode {
             draw_mini_deck(self, &ctx, ui, &tokens);
             show_command_palette(self, &ctx, &tokens);
@@ -777,136 +617,7 @@ impl eframe::App for RustbarApp {
         draw_custom_titlebar(self, ui, &ctx, &tokens);
 
         // Bottom Status Bar (outermost footer)
-        egui::Panel::bottom("status_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(tokens.bg_canvas)
-                    .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(10, 3)),
-            )
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let sel_count = self.selected_rows.len();
-                    let sel_summary = if sel_count > 0 {
-                        format!(
-                            "Selected: {} ({})",
-                            sel_count,
-                            format_duration_ms(self.selected_total_duration_ms())
-                        )
-                    } else {
-                        "Selected: 0".into()
-                    };
-                    let sp = self.audio.metrics.signal_path();
-                    let (sp_label, sp_color) = if sp.source_sample_rate == 0 {
-                        (format!("Out: {} Hz", sp.output_sample_rate), tokens.text_muted)
-                    } else if sp.is_bit_perfect {
-                        (format!("Bit-Perfect {} Hz", sp.output_sample_rate), tokens.success)
-                    } else if sp.resampling_active {
-                        (
-                            format!("{} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate),
-                            accent,
-                        )
-                    } else {
-                        (format!("{} Hz (DSP)", sp.output_sample_rate), accent)
-                    };
-                    let sp_resp = ui
-                        .horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            let btn_resp = ui.add(
-                                egui::Button::new(RichText::new(sp_label).small().color(sp_color))
-                                    .frame(false),
-                            );
-                            if sp.source_sample_rate > 0 {
-                                let (dot_r, _) = ui.allocate_exact_size(
-                                    egui::vec2(8.0, 12.0),
-                                    egui::Sense::hover(),
-                                );
-                                icons::paint_icon(
-                                    ui.painter(),
-                                    dot_r,
-                                    icons::IconKind::Dot,
-                                    sp_color,
-                                );
-                            }
-                            btn_resp
-                        })
-                        .inner;
-                    if sp_resp
-                        .on_hover_text("Inspect active audio signal path")
-                        .clicked()
-                    {
-                        self.signal_path_open = !self.signal_path_open;
-                    }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!(
-                            "Visible: {} | {}",
-                            self.visible_track_ids.len(),
-                            sel_summary,
-                        ))
-                        .small()
-                        .color(tokens.text_muted),
-                    );
-                    if self.active_bg_jobs > 0 {
-                        ui.separator();
-                        let job_label = if let Some((done, total)) = self.converter_progress {
-                            format!("Converting {done}/{total}...")
-                        } else {
-                            format!("Working ({})...", self.active_bg_jobs)
-                        };
-                        ui.label(RichText::new(job_label).small());
-                        ui.spinner();
-                    }
-                    if !self.playback.queue.is_empty() {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("Queue: {}", self.playback.queue.len()))
-                                .small()
-                                .color(accent),
-                        );
-                    }
-                    if self.playback.stop_after_current {
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Stop After Current")
-                                .small()
-                                .color(tokens.warn),
-                        );
-                    }
-                    if self.portable_mode {
-                        ui.separator();
-                        ui.label(RichText::new("Portable").small().color(tokens.text_muted));
-                    }
-
-                    // Fill remaining left space so status text truncates cleanly before colliding
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let status_text = if let Some(tid) = self.playback.playing_track_id
-                            && let Some(t) = self.get_track(tid)
-                        {
-                            self.status_pattern.evaluate(t)
-                        } else {
-                            "Ready.".into()
-                        };
-                        let status_resp = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(status_text).small().color(tokens.text_muted),
-                                )
-                                .truncate()
-                                .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text("Double-click to jump to playing track");
-                        if status_resp.double_clicked()
-                            && let Some(row) = self.playback.playing_row_idx
-                        {
-                            self.primary_row = Some(row);
-                            self.selected_rows.clear();
-                            self.selected_rows.insert(row);
-                            self.scroll_to_row = Some(row);
-                        }
-                    });
-                });
-            });
+        draw_status_bar(self, ui, &tokens);
 
         // Modern Player Dock (Bottom or Top based on ThemeConfig::dock_position)
         player_bar::draw_player_dock(self, ui, &tokens);
@@ -978,65 +689,15 @@ impl eframe::App for RustbarApp {
         let pref_actions = show_preferences_window(
             &ctx,
             &mut self.prefs_state,
-            PrefWindowArgs {
-                selected_device: &mut self.output_device,
-                output_mode: &mut self.output_mode,
-                replay_gain_mode: &mut self.playback.replay_gain_mode,
-                rg_preamp_db: &mut self.playback.rg_preamp_db,
-                rg_prevent_clipping: &mut self.playback.rg_prevent_clipping,
-                playback_order: &mut self.playback.order,
-                eq_config: &mut self.eq_config,
-                peq_config: &mut self.parametric_eq,
-                crossfeed: &mut self.crossfeed,
-                skip_silence: &mut self.skip_silence,
-                downmix_mode: &mut self.downmix_mode,
-                dsp_order: &mut self.dsp_order,
-                limiter_enabled: &mut self.limiter_enabled,
-                track_crossfade: &mut self.track_crossfade,
-                columns: &mut self.columns,
-                theme: &mut self.theme,
-                shortcuts: &mut self.shortcuts,
-                roots: &self.library_roots,
-            },
+            &mut self.audio_cfg,
+            &mut self.playback,
+            &mut self.columns,
+            &mut self.theme,
+            &mut self.shortcuts,
+            &self.library_roots,
             &tokens,
         );
-        if let Some((dev_opt, mode)) = pref_actions.set_output_config {
-            self.audio.send(AudioCommand::SetOutputConfig {
-                device: dev_opt,
-                mode,
-            });
-        }
-        if pref_actions.eq_changed {
-            self.audio.send(AudioCommand::SetEq(self.eq_config.clone()));
-        }
-        if pref_actions.peq_changed {
-            self.audio
-                .send(AudioCommand::SetParametricEq(self.parametric_eq.clone()));
-        }
-        if pref_actions.crossfeed_changed {
-            self.audio
-                .send(AudioCommand::SetCrossfeed(self.crossfeed.clone()));
-        }
-        if pref_actions.skip_silence_changed {
-            self.audio
-                .send(AudioCommand::SetSkipSilence(self.skip_silence.clone()));
-        }
-        if pref_actions.downmix_changed {
-            self.audio
-                .send(AudioCommand::SetDownmix(self.downmix_mode));
-        }
-        if pref_actions.dsp_order_changed {
-            self.audio
-                .send(AudioCommand::SetDspOrder(self.dsp_order.clone()));
-        }
-        if pref_actions.limiter_changed {
-            self.audio
-                .send(AudioCommand::SetLimiter(self.limiter_enabled));
-        }
-        if pref_actions.track_crossfade_changed {
-            self.audio
-                .send(AudioCommand::SetTrackCrossfade(self.track_crossfade.clone()));
-        }
+        self.audio_cfg.apply_pref_actions(&pref_actions, &self.audio);
         if pref_actions.columns_changed {
             self.compiled_cols = compile_columns(&self.columns);
             self.cell_cache.borrow_mut().clear();

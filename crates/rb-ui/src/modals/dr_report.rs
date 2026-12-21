@@ -1,4 +1,5 @@
-use crate::jobs::{BgJobMsg, spawn_save_dr_report};
+use crate::file_dialogs::spawn_save_dr_report;
+use crate::jobs::BgJobMsg;
 use crate::theme::ThemeTokens;
 use crossbeam_channel::Sender;
 use eframe::egui;

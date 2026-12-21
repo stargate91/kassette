@@ -4,7 +4,7 @@ pub mod file_ops;
 pub mod masstagger;
 pub mod musicbrainz;
 pub mod playlist_dialogs;
-pub mod preferences;
+pub mod prefs;
 pub mod signal_path;
 
 pub(crate) use dispatch::handle_modals_and_dialogs;
@@ -16,5 +16,6 @@ pub use playlist_dialogs::{
     AutoplaylistDialog, OpenLocationDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
     show_open_location_dialog, show_rename_playlist_dialog,
 };
-pub use preferences::{PrefTab, PrefWindowArgs, PreferencesState, show_preferences_window};
+pub use prefs::{PrefTab, PreferencesState};
+pub(crate) use prefs::{PrefActions, show_preferences_window};
 pub(crate) use signal_path::draw_signal_path_popover;

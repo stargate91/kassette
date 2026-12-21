@@ -1,0 +1,204 @@
+use crate::RustbarApp;
+use crate::icons::{IconKind, icon_button, paint_icon};
+use crate::panes::{DragTracksPayload, PendingAction};
+use crate::state::PlaylistSortField;
+use crate::theme::ThemeTokens;
+use crate::widgets::clear_icon_button;
+use eframe::egui;
+use egui::{Pos2, Sense, Vec2};
+use std::path::PathBuf;
+
+pub(super) fn draw_playlist_tab_bar(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+    os_hovered: bool,
+    os_dropped: &[PathBuf],
+) {
+    ui.horizontal_wrapped(|ui| {
+        let pl_count = app.playlists.len();
+        for (idx, pl) in app.playlists.iter().enumerate() {
+            let is_auto = pl.auto_query.is_some();
+            let label = if is_auto {
+                format!("* {}", pl.name)
+            } else {
+                pl.name.clone()
+            };
+            let tab_btn = egui::Button::selectable(idx == app.active_playlist_idx, label)
+                .sense(Sense::click_and_drag());
+            let resp = ui.add(tab_btn);
+            if resp.clicked() {
+                action.switch_playlist = Some(idx);
+            }
+            if resp.middle_clicked() && pl_count > 1 {
+                action.delete_playlist = Some(idx);
+            }
+            if resp.double_clicked() && !is_auto {
+                action.rename_playlist = Some(idx);
+            }
+            if resp.drag_started() {
+                action.set_dragging_tab = Some(Some(idx));
+            }
+            if let Some(src_tab) = app.dragging_tab
+                && src_tab != idx
+                && ui.rect_contains_pointer(resp.rect)
+            {
+                let x = if idx < src_tab {
+                    resp.rect.left()
+                } else {
+                    resp.rect.right()
+                };
+                ui.painter().line_segment(
+                    [Pos2::new(x, resp.rect.top()), Pos2::new(x, resp.rect.bottom())],
+                    egui::Stroke::new(2.0, tokens.accent),
+                );
+                if ui.input(|i| i.pointer.any_released()) {
+                    action.reorder_playlist_tab = Some((src_tab, idx));
+                }
+            }
+
+            // Internal DragTracksPayload drop onto manual playlist tabs (or OS file drop onto any tab)
+            if !is_auto {
+                if let Some(payload) = resp.dnd_hover_payload::<DragTracksPayload>()
+                    && payload.source_playlist_idx != Some(idx)
+                {
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        4.0,
+                        egui::Stroke::new(2.0, tokens.accent),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if let Some(payload) = resp.dnd_release_payload::<DragTracksPayload>()
+                    && payload.source_playlist_idx != Some(idx)
+                {
+                    action.drop_tracks_to_playlist =
+                        Some((Some(idx), payload.track_ids.clone()));
+                }
+            }
+            if ui.rect_contains_pointer(resp.rect) {
+                if os_hovered {
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        4.0,
+                        egui::Stroke::new(2.0, tokens.accent),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if !os_dropped.is_empty() {
+                    let target = (!is_auto).then_some(idx);
+                    action.drop_os_paths_to_playlist = Some((target, os_dropped.to_vec()));
+                }
+            }
+            resp.context_menu(|ui| {
+                if !is_auto && ui.button("Rename Playlist...").clicked() {
+                    action.rename_playlist = Some(idx);
+                    ui.close();
+                }
+                if is_auto && ui.button("Edit Autoplaylist...").clicked() {
+                    action.edit_autoplaylist = Some(idx);
+                    ui.close();
+                }
+                if ui.button("Duplicate Playlist").clicked() {
+                    action.duplicate_playlist = Some(idx);
+                    ui.close();
+                }
+                if !is_auto && pl.tracks.len() >= 2 {
+                    ui.menu_button("Sort Playlist", |ui| {
+                        for (field, lbl) in [
+                            (PlaylistSortField::Artist, "By Artist"),
+                            (PlaylistSortField::Album, "By Album"),
+                            (PlaylistSortField::Title, "By Title"),
+                            (PlaylistSortField::Randomize, "Randomize (Shuffle)"),
+                        ] {
+                            if ui.button(lbl).clicked() {
+                                action.sort_playlist = Some((idx, field));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                if pl_count > 1 {
+                    ui.separator();
+                    if ui.button("Close Playlist").clicked() {
+                        action.delete_playlist = Some(idx);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if app.dragging_tab.is_some()
+            && ui.input(|i| i.pointer.any_released())
+            && action.reorder_playlist_tab.is_none()
+        {
+            action.set_dragging_tab = Some(None);
+        }
+        let plus_resp = icon_button(
+            ui,
+            IconKind::Plus,
+            Vec2::new(22.0, 22.0),
+            "New Playlist (Ctrl+N) — or drop tracks/files here",
+            false,
+            tokens.accent,
+        );
+        if plus_resp.clicked() {
+            action.new_playlist = true;
+        }
+        if plus_resp.dnd_hover_payload::<DragTracksPayload>().is_some()
+            || (os_hovered && ui.rect_contains_pointer(plus_resp.rect))
+        {
+            ui.painter().rect_stroke(
+                plus_resp.rect,
+                4.0,
+                egui::Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if let Some(payload) = plus_resp.dnd_release_payload::<DragTracksPayload>() {
+            action.drop_tracks_to_playlist = Some((None, payload.track_ids.clone()));
+        } else if !os_dropped.is_empty() && ui.rect_contains_pointer(plus_resp.rect) {
+            action.drop_os_paths_to_playlist = Some((None, os_dropped.to_vec()));
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let grp_resp = ui
+                .selectable_label(app.group_by_album, "Group Albums")
+                .on_hover_text("Show visual album group headers inside the playlist");
+            if grp_resp.clicked() {
+                action.toggle_group_albums = true;
+            }
+
+            // Inline Quick Filter (works in all layouts, even when AlbumList is closed)
+            if !app.search_query.trim().is_empty() {
+                if ui
+                    .small_button("+ Auto")
+                    .on_hover_text("Save current filter as Autoplaylist")
+                    .clicked()
+                {
+                    action.save_filter_as_autoplaylist = Some(app.search_query.clone());
+                }
+                if clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
+                    app.search_query.clear();
+                    action.rebuild_filter = true;
+                }
+            }
+            let filter_w = (ui.available_width() * 0.42).clamp(110.0, 230.0);
+            let search_resp = ui.add_sized(
+                [filter_w, 22.0],
+                egui::TextEdit::singleline(&mut app.search_query)
+                    .hint_text("Filter playlist (Ctrl+F)..."),
+            );
+            if app.focus_search_requested {
+                search_resp.request_focus();
+                app.focus_search_requested = false;
+            }
+            if search_resp.changed() {
+                action.rebuild_filter = true;
+            }
+            let (ico_r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            paint_icon(ui.painter(), ico_r, IconKind::Search, tokens.text_muted);
+        });
+    });
+}
+

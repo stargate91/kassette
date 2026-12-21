@@ -104,55 +104,31 @@ pub(crate) struct PersistedUiState {
     pub(crate) tree: Tree<PaneKind>,
     pub(crate) columns: Vec<ColumnSpec>,
     pub(crate) replay_gain_mode: ReplayGainMode,
-    #[serde(default)]
     pub(crate) rg_preamp_db: f32,
-    #[serde(default = "default_true")]
     pub(crate) rg_prevent_clipping: bool,
     pub(crate) playback_order: PlaybackOrder,
     pub(crate) volume: f32,
-    #[serde(default)]
     pub(crate) muted: bool,
-    #[serde(default)]
     pub(crate) eq_config: EqConfig,
-    #[serde(default)]
     pub(crate) parametric_eq: ParametricEqConfig,
-    #[serde(default)]
     pub(crate) crossfeed: CrossfeedConfig,
-    #[serde(default)]
     pub(crate) skip_silence: SkipSilenceConfig,
-    #[serde(default)]
     pub(crate) downmix_mode: DownmixMode,
-    #[serde(default = "default_dsp_order")]
     pub(crate) dsp_order: Vec<DspKind>,
-    #[serde(default)]
     pub(crate) limiter_enabled: bool,
-    #[serde(default)]
     pub(crate) track_crossfade: TrackCrossfadeConfig,
-    #[serde(default)]
     pub(crate) output_device: Option<String>,
-    #[serde(default)]
     pub(crate) output_mode: OutputMode,
-    #[serde(default)]
     pub(crate) theme: ThemeConfig,
-    #[serde(default)]
     pub(crate) playback_follows_cursor: bool,
-    #[serde(default)]
     pub(crate) group_by_album: bool,
-    #[serde(default)]
     pub(crate) collapsed_album_groups: BTreeSet<String>,
-    #[serde(default)]
     pub(crate) album_grid_sort: AlbumSortMode,
-    #[serde(default)]
     pub(crate) library_view_mode: LibraryViewMode,
-    #[serde(default)]
     pub(crate) spectrum_style: SpectrumStyle,
-    #[serde(default)]
     pub(crate) vu_meter_style: VuMeterStyle,
-    #[serde(default)]
     pub(crate) lyrics_backdrop: bool,
-    #[serde(default = "default_facet_patterns")]
     pub(crate) facet_patterns: Vec<String>,
-    #[serde(default = "default_shortcuts")]
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
 }
 
@@ -194,10 +170,6 @@ impl Default for PersistedUiState {
 
 pub(crate) fn default_dsp_order() -> Vec<DspKind> {
     DspKind::DEFAULT_ORDER.to_vec()
-}
-
-fn default_true() -> bool {
-    true
 }
 
 pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {

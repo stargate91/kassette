@@ -161,7 +161,7 @@ pub(crate) fn show_lyrics_pane(
                 .on_hover_text("Fetch synced (.lrc) or plain lyrics from LRCLIB.net")
                 .clicked()
             {
-                action.fetch_lyrics = Some(tid);
+                action.tools.fetch_lyrics = Some(tid);
             }
         }
         if app.lyrics.is_synced {
@@ -315,7 +315,7 @@ pub(crate) fn show_lyrics_pane(
                     && is_active_playing
                     && let Some(ts) = line.timestamp_ms
                 {
-                    action.seek_ms = Some(ts);
+                    action.queue.seek_ms = Some(ts);
                 }
             }
         });

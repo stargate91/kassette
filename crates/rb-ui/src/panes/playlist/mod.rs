@@ -60,7 +60,7 @@ pub(crate) fn show_playlist_view(
         if ui.input(|i| i.pointer.any_released())
             && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
         {
-            action.drop_tracks_to_playlist =
+            action.playlist.drop_tracks_to_playlist =
                 Some((Some(app.active_playlist_idx), taken.track_ids.clone()));
         }
     }
@@ -73,15 +73,15 @@ pub(crate) fn show_playlist_view(
                 egui::StrokeKind::Inside,
             );
         }
-        if !os_dropped.is_empty() && action.drop_os_paths_to_playlist.is_none() {
+        if !os_dropped.is_empty() && action.playlist.drop_os_paths_to_playlist.is_none() {
             let target = active_is_manual.then_some(app.active_playlist_idx);
-            action.drop_os_paths_to_playlist = Some((target, os_dropped));
+            action.playlist.drop_os_paths_to_playlist = Some((target, os_dropped));
         }
     }
 
     let table_id = TableState::id(ui, egui::IdSalt::new("playlist_table"));
     if app.playlist_table_id != Some(table_id) {
-        action.set_playlist_table_id = Some(table_id);
+        action.playlist.set_playlist_table_id = Some(table_id);
     }
 
     let col_ids: Vec<egui::Id> = (0..app.columns.len())
@@ -175,21 +175,21 @@ pub(crate) fn show_playlist_view(
             }
         }
         if !updates.is_empty() {
-            action.sync_col_widths = Some(updates);
+            action.playlist.sync_col_widths = Some(updates);
         }
     }
 
     if app.dragging_row.is_some()
         && ui.input(|i| i.pointer.any_released())
-        && action.drag_drop_reorder.is_none()
+        && action.playlist.drag_drop_reorder.is_none()
     {
-        action.set_dragging_row = Some(None);
+        action.playlist.set_dragging_row = Some(None);
     }
     if app.dragging_col.is_some()
         && ui.input(|i| i.pointer.any_released())
-        && action.reorder_column.is_none()
+        && action.playlist.reorder_column.is_none()
     {
-        action.set_dragging_col = Some(None);
+        action.playlist.set_dragging_col = Some(None);
     }
 }
 

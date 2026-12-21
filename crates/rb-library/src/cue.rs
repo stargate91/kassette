@@ -28,8 +28,14 @@ pub fn resolve_cue_audio_path(base_dir: &Path, file_ref: &str) -> PathBuf {
 /// Parses a `.cue` sheet into virtual sub-tracks pointing at the resolved audio file(s).
 pub fn parse_cue_file(cue_path: &Path) -> std::io::Result<Vec<Track>> {
     let raw = std::fs::read(cue_path)?;
-    // Strip UTF-8 BOM if present, fall back lossily for legacy ANSI/Latin-1 sheets.
+    // Strip UTF-8 BOM if present; warn if legacy non-UTF-8 bytes required lossy replacement.
     let text = String::from_utf8_lossy(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw));
+    if matches!(text, std::borrow::Cow::Owned(_)) {
+        warn!(
+            "CUE '{}' is not valid UTF-8; non-UTF-8 bytes were replaced lossily",
+            cue_path.display()
+        );
+    }
     let mut tracks = parse_cue_str(&text, cue_path);
 
     let base_dir = cue_path.parent().unwrap_or_else(|| Path::new(""));

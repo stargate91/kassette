@@ -108,32 +108,71 @@ pub fn decode_ipc_payload(payload: &str) -> Option<Vec<PathBuf>> {
 }
 
 pub fn try_send_to_existing_instance(port_file: &Path, paths: &[PathBuf]) -> bool {
-    let Ok(raw_port) = std::fs::read_to_string(port_file) else {
-        return false;
+    let raw_port = match std::fs::read_to_string(port_file) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            warn!("Failed to read IPC port file {}: {e}", port_file.display());
+            return false;
+        }
     };
-    let Ok(port) = raw_port.trim().parse::<u16>() else {
-        let _ = std::fs::remove_file(port_file);
-        return false;
+    let port = match raw_port.trim().parse::<u16>() {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(
+                "Invalid IPC port in {} ({:?}): {e}; removing stale file",
+                port_file.display(),
+                raw_port.trim()
+            );
+            if let Err(rm_err) = std::fs::remove_file(port_file) {
+                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
+            }
+            return false;
+        }
     };
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
-        let _ = std::fs::remove_file(port_file);
-        return false;
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        Ok(s) => s,
+        Err(e) => {
+            debug!("Existing IPC instance at {addr} unreachable ({e}); removing stale port file");
+            if let Err(rm_err) = std::fs::remove_file(port_file) {
+                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
+            }
+            return false;
+        }
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if let Err(e) = stream.set_read_timeout(Some(Duration::from_millis(500))) {
+        debug!("IPC set_read_timeout failed: {e}");
+    }
+    if let Err(e) = stream.set_write_timeout(Some(Duration::from_millis(500))) {
+        debug!("IPC set_write_timeout failed: {e}");
+    }
 
     let payload = encode_ipc_payload(paths);
-    if stream.write_all(payload.as_bytes()).is_err() || stream.flush().is_err() {
+    if let Err(e) = stream.write_all(payload.as_bytes()).and_then(|()| stream.flush()) {
+        warn!("Failed writing IPC payload to existing instance: {e}");
         return false;
     }
 
     let mut ack_buf = [0_u8; 32];
     match stream.read(&mut ack_buf) {
         Ok(n) if &ack_buf[..n] == IPC_ACK => true,
-        _ => {
-            let _ = std::fs::remove_file(port_file);
+        Ok(n) => {
+            warn!(
+                "Unexpected IPC ack ({} bytes) from existing instance; removing stale port file",
+                n
+            );
+            if let Err(rm_err) = std::fs::remove_file(port_file) {
+                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
+            }
+            false
+        }
+        Err(e) => {
+            warn!("Failed reading IPC ack from existing instance: {e}");
+            if let Err(rm_err) = std::fs::remove_file(port_file) {
+                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
+            }
             false
         }
     }

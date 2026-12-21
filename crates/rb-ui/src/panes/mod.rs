@@ -47,7 +47,7 @@ pub(crate) fn block_library_os_drop(
         );
     }
     if dropped {
-        action.reject_library_os_drop = true;
+        action.library.reject_library_os_drop = true;
     }
 }
 
@@ -62,15 +62,15 @@ pub(crate) fn draw_library_playlist_menu(
     start_tid: Option<TrackId>,
 ) {
     if ui.button("Play").clicked() {
-        action.play_library_tracks = Some((ids.clone(), start_tid));
+        action.library.play_library_tracks = Some((ids.clone(), start_tid));
         ui.close();
     }
     if ui.button("Add to Playback Queue").clicked() {
-        action.queue_add = Some((ids.clone(), false));
+        action.queue.queue_add = Some((ids.clone(), false));
         ui.close();
     }
     if ui.button("Queue Next").clicked() {
-        action.queue_add = Some((ids.clone(), true));
+        action.queue.queue_add = Some((ids.clone(), true));
         ui.close();
     }
     ui.separator();
@@ -80,7 +80,7 @@ pub(crate) fn draw_library_playlist_menu(
         (AlbumContextAction::SendToNew, "Send to New Playlist"),
     ] {
         if ui.button(txt).clicked() {
-            action.library_node_context = Some((kind, label.to_string(), ids.clone()));
+            action.library.library_node_context = Some((kind, label.to_string(), ids.clone()));
             ui.close();
         }
     }
@@ -95,7 +95,7 @@ pub(crate) fn draw_library_playlist_menu(
                         pl.name.clone()
                     };
                     if ui.button(item_label).clicked() {
-                        action.send_to_playlist = Some((p_idx, ids.clone()));
+                        action.playlist.send_to_playlist = Some((p_idx, ids.clone()));
                         ui.close();
                     }
                 }
@@ -109,7 +109,6 @@ pub enum PaneKind {
     AlbumList,
     AlbumGrid,
     PlaylistView,
-    TrackProperties,
     Artwork,
     Spectrum,
     Console,
@@ -149,7 +148,6 @@ impl PaneKind {
             Self::AlbumList => "Album List",
             Self::AlbumGrid => "Album Grid (Covers)",
             Self::PlaylistView => "Playlist",
-            Self::TrackProperties => "Properties",
             Self::Artwork => "Artwork",
             Self::Spectrum => "Spectrum",
             Self::Console => "Console",
@@ -265,7 +263,6 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
                 PaneKind::PlaylistView => {
                     playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
                 }
-                PaneKind::TrackProperties => {}
                 PaneKind::Artwork => artwork::show_artwork(self.app, self.tokens, ui),
                 PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.tokens, ui),
                 PaneKind::Console => console::show_console(self.app, ui),

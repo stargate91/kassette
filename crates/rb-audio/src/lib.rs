@@ -33,7 +33,7 @@ const SPEC_RING_LEN: usize = 4096;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use engine::decoder_loop;
 pub(crate) use output::boost_audio_thread_priority;
-use output::output_manager_loop;
+use output::{InitOutputInfo, output_manager_loop};
 use rb_core::{PlaybackState, Track, TrackId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -91,6 +91,7 @@ pub enum AudioCommand {
         out_channels: usize,
         mode: OutputMode,
     },
+    DisableOutput,
     Shutdown,
 }
 
@@ -474,8 +475,8 @@ impl SmoothGain {
 }
 
 pub struct AudioEngine {
-    cmd_tx: Sender<AudioCommand>,
-    out_tx: Sender<OutputRequest>,
+    cmd_tx: Option<Sender<AudioCommand>>,
+    out_tx: Option<Sender<OutputRequest>>,
     pub events: Receiver<AudioEvent>,
     pub metrics: Arc<SharedPlaybackMetrics>,
     worker: Option<JoinHandle<()>>,
@@ -484,7 +485,6 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     /// Initializes the audio output manager and decoder thread.
-    /// Falls back to a headless silent sink if no hardware output device exists.
     pub fn start() -> Result<Self, AudioError> {
         let (cmd_tx, cmd_rx) = unbounded::<AudioCommand>();
         let (evt_tx, evt_rx) = unbounded::<AudioEvent>();
@@ -492,7 +492,7 @@ impl AudioEngine {
         let metrics = Arc::new(SharedPlaybackMetrics::default());
 
         // Spawn output manager thread that owns the active cpal::Stream and handles hot device switches.
-        let (init_done_tx, init_done_rx) = crossbeam_channel::bounded::<(rtrb::Producer<f32>, u32, usize)>(1);
+        let (init_done_tx, init_done_rx) = crossbeam_channel::bounded::<InitOutputInfo>(1);
         let out_metrics = Arc::clone(&metrics);
         let out_cmd_tx = cmd_tx.clone();
         let out_evt_tx = evt_tx.clone();
@@ -508,9 +508,13 @@ impl AudioEngine {
                 );
             })?;
 
-        let (producer, out_rate, out_channels) = init_done_rx.recv().map_err(|_| {
+        let init_output = init_done_rx.recv().map_err(|_| {
             AudioError::Cpal("audio output manager thread terminated during startup".into())
         })?;
+        let (producer, out_rate, out_channels) = match init_output {
+            Some((prod, rate, ch)) => (Some(prod), rate, ch),
+            None => (None, 0, 2),
+        };
 
         metrics.output_sample_rate.store(out_rate, Ordering::Relaxed);
 
@@ -531,8 +535,8 @@ impl AudioEngine {
             })?;
 
         Ok(Self {
-            cmd_tx,
-            out_tx,
+            cmd_tx: Some(cmd_tx),
+            out_tx: Some(out_tx),
             events: evt_rx,
             metrics,
             worker: Some(worker),
@@ -548,15 +552,21 @@ impl AudioEngine {
                     .store(v.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
             }
             AudioCommand::SetOutputConfig { device, mode } => {
-                if let Err(e) = self.out_tx.send(OutputRequest::UserConfig { device, mode }) {
+                if let Some(ref out_tx) = self.out_tx
+                    && let Err(e) = out_tx.send(OutputRequest::UserConfig { device, mode })
+                {
                     error!("AudioEngine failed to send OutputRequest: {e}");
                 }
-                if let Err(e) = self.cmd_tx.send(AudioCommand::SetOutputConfig { device: None, mode }) {
+                if let Some(ref cmd_tx) = self.cmd_tx
+                    && let Err(e) = cmd_tx.send(AudioCommand::SetOutputConfig { device: None, mode })
+                {
                     warn!("AudioEngine failed to send SetOutputConfig: {e}");
                 }
             }
             other => {
-                if let Err(e) = self.cmd_tx.send(other) {
+                if let Some(ref cmd_tx) = self.cmd_tx
+                    && let Err(e) = cmd_tx.send(other)
+                {
                     warn!("AudioEngine failed to send AudioCommand: {e}");
                 }
             }
@@ -566,14 +576,22 @@ impl AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(AudioCommand::Shutdown);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+        if let Some(cmd_tx) = self.cmd_tx.take() {
+            if let Err(e) = cmd_tx.send(AudioCommand::Shutdown) {
+                warn!("AudioEngine failed to send Shutdown command: {e}");
+            }
+            drop(cmd_tx);
         }
-        drop(self.out_tx.clone());
-        if let Some(handle) = self.output_mgr.take() {
-            // Unblock out_rx by dropping AudioEngine fields after signal
-            let _ = handle;
+        if let Some(handle) = self.worker.take()
+            && handle.join().is_err()
+        {
+            error!("Audio decoder thread panicked during shutdown");
+        }
+        self.out_tx.take();
+        if let Some(handle) = self.output_mgr.take()
+            && handle.join().is_err()
+        {
+            error!("Audio output manager thread panicked during shutdown");
         }
     }
 }

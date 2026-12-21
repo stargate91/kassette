@@ -39,7 +39,7 @@ pub(super) fn draw_active_filter_banner(
     } else if let Some((ref node_label, _)) = app.library_node_filter {
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Show All").clicked() {
-                action.library_node_filter = Some(None);
+                action.library.library_node_filter = Some(None);
             }
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
@@ -64,7 +64,7 @@ pub(super) fn draw_active_filter_banner(
             .collect();
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Show All").clicked() {
-                action.facet_reset = true;
+                action.library.facet_reset = true;
             }
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
@@ -224,13 +224,13 @@ fn draw_album_hero_banner(
                         )
                         .clicked()
                         {
-                            action.play_tracks_ids = Some((app.visible_track_ids.clone(), false));
+                            action.queue.play_tracks_ids = Some((app.visible_track_ids.clone(), false));
                         }
                         if ui.small_button("Shuffle").clicked() {
-                            action.play_tracks_ids = Some((app.visible_track_ids.clone(), true));
+                            action.queue.play_tracks_ids = Some((app.visible_track_ids.clone(), true));
                         }
                         if ui.small_button("+ Queue").clicked() {
-                            action.queue_add = Some((app.visible_track_ids.clone(), false));
+                            action.queue.queue_add = Some((app.visible_track_ids.clone(), false));
                         }
                         if ui
                             .small_button("DR")
@@ -242,10 +242,10 @@ fn draw_album_hero_banner(
                                 .iter()
                                 .filter_map(|id| app.get_track(*id).cloned())
                                 .collect();
-                            action.analyze_dr_tracks = Some((title.to_string(), tracks));
+                            action.tools.analyze_dr_tracks = Some((title.to_string(), tracks));
                         }
                         if ui.small_button("Show All").clicked() {
-                            action.album_filter = Some(None);
+                            action.library.album_filter = Some(None);
                         }
                     });
                 });

@@ -4,8 +4,10 @@ use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Sens
 
 /// Paints a 1px border around undecorated windows and handles 8-direction OS edge resizing.
 pub(crate) fn handle_window_resize_edges(ctx: &egui::Context, border_color: Color32) {
-    let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    if is_maximized {
+    let skip_edges = ctx.input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    });
+    if skip_edges {
         return;
     }
 

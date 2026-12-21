@@ -1,0 +1,343 @@
+use crate::RustbarApp;
+use crate::state::{ColumnSpec, PlaylistSortField, compile_columns};
+use eframe::egui;
+use std::path::PathBuf;
+use tracing::error;
+
+#[derive(Default)]
+pub(crate) struct PlaylistActions {
+    pub(crate) set_playlist_table_id: Option<egui::Id>,
+    pub(crate) set_dragging_tab: Option<Option<usize>>,
+    pub(crate) reorder_playlist_tab: Option<(usize, usize)>,
+    pub(crate) set_dragging_col: Option<Option<usize>>,
+    pub(crate) reorder_column: Option<(usize, usize)>,
+    pub(crate) duplicate_playlist: Option<usize>,
+    pub(crate) sort_playlist: Option<(usize, PlaylistSortField)>,
+    pub(crate) toggle_preset_column: Option<(&'static str, &'static str, f32)>,
+    pub(crate) reset_default_columns: bool,
+    pub(crate) save_filter_as_autoplaylist: Option<String>,
+    pub(crate) sync_col_widths: Option<Vec<(usize, f32)>>,
+    pub(crate) delete_playlist: Option<usize>,
+    pub(crate) new_playlist: bool,
+    pub(crate) rename_playlist: Option<usize>,
+    pub(crate) edit_autoplaylist: Option<usize>,
+    pub(crate) switch_playlist: Option<usize>,
+    pub(crate) send_to_playlist: Option<(usize, Vec<rb_core::TrackId>)>,
+    pub(crate) toggle_sort_col: Option<usize>,
+    pub(crate) clear_sort_col: bool,
+    pub(crate) rebuild_filter: bool,
+    pub(crate) schedule_filter_debounce: bool,
+    pub(crate) click_row: Option<(usize, bool, bool)>,
+    pub(crate) click_row_range: Option<(std::ops::Range<usize>, bool, bool)>,
+    pub(crate) drop_tracks_to_playlist: Option<(Option<usize>, Vec<rb_core::TrackId>)>,
+    pub(crate) drop_os_paths_to_playlist: Option<(Option<usize>, Vec<PathBuf>)>,
+    pub(crate) set_dragging_row: Option<Option<usize>>,
+    pub(crate) drag_drop_reorder: Option<(usize, usize)>,
+    pub(crate) remove_selected: bool,
+    pub(crate) move_row_delta: isize,
+    pub(crate) play_row: Option<usize>,
+    pub(crate) toggle_group_albums: bool,
+    pub(crate) toggle_group_collapse: Option<String>,
+}
+
+impl PlaylistActions {
+    pub(crate) fn apply(
+        self,
+        app: &mut RustbarApp,
+        ctx: &egui::Context,
+        library_filter_updated: bool,
+    ) {
+        if let Some(tid) = self.set_playlist_table_id {
+            app.playlist_table_id = Some(tid);
+        }
+        if let Some(dragging) = self.set_dragging_tab {
+            app.dragging_tab = dragging;
+        }
+        if let Some((from, to)) = self.reorder_playlist_tab {
+            app.reorder_playlist_tab(from, to);
+            app.dragging_tab = None;
+        }
+        if let Some(dragging_col) = self.set_dragging_col {
+            app.dragging_col = dragging_col;
+        }
+        if let Some((from, to)) = self.reorder_column {
+            reorder_playlist_column(app, ctx, from, to);
+            app.dragging_col = None;
+        }
+        if let Some(idx) = self.duplicate_playlist {
+            app.duplicate_playlist(idx);
+        }
+        if let Some((idx, field)) = self.sort_playlist {
+            app.sort_manual_playlist(idx, field);
+        }
+        if let Some((title, pattern, width)) = self.toggle_preset_column {
+            if let Some(pos) = app
+                .columns
+                .iter()
+                .position(|c| {
+                    c.pattern.eq_ignore_ascii_case(pattern) || c.title.eq_ignore_ascii_case(title)
+                })
+                && pos > 0
+            {
+                app.columns.remove(pos);
+            } else {
+                app.columns.push(ColumnSpec {
+                    title: title.into(),
+                    pattern: pattern.into(),
+                    width,
+                });
+            }
+            app.compiled_cols = compile_columns(&app.columns);
+            app.clear_cell_caches();
+            if let Some(tid) = app.playlist_table_id {
+                crate::panes::playlist::sync_playlist_table_state(ctx, tid, &app.columns);
+            }
+        }
+        if self.reset_default_columns {
+            app.columns = ColumnSpec::defaults();
+            app.compiled_cols = compile_columns(&app.columns);
+            app.clear_cell_caches();
+            if let Some(tid) = app.playlist_table_id {
+                crate::panes::playlist::sync_playlist_table_state(ctx, tid, &app.columns);
+            }
+        }
+        if let Some(query) = self.save_filter_as_autoplaylist {
+            app.autoplaylist_dlg.editing_playlist_idx = None;
+            app.autoplaylist_dlg.name = format!("Auto: {}", query.trim());
+            app.autoplaylist_dlg.query = query.trim().to_string();
+            app.autoplaylist_dlg.open = true;
+        }
+        if let Some(widths) = self.sync_col_widths {
+            for (idx, w) in widths {
+                if let Some(col) = app.columns.get_mut(idx) {
+                    col.width = w;
+                }
+            }
+        }
+        if let Some(idx) = self.delete_playlist
+            && app.playlists.len() > 1
+            && idx < app.playlists.len()
+        {
+            let removed = app.playlists.remove(idx);
+            if removed.id.0 > 0
+                && let Err(e) = app.db.delete_playlist(removed.id)
+            {
+                error!("Failed to delete playlist {}: {e}", removed.id.0);
+                app.log(format!("DB error deleting playlist: {e}"));
+            }
+            app.active_playlist_idx = app.active_playlist_idx.min(app.playlists.len() - 1);
+            app.rebuild_visible_rows();
+        }
+        if self.new_playlist {
+            app.create_manual_playlist();
+        }
+        if let Some(idx) = self.rename_playlist
+            && let Some(pl) = app.playlists.get(idx)
+            && pl.auto_query.is_none()
+        {
+            app.rename_playlist_dlg.playlist_idx = Some(idx);
+            app.rename_playlist_dlg.name = pl.name.clone();
+            app.rename_playlist_dlg.open = true;
+        }
+        if let Some(idx) = self.switch_playlist {
+            app.active_playlist_idx = idx;
+            app.clear_library_browse_filters();
+            app.clear_playlist_selection();
+            app.rebuild_visible_rows();
+        }
+        if let Some((target_pl_idx, tids)) = self.send_to_playlist {
+            app.add_tracks_to_playlist_idx(target_pl_idx, tids, false);
+        }
+        if let Some(col_nr) = self.toggle_sort_col
+            && col_nr > 0
+        {
+            match app.sort_col {
+                Some((c, true)) if c == col_nr => {
+                    app.sort_col = Some((col_nr, false));
+                    app.apply_sort(col_nr, false);
+                }
+                Some((c, false)) if c == col_nr => {
+                    app.sort_col = None;
+                    app.rebuild_visible_rows();
+                }
+                _ => {
+                    app.sort_col = Some((col_nr, true));
+                    app.apply_sort(col_nr, true);
+                }
+            }
+            app.rebuild_shuffle_deck();
+        }
+        if self.clear_sort_col {
+            app.sort_col = None;
+            app.rebuild_visible_rows();
+            app.rebuild_shuffle_deck();
+        }
+        if !library_filter_updated {
+            if self.rebuild_filter {
+                app.pending_playlist_filter_at = None;
+                app.rebuild_visible_rows();
+            } else if self.schedule_filter_debounce {
+                app.pending_playlist_filter_at =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+            }
+        }
+        if let Some((row, ctrl, shift)) = self.click_row {
+            app.selected_library_track_id = None;
+            if shift {
+                app.extend_selection_to_row(row, !ctrl);
+            } else if ctrl {
+                if !app.selected_rows.remove(&row) {
+                    app.selected_rows.insert(row);
+                }
+                app.primary_row = Some(row);
+                app.selection_anchor = Some(row);
+            } else {
+                app.select_single_row(row);
+            }
+            if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+                app.tag_draft = None;
+            }
+            if app.playback.follows_cursor {
+                app.queue_next_track();
+            }
+        }
+        if let Some(idx) = self.edit_autoplaylist
+            && let Some(pl) = app.playlists.get(idx)
+            && let Some(ref q) = pl.auto_query
+        {
+            app.autoplaylist_dlg.editing_playlist_idx = Some(idx);
+            app.autoplaylist_dlg.name = pl.name.clone();
+            app.autoplaylist_dlg.query = q.clone();
+            app.autoplaylist_dlg.open = true;
+        }
+        if let Some((target_pl, ids)) = self.drop_tracks_to_playlist
+            && !ids.is_empty()
+        {
+            let count = ids.len();
+            let added_to_existing = target_pl
+                .is_some_and(|pl_idx| app.add_tracks_to_playlist_idx(pl_idx, ids.clone(), false));
+            if !added_to_existing {
+                let name = format!("Playlist {}", app.playlists.len() + 1);
+                app.create_playlist_with_tracks(name.clone(), ids);
+                app.log(format!("Created playlist '{name}' with {count} track(s)."));
+            }
+        }
+        if let Some((target_pl, paths)) = self.drop_os_paths_to_playlist
+            && !paths.is_empty()
+        {
+            app.os_drop_consumed = true;
+            app.import_files_to_playlist(paths, target_pl);
+        }
+        if let Some(dragging) = self.set_dragging_row {
+            app.dragging_row = dragging;
+        }
+        if let Some((from, to)) = self.drag_drop_reorder {
+            app.dragging_row = None;
+            if app.manual_reorder_allowed() {
+                app.push_undo_snapshot();
+                if let Some(pl) = app.playlists.get_mut(app.active_playlist_idx)
+                    && let Some(new_sel) = crate::playback_order::reorder_manual_selection(
+                        &mut pl.tracks,
+                        &app.selected_rows,
+                        from,
+                        to,
+                    )
+                {
+                    app.save_playlist_persist(app.active_playlist_idx);
+                    app.primary_row = new_sel.iter().next().copied();
+                    app.selection_anchor = None;
+                    app.selected_rows.replace(new_sel);
+                    app.rebuild_visible_rows();
+                    app.playback.sync_playing_row(&app.visible_track_ids);
+                    app.queue_next_track();
+                } else {
+                    app.undo_stack.pop();
+                }
+            }
+        }
+        if self.remove_selected {
+            app.remove_selected_from_playlist();
+        }
+        if self.move_row_delta != 0 {
+            app.move_selected_rows(self.move_row_delta);
+        }
+        if let Some(row) = self.play_row {
+            app.play_visible_row(row);
+        }
+        if self.toggle_group_albums {
+            app.group_by_album = !app.group_by_album;
+            app.rebuild_display_rows();
+        }
+        if let Some(group_key) = self.toggle_group_collapse {
+            app.toggle_album_group(&group_key);
+        }
+        if let Some((range, ctrl, shift)) = self.click_row_range {
+            if !ctrl && !shift {
+                app.selected_rows.clear();
+            }
+            for r in range.clone() {
+                app.selected_rows.insert(r);
+            }
+            app.primary_row = Some(range.start);
+            app.selection_anchor = Some(range.start);
+            if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+                app.tag_draft = None;
+            }
+            if app.playback.follows_cursor {
+                app.queue_next_track();
+            }
+        }
+    }
+}
+
+fn adjust_sort_col_after_move(
+    sort_col: Option<(usize, bool)>,
+    from: usize,
+    to: usize,
+) -> Option<(usize, bool)> {
+    let (sc, asc) = sort_col?;
+    let new_sc = if sc == from {
+        to
+    } else if from < to && sc > from && sc <= to {
+        sc - 1
+    } else if to < from && sc >= to && sc < from {
+        sc + 1
+    } else {
+        sc
+    };
+    Some((new_sc, asc))
+}
+
+fn reorder_playlist_column(
+    app: &mut RustbarApp,
+    ctx: &egui::Context,
+    from: usize,
+    to: usize,
+) {
+    if from < 1 || to < 1 || from >= app.columns.len() || to >= app.columns.len() || from == to {
+        return;
+    }
+    let col = app.columns.remove(from);
+    app.columns.insert(to, col);
+    app.sort_col = adjust_sort_col_after_move(app.sort_col, from, to);
+    app.compiled_cols = compile_columns(&app.columns);
+    app.clear_cell_caches();
+    if let Some(tid) = app.playlist_table_id {
+        crate::panes::playlist::sync_playlist_table_state(ctx, tid, &app.columns);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adjust_sort_col_after_move;
+
+    #[test]
+    fn adjust_sort_col_tracks_column_reordering() {
+        assert_eq!(adjust_sort_col_after_move(Some((2, true)), 2, 5), Some((5, true)));
+        assert_eq!(adjust_sort_col_after_move(Some((4, false)), 2, 5), Some((3, false)));
+        assert_eq!(adjust_sort_col_after_move(Some((3, true)), 5, 2), Some((4, true)));
+        assert_eq!(adjust_sort_col_after_move(Some((1, true)), 2, 5), Some((1, true)));
+        assert_eq!(adjust_sort_col_after_move(None, 2, 5), None);
+    }
+}
+

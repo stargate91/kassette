@@ -1,6 +1,6 @@
 use crate::output::{record_last_frame, ramp_tail_to_zero};
 use crate::{AudioError, SharedPlaybackMetrics, SmoothGain};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use tracing::{debug, error, info, warn};
@@ -30,7 +30,7 @@ pub struct WasapiExclusiveOutput {
     pub label: String,
 }
 
-type WasapiInitResult = Result<(u32, usize, String), (AudioError, rtrb::Consumer<f32>)>;
+type WasapiInitResult = Result<(u32, usize, String), AudioError>;
 
 /// Starts a Windows WASAPI Exclusive event-driven render stream on the default or named device.
 /// All COM initialization and client objects remain strictly inside the spawned MTA thread.
@@ -44,6 +44,8 @@ pub fn start_wasapi_exclusive(
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
     let (init_tx, init_rx) = crossbeam_channel::bounded::<WasapiInitResult>(1);
+    let consumer_slot = Arc::new(Mutex::new(Some(consumer)));
+    let thread_consumer_slot = Arc::clone(&consumer_slot);
 
     let join = match thread::Builder::new()
         .name("rb-wasapi-excl".into())
@@ -51,7 +53,7 @@ pub fn start_wasapi_exclusive(
             run_wasapi_thread(
                 target_name,
                 preferred_rate,
-                consumer,
+                thread_consumer_slot,
                 metrics,
                 stop_flag,
                 init_tx,
@@ -60,10 +62,14 @@ pub fn start_wasapi_exclusive(
         Ok(j) => j,
         Err(e) => {
             error!("Failed to spawn WASAPI Exclusive thread: {e}");
-            let (_, fallback_consumer) = rtrb::RingBuffer::<f32>::new(4096);
+            let returned = consumer_slot
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .expect("consumer untouched when spawn failed");
             return Err(Box::new((
                 AudioError::Cpal(format!("failed to spawn WASAPI thread: {e}")),
-                fallback_consumer,
+                returned,
             )));
         }
     };
@@ -78,26 +84,76 @@ pub fn start_wasapi_exclusive(
             channels,
             label,
         }),
-        Ok(Err((err, returned_consumer))) => {
+        Ok(Err(err)) => {
             let _ = join.join();
-            Err(Box::new((err, returned_consumer)))
+            let returned = consumer_slot
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .expect("consumer remains in slot on WASAPI init error");
+            Err(Box::new((err, returned)))
         }
         Err(_) => {
             error!("WASAPI Exclusive init thread aborted unexpectedly");
             let _ = join.join();
-            let (_, fallback_consumer) = rtrb::RingBuffer::<f32>::new(4096);
+            let returned = consumer_slot
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .expect("consumer remains in slot on WASAPI init abort");
             Err(Box::new((
                 AudioError::Cpal("WASAPI exclusive init thread aborted".into()),
-                fallback_consumer,
+                returned,
             )))
         }
     }
 }
 
+fn find_wasapi_device(
+    enumerator: &DeviceEnumerator,
+    target_name: Option<&str>,
+) -> Result<wasapi::Device, AudioError> {
+    if let Some(target) = target_name {
+        let col = enumerator
+            .get_device_collection(Direction::Render)
+            .map_err(|e| {
+                warn!("WASAPI failed to enumerate render devices: {e}");
+                AudioError::Cpal(format!("WASAPI enumerate devices: {e}"))
+            })?;
+        let count = match col.get_nbr_devices() {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("WASAPI get_nbr_devices failed: {e}");
+                return Err(AudioError::Cpal(format!("WASAPI device count: {e}")));
+            }
+        };
+        for i in 0..count {
+            match col.get_device_at_index(i) {
+                Ok(dev) => match dev.get_friendlyname() {
+                    Ok(name) if name == target => return Ok(dev),
+                    Ok(_) => {}
+                    Err(e) => debug!("WASAPI device[{i}] get_friendlyname failed: {e}"),
+                },
+                Err(e) => debug!("WASAPI get_device_at_index({i}) failed: {e}"),
+            }
+        }
+        return Err(AudioError::Cpal(format!(
+            "Configured audio output device '{target}' not found"
+        )));
+    }
+
+    enumerator
+        .get_default_device(Direction::Render)
+        .map_err(|e| {
+            warn!("WASAPI get_default_device failed: {e}");
+            AudioError::NoOutputDevice
+        })
+}
+
 fn run_wasapi_thread(
     target_name: Option<String>,
     preferred_rate: Option<u32>,
-    mut consumer: rtrb::Consumer<f32>,
+    consumer_slot: Arc<Mutex<Option<rtrb::Consumer<f32>>>>,
     metrics: Arc<SharedPlaybackMetrics>,
     stop_flag: Arc<AtomicBool>,
     init_tx: crossbeam_channel::Sender<WasapiInitResult>,
@@ -110,41 +166,31 @@ fn run_wasapi_thread(
     let enumerator = match DeviceEnumerator::new() {
         Ok(e) => e,
         Err(e) => {
-            let _ = init_tx.send(Err((AudioError::Cpal(format!("WASAPI enum: {e}")), consumer)));
+            let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI enum: {e}"))));
             return;
         }
     };
 
-    let device = if let Some(ref target) = target_name {
-        enumerator
-            .get_device_collection(Direction::Render)
-            .ok()
-            .and_then(|col| {
-                (0..col.get_nbr_devices().unwrap_or(0))
-                    .filter_map(|i| col.get_device_at_index(i).ok())
-                    .find(|d| d.get_friendlyname().is_ok_and(|n| n == *target))
-            })
-            .or_else(|| enumerator.get_default_device(Direction::Render).ok())
-    } else {
-        enumerator.get_default_device(Direction::Render).ok()
+    let device = match find_wasapi_device(&enumerator, target_name.as_deref()) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = init_tx.send(Err(e));
+            return;
+        }
     };
 
-    let Some(device) = device else {
-        let _ = init_tx.send(Err((AudioError::NoOutputDevice, consumer)));
-        return;
+    let label = match device.get_friendlyname() {
+        Ok(name) => name,
+        Err(e) => {
+            warn!("Failed to read WASAPI device friendly name: {e}");
+            "WASAPI Exclusive".into()
+        }
     };
-
-    let label = device
-        .get_friendlyname()
-        .unwrap_or_else(|_| "WASAPI Exclusive".into());
 
     let mut audio_client = match device.get_iaudioclient() {
         Ok(c) => c,
         Err(e) => {
-            let _ = init_tx.send(Err((
-                AudioError::Cpal(format!("WASAPI client: {e}")),
-                consumer,
-            )));
+            let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI client: {e}"))));
             return;
         }
     };
@@ -185,9 +231,8 @@ fn run_wasapi_thread(
         }
     }
     let Some((format, sample_type, bits_per_sample)) = chosen else {
-        let _ = init_tx.send(Err((
-            AudioError::Cpal("No supported WASAPI Exclusive stereo format found".into()),
-            consumer,
+        let _ = init_tx.send(Err(AudioError::Cpal(
+            "No supported WASAPI Exclusive stereo format found".into(),
         )));
         return;
     };
@@ -211,18 +256,17 @@ fn run_wasapi_thread(
                 if let Err(e2) =
                     audio_client.initialize_client(&format, Direction::Render, mode, None)
                 {
-                    let _ = init_tx.send(Err((
-                        AudioError::Cpal(format!("WASAPI exclusive init retry failed: {e2}")),
-                        consumer,
-                    )));
+                    let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                        "WASAPI exclusive init retry failed: {e2}"
+                    ))));
                     return;
                 }
             } else {
-                let _ = init_tx.send(Err((AudioError::Cpal(format!("WASAPI init: {e}")), consumer)));
+                let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI init: {e}"))));
                 return;
             }
         } else {
-            let _ = init_tx.send(Err((AudioError::Cpal(format!("WASAPI init: {e}")), consumer)));
+            let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI init: {e}"))));
             return;
         }
     }
@@ -230,20 +274,14 @@ fn run_wasapi_thread(
     let h_event = match audio_client.set_get_eventhandle() {
         Ok(h) => h,
         Err(e) => {
-            let _ = init_tx.send(Err((
-                AudioError::Cpal(format!("WASAPI event: {e}")),
-                consumer,
-            )));
+            let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI event: {e}"))));
             return;
         }
     };
     let render_client = match audio_client.get_audiorenderclient() {
         Ok(r) => r,
         Err(e) => {
-            let _ = init_tx.send(Err((
-                AudioError::Cpal(format!("WASAPI render client: {e}")),
-                consumer,
-            )));
+            let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI render client: {e}"))));
             return;
         }
     };
@@ -254,12 +292,16 @@ fn run_wasapi_thread(
         warn!("WASAPI pre-roll silence write failed: {e}");
     }
     if let Err(e) = audio_client.start_stream() {
-        let _ = init_tx.send(Err((
-            AudioError::Cpal(format!("WASAPI start: {e}")),
-            consumer,
-        )));
+        let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI start: {e}"))));
         return;
     }
+
+    let Some(mut consumer) = consumer_slot.lock().ok().and_then(|mut g| g.take()) else {
+        let _ = init_tx.send(Err(AudioError::Cpal(
+            "WASAPI audio consumer slot unexpectedly empty".into(),
+        )));
+        return;
+    };
 
     info!(
         "WASAPI Exclusive started: {label} ({out_rate} Hz, {bits_per_sample}-bit {sample_type:?})"

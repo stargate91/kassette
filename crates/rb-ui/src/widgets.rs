@@ -182,6 +182,56 @@ pub(crate) fn draw_waveform_seekbar(
     None
 }
 
+/// Renders `[pos] [==== Waveform Seekbar ====] [dur]` symmetrically centered within `row_w`.
+pub(crate) fn draw_timed_waveform_seekbar(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    pos_ms: u64,
+    dur_ms: u64,
+    peaks: Option<&[f32]>,
+    tokens: &ThemeTokens,
+) -> Option<(u64, bool)> {
+    let mut result = None;
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, 20.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let ts_w = if dur_ms >= 3_600_000 { 50.0 } else { 36.0 };
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(ts_w, 20.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(rb_core::format_duration_ms(pos_ms))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                },
+            );
+
+            let gap_x = ui.spacing().item_spacing.x;
+            let seek_w = (row_w - 2.0 * (ts_w + gap_x)).max(60.0);
+            result = draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens);
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(ts_w, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(rb_core::format_duration_ms(dur_ms))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                },
+            );
+        },
+    );
+    result
+}
+
 pub(crate) fn draw_peak_meter(
     ui: &mut egui::Ui,
     left: f32,

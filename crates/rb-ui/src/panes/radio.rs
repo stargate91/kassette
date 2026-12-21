@@ -30,7 +30,7 @@ pub(crate) fn show_radio_browser_pane(
             if ui.button("Top Popular").clicked() {
                 app.radio.query.clear();
                 app.radio.tag.clear();
-                action.search_radio = Some((String::new(), String::new()));
+                action.tools.search_radio = Some((String::new(), String::new()));
             }
         });
     });
@@ -76,7 +76,7 @@ pub(crate) fn show_radio_browser_pane(
     });
 
     if trigger_search && !app.radio.searching {
-        action.search_radio = Some((app.radio.query.clone(), app.radio.tag.clone()));
+        action.tools.search_radio = Some((app.radio.query.clone(), app.radio.tag.clone()));
     }
 
     if let Some(ref err) = app.radio.error {
@@ -118,7 +118,7 @@ pub(crate) fn show_radio_browser_pane(
                     )
                     .clicked()
                     {
-                        action.play_or_add_stream =
+                        action.queue.play_or_add_stream =
                             Some((url.to_string(), st.name.trim().to_string(), true));
                     }
                     if ui
@@ -126,7 +126,7 @@ pub(crate) fn show_radio_browser_pane(
                         .on_hover_text("Add station to active playlist")
                         .clicked()
                     {
-                        action.play_or_add_stream =
+                        action.queue.play_or_add_stream =
                             Some((url.to_string(), st.name.trim().to_string(), false));
                     }
                     ui.add(

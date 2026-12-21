@@ -59,7 +59,7 @@ pub(crate) fn show_album_grid(
         }
 
         if app.album_filter.is_some() && ui.small_button("Show All").clicked() {
-            action.album_filter = Some(None);
+            action.library.album_filter = Some(None);
         }
 
         app.ensure_album_cards();
@@ -284,14 +284,14 @@ fn draw_album_card(
         );
 
         if play_resp.on_hover_text("Play Album").clicked() {
-            action.album_context = Some((
+            action.library.album_context = Some((
                 AlbumContextAction::Play,
                 card.artist.clone(),
                 Some(card.album.clone()),
             ));
             overlay_clicked = true;
         } else if q_resp.on_hover_text("Add Album to Queue").clicked() {
-            action.queue_add = Some((card.track_ids.clone(), false));
+            action.queue.queue_add = Some((card.track_ids.clone(), false));
             overlay_clicked = true;
         }
     }
@@ -323,16 +323,16 @@ fn draw_album_card(
 
     if !overlay_clicked {
         if resp.double_clicked() {
-            action.album_context = Some((
+            action.library.album_context = Some((
                 AlbumContextAction::Play,
                 card.artist.clone(),
                 Some(card.album.clone()),
             ));
         } else if resp.clicked() {
             if is_selected {
-                action.album_filter = Some(None);
+                action.library.album_filter = Some(None);
             } else {
-                action.album_filter = Some(Some((card.artist.clone(), Some(card.album.clone()))));
+                action.library.album_filter = Some(Some((card.artist.clone(), Some(card.album.clone()))));
             }
         }
         if resp.drag_started() {
@@ -374,9 +374,9 @@ fn draw_album_card(
                 .filter_map(|id| app.get_track(*id).cloned())
                 .collect();
             if tracks.len() >= 2 {
-                action.scan_album_rg_tracks = Some(tracks);
+                action.tools.scan_album_rg_tracks = Some(tracks);
             } else if let Some(t) = tracks.into_iter().next() {
-                action.scan_rg_tracks.push(t);
+                action.tools.scan_rg_tracks.push(t);
             }
             ui.close();
         }
@@ -387,7 +387,7 @@ fn draw_album_card(
                 .filter_map(|id| app.get_track(*id).cloned())
                 .collect();
             if !tracks.is_empty() {
-                action.analyze_dr_tracks = Some((format!("{} - {}", card.artist, card.album), tracks));
+                action.tools.analyze_dr_tracks = Some((format!("{} - {}", card.artist, card.album), tracks));
             }
             ui.close();
         }
@@ -398,7 +398,7 @@ fn draw_album_card(
                 .filter_map(|id| app.get_track(*id).cloned())
                 .collect();
             if !tracks.is_empty() {
-                action.open_musicbrainz = Some(tracks);
+                action.tools.open_musicbrainz = Some(tracks);
             }
             ui.close();
         }

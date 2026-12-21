@@ -8,33 +8,42 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
-use tracing::{error, info, warn};
+use std::sync::atomic::Ordering;
+use tracing::{debug, error, info, warn};
 
 /// Enumerates available audio output device names on the host.
 pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
-    let Ok(devices) = host.output_devices() else {
-        return Vec::new();
+    let devices = match host.output_devices() {
+        Ok(d) => d,
+        Err(e) => {
+            warn!("Failed to enumerate audio output devices: {e}");
+            return Vec::new();
+        }
     };
     devices
-        .filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
+        .filter_map(|d| match d.description() {
+            Ok(desc) => Some(desc.name().to_string()),
+            Err(e) => {
+                debug!("Skipping unreadable audio output device: {e}");
+                None
+            }
+        })
         .collect()
 }
+
+pub(crate) type InitOutputInfo = Option<(rtrb::Producer<f32>, u32, usize)>;
 
 pub(crate) fn output_manager_loop(
     out_rx: Receiver<OutputRequest>,
     cmd_tx: Sender<AudioCommand>,
     evt_tx: Sender<AudioEvent>,
     metrics: Arc<SharedPlaybackMetrics>,
-    mut init_done_tx: Option<Sender<(rtrb::Producer<f32>, u32, usize)>>,
+    mut init_done_tx: Option<Sender<InitOutputInfo>>,
 ) {
     let mut active_stream: Option<Stream> = None;
     #[cfg(target_os = "windows")]
     let mut wasapi_handle: Option<wasapi_out::WasapiExclusiveHandle> = None;
-    let mut null_stop: Option<Arc<AtomicBool>> = None;
     let mut requested_device: Option<String> = None;
     let mut requested_mode: OutputMode = OutputMode::Shared;
     let mut preferred_rate: Option<u32> = None;
@@ -44,11 +53,8 @@ pub(crate) fn output_manager_loop(
         active_stream.take();
         #[cfg(target_os = "windows")]
         wasapi_handle.take();
-        if let Some(stop_flag) = null_stop.take() {
-            stop_flag.store(true, Ordering::Relaxed);
-        }
 
-        let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
+        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
 
         #[cfg(target_os = "windows")]
         let exclusive_attempt = if requested_mode == OutputMode::WasapiExclusive {
@@ -64,8 +70,8 @@ pub(crate) fn output_manager_loop(
                 }
                 Err(boxed) => {
                     let (e, returned_consumer) = *boxed;
-                    warn!("WASAPI Exclusive failed ({e}); falling back to Shared output");
-                    let _ = evt_tx.send(AudioEvent::Error(format!("WASAPI Exclusive fallback: {e}")));
+                    warn!("WASAPI Exclusive failed ({e}); attempting Shared output");
+                    let _ = evt_tx.send(AudioEvent::Error(format!("WASAPI Exclusive unavailable: {e}")));
                     Err(returned_consumer)
                 }
             }
@@ -77,8 +83,8 @@ pub(crate) fn output_manager_loop(
         let exclusive_attempt: Result<(u32, usize, String, OutputMode), rtrb::Consumer<f32>> =
             Err(consumer);
 
-        let (rate, channels, dev_label, effective_mode) = match exclusive_attempt {
-            Ok(ok) => ok,
+        let opened = match exclusive_attempt {
+            Ok(ok) => Some(ok),
             Err(consumer) => match open_cpal_device(requested_device.as_deref()) {
                 Ok((device, config, sample_format, label)) => {
                     let r = config.sample_rate;
@@ -95,47 +101,72 @@ pub(crate) fn output_manager_loop(
                             info!(
                                 "CPAL output started: {label} ({r} Hz, {ch} ch, {sample_format:?})"
                             );
-                            (r, ch, label, OutputMode::Shared)
+                            Some((r, ch, label, OutputMode::Shared))
                         }
                         Err(e) => {
-                            error!("Failed to start output stream ({e}); falling back to silent sink");
+                            error!("Failed to start output stream ({e}); audio output disabled");
                             let _ = evt_tx.send(AudioEvent::Error(format!(
                                 "Audio output stream failed ({e}); no audio device active"
                             )));
-                            let (fb_prod, fb_cons) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
-                            producer = fb_prod;
-                            null_stop = Some(spawn_null_sink(fb_cons, Arc::clone(&metrics)));
-                            (44100, 2, "Silent Fallback".into(), OutputMode::Shared)
+                            None
                         }
                     }
                 }
                 Err(e) => {
-                    error!("Audio output unavailable ({e}); falling back to silent sink");
+                    error!("Audio output unavailable ({e}); audio output disabled");
                     let _ = evt_tx.send(AudioEvent::Error(format!(
                         "Audio output unavailable ({e}); no audio device active"
                     )));
-                    null_stop = Some(spawn_null_sink(consumer, Arc::clone(&metrics)));
-                    (44100, 2, "Silent Fallback".into(), OutputMode::Shared)
+                    None
                 }
             },
         };
 
-        let active_rate = rate;
-        metrics.output_sample_rate.store(rate, Ordering::Relaxed);
-        metrics.output_channels.store(channels as u32, Ordering::Relaxed);
-        metrics.set_effective_output_mode(effective_mode);
+        let active_rate = match opened {
+            Some((rate, channels, dev_label, effective_mode)) => {
+                metrics.output_sample_rate.store(rate, Ordering::Relaxed);
+                metrics.output_channels.store(channels as u32, Ordering::Relaxed);
+                metrics.set_effective_output_mode(effective_mode);
 
-        if let Some(tx) = init_done_tx.take() {
-            let _ = tx.send((producer, rate, channels));
-        } else {
-            let _ = cmd_tx.send(AudioCommand::SwapOutput {
-                producer,
-                out_rate: rate,
-                out_channels: channels,
-                mode: effective_mode,
-            });
-            let _ = evt_tx.send(AudioEvent::OutputDeviceChanged(format!("{dev_label} ({rate} Hz)")));
-        }
+                if let Some(tx) = init_done_tx.take() {
+                    if let Err(e) = tx.send(Some((producer, rate, channels))) {
+                        debug!("Audio init_done receiver dropped: {e}");
+                    }
+                } else {
+                    if let Err(e) = cmd_tx.send(AudioCommand::SwapOutput {
+                        producer,
+                        out_rate: rate,
+                        out_channels: channels,
+                        mode: effective_mode,
+                    }) {
+                        debug!("Decoder command channel closed during SwapOutput: {e}");
+                    }
+                    let _ = evt_tx.send(AudioEvent::OutputDeviceChanged(format!(
+                        "{dev_label} ({rate} Hz)"
+                    )));
+                }
+                rate
+            }
+            None => {
+                metrics.output_sample_rate.store(0, Ordering::Relaxed);
+                metrics.output_channels.store(0, Ordering::Relaxed);
+                metrics.set_effective_output_mode(OutputMode::Shared);
+
+                if let Some(tx) = init_done_tx.take() {
+                    if let Err(e) = tx.send(None) {
+                        debug!("Audio init_done receiver dropped: {e}");
+                    }
+                } else {
+                    if let Err(e) = cmd_tx.send(AudioCommand::DisableOutput) {
+                        debug!("Decoder command channel closed during DisableOutput: {e}");
+                    }
+                    let _ = evt_tx.send(AudioEvent::OutputDeviceChanged(
+                        "No Output Device".into(),
+                    ));
+                }
+                0
+            }
+        };
 
         loop {
             match out_rx.recv() {
@@ -146,7 +177,10 @@ pub(crate) fn output_manager_loop(
                 }
                 Ok(OutputRequest::PreferredRate(new_pref)) => {
                     preferred_rate = Some(new_pref);
-                    if requested_mode == OutputMode::WasapiExclusive && active_rate != new_pref {
+                    if requested_mode == OutputMode::WasapiExclusive
+                        && active_rate > 0
+                        && active_rate != new_pref
+                    {
                         break;
                     }
                 }
@@ -154,41 +188,6 @@ pub(crate) fn output_manager_loop(
             }
         }
     }
-}
-
-fn spawn_null_sink(
-    mut consumer: rtrb::Consumer<f32>,
-    metrics: Arc<SharedPlaybackMetrics>,
-) -> Arc<AtomicBool> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_clone = Arc::clone(&stop);
-    if let Err(e) = thread::Builder::new().name("rb-null-sink".into()).spawn(move || {
-        let mut local_gen = metrics.flush_req.load(Ordering::Relaxed);
-        while !stop_clone.load(Ordering::Relaxed) {
-            let req = metrics.flush_req.load(Ordering::Acquire);
-            if req != local_gen {
-                let avail = consumer.slots();
-                if avail > 0
-                    && let Ok(chunk) = consumer.read_chunk(avail)
-                {
-                    chunk.commit_all();
-                }
-                local_gen = req;
-                metrics.flush_ack.store(req, Ordering::Release);
-            } else {
-                let avail = consumer.slots().min(2048);
-                if avail > 0
-                    && let Ok(chunk) = consumer.read_chunk(avail)
-                {
-                    chunk.commit_all();
-                }
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-    }) {
-        error!("Failed to spawn rb-null-sink thread: {e}");
-    }
-    stop
 }
 
 fn open_cpal_device(
@@ -199,16 +198,21 @@ fn open_cpal_device(
         host.output_devices()
             .map_err(|e| AudioError::Cpal(e.to_string()))?
             .find(|d| d.description().is_ok_and(|desc| desc.name() == name))
-            .or_else(|| host.default_output_device())
+            .ok_or_else(|| {
+                AudioError::Cpal(format!("Configured audio output device '{name}' not found"))
+            })?
     } else {
         host.default_output_device()
-    }
-    .ok_or(AudioError::NoOutputDevice)?;
+            .ok_or(AudioError::NoOutputDevice)?
+    };
 
-    let label = device
-        .description()
-        .map(|d| d.name().to_string())
-        .unwrap_or_else(|_| "Default Output".into());
+    let label = match device.description() {
+        Ok(d) => d.name().to_string(),
+        Err(e) => {
+            warn!("Failed to inspect selected audio output device name: {e}");
+            "Default Output".into()
+        }
+    };
     let supported = device
         .default_output_config()
         .map_err(|e| AudioError::Cpal(e.to_string()))?;

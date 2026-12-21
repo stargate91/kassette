@@ -281,6 +281,21 @@ pub fn preview_target_path(track: &Track, base_dir: &Path, pattern: &TitleFormat
     out
 }
 
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(17) {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(18) {
+        return true;
+    }
+    false
+}
+
 /// Renames or moves `track.path` to `dest_path` (creating parent directories if needed).
 pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     if src == dest {
@@ -289,12 +304,19 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if std::fs::rename(src, dest).is_err() {
-        // Fallback across filesystems: copy then remove.
-        std::fs::copy(src, dest)?;
-        std::fs::remove_file(src)?;
+    match std::fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(err) if is_cross_device_error(&err) => {
+            // Fallback across filesystems: copy then remove; clean up copy if removal fails.
+            std::fs::copy(src, dest)?;
+            if let Err(rm_err) = std::fs::remove_file(src) {
+                let _ = std::fs::remove_file(dest);
+                return Err(rm_err);
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
     }
-    Ok(())
 }
 
 pub fn sanitize_filename(name: &str) -> String {

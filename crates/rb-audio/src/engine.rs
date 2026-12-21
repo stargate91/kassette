@@ -13,6 +13,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
+fn emit_event(evt_tx: &Sender<AudioEvent>, evt: AudioEvent) {
+    if let Err(e) = evt_tx.send(evt) {
+        debug!("AudioEvent dropped (receiver closed): {e}");
+    }
+}
+
 fn trigger_flush(metrics: &SharedPlaybackMetrics) {
     let next = metrics.flush_req.fetch_add(1, Ordering::AcqRel) + 1;
     let deadline = Instant::now() + Duration::from_millis(45);
@@ -102,7 +108,7 @@ struct DecoderLoopState {
     out_tx: Sender<OutputRequest>,
     evt_tx: Sender<AudioEvent>,
     metrics: Arc<SharedPlaybackMetrics>,
-    producer: rtrb::Producer<f32>,
+    producer: Option<rtrb::Producer<f32>>,
     out_rate: u32,
     out_channels: usize,
 
@@ -160,10 +166,11 @@ impl DecoderLoopState {
         out_tx: Sender<OutputRequest>,
         evt_tx: Sender<AudioEvent>,
         metrics: Arc<SharedPlaybackMetrics>,
-        producer: rtrb::Producer<f32>,
+        producer: Option<rtrb::Producer<f32>>,
         out_rate: u32,
         out_channels: usize,
     ) -> Self {
+        let dsp_rate = if out_rate >= 8000 { out_rate } else { 44100 };
         let open_latest_gen = Arc::new(AtomicU64::new(0));
         let (open_req_tx, open_rx) =
             spawn_open_worker("rb-audio-opener", Arc::clone(&open_latest_gen));
@@ -196,7 +203,7 @@ impl DecoderLoopState {
             preload_in_flight: false,
             preload_req_tx,
             preload_rx,
-            dsp: DspRack::new(out_rate),
+            dsp: DspRack::new(dsp_rate),
             output_mode: OutputMode::Shared,
             last_negotiated_rate: None,
             scrub_active_until: None,
@@ -241,12 +248,12 @@ impl DecoderLoopState {
     }
 
     fn prefill_current(&mut self, target_ms: usize) {
-        let Some(mut cur) = self.current.take() else {
+        let (Some(mut cur), Some(ref mut producer)) = (self.current.take(), self.producer.as_mut()) else {
             return;
         };
         let ch = self.out_channels.max(1);
         let target_frames = (self.out_rate as usize * target_ms) / 1000;
-        let avail_frames = self.producer.slots() / ch;
+        let avail_frames = producer.slots() / ch;
         let cap = target_frames.min(avail_frames) * ch;
         let mut prefilled = 0_usize;
         while prefilled < cap {
@@ -257,12 +264,12 @@ impl DecoderLoopState {
                 }
             }
             let rem = &cur.out_pending[cur.out_pending_pos..];
-            let slots_aligned = (self.producer.slots() / ch) * ch;
+            let slots_aligned = (producer.slots() / ch) * ch;
             let n = ((rem.len().min(cap - prefilled).min(slots_aligned)) / ch) * ch;
             if n == 0 {
                 break;
             }
-            if let Ok(mut chunk) = self.producer.write_chunk(n) {
+            if let Ok(mut chunk) = producer.write_chunk(n) {
                 let slice = &rem[..n];
                 let (d1, d2) = chunk.as_mut_slices();
                 let n1 = d1.len();
@@ -287,7 +294,7 @@ impl DecoderLoopState {
     ) {
         let cur_pos = self.metrics.position_ms();
         self.output_mode = mode;
-        self.producer = new_prod;
+        self.producer = Some(new_prod);
         self.out_rate = new_rate;
         self.out_channels = new_ch;
         self.dsp.set_sample_rate(self.out_rate);
@@ -317,6 +324,12 @@ impl DecoderLoopState {
         }
     }
 
+    fn disable_output(&mut self) {
+        self.producer = None;
+        self.out_rate = 0;
+        self.stop_playback();
+    }
+
     /// Briefly waits for `SwapOutput` after requesting a WASAPI Exclusive rate switch so the
     /// initial 60 ms prefill writes directly to the new sample-rate stream without dropping samples.
     fn wait_for_swap_output(&mut self) -> bool {
@@ -334,6 +347,10 @@ impl DecoderLoopState {
                 }) => {
                     self.apply_swap_output(producer, out_rate, out_channels, mode);
                     return true;
+                }
+                Ok(AudioCommand::DisableOutput) => {
+                    self.disable_output();
+                    return false;
                 }
                 Ok(cmd @ (AudioCommand::PlayTrack { .. }
                 | AudioCommand::Stop
@@ -355,7 +372,11 @@ impl DecoderLoopState {
                         return false;
                     }
                 }
-                Err(_) => return true,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => return true,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    warn!("Audio command channel closed while waiting for SwapOutput");
+                    return false;
+                }
             }
         }
     }
@@ -385,7 +406,7 @@ impl DecoderLoopState {
                 let start_ms = opened.current_relative_ms();
                 self.metrics
                     .source_sample_rate
-                    .store(opened.src_rate, Ordering::Relaxed);
+                    .store(opened.reported_src_rate, Ordering::Relaxed);
                 self.metrics.source_bit_depth.store(
                     opened.track.audio.bit_depth.unwrap_or(0),
                     Ordering::Relaxed,
@@ -410,12 +431,12 @@ impl DecoderLoopState {
                 } else {
                     PlaybackState::Playing
                 });
-                let _ = self.evt_tx.send(AudioEvent::TrackStarted(tid));
+                emit_event(&self.evt_tx, AudioEvent::TrackStarted(tid));
                 true
             }
             Err(e) => {
                 error!("Failed to open track: {e}");
-                let _ = self.evt_tx.send(AudioEvent::Error(e.to_string()));
+                emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
                 self.current = None;
                 self.pending_open_seek_ms = None;
                 self.pending_open_paused = false;
@@ -432,7 +453,11 @@ impl DecoderLoopState {
         let tid = opened.track.id;
         let pos_ms = opened.current_relative_ms();
         self.maybe_request_native_rate(opened.src_rate);
-        let buffered = RING_CAPACITY.saturating_sub(self.producer.slots());
+        let buffered = self
+            .producer
+            .as_ref()
+            .map(|p| RING_CAPACITY.saturating_sub(p.slots()))
+            .unwrap_or(0);
         let ch = self.out_channels.max(1);
         let buffered_ms = (buffered as u64 * 1000) / (self.out_rate as u64 * ch as u64).max(1);
         let played_ms = self.metrics.played_ms(self.out_rate);
@@ -447,7 +472,7 @@ impl DecoderLoopState {
             .store(target_offset, Ordering::Release);
         self.metrics
             .source_sample_rate
-            .store(opened.src_rate, Ordering::Relaxed);
+            .store(opened.reported_src_rate, Ordering::Relaxed);
         self.metrics.source_bit_depth.store(
             opened.track.audio.bit_depth.unwrap_or(0),
             Ordering::Relaxed,
@@ -463,7 +488,7 @@ impl DecoderLoopState {
             .store(opened.is_ffmpeg(), Ordering::Relaxed);
         self.current = Some(opened);
         self.metrics.duration_ms.store(dur, Ordering::Relaxed);
-        let _ = self.evt_tx.send(AudioEvent::TrackStarted(tid));
+        emit_event(&self.evt_tx, AudioEvent::TrackStarted(tid));
         debug!("Transitioned playback to track {}", tid.0);
     }
 
@@ -508,6 +533,9 @@ impl DecoderLoopState {
                     mode,
                 } => {
                     self.apply_swap_output(new_prod, new_rate, new_ch, mode);
+                }
+                AudioCommand::DisableOutput => {
+                    self.disable_output();
                 }
                 AudioCommand::SetVolume(v) => {
                     self.metrics
@@ -570,7 +598,14 @@ impl DecoderLoopState {
                     }
                 }
                 AudioCommand::Resume => {
-                    if self.current.is_some() {
+                    if self.producer.is_none() || self.out_rate == 0 {
+                        error!("Cannot resume playback: no active audio output device");
+                        emit_event(
+                            &self.evt_tx,
+                            AudioEvent::Error("Playback aborted: no audio output device active".into()),
+                        );
+                        self.stop_playback();
+                    } else if self.current.is_some() {
                         self.metrics.set_state(PlaybackState::Playing);
                     } else if self.open_in_flight {
                         self.pending_open_paused = false;
@@ -609,6 +644,15 @@ impl DecoderLoopState {
                     track,
                     replay_gain_linear,
                 } => {
+                    if self.producer.is_none() || self.out_rate == 0 {
+                        error!("Cannot start playback: no active audio output device");
+                        emit_event(
+                            &self.evt_tx,
+                            AudioEvent::Error("Playback aborted: no audio output device active".into()),
+                        );
+                        self.stop_playback();
+                        continue;
+                    }
                     self.metrics.set_output_muted_gate(true);
                     trigger_flush(&self.metrics);
                     self.metrics.reset_clock(0);
@@ -630,12 +674,20 @@ impl DecoderLoopState {
                     self.metrics
                         .playing_uses_ffmpeg
                         .store(track.is_stream(), Ordering::Relaxed);
-                    let _ = self.open_req_tx.send((
+                    if let Err(e) = self.open_req_tx.send((
                         self.open_gen,
                         track,
                         replay_gain_linear,
                         self.out_rate,
-                    ));
+                    )) {
+                        error!("Audio opener worker channel closed: {e}");
+                        self.open_in_flight = false;
+                        self.metrics.set_state(PlaybackState::Stopped);
+                        emit_event(
+                            &self.evt_tx,
+                            AudioEvent::Error("Audio opener worker unavailable".into()),
+                        );
+                    }
                 }
             }
         }
@@ -664,7 +716,7 @@ impl DecoderLoopState {
                     self.preloaded_next = Some(opened);
                 }
                 Err(e) => {
-                    let _ = self.evt_tx.send(AudioEvent::Error(e.to_string()));
+                    emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
                 }
             }
         }
@@ -672,10 +724,13 @@ impl DecoderLoopState {
         if let Some(ref mut cur) = self.current
             && let Some(title) = cur.poll_stream_title()
         {
-            let _ = self.evt_tx.send(AudioEvent::StreamMetadata {
-                track_id: cur.track.id,
-                title,
-            });
+            emit_event(
+                &self.evt_tx,
+                AudioEvent::StreamMetadata {
+                    track_id: cur.track.id,
+                    title,
+                },
+            );
         }
 
         // Pre-open queued track off-thread ahead of EOF (or crossfade window) so disk I/O / probing never stalls playback.
@@ -689,9 +744,13 @@ impl DecoderLoopState {
             && let Some((next_track, next_rg)) = self.next_queued.take()
         {
             self.preload_in_flight = true;
-            let _ = self
-                .preload_req_tx
-                .send((self.preload_gen, next_track, next_rg, self.out_rate));
+            if let Err(e) =
+                self.preload_req_tx
+                    .send((self.preload_gen, next_track, next_rg, self.out_rate))
+            {
+                warn!("Audio preload worker channel closed: {e}");
+                self.preload_in_flight = false;
+            }
         }
     }
 
@@ -760,6 +819,10 @@ impl DecoderLoopState {
             if self.current.is_none() {
                 continue;
             }
+            let Some(ref producer) = self.producer else {
+                self.stop_playback();
+                continue;
+            };
 
             // Use a tight ~220 ms buffer only while actively scrubbing for instant responsiveness,
             // maintaining ~800 ms steady-state for dropout immunity.
@@ -769,11 +832,11 @@ impl DecoderLoopState {
             let target_ms = if is_scrubbing { 220 } else { 800 };
             let wake_min = if is_scrubbing { 1024 } else { 2048 };
             let ch = self.out_channels.max(1);
-            let free = (self.producer.slots() / ch) * ch;
+            let free = (producer.slots() / ch) * ch;
             let target_buffered =
                 ((self.out_rate as usize * ch * target_ms) / 1000)
                     .clamp(4096, RING_CAPACITY.saturating_sub(2048));
-            let buffered = RING_CAPACITY.saturating_sub(self.producer.slots());
+            let buffered = RING_CAPACITY.saturating_sub(producer.slots());
             let headroom = ((target_buffered.saturating_sub(buffered).min(free)) / ch) * ch;
             if headroom < wake_min {
                 let wait_ms = if is_scrubbing { 8 } else { 20 };
@@ -820,7 +883,7 @@ impl DecoderLoopState {
                     Ok(true) => {}
                     Ok(false) => {
                         let finished_id = cur.track.id;
-                        let _ = self.evt_tx.send(AudioEvent::TrackFinished(finished_id));
+                        emit_event(&self.evt_tx, AudioEvent::TrackFinished(finished_id));
 
                         if let Some(xf) = self.active_xfade.take() {
                             self.dsp = xf.next_dsp;
@@ -834,7 +897,7 @@ impl DecoderLoopState {
                                 Ok(opened) => Some(opened),
                                 Err(e) => {
                                     error!("Failed to open next gapless track: {e}");
-                                    let _ = self.evt_tx.send(AudioEvent::Error(e.to_string()));
+                                    emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
                                     None
                                 }
                             }
@@ -855,7 +918,7 @@ impl DecoderLoopState {
                     }
                     Err(e) => {
                         self.active_xfade = None;
-                        let _ = self.evt_tx.send(AudioEvent::Error(e.to_string()));
+                        emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
                         self.current = None;
                         self.metrics.set_state(PlaybackState::Stopped);
                         self.metrics.clear_meters();
@@ -872,7 +935,7 @@ impl DecoderLoopState {
                         Ok(false) => next_eof = true,
                         Err(e) => {
                             warn!("Crossfade next track decode error: {e}");
-                            let _ = self.evt_tx.send(AudioEvent::Error(e.to_string()));
+                            emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
                             next_eof = true;
                         }
                     }
@@ -924,7 +987,9 @@ impl DecoderLoopState {
                             }
                         }
 
-                        if let Ok(mut chunk) = self.producer.write_chunk(mix_samples) {
+                        if let Some(ref mut producer) = self.producer
+                            && let Ok(mut chunk) = producer.write_chunk(mix_samples)
+                        {
                             let (d1, d2) = chunk.as_mut_slices();
                             let n1 = d1.len();
                             d1.copy_from_slice(&self.xfade_mix_buf[..n1]);
@@ -951,7 +1016,7 @@ impl DecoderLoopState {
 
                     if xf.elapsed_frames >= xf.total_frames {
                         let finished_id = self.current.as_ref().expect("current active").track.id;
-                        let _ = self.evt_tx.send(AudioEvent::TrackFinished(finished_id));
+                        emit_event(&self.evt_tx, AudioEvent::TrackFinished(finished_id));
                         self.dsp = xf.next_dsp;
                         self.activate_next_track(xf.next);
                     } else {
@@ -967,7 +1032,8 @@ impl DecoderLoopState {
                 let max_step = 4096 * ch;
                 let to_write = ((remaining.len().min(headroom).min(max_step)) / ch) * ch;
                 if to_write > 0
-                    && let Ok(mut chunk) = self.producer.write_chunk(to_write)
+                    && let Some(ref mut producer) = self.producer
+                    && let Ok(mut chunk) = producer.write_chunk(to_write)
                 {
                     let slice = &remaining[..to_write];
                     let (d1, d2) = chunk.as_mut_slices();
@@ -1012,7 +1078,7 @@ pub(crate) fn decoder_loop(
     out_tx: Sender<OutputRequest>,
     evt_tx: Sender<AudioEvent>,
     metrics: Arc<SharedPlaybackMetrics>,
-    producer: rtrb::Producer<f32>,
+    producer: Option<rtrb::Producer<f32>>,
     out_rate: u32,
     out_channels: usize,
 ) {

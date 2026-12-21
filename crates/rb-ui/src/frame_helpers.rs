@@ -1,0 +1,298 @@
+use crate::RustbarApp;
+use crate::file_dialogs::{FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder};
+use crate::jobs::{self, DbWriteMsg};
+use crate::mini_deck::compute_restored_window_rect;
+use crate::modals::show_preferences_window;
+use crate::panes::{self, active_visualizer_panes};
+use crate::state::compile_columns;
+use crate::theme::{ThemeTokens, WorkspaceBackdropMode, apply_theme};
+use eframe::egui;
+use egui::RichText;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tracing::{error, warn};
+
+impl RustbarApp {
+    pub(crate) fn clamp_startup_window(&mut self, ctx: &egui::Context) {
+        if self.startup_window_clamped || self.mini_mode {
+            return;
+        }
+        let (outer, mon, is_max) = ctx.input(|i| {
+            (
+                i.viewport().outer_rect,
+                i.viewport().monitor_size,
+                i.viewport().maximized.unwrap_or(false),
+            )
+        });
+        if let (Some(out), Some(mon)) = (outer, mon) {
+            self.startup_window_clamped = true;
+            if !is_max && (out.right() > mon.x || out.bottom() > mon.y) {
+                let (clamped_size, clamped_pos) =
+                    compute_restored_window_rect(Some(out.size()), None, Some(out.min), Some(mon));
+                if clamped_size != out.size() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(clamped_size));
+                }
+                if let Some(pos) = clamped_pos
+                    && pos != out.min
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn sync_spectrum_and_reactive_glow(
+        &mut self,
+        is_playing: bool,
+        effective_accent: [u8; 3],
+    ) -> (bool, bool, bool, f32, egui::Color32) {
+        let reactive_active = self.theme.audio_reactive_glow
+            || (self.theme.audio_reactive_backdrop
+                && self.theme.background_mode != WorkspaceBackdropMode::None);
+        let (has_spec, has_vu) = if !self.window_hidden && !self.mini_mode {
+            active_visualizer_panes(&self.tree)
+        } else {
+            (false, false)
+        };
+        let needs_spectrum =
+            !self.window_hidden && (has_spec || (!self.mini_mode && reactive_active));
+        let needs_scope = !self.window_hidden
+            && !self.mini_mode
+            && has_vu
+            && self.vu_meter_style == crate::panes::vumeter::VuMeterStyle::DigitalAndScope;
+        self.audio.metrics.set_spectrum_active(needs_spectrum);
+        self.audio.metrics.set_scope_active(needs_scope);
+
+        if needs_spectrum && !self.mini_mode {
+            let raw_spec = if is_playing {
+                self.audio
+                    .metrics
+                    .drain_spectrum_samples(&mut self.spectrum_cursor, &mut self.spectrum_scratch);
+                if self.spectrum_scratch.is_empty() {
+                    self.spectrum_visual.smoothed
+                } else {
+                    self.spectrum_analyzer.push_mono(
+                        &self.spectrum_scratch,
+                        self.audio.metrics.output_sample_rate(),
+                    )
+                }
+            } else {
+                [0.0; rb_audio::SPECTRUM_BANDS]
+            };
+            self.spectrum_visual.sync_frame(&raw_spec, Instant::now());
+        } else if self.spectrum_visual.bass_energy > 0.0 {
+            self.spectrum_visual
+                .sync_frame(&[0.0; rb_audio::SPECTRUM_BANDS], Instant::now());
+        }
+
+        let bass_glow = if self.theme.audio_reactive_glow {
+            self.spectrum_visual.bass_energy
+        } else {
+            0.0
+        };
+        let bass_backdrop = if self.theme.audio_reactive_backdrop {
+            self.spectrum_visual.bass_energy
+        } else {
+            0.0
+        };
+
+        let border_col = if bass_glow > 0.005 {
+            let boost = bass_glow * 0.25;
+            let mix = |c: u8| {
+                ((c as f32) + (255.0 - c as f32) * boost)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            let alpha = (75.0 + bass_glow * 155.0).round().clamp(75.0, 230.0) as u8;
+            egui::Color32::from_rgba_unmultiplied(
+                mix(effective_accent[0]),
+                mix(effective_accent[1]),
+                mix(effective_accent[2]),
+                alpha,
+            )
+        } else {
+            egui::Color32::from_rgba_unmultiplied(
+                effective_accent[0],
+                effective_accent[1],
+                effective_accent[2],
+                75,
+            )
+        };
+
+        (has_spec, has_vu, reactive_active, bass_backdrop, border_col)
+    }
+
+    pub(crate) fn draw_dnd_tooltip_overlay(&self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        if let Some(payload) = egui::DragAndDrop::payload::<panes::DragTracksPayload>(ctx)
+            && let Some(pos) = ctx.pointer_latest_pos()
+        {
+            egui::Area::new(egui::Id::unique("kassette_dnd_preview"))
+                .fixed_pos(pos + egui::vec2(12.0, 12.0))
+                .constrain_to(ctx.content_rect().shrink(4.0))
+                .interactable(false)
+                .order(egui::Order::Tooltip)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(tokens.bg_elevated)
+                        .stroke(egui::Stroke::new(1.2, tokens.accent))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "+ {} ({} track(s))",
+                                    payload.label,
+                                    payload.track_ids.len()
+                                ))
+                                .small()
+                                .strong()
+                                .color(tokens.accent),
+                            );
+                            if payload.source_playlist_idx == Some(self.active_playlist_idx)
+                                && !self.manual_reorder_allowed()
+                            {
+                                let reason = if self.sort_col.is_some() {
+                                    "Sorted by column — click header again to clear sort"
+                                } else if self.group_by_album {
+                                    "Grouped by album — ungroup to reorder tracks"
+                                } else if !self.search_query.trim().is_empty()
+                                    || self.has_library_browse_filter()
+                                {
+                                    "Filtered view — clear filter to reorder tracks"
+                                } else {
+                                    "Autoplaylist cannot be manually reordered"
+                                };
+                                ui.label(RichText::new(reason).small().color(tokens.text_muted));
+                            }
+                        });
+                });
+        }
+    }
+
+    pub(crate) fn process_preferences_window(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        let prev_sort_col = if self.prefs_state.open {
+            self.sort_col.and_then(|(idx, asc)| {
+                self.columns
+                    .get(idx)
+                    .map(|c| (c.title.clone(), c.pattern.clone(), asc))
+            })
+        } else {
+            None
+        };
+        let pref_actions = show_preferences_window(
+            ctx,
+            &mut self.prefs_state,
+            &mut self.audio_cfg,
+            &mut self.playback,
+            &mut self.columns,
+            &mut self.theme,
+            &mut self.shortcuts,
+            &self.library_roots,
+            tokens,
+        );
+        self.audio_cfg.apply_pref_actions(&pref_actions, &self.audio);
+        if pref_actions.refresh_devices {
+            jobs::spawn_list_output_devices(self.bg_tx.clone());
+        }
+        if pref_actions.columns_changed {
+            self.sort_col = prev_sort_col.and_then(|(t, p, asc)| {
+                self.columns
+                    .iter()
+                    .position(|c| c.title == t && c.pattern == p)
+                    .map(|idx| (idx, asc))
+            });
+            self.compiled_cols = compile_columns(&self.columns);
+            self.clear_cell_caches();
+            if let Some(tid) = self.playlist_table_id {
+                panes::playlist::sync_playlist_table_state(ctx, tid, &self.columns);
+            }
+        }
+        if pref_actions.theme_changed {
+            let eff = self.resolved_effective_accent();
+            self.last_effective_accent = eff;
+            self.active_tokens = apply_theme(ctx, &self.theme, Some(eff));
+            self.rebuild_display_rows();
+        }
+        if pref_actions.import_autoeq {
+            spawn_import_autoeq(self.bg_tx.clone());
+        }
+        if pref_actions.pick_add_root {
+            spawn_pick_folder(FileDialogTarget::AddLibraryRoot, self.bg_tx.clone());
+        }
+        if pref_actions.pick_background_image {
+            spawn_pick_files(
+                FileDialogTarget::PickBackgroundImage,
+                Some(("Images", &["png", "jpg", "jpeg", "webp"])),
+                self.bg_tx.clone(),
+            );
+        }
+        if let Some(r) = pref_actions.remove_root {
+            self.library_roots.retain(|root| root != &r);
+            for t in &mut self.tracks {
+                if t.in_library && !self.library_roots.iter().any(|root| t.path.starts_with(root)) {
+                    Arc::make_mut(t).in_library = false;
+                }
+            }
+            let dispatched = if let Some(ref tx) = self.db_writer_tx {
+                match tx.send(DbWriteMsg::RemoveLibraryRoot {
+                    root: r.clone(),
+                    remaining_roots: self.library_roots.clone(),
+                }) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        error!(
+                            "DB writer channel disconnected while removing root {}: {e}; executing synchronously",
+                            r.display()
+                        );
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            if !dispatched {
+                if let Err(e) = self.db.remove_root(&r) {
+                    warn!("Failed to remove root {}: {e}", r.display());
+                    self.log(format!("DB error removing root {}: {e}", r.display()));
+                }
+                if let Err(e) = self.db.demote_tracks_outside_roots(&self.library_roots) {
+                    warn!("Failed to update library membership after root removal: {e}");
+                }
+            }
+            self.rebuild_track_index();
+            self.refresh_autoplaylists();
+            self.rebuild_visible_rows();
+        }
+        if pref_actions.rescan_now {
+            self.trigger_rescan(Vec::new());
+        }
+    }
+
+    pub(crate) fn schedule_frame_repaint(
+        &self,
+        ctx: &egui::Context,
+        is_playing: bool,
+        has_spec: bool,
+        has_vu: bool,
+        reactive_active: bool,
+    ) {
+        if self.window_hidden {
+            return;
+        }
+        let high_fps_active = has_spec
+            || has_vu
+            || reactive_active
+            || self.seeking_ms.is_some()
+            || self.spectrum_visual.bass_energy > 0.002;
+        if (is_playing && high_fps_active)
+            || (!is_playing && self.spectrum_visual.bass_energy > 0.002)
+        {
+            ctx.request_repaint();
+        } else if is_playing {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if self.scanning || self.active_bg_jobs > 0 {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+}
+

@@ -111,7 +111,7 @@ fn draw_queue_contents(
             .add_enabled(!app.playback.queue.is_empty(), egui::Button::new("Flush"))
             .clicked()
         {
-            action.queue_flush = true;
+            action.queue.queue_flush = true;
         }
         if show_close_button {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -125,7 +125,7 @@ fn draw_queue_contents(
                 )
                 .clicked()
                 {
-                    action.close_pane = Some(PaneKind::Queue);
+                    action.tools.close_pane = Some(PaneKind::Queue);
                 }
             });
         }
@@ -170,7 +170,7 @@ fn draw_queue_contents(
                         .inner
                         .clicked()
                     {
-                        action.queue_move = Some((idx, -1));
+                        action.queue.queue_move = Some((idx, -1));
                     }
                     if ui
                         .add_enabled_ui(idx + 1 < len, |ui| {
@@ -186,7 +186,7 @@ fn draw_queue_contents(
                         .inner
                         .clicked()
                     {
-                        action.queue_move = Some((idx, 1));
+                        action.queue.queue_move = Some((idx, 1));
                     }
                     if icon_button(
                         ui,
@@ -198,11 +198,11 @@ fn draw_queue_contents(
                     )
                     .clicked()
                     {
-                        action.queue_remove_idx = Some(idx);
+                        action.queue.queue_remove_idx = Some(idx);
                     }
                     let resp = ui.add(egui::Button::selectable(false, label).truncate());
                     if resp.double_clicked() {
-                        action.queue_play_idx = Some(idx);
+                        action.queue.queue_play_idx = Some(idx);
                     }
                 });
             }

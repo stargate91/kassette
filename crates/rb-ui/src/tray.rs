@@ -91,9 +91,14 @@ impl SystemTray {
         let Some(ref tray) = self.tray else {
             return;
         };
-        if let Ok(icon) = Icon::from_rgba(rgba_32, 32, 32)
-            && let Err(e) = tray.set_icon(Some(icon))
-        {
+        let icon = match Icon::from_rgba(rgba_32, 32, 32) {
+            Ok(icon) => icon,
+            Err(e) => {
+                warn!("Failed to build tray icon from RGBA: {e}");
+                return;
+            }
+        };
+        if let Err(e) = tray.set_icon(Some(icon)) {
             warn!("Failed to update tray icon accent: {e}");
             return;
         }

@@ -546,21 +546,6 @@ impl DspKind {
         Self::Limiter,
     ];
 
-    pub fn ensure_complete(order: &mut Vec<Self>) {
-        if !order.contains(&Self::ParametricEq) {
-            if let Some(pos) = order.iter().position(|k| *k == Self::Equalizer) {
-                order.insert(pos + 1, Self::ParametricEq);
-            } else {
-                order.push(Self::ParametricEq);
-            }
-        }
-        for k in Self::DEFAULT_ORDER {
-            if !order.contains(&k) {
-                order.push(k);
-            }
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Crossfeed => "BS2B Crossfeed",

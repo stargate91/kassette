@@ -1,11 +1,11 @@
 use crate::RustbarApp;
 use crate::jobs::{
-    BgJobMsg, spawn_import_paths, spawn_incremental_library_scan, spawn_load_waveform,
+    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan, spawn_load_waveform,
     spawn_tag_updates,
 };
 use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
-use rb_library::{LibraryDb, LibraryWatcher, read_track_metadata};
+use rb_library::{LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::warn;
@@ -63,28 +63,7 @@ impl RustbarApp {
         };
         self.scanning = true;
         self.log(format!("Scanning {} root folder(s)...", roots.len()));
-        let db_path = self.db_path.clone();
-        let tx = self.bg_tx.clone();
-        std::thread::spawn(move || match LibraryDb::open(&db_path) {
-            Ok(mut db) => match db.scan_directories(&roots) {
-                Ok(stats) => match db.load_all_tracks() {
-                    Ok(tracks) => {
-                        let _ = tx.send(BgJobMsg::ScanDone { stats, tracks });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(BgJobMsg::Error(format!(
-                            "Failed to reload tracks after scan: {e}"
-                        )));
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(e.to_string()));
-                }
-            },
-            Err(e) => {
-                let _ = tx.send(BgJobMsg::Error(e.to_string()));
-            }
-        });
+        spawn_directory_scan(self.db_path.clone(), roots, self.bg_tx.clone());
     }
 
     pub(crate) fn trigger_incremental_library_scan(&mut self, paths: Vec<PathBuf>) {

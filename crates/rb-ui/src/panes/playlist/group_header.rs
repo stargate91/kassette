@@ -52,15 +52,15 @@ pub(super) fn draw_group_header_cell(
     );
     if resp.clicked() {
         if col_nr == 0 {
-            action.toggle_group_collapse = Some(group_key.clone());
+            action.playlist.toggle_group_collapse = Some(group_key.clone());
         } else {
             let (ctrl, shift) =
                 ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-            action.click_row_range = Some((track_rows.clone(), ctrl, shift));
+            action.playlist.click_row_range = Some((track_rows.clone(), ctrl, shift));
         }
     }
     if resp.double_clicked() {
-        action.play_row = Some(track_rows.start);
+        action.playlist.play_row = Some(track_rows.start);
     }
     resp.context_menu(|ui| {
         draw_group_context_menu(app, action, ui, group_key, track_rows, *collapsed);
@@ -113,7 +113,7 @@ pub(super) fn draw_group_header_cell(
                         )
                         .clicked()
                         {
-                            action.toggle_group_collapse = Some(group_key.clone());
+                            action.playlist.toggle_group_collapse = Some(group_key.clone());
                         }
                         let year = if date.is_empty() {
                             String::new()
@@ -160,7 +160,7 @@ pub(super) fn draw_group_header_cell(
                             .clone()
                             .filter_map(|r| app.visible_track_ids.get(r).copied())
                             .collect();
-                        action.queue_add = Some((tids, false));
+                        action.queue.queue_add = Some((tids, false));
                     }
                     if icon_button(
                         ui,
@@ -172,7 +172,7 @@ pub(super) fn draw_group_header_cell(
                     )
                     .clicked()
                     {
-                        action.play_row = Some(track_rows.start);
+                        action.playlist.play_row = Some(track_rows.start);
                     }
                 });
             }

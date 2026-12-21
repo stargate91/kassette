@@ -97,6 +97,7 @@ pub(crate) fn search_radio_stations(
                 return parse_radio_stations_json(&body);
             }
             Err(e) => {
+                tracing::warn!("Radio Browser mirror {host} failed: {e}");
                 last_err = e.to_string();
             }
         }

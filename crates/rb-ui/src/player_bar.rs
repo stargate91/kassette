@@ -3,11 +3,11 @@ use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::theme::{PlayerDockPosition, ThemeTokens};
-use crate::widgets::{draw_peak_meter, draw_waveform_seekbar, mute_button};
+use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_audio::OutputMode;
-use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, format_duration_ms};
+use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
 
 pub(crate) fn draw_player_dock(
     app: &mut RustbarApp,
@@ -546,55 +546,19 @@ fn draw_dock_transport_and_seek(
     );
 
     // Bottom row: [0:00] [==== Waveform Seekbar ====] [3:45]
-    ui.allocate_ui_with_layout(
-        Vec2::new(center_w, 20.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            let dur_ms = app.audio.metrics.duration_ms().max(1);
-            let live_ms = app.audio.metrics.position_ms().min(dur_ms);
-            let pos_ms = app.seeking_ms.unwrap_or(live_ms);
-            let ts_w = if dur_ms >= 3_600_000 { 50.0 } else { 36.0 };
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(ts_w, 20.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.label(
-                        RichText::new(format_duration_ms(pos_ms))
-                            .monospace()
-                            .size(11.0)
-                            .color(tokens.text_muted),
-                    );
-                },
-            );
-
-            let gap_x = ui.spacing().item_spacing.x;
-            let seek_w = (center_w - 2.0 * (ts_w + gap_x)).max(60.0);
-            let peaks = app
-                .playback
-                .playing_track_id
-                .and_then(|tid| app.waveform_cache.get(&tid))
-                .map(Vec::as_slice);
-            if let Some((new_ms, committed)) =
-                draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens)
-            {
-                app.handle_seekbar_interaction(new_ms, committed);
-            }
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(ts_w, 20.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.label(
-                        RichText::new(format_duration_ms(dur_ms))
-                            .monospace()
-                            .size(11.0)
-                            .color(tokens.text_muted),
-                    );
-                },
-            );
-        },
-    );
+    let dur_ms = app.audio.metrics.duration_ms().max(1);
+    let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+    let pos_ms = app.seeking_ms.unwrap_or(live_ms);
+    let peaks = app
+        .playback
+        .playing_track_id
+        .and_then(|tid| app.waveform_cache.get(&tid))
+        .map(Vec::as_slice);
+    if let Some((new_ms, committed)) =
+        draw_timed_waveform_seekbar(ui, center_w, pos_ms, dur_ms, peaks, tokens)
+    {
+        app.handle_seekbar_interaction(new_ms, committed);
+    }
 }
 
 fn draw_dock_right_controls(

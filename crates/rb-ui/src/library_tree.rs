@@ -240,7 +240,13 @@ pub(crate) fn filter_library_tree(
     if q_trim.is_empty() {
         return nodes.to_vec();
     }
-    let expr = QueryExpr::parse(q_trim).ok().flatten();
+    let expr = match QueryExpr::parse(q_trim) {
+        Ok(q) => q,
+        Err(e) => {
+            tracing::debug!("Invalid library filter query '{q_trim}': {e}");
+            None
+        }
+    };
     let needle = q_trim.to_ascii_lowercase();
     filter_nodes_recursive(nodes, expr.as_ref(), &needle, tracks, track_index)
 }

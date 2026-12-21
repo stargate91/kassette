@@ -67,10 +67,10 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             },
         );
         if resp.clicked() && col_nr > 0 {
-            self.action.toggle_sort_col = Some(col_nr);
+            self.action.playlist.toggle_sort_col = Some(col_nr);
         }
         if col_nr > 0 && resp.drag_started_by(egui::PointerButton::Primary) {
-            self.action.set_dragging_col = Some(Some(col_nr));
+            self.action.playlist.set_dragging_col = Some(Some(col_nr));
         }
         if col_nr > 0
             && let Some(src_col) = self.app.dragging_col
@@ -87,7 +87,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                 egui::Stroke::new(2.5, self.tokens.accent),
             );
             if ui.input(|i| i.pointer.any_released()) {
-                self.action.reorder_column = Some((src_col, col_nr));
+                self.action.playlist.reorder_column = Some((src_col, col_nr));
             }
         }
         resp.context_menu(|ui| {
@@ -331,7 +331,7 @@ fn handle_track_cell_interactions(
                 } else {
                     Some(star)
                 };
-                action.set_rating = Some((vec![track.id], new_rating));
+                action.tools.set_rating = Some((vec![track.id], new_rating));
                 star_clicked = true;
             }
         }
@@ -339,17 +339,17 @@ fn handle_track_cell_interactions(
     if resp.clicked() && !star_clicked {
         let (ctrl, shift) =
             ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-        action.click_row = Some((row_idx, ctrl, shift));
+        action.playlist.click_row = Some((row_idx, ctrl, shift));
     }
     if resp.double_clicked() {
-        action.play_row = Some(row_idx);
+        action.playlist.play_row = Some(row_idx);
     }
     if resp.secondary_clicked() && !app.selected_rows.contains(&row_idx) {
-        action.click_row = Some((row_idx, false, false));
+        action.playlist.click_row = Some((row_idx, false, false));
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
         if can_reorder {
-            action.set_dragging_row = Some(Some(row_idx));
+            action.playlist.set_dragging_row = Some(Some(row_idx));
         }
         let drag_ids: Vec<TrackId> =
             if app.selected_rows.contains(&row_idx) && app.selected_rows.len() > 1 {
@@ -386,8 +386,8 @@ fn handle_track_cell_interactions(
             [Pos2::new(cell_rect.left(), y), Pos2::new(cell_rect.right(), y)],
             egui::Stroke::new(2.5, tokens.accent),
         );
-        if ui.input(|i| i.pointer.any_released()) && action.drag_drop_reorder.is_none() {
-            action.drag_drop_reorder = Some((src_row, row_idx));
+        if ui.input(|i| i.pointer.any_released()) && action.playlist.drag_drop_reorder.is_none() {
+            action.playlist.drag_drop_reorder = Some((src_row, row_idx));
         }
     }
     hover_star

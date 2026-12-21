@@ -29,13 +29,12 @@ impl AudioChainConfig {
         crossfeed: CrossfeedConfig,
         skip_silence: SkipSilenceConfig,
         downmix_mode: DownmixMode,
-        mut dsp_order: Vec<DspKind>,
+        dsp_order: Vec<DspKind>,
         limiter_enabled: bool,
         track_crossfade: TrackCrossfadeConfig,
         output_device: Option<String>,
         output_mode: OutputMode,
     ) -> Self {
-        DspKind::ensure_complete(&mut dsp_order);
         Self {
             eq_config,
             parametric_eq,
@@ -147,7 +146,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_completes_partial_dsp_order_and_resolves_device_label() {
+    fn new_resolves_active_and_configured_device_label() {
         let mut cfg = AudioChainConfig::new(
             EqConfig::default(),
             ParametricEqConfig::default(),
@@ -160,7 +159,6 @@ mod tests {
             None,
             OutputMode::Shared,
         );
-        assert_eq!(cfg.dsp_order.len(), DspKind::DEFAULT_ORDER.len());
         assert_eq!(cfg.active_device_label(), "Default Output Device");
 
         cfg.output_device = Some("Configured DAC".into());

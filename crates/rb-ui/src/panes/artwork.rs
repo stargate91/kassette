@@ -1,10 +1,10 @@
 use crate::RustbarApp;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::theme::ThemeTokens;
-use crate::widgets::draw_waveform_seekbar;
+use crate::widgets::draw_timed_waveform_seekbar;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand};
-use rb_core::{PlaybackState, TrackId, format_duration_ms};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use rb_core::{PlaybackState, TrackId};
 
 pub(crate) fn fit_size_preserving_aspect(bounds: Vec2, native: Vec2) -> Vec2 {
     let bw = bounds.x.max(1.0);
@@ -207,8 +207,7 @@ pub(crate) fn show_artwork_fullscreen(
                     .on_hover_text("Toggle monitor-wide OS fullscreen")
                     .clicked()
                 {
-                    app.artwork_fullscreen_os = !app.artwork_fullscreen_os;
-                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(app.artwork_fullscreen_os));
+                    app.set_artwork_fullscreen_os(ctx, !app.artwork_fullscreen_os);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(
@@ -220,7 +219,7 @@ pub(crate) fn show_artwork_fullscreen(
             });
 
             // Center artwork frame
-            let hud_reserve = 112.0;
+            let hud_reserve = 122.0;
             let art_area = Rect::from_min_max(
                 Pos2::new(bg_rect.left() + 36.0, bg_rect.top() + 56.0),
                 Pos2::new(
@@ -284,8 +283,8 @@ pub(crate) fn show_artwork_fullscreen(
             // Bottom Now Playing & Transport HUD
             let hud_w = 560.0_f32.min((bg_rect.width() - 32.0).max(260.0));
             let hud_rect = Rect::from_center_size(
-                Pos2::new(bg_rect.center().x, bg_rect.bottom() - hud_reserve * 0.5 - 8.0),
-                Vec2::new(hud_w, hud_reserve - 8.0),
+                Pos2::new(bg_rect.center().x, bg_rect.bottom() - hud_reserve * 0.5 - 6.0),
+                Vec2::new(hud_w, hud_reserve - 10.0),
             );
             let mut hud_ui = ui.new_child(egui::UiBuilder::new().max_rect(hud_rect));
             let dock_meta = target_tid.and_then(|tid| crate::player_bar::cached_dock_meta(app, tid));
@@ -293,7 +292,7 @@ pub(crate) fn show_artwork_fullscreen(
                 .fill(tokens.bg_surface.gamma_multiply(0.92))
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(10.0)
-                .inner_margin(egui::Margin::symmetric(16, 10))
+                .inner_margin(egui::Margin::symmetric(16, 8))
                 .show(&mut hud_ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
@@ -325,79 +324,72 @@ pub(crate) fn show_artwork_fullscreen(
                             );
                         }
 
-                        ui.horizontal(|ui| {
-                            let spacing_x = ui.spacing().item_spacing.x;
-                            let btns_w = 26.0 + 34.0 + 26.0 + spacing_x * 2.0;
-                            let pad_x = ((ui.available_width() - btns_w) * 0.5).max(0.0);
-                            if pad_x > 0.0 {
-                                ui.add_space(pad_x);
-                            }
-                            if icon_button(
-                                ui,
-                                IconKind::Prev,
-                                Vec2::splat(26.0),
-                                "Previous Track",
-                                false,
-                                tokens.accent,
-                            )
-                            .clicked()
-                            {
-                                app.play_prev();
-                            }
-                            if primary_play_button(
-                                ui,
-                                is_playing,
-                                tokens.accent,
-                                if is_playing { "Pause (Space)" } else { "Play (Space)" },
-                            )
-                            .clicked()
-                            {
-                                app.toggle_play_pause();
-                            }
-                            if icon_button(
-                                ui,
-                                IconKind::Next,
-                                Vec2::splat(26.0),
-                                "Next Track",
-                                false,
-                                tokens.accent,
-                            )
-                            .clicked()
-                            {
-                                app.play_next();
-                            }
-                        });
+                        let spacing_x = ui.spacing().item_spacing.x;
+                        let btns_w = 26.0 + 34.0 + 26.0 + spacing_x * 2.0;
+                        let row_w = ui.available_width().max(btns_w);
+                        let (btn_row_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 30.0), Sense::hover());
+                        let btns_rect =
+                            Rect::from_center_size(btn_row_rect.center(), Vec2::new(btns_w, 30.0));
+                        let mut btns_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(btns_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        if icon_button(
+                            &mut btns_ui,
+                            IconKind::Prev,
+                            Vec2::new(26.0, 26.0),
+                            "Previous Track",
+                            false,
+                            tokens.accent,
+                        )
+                        .clicked()
+                        {
+                            app.play_prev();
+                        }
+                        if primary_play_button(
+                            &mut btns_ui,
+                            is_playing,
+                            tokens.accent,
+                            if is_playing { "Pause (Space)" } else { "Play (Space)" },
+                        )
+                        .clicked()
+                        {
+                            app.toggle_play_pause();
+                        }
+                        if icon_button(
+                            &mut btns_ui,
+                            IconKind::Next,
+                            Vec2::new(26.0, 26.0),
+                            "Next Track",
+                            false,
+                            tokens.accent,
+                        )
+                        .clicked()
+                        {
+                            app.play_next();
+                        }
 
-                        ui.horizontal(|ui| {
-                            let dur_ms = app.audio.metrics.duration_ms().max(1);
-                            let live_ms = app.audio.metrics.position_ms().min(dur_ms);
-                            let pos_ms = app.seeking_ms.unwrap_or(live_ms);
-                            ui.label(
-                                RichText::new(format_duration_ms(pos_ms))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(tokens.text_muted),
-                            );
-                            let ts_budget =
-                                (ui.text_style_height(&egui::TextStyle::Monospace) * 7.8).max(94.0);
-                            let seek_w = (ui.available_width() - ts_budget * 0.55).max(80.0);
-                            let peaks = app
-                                .playback
-                                .playing_track_id
-                                .and_then(|tid| app.waveform_cache.get(&tid))
-                                .map(Vec::as_slice);
-                            if let Some((new_ms, committed)) =
-                                draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens)
-                            {
-                                app.handle_seekbar_interaction(new_ms, committed);
-                            }
-                            ui.label(
-                                RichText::new(format_duration_ms(dur_ms))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(tokens.text_muted),
-                            );
-                        });
+                        let seek_row_w = ui.available_width().max(120.0);
+                        let dur_ms = app.audio.metrics.duration_ms().max(1);
+                        let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+                        let pos_ms = app.seeking_ms.unwrap_or(live_ms);
+                        let peaks = app
+                            .playback
+                            .playing_track_id
+                            .and_then(|tid| app.waveform_cache.get(&tid))
+                            .map(Vec::as_slice);
+                        if let Some((new_ms, committed)) = draw_timed_waveform_seekbar(
+                            ui,
+                            seek_row_w,
+                            pos_ms,
+                            dur_ms,
+                            peaks,
+                            tokens,
+                        ) {
+                            app.handle_seekbar_interaction(new_ms, committed);
+                        }
                     });
                 });
         });

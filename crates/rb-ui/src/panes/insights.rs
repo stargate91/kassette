@@ -188,7 +188,7 @@ pub(crate) fn show_insights_pane(
                                             .sense(Sense::click_and_drag()),
                                         );
                                         if resp.clicked() {
-                                            action.album_filter = Some(Some((
+                                            action.library.album_filter = Some(Some((
                                                 alb.artist.clone(),
                                                 Some(alb.album.clone()),
                                             )));
@@ -198,7 +198,7 @@ pub(crate) fn show_insights_pane(
                                                 &alb.artist,
                                                 Some(&alb.album),
                                             );
-                                            action.play_library_tracks = Some((ids, None));
+                                            action.library.play_library_tracks = Some((ids, None));
                                         }
                                         if resp.drag_started() {
                                             let ids = app.tracks_for_album_filter(
@@ -262,11 +262,11 @@ pub(crate) fn show_insights_pane(
                             .sense(Sense::click_and_drag()),
                         );
                         if resp.clicked() {
-                            action.album_filter = Some(Some((art.clone(), None)));
+                            action.library.album_filter = Some(Some((art.clone(), None)));
                         }
                         if resp.double_clicked() {
                             let ids = app.tracks_for_album_filter(art, None);
-                            action.play_library_tracks = Some((ids, None));
+                            action.library.play_library_tracks = Some((ids, None));
                         }
                         if resp.drag_started() {
                             let ids = app.tracks_for_album_filter(art, None);
@@ -331,7 +331,7 @@ pub(crate) fn show_insights_pane(
                                 })
                                 .inner;
                             if resp.double_clicked() {
-                                action.play_library_tracks = Some((vec![tid], Some(tid)));
+                                action.library.play_library_tracks = Some((vec![tid], Some(tid)));
                             }
                             if resp.drag_started() {
                                 resp.dnd_set_drag_payload(DragTracksPayload {

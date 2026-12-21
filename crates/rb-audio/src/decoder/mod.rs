@@ -10,7 +10,7 @@ use rubato::{Fft, FixedSync, Indexing, Resampler};
 use std::fs::File;
 use symphonia::SymphoniaDecoder;
 use symphonia_core_io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
-use tracing::info;
+use tracing::{info, warn};
 
 use ::symphonia::core::io as symphonia_core_io;
 
@@ -24,6 +24,7 @@ pub(crate) struct OpenedDecoder {
     rg_linear: f32,
     backend: DecoderBackend,
     pub(crate) src_rate: u32,
+    pub(crate) reported_src_rate: u32,
     resampler: Option<Fft<f32>>,
     resample_in: Vec<f32>,
     resample_in_pos: usize,
@@ -76,10 +77,17 @@ impl OpenedDecoder {
         out_rate: u32,
         sym_err: AudioError,
     ) -> Result<Self, AudioError> {
-        let src_rate = if track.audio.sample_rate >= 8000 {
-            track.audio.sample_rate
+        let (src_rate, reported_src_rate) = if track.audio.sample_rate >= 8000 {
+            (track.audio.sample_rate, track.audio.sample_rate)
         } else {
-            out_rate
+            if !track.is_stream() {
+                warn!(
+                    "Track {} has unknown sample rate ({} Hz); decoding via FFmpeg at {out_rate} Hz",
+                    track.path.display(),
+                    track.audio.sample_rate
+                );
+            }
+            (out_rate, 0)
         };
         let start_offset_ms = track.start_ms.unwrap_or(0);
         let ff = FfmpegDecoder::open(&track.path, start_offset_ms, src_rate)
@@ -91,6 +99,7 @@ impl OpenedDecoder {
             rg_linear,
             backend: DecoderBackend::Ffmpeg(ff),
             src_rate,
+            reported_src_rate,
             resampler,
             resample_in: Vec::new(),
             resample_in_pos: 0,
@@ -120,6 +129,7 @@ impl OpenedDecoder {
             rg_linear,
             backend: DecoderBackend::Symphonia(sym),
             src_rate,
+            reported_src_rate: src_rate,
             resampler,
             resample_in: Vec::new(),
             resample_in_pos: 0,

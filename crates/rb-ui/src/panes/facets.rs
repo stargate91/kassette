@@ -84,7 +84,7 @@ pub(crate) fn show_facets_pane(
     ui.horizontal_wrapped(|ui| {
         ui.strong("Facets");
         if app.facets.has_active_filter() && ui.small_button("Reset All").clicked() {
-            action.facet_reset = true;
+            action.library.facet_reset = true;
         }
         ui.label(
             RichText::new("Click to browse · Double-click to play · Right-click or drag to playlists")
@@ -116,7 +116,7 @@ pub(crate) fn show_facets_pane(
                     .show_ui(ui, |ui| {
                         for &(lbl, pat) in FACET_PATTERN_PRESETS {
                             if ui.selectable_label(cur_pat == pat, lbl).clicked() {
-                                action.facet_pattern_change = Some((col_idx, pat.to_string()));
+                                action.library.facet_pattern_change = Some((col_idx, pat.to_string()));
                             }
                         }
                     });
@@ -149,7 +149,7 @@ pub(crate) fn show_facets_pane(
                                 )
                                 .clicked()
                             {
-                                action.facet_select = Some((col_idx, None));
+                                action.library.facet_select = Some((col_idx, None));
                             }
                         } else if let Some((val, count)) = entries.get(r - 1) {
                             let is_sel = selected_val.is_some_and(|s| s == val);
@@ -159,10 +159,10 @@ pub(crate) fn show_facets_pane(
                                     .sense(Sense::click_and_drag()),
                             );
                             if resp.clicked() {
-                                action.facet_select = Some((col_idx, Some(val.clone())));
+                                action.library.facet_select = Some((col_idx, Some(val.clone())));
                             }
                             if resp.double_clicked() {
-                                action.facet_play = Some((col_idx, val.clone()));
+                                action.library.facet_play = Some((col_idx, val.clone()));
                             }
                             if resp.drag_started() {
                                 let ids = facet_matching_ids(app, col_idx, val);

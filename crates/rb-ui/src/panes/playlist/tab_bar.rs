@@ -29,16 +29,16 @@ pub(super) fn draw_playlist_tab_bar(
                 .sense(Sense::click_and_drag());
             let resp = ui.add(tab_btn);
             if resp.clicked() {
-                action.switch_playlist = Some(idx);
+                action.playlist.switch_playlist = Some(idx);
             }
             if resp.middle_clicked() && pl_count > 1 {
-                action.delete_playlist = Some(idx);
+                action.playlist.delete_playlist = Some(idx);
             }
             if resp.double_clicked() && !is_auto {
-                action.rename_playlist = Some(idx);
+                action.playlist.rename_playlist = Some(idx);
             }
             if resp.drag_started() {
-                action.set_dragging_tab = Some(Some(idx));
+                action.playlist.set_dragging_tab = Some(Some(idx));
             }
             if let Some(src_tab) = app.dragging_tab
                 && src_tab != idx
@@ -54,7 +54,7 @@ pub(super) fn draw_playlist_tab_bar(
                     egui::Stroke::new(2.0, tokens.accent),
                 );
                 if ui.input(|i| i.pointer.any_released()) {
-                    action.reorder_playlist_tab = Some((src_tab, idx));
+                    action.playlist.reorder_playlist_tab = Some((src_tab, idx));
                 }
             }
 
@@ -73,7 +73,7 @@ pub(super) fn draw_playlist_tab_bar(
                 if let Some(payload) = resp.dnd_release_payload::<DragTracksPayload>()
                     && payload.source_playlist_idx != Some(idx)
                 {
-                    action.drop_tracks_to_playlist =
+                    action.playlist.drop_tracks_to_playlist =
                         Some((Some(idx), payload.track_ids.clone()));
                 }
             }
@@ -88,20 +88,20 @@ pub(super) fn draw_playlist_tab_bar(
                 }
                 if !os_dropped.is_empty() {
                     let target = (!is_auto).then_some(idx);
-                    action.drop_os_paths_to_playlist = Some((target, os_dropped.to_vec()));
+                    action.playlist.drop_os_paths_to_playlist = Some((target, os_dropped.to_vec()));
                 }
             }
             resp.context_menu(|ui| {
                 if !is_auto && ui.button("Rename Playlist...").clicked() {
-                    action.rename_playlist = Some(idx);
+                    action.playlist.rename_playlist = Some(idx);
                     ui.close();
                 }
                 if is_auto && ui.button("Edit Autoplaylist...").clicked() {
-                    action.edit_autoplaylist = Some(idx);
+                    action.playlist.edit_autoplaylist = Some(idx);
                     ui.close();
                 }
                 if ui.button("Duplicate Playlist").clicked() {
-                    action.duplicate_playlist = Some(idx);
+                    action.playlist.duplicate_playlist = Some(idx);
                     ui.close();
                 }
                 if !is_auto && pl.tracks.len() >= 2 {
@@ -113,7 +113,7 @@ pub(super) fn draw_playlist_tab_bar(
                             (PlaylistSortField::Randomize, "Randomize (Shuffle)"),
                         ] {
                             if ui.button(lbl).clicked() {
-                                action.sort_playlist = Some((idx, field));
+                                action.playlist.sort_playlist = Some((idx, field));
                                 ui.close();
                             }
                         }
@@ -122,7 +122,7 @@ pub(super) fn draw_playlist_tab_bar(
                 if pl_count > 1 {
                     ui.separator();
                     if ui.button("Close Playlist").clicked() {
-                        action.delete_playlist = Some(idx);
+                        action.playlist.delete_playlist = Some(idx);
                         ui.close();
                     }
                 }
@@ -130,9 +130,9 @@ pub(super) fn draw_playlist_tab_bar(
         }
         if app.dragging_tab.is_some()
             && ui.input(|i| i.pointer.any_released())
-            && action.reorder_playlist_tab.is_none()
+            && action.playlist.reorder_playlist_tab.is_none()
         {
-            action.set_dragging_tab = Some(None);
+            action.playlist.set_dragging_tab = Some(None);
         }
         let plus_resp = icon_button(
             ui,
@@ -143,7 +143,7 @@ pub(super) fn draw_playlist_tab_bar(
             tokens.accent,
         );
         if plus_resp.clicked() {
-            action.new_playlist = true;
+            action.playlist.new_playlist = true;
         }
         if plus_resp.dnd_hover_payload::<DragTracksPayload>().is_some()
             || (os_hovered && ui.rect_contains_pointer(plus_resp.rect))
@@ -156,9 +156,9 @@ pub(super) fn draw_playlist_tab_bar(
             );
         }
         if let Some(payload) = plus_resp.dnd_release_payload::<DragTracksPayload>() {
-            action.drop_tracks_to_playlist = Some((None, payload.track_ids.clone()));
+            action.playlist.drop_tracks_to_playlist = Some((None, payload.track_ids.clone()));
         } else if !os_dropped.is_empty() && ui.rect_contains_pointer(plus_resp.rect) {
-            action.drop_os_paths_to_playlist = Some((None, os_dropped.to_vec()));
+            action.playlist.drop_os_paths_to_playlist = Some((None, os_dropped.to_vec()));
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -166,7 +166,7 @@ pub(super) fn draw_playlist_tab_bar(
                 .selectable_label(app.group_by_album, "Group Albums")
                 .on_hover_text("Show visual album group headers inside the playlist");
             if grp_resp.clicked() {
-                action.toggle_group_albums = true;
+                action.playlist.toggle_group_albums = true;
             }
 
             // Inline Quick Filter (works in all layouts, even when AlbumList is closed)
@@ -176,11 +176,11 @@ pub(super) fn draw_playlist_tab_bar(
                     .on_hover_text("Save current filter as Autoplaylist")
                     .clicked()
                 {
-                    action.save_filter_as_autoplaylist = Some(app.search_query.clone());
+                    action.playlist.save_filter_as_autoplaylist = Some(app.search_query.clone());
                 }
                 if clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
                     app.search_query.clear();
-                    action.rebuild_filter = true;
+                    action.playlist.rebuild_filter = true;
                 }
             }
             let filter_w = (ui.available_width() * 0.42).clamp(110.0, 230.0);
@@ -195,9 +195,9 @@ pub(super) fn draw_playlist_tab_bar(
             }
             if search_resp.changed() {
                 if app.tracks.len() > 1500 {
-                    action.schedule_filter_debounce = true;
+                    action.playlist.schedule_filter_debounce = true;
                 } else {
-                    action.rebuild_filter = true;
+                    action.playlist.rebuild_filter = true;
                 }
             }
             let (ico_r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());

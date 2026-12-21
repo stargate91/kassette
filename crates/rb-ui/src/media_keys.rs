@@ -4,7 +4,7 @@ use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
 use std::time::Duration;
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub struct OsMediaControls {
     inner: Option<MediaControls>,
@@ -17,10 +17,15 @@ impl OsMediaControls {
 
         #[allow(unused_mut)]
         let mut hwnd: Option<*mut std::ffi::c_void> = None;
-        if let Ok(handle) = cc.window_handle()
-            && let RawWindowHandle::Win32(win32) = handle.as_raw()
-        {
-            hwnd = Some(win32.hwnd.get() as *mut std::ffi::c_void);
+        match cc.window_handle() {
+            Ok(handle) => {
+                if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                    hwnd = Some(win32.hwnd.get() as *mut std::ffi::c_void);
+                }
+            }
+            Err(e) => {
+                warn!("Failed to query window handle for OS media controls: {e}");
+            }
         }
 
         let config = PlatformConfig {
@@ -32,7 +37,9 @@ impl OsMediaControls {
         let inner = match MediaControls::new(config) {
             Ok(mut controls) => {
                 if let Err(e) = controls.attach(move |ev| {
-                    let _ = tx.send(ev);
+                    if let Err(send_err) = tx.send(ev) {
+                        debug!("OS media event dropped (receiver closed): {send_err}");
+                    }
                 }) {
                     warn!("Failed to attach OS media controls: {e:?}");
                     None

@@ -86,35 +86,21 @@ fn default_panel_opacity() -> f32 {
     0.84
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeConfig {
     pub preset: ThemePreset,
     pub row_height: f32,
     pub font_scale: f32,
     pub accent_rgb: [u8; 3],
-    #[serde(default)]
     pub adaptive_accent: bool,
-    #[serde(default)]
     pub dock_position: PlayerDockPosition,
-    #[serde(default)]
     pub background_mode: WorkspaceBackdropMode,
-    #[serde(default)]
     pub background_image_path: Option<PathBuf>,
-    #[serde(default = "default_background_dim")]
     pub background_dim: f32,
-    #[serde(default = "default_background_blur")]
     pub background_blur: f32,
-    #[serde(default = "default_panel_opacity")]
     pub panel_opacity: f32,
-    #[serde(default = "default_true")]
     pub accent_from_background: bool,
-    #[serde(default)]
     pub audio_reactive_glow: bool,
-    #[serde(default)]
     pub audio_reactive_backdrop: bool,
 }
 
@@ -539,19 +525,6 @@ mod tests {
         let img = ColorImage::new([3, 1], pixels);
         let accent = extract_dominant_accent(&img).expect("expected vibrant accent");
         assert!(accent[2] > accent[0], "expected cyan-blue dominant channel: {accent:?}");
-    }
-
-    #[test]
-    fn theme_config_backward_compat_deserializes_without_backdrop_fields() {
-        let legacy_json = r#"{"preset":"KassetteMidnight","row_height":22.0,"font_scale":1.0,"accent_rgb":[82,214,145]}"#;
-        let parsed: ThemeConfig = serde_json::from_str(legacy_json).unwrap();
-        assert_eq!(parsed.background_mode, WorkspaceBackdropMode::None);
-        assert_eq!(parsed.background_image_path, None);
-        assert!((parsed.panel_opacity - 0.84).abs() < 1e-4);
-        assert!((parsed.background_dim - 0.55).abs() < 1e-4);
-        assert!(parsed.accent_from_background);
-        assert!(!parsed.audio_reactive_glow);
-        assert!(!parsed.audio_reactive_backdrop);
     }
 }
 

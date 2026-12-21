@@ -234,16 +234,9 @@ pub struct Track {
     pub tags: TagMap,
     pub rating: Option<u8>,
     pub play_count: u32,
-    #[serde(default)]
     pub added_unix_secs: i64,
-    #[serde(default)]
     pub last_played_unix_secs: Option<i64>,
-    #[serde(default = "default_true")]
     pub in_library: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Track {

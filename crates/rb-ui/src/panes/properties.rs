@@ -123,7 +123,7 @@ fn draw_properties_contents(
             .clicked()
             && let Some(ref draft) = app.tag_draft
         {
-            action.save_tags = Some(draft.clone());
+            action.tools.save_tags = Some(draft.clone());
             close_modal = true;
         }
         if ui
@@ -131,10 +131,10 @@ fn draw_properties_contents(
             .clicked()
             && let Some(ref draft) = app.tag_draft
         {
-            action.save_tags = Some(draft.clone());
+            action.tools.save_tags = Some(draft.clone());
         }
         if is_dirty && ui.button("Discard").clicked() {
-            action.discard_tags = true;
+            action.tools.discard_tags = true;
         }
         if ui.button("Scan RG").clicked() {
             let tracks: Vec<Track> = target_ids
@@ -142,9 +142,9 @@ fn draw_properties_contents(
                 .filter_map(|&tid| app.get_track(tid).cloned())
                 .collect();
             if tracks.len() >= 2 {
-                action.scan_album_rg_tracks = Some(tracks);
+                action.tools.scan_album_rg_tracks = Some(tracks);
             } else if let Some(first) = tracks.into_iter().next() {
-                action.scan_rg_tracks.push(first);
+                action.tools.scan_rg_tracks.push(first);
             }
         }
         if ui.button("Close").clicked() {
@@ -407,7 +407,7 @@ fn draw_properties_contents(
             .show(ui, |ui| {
                 ui.strong("Rating");
                 if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
-                    action.set_rating = Some((target_ids.to_vec(), new_rating));
+                    action.tools.set_rating = Some((target_ids.to_vec(), new_rating));
                 }
                 ui.end_row();
 

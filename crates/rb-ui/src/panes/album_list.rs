@@ -32,17 +32,17 @@ fn node_context_menu(
             (node.track_ids.as_ref().clone(), None)
         };
         if ui.button("Play").clicked() {
-            action.play_library_tracks = Some((play_ids, start_tid));
+            action.library.play_library_tracks = Some((play_ids, start_tid));
             ui.close();
             return;
         }
         if ui.button("Add to Playback Queue").clicked() {
-            action.queue_add = Some((node.track_ids.as_ref().clone(), false));
+            action.queue.queue_add = Some((node.track_ids.as_ref().clone(), false));
             ui.close();
             return;
         }
         if ui.button("Queue Next").clicked() {
-            action.queue_add = Some((node.track_ids.as_ref().clone(), true));
+            action.queue.queue_add = Some((node.track_ids.as_ref().clone(), true));
             ui.close();
             return;
         }
@@ -63,9 +63,9 @@ fn node_context_menu(
         ] {
             if ui.button(txt).clicked() {
                 if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
-                    action.album_context = Some((kind, art.clone(), alb_opt.clone()));
+                    action.library.album_context = Some((kind, art.clone(), alb_opt.clone()));
                 } else {
-                    action.library_node_context =
+                    action.library.library_node_context =
                         Some((kind, label.to_string(), node.track_ids.as_ref().clone()));
                 }
                 ui.close();
@@ -82,7 +82,7 @@ fn node_context_menu(
                             pl.name.clone()
                         };
                         if ui.button(item_label).clicked() {
-                            action.send_to_playlist = Some((p_idx, node.track_ids.as_ref().clone()));
+                            action.playlist.send_to_playlist = Some((p_idx, node.track_ids.as_ref().clone()));
                             ui.close();
                         }
                     }
@@ -189,7 +189,7 @@ fn draw_flat_library_row(
             resp = resp.on_hover_text(tip);
         }
         if resp.clicked() {
-            action.select_library_node = Some((Some(node.key.clone()), Some(tid)));
+            action.library.select_library_node = Some((Some(node.key.clone()), Some(tid)));
         }
         if resp.double_clicked() {
             let ids = if row.sibling_ids.is_empty() {
@@ -197,7 +197,7 @@ fn draw_flat_library_row(
             } else {
                 row.sibling_ids.as_ref().clone()
             };
-            action.play_library_tracks = Some((ids, Some(tid)));
+            action.library.play_library_tracks = Some((ids, Some(tid)));
         }
         if resp.drag_started() {
             resp.dnd_set_drag_payload(DragTracksPayload {
@@ -245,11 +245,11 @@ fn draw_flat_library_row(
         })
         .inner;
     if resp.clicked() {
-        action.select_library_node =
+        action.library.select_library_node =
             Some((Some(node.key.clone()), node.track_ids.first().copied()));
     }
     if resp.double_clicked() {
-        action.play_library_tracks = Some((node.track_ids.as_ref().clone(), None));
+        action.library.play_library_tracks = Some((node.track_ids.as_ref().clone(), None));
     }
     if resp.drag_started() {
         resp.dnd_set_drag_payload(DragTracksPayload {
@@ -281,7 +281,7 @@ pub(crate) fn show_album_list(
                         .selectable_value(&mut selected_mode, mode, mode.label())
                         .changed()
                     {
-                        action.library_view_mode = Some(mode);
+                        action.library.library_view_mode = Some(mode);
                     }
                 }
             });
@@ -381,10 +381,10 @@ pub(crate) fn show_album_list(
                         .sense(Sense::click_and_drag()),
                     );
                     if all_resp.clicked() {
-                        action.select_library_node = Some((None, None));
+                        action.library.select_library_node = Some((None, None));
                     }
                     if all_resp.double_clicked() && !all_ids.is_empty() {
-                        action.play_library_tracks = Some((all_ids.as_ref().clone(), None));
+                        action.library.play_library_tracks = Some((all_ids.as_ref().clone(), None));
                     }
                     if all_resp.drag_started() {
                         all_resp.dnd_set_drag_payload(DragTracksPayload {

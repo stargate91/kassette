@@ -607,14 +607,18 @@ impl RustbarApp {
                     self.lyrics.lines = lines;
                     self.lyrics.is_synced = synced;
                     self.lyrics.last_scrolled = None;
+                    self.lyrics.fetch_status = None;
                 }
                 self.log("Fetched lyrics from LRCLIB.");
             }
             Ok(None) => {
+                self.lyrics.fetch_status =
+                    Some((track_id, "No matching lyrics found on LRCLIB.".into()));
                 self.log("No matching lyrics found on LRCLIB.");
             }
             Err(e) => {
                 warn!("LRCLIB lookup failed: {e}");
+                self.lyrics.fetch_status = Some((track_id, format!("Fetch failed: {e}")));
                 self.log(format!("Lyrics fetch failed: {e}"));
             }
         }

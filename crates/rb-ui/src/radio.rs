@@ -60,11 +60,10 @@ pub(crate) fn search_radio_stations(
     query: &str,
     tag: &str,
 ) -> Result<Vec<RadioStation>, String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(8)))
-        .user_agent("Kassette/0.1 (Desktop Audio Player)")
-        .build()
-        .new_agent();
+    let agent = crate::lyrics_fetch::build_http_agent(
+        Duration::from_secs(8),
+        "Kassette/0.1 (Desktop Audio Player)",
+    );
 
     let mut params = vec![
         "hidebroken=true".to_string(),

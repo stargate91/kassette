@@ -175,11 +175,7 @@ pub(crate) fn search_releases(artist: &str, album: &str) -> Result<Vec<MbRelease
         (true, true) => return Err("Enter an artist or album name to search MusicBrainz.".into()),
     };
 
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .user_agent(MB_USER_AGENT)
-        .build()
-        .new_agent();
+    let agent = crate::lyrics_fetch::build_http_agent(Duration::from_secs(10), MB_USER_AGENT);
 
     let url = format!(
         "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=12",
@@ -200,11 +196,7 @@ pub(crate) fn fetch_release_details_and_cover(
     mbid: &str,
     fetch_cover: bool,
 ) -> Result<(MbReleaseCandidate, Option<Vec<u8>>), String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(12)))
-        .user_agent(MB_USER_AGENT)
-        .build()
-        .new_agent();
+    let agent = crate::lyrics_fetch::build_http_agent(Duration::from_secs(12), MB_USER_AGENT);
 
     let url = format!(
         "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artists+labels&fmt=json",

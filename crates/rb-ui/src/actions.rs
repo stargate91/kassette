@@ -579,6 +579,7 @@ impl PendingAction {
             && let Some(t) = app.get_track(tid).cloned()
         {
             app.lyrics.fetching = Some(tid);
+            app.lyrics.fetch_status = None;
             app.active_bg_jobs += 1;
             let artist = rb_titlefmt::resolve_field("artist", &t).text;
             let title = rb_titlefmt::resolve_field("title", &t).text;

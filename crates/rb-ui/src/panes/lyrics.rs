@@ -13,6 +13,7 @@ pub(crate) struct LyricsState {
     pub(crate) backdrop: bool,
     pub(crate) loading: Option<TrackId>,
     pub(crate) fetching: Option<TrackId>,
+    pub(crate) fetch_status: Option<(TrackId, String)>,
     pub(crate) last_scrolled: Option<usize>,
 }
 
@@ -26,6 +27,7 @@ impl LyricsState {
             backdrop,
             loading: None,
             fetching: None,
+            fetch_status: None,
             last_scrolled: None,
         }
     }
@@ -180,6 +182,14 @@ pub(crate) fn show_lyrics_pane(
         app.lyrics.lines.clear();
         app.lyrics.is_synced = false;
         app.lyrics.last_scrolled = None;
+        if app
+            .lyrics
+            .fetch_status
+            .as_ref()
+            .is_some_and(|(id, _)| *id != tid)
+        {
+            app.lyrics.fetch_status = None;
+        }
         if let Some(t) = app.get_track(tid).cloned() {
             app.lyrics.loading = Some(tid);
             crate::jobs::spawn_load_local_lyrics(
@@ -213,13 +223,28 @@ pub(crate) fn show_lyrics_pane(
     }
 
     if app.lyrics.lines.is_empty() {
-        let msg = if app.lyrics.loading == Some(tid) {
-            "Loading lyrics..."
+        let status_msg = app
+            .lyrics
+            .fetch_status
+            .as_ref()
+            .filter(|(id, _)| *id == tid)
+            .map(|(_, s)| s.as_str());
+        let (msg, col) = if app.lyrics.fetching == Some(tid) {
+            ("Fetching lyrics from LRCLIB...", tokens.accent)
+        } else if app.lyrics.loading == Some(tid) {
+            ("Loading lyrics...", tokens.text_muted)
+        } else if let Some(s) = status_msg {
+            let c = if s.starts_with("Fetch failed") {
+                tokens.danger
+            } else {
+                tokens.text_muted
+            };
+            (s, c)
         } else {
-            "No lyrics found."
+            ("No lyrics found.", tokens.text_muted)
         };
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(msg).color(tokens.text_muted));
+            ui.label(RichText::new(msg).color(col));
         });
         return;
     }

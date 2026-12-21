@@ -46,6 +46,19 @@ fn pick_entry_lyrics(entry: LrclibEntry) -> Option<String> {
         .or_else(|| entry.plain_lyrics.filter(|s| !s.trim().is_empty()))
 }
 
+pub(crate) fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .build();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .user_agent(user_agent)
+        .tls_config(tls)
+        .build()
+        .new_agent()
+}
+
 pub(crate) fn fetch_lyrics_lrclib(
     artist: &str,
     title: &str,
@@ -55,14 +68,13 @@ pub(crate) fn fetch_lyrics_lrclib(
     if title.trim().is_empty() {
         return Err("Track has no title metadata for LRCLIB lookup".into());
     }
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(8)))
-        .build();
-    let agent: ureq::Agent = config.into();
+    let agent = build_http_agent(
+        Duration::from_secs(8),
+        "Kassette/0.1.0 (https://github.com/stargate91/kassette)",
+    );
 
     let mut req = agent
         .get("https://lrclib.net/api/get")
-        .header("User-Agent", "Kassette/0.1.0 (https://github.com/stargate91/kassette)")
         .query("track_name", title.trim());
     if !artist.trim().is_empty() {
         req = req.query("artist_name", artist.trim());
@@ -91,7 +103,6 @@ pub(crate) fn fetch_lyrics_lrclib(
     // Fallback to /api/search when exact duration/album match returns 404.
     let mut sreq = agent
         .get("https://lrclib.net/api/search")
-        .header("User-Agent", "Kassette/0.1.0 (https://github.com/stargate91/kassette)")
         .query("track_name", title.trim());
     if !artist.trim().is_empty() {
         sreq = sreq.query("artist_name", artist.trim());
@@ -102,11 +113,36 @@ pub(crate) fn fetch_lyrics_lrclib(
                 .body_mut()
                 .read_to_string()
                 .map_err(|e| format!("Failed to read LRCLIB search response: {e}"))?;
-            extract_best_lyrics_from_search(&body)
+            if let Some(found) = extract_best_lyrics_from_search(&body)? {
+                return Ok(Some(found));
+            }
         }
-        Err(ureq::Error::StatusCode(404)) => Ok(None),
-        Err(e) => Err(format!("LRCLIB search failed: {e}")),
+        Err(ureq::Error::StatusCode(404)) => {}
+        Err(e) => return Err(format!("LRCLIB search failed: {e}")),
     }
+
+    // Broad fallback query using primary artist + title if structured fields missed.
+    let primary_artist = artist.split(',').next().unwrap_or("").trim();
+    if !primary_artist.is_empty() {
+        let q = format!("{primary_artist} {}", title.trim());
+        match agent
+            .get("https://lrclib.net/api/search")
+            .query("q", q)
+            .call()
+        {
+            Ok(mut resp) => {
+                let body = resp
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| format!("Failed to read LRCLIB query response: {e}"))?;
+                return extract_best_lyrics_from_search(&body);
+            }
+            Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            Err(e) => return Err(format!("LRCLIB query failed: {e}")),
+        }
+    }
+
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -129,6 +165,15 @@ mod tests {
         assert_eq!(
             extract_best_lyrics_from_search(search).unwrap().as_deref(),
             Some("[00:05.00]Synced hit")
+        );
+    }
+
+    #[test]
+    fn http_agent_explicitly_selects_native_tls_provider() {
+        let agent = build_http_agent(Duration::from_secs(5), "KassetteTest/0.1");
+        assert_eq!(
+            agent.config().tls_config().provider(),
+            ureq::tls::TlsProvider::NativeTls
         );
     }
 }

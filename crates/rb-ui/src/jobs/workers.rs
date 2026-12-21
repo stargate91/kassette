@@ -117,7 +117,12 @@ pub(crate) fn spawn_lyrics_fetch(tid: TrackId, track: Track, tx: Sender<BgJobMsg
     let album = rb_titlefmt::resolve_field("album", &track).text;
     let dur_secs = track.effective_duration_ms() / 1000;
     std::thread::spawn(move || {
-        let result = crate::lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs)
+        })) {
+            Ok(res) => res,
+            Err(_) => Err("Lyrics fetch worker panicked unexpectedly".into()),
+        };
         let _ = tx.send(BgJobMsg::LyricsFetched {
             track_id: tid,
             result,
@@ -714,6 +719,13 @@ pub(crate) fn spawn_import_paths(
         }
 
         if media_paths.is_empty() {
+            let _ = tx.send(BgJobMsg::ImportPathsDone {
+                target_playlist_idx,
+                tracks: Vec::new(),
+                added_ids: Vec::new(),
+                label,
+                auto_play_first: false,
+            });
             return;
         }
 

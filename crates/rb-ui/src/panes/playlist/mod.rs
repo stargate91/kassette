@@ -4,6 +4,8 @@ mod menus;
 mod tab_bar;
 mod table;
 
+pub(crate) use hero_banner::HeroBannerCache;
+
 use crate::RustbarApp;
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::PlaylistDisplayRow;

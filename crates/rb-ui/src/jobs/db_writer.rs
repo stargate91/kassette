@@ -10,6 +10,10 @@ pub(crate) enum DbWriteMsg {
     SavePlaylist(Playlist),
     IncrementPlayCount(TrackId),
     SetTracksRating(Vec<TrackId>, Option<u8>),
+    RemoveLibraryRoot {
+        root: PathBuf,
+        remaining_roots: Vec<PathBuf>,
+    },
 }
 
 pub(crate) fn spawn_playlist_writer(
@@ -67,6 +71,23 @@ pub(crate) fn spawn_playlist_writer(
                                 let _ = bg_tx.send(BgJobMsg::Warning(format!(
                                     "Failed to save track rating: {e}"
                                 )));
+                            }
+                        }
+                        DbWriteMsg::RemoveLibraryRoot {
+                            root,
+                            remaining_roots,
+                        } => {
+                            if let Err(e) = db.remove_root(&root) {
+                                warn!("Failed to remove root {}: {e}", root.display());
+                                let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                                    "DB error removing root {}: {e}",
+                                    root.display()
+                                )));
+                            }
+                            if let Err(e) = db.demote_tracks_outside_roots(&remaining_roots) {
+                                warn!(
+                                    "Failed to update library membership after root removal: {e}"
+                                );
                             }
                         }
                     }

@@ -75,7 +75,6 @@ impl SpectrumAnalyzer {
         channels: usize,
         sample_rate: u32,
     ) -> [f32; SPECTRUM_BANDS] {
-        const FFT_HOP_FRAMES: usize = 768;
         let ch = channels.max(1);
         let mut pushed_frames = 0_usize;
         for frame in samples.chunks_exact(ch) {
@@ -88,6 +87,20 @@ impl SpectrumAnalyzer {
             self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
             pushed_frames += 1;
         }
+        self.finish_push(pushed_frames, sample_rate)
+    }
+
+    /// Feeds pre-mixed mono samples and returns updated 32 normalized log bands.
+    pub fn push_mono(&mut self, mono_samples: &[f32], sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
+        for &mono in mono_samples {
+            self.ring[self.ring_pos] = mono;
+            self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
+        }
+        self.finish_push(mono_samples.len(), sample_rate)
+    }
+
+    fn finish_push(&mut self, pushed_frames: usize, sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
+        const FFT_HOP_FRAMES: usize = 512;
         self.frames_since_fft += pushed_frames;
         if self.frames_since_fft < FFT_HOP_FRAMES {
             return self.bands;

@@ -132,8 +132,13 @@ impl RustbarApp {
 
     pub(crate) fn rebuild_facets(&mut self) {
         self.facets_dirty = false;
-        self.facets.recompile();
         let col_count = self.facets.patterns.len();
+        if self.facets.compiled.len() != col_count
+            || self.facets.selected.len() != col_count
+            || self.facets.cached_cols.len() != col_count
+        {
+            self.facets.recompile();
+        }
         let mut pool: Vec<&Track> = self.tracks.iter().filter(|t| t.in_library).collect();
         for col in 0..col_count {
             let Some(Some(tf)) = self.facets.compiled.get(col) else {

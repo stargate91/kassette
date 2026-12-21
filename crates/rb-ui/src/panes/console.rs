@@ -33,11 +33,17 @@ pub(crate) fn show_console(app: &mut RustbarApp, ui: &mut egui::Ui) {
         }
     });
     ui.separator();
+    let row_h = ui.text_style_height(&egui::TextStyle::Small).max(16.0);
+    let len = app.console_log.len();
     egui::ScrollArea::vertical()
+        .id_salt("console_log_scroll")
         .stick_to_bottom(true)
-        .show(ui, |ui| {
-            for line in &app.console_log {
-                ui.label(RichText::new(line).monospace().small());
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, len, |ui, row_range| {
+            for idx in row_range {
+                if let Some(line) = app.console_log.get(idx) {
+                    ui.add(egui::Label::new(RichText::new(line).monospace().small()).truncate());
+                }
             }
         });
 }

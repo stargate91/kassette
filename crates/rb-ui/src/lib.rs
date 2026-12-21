@@ -62,17 +62,20 @@ use modals::{
 };
 use panes::insights::ListeningInsights;
 use panes::lyrics::LyricsState;
+use panes::playlist::HeroBannerCache;
+use panes::properties::PropertiesSummaryCache;
 use panes::radio::RadioState;
 use panes::spectrum::{SpectrumStyle, SpectrumVisualState};
 use panes::vumeter::{VuBallistics, VuMeterStyle};
 use panes::{RustbarTileBehavior, has_live_visualizer, has_spectrum_pane};
 use playback::PlaybackController;
 use playback_order::PlaylistSnapshot;
+use player_bar::DockTrackMeta;
 use playlist_state::PlaylistDisplayRow;
-use rb_audio::AudioEngine;
+use rb_audio::{AudioEngine, SpectrumAnalyzer};
 use rb_core::{PlaybackState, Playlist, PlaylistId, Track, TrackId};
 use rb_library::{LibraryDb, LibraryWatcher};
-use rb_titlefmt::TitleFormat;
+use rb_titlefmt::{QueryExpr, TitleFormat};
 use shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use state::{
     AlbumCard, AlbumSortMode, FacetState, LibraryTreeNode, LibraryViewMode, PersistedUiState,
@@ -105,6 +108,7 @@ pub struct RustbarApp {
 
     pub(crate) tracks: Vec<Track>,
     pub(crate) track_index: HashMap<TrackId, usize>,
+    pub(crate) path_index: HashMap<PathBuf, TrackId>,
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) active_playlist_idx: usize,
     pub(crate) visible_track_ids: Vec<TrackId>,
@@ -126,6 +130,7 @@ pub struct RustbarApp {
     pub(crate) dragging_tab: Option<usize>,
     pub(crate) dragging_col: Option<usize>,
     pub(crate) search_query: String,
+    pub(crate) cached_search_query: Option<(String, Option<QueryExpr>)>,
     pub(crate) pending_playlist_filter_at: Option<Instant>,
     pub(crate) focus_search_requested: bool,
     pub(crate) album_filter: Option<(String, Option<String>)>,
@@ -139,10 +144,16 @@ pub struct RustbarApp {
     pub(crate) library_roots: Vec<PathBuf>,
     pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
     pub(crate) album_tree_dirty: bool,
+    pub(crate) album_tree_building: bool,
+    pub(crate) album_tree_gen: u64,
     pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
     pub(crate) album_cards_dirty: bool,
+    pub(crate) album_cards_building: bool,
+    pub(crate) album_cards_gen: u64,
     pub(crate) cached_insights: Arc<ListeningInsights>,
     pub(crate) insights_dirty: bool,
+    pub(crate) insights_building: bool,
+    pub(crate) insights_gen: u64,
     pub(crate) facets_dirty: bool,
     pub(crate) cached_all_library_ids: Arc<Vec<TrackId>>,
     pub(crate) cached_library_count: usize,
@@ -174,6 +185,7 @@ pub struct RustbarApp {
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],
     pub(crate) window_icon_accent: Option<[u8; 3]>,
+    pub(crate) pending_icon_accent: Option<[u8; 3]>,
     pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
     pub(crate) backdrop: BackdropState,
     pub(crate) backdrop_rendered: bool,
@@ -188,6 +200,9 @@ pub struct RustbarApp {
     pub(crate) lyrics: LyricsState,
     pub(crate) spectrum_style: SpectrumStyle,
     pub(crate) spectrum_visual: SpectrumVisualState,
+    pub(crate) spectrum_analyzer: SpectrumAnalyzer,
+    pub(crate) spectrum_cursor: u64,
+    pub(crate) spectrum_scratch: Vec<f32>,
     pub(crate) vu_meter_style: VuMeterStyle,
     pub(crate) vu_ballistics: VuBallistics,
     pub(crate) mini_mode: bool,
@@ -210,6 +225,10 @@ pub struct RustbarApp {
     pub(crate) command_palette: CommandPaletteState,
     pub(crate) properties_modal_open: bool,
     pub(crate) properties_modal_ids: Vec<TrackId>,
+    pub(crate) status_text_cache: Option<(TrackId, u64, Arc<str>)>,
+    pub(crate) dock_meta_cache: Option<Arc<DockTrackMeta>>,
+    pub(crate) hero_banner_cache: Option<HeroBannerCache>,
+    pub(crate) properties_cache: Option<PropertiesSummaryCache>,
 
     pub(crate) radio: RadioState,
 
@@ -388,6 +407,7 @@ impl RustbarApp {
             suppress_fs_watcher_until: None,
             tracks,
             track_index: HashMap::new(),
+            path_index: HashMap::new(),
             playlists,
             active_playlist_idx: 0,
             visible_track_ids: Vec::new(),
@@ -407,6 +427,7 @@ impl RustbarApp {
             dragging_tab: None,
             dragging_col: None,
             search_query: String::new(),
+            cached_search_query: None,
             pending_playlist_filter_at: None,
             focus_search_requested: false,
             album_filter: None,
@@ -420,10 +441,16 @@ impl RustbarApp {
             library_roots: roots,
             cached_album_tree: Arc::new(Vec::new()),
             album_tree_dirty: true,
+            album_tree_building: false,
+            album_tree_gen: 1,
             cached_album_cards: Arc::new(Vec::new()),
             album_cards_dirty: true,
+            album_cards_building: false,
+            album_cards_gen: 1,
             cached_insights: Arc::new(ListeningInsights::default()),
             insights_dirty: true,
+            insights_building: false,
+            insights_gen: 1,
             facets_dirty: true,
             cached_all_library_ids: Arc::new(Vec::new()),
             cached_library_count: 0,
@@ -459,6 +486,7 @@ impl RustbarApp {
             active_tokens,
             last_effective_accent,
             window_icon_accent: None,
+            pending_icon_accent: None,
             adaptive_accent_rgb: None,
             backdrop: BackdropState::default(),
             backdrop_rendered: false,
@@ -472,6 +500,9 @@ impl RustbarApp {
             lyrics: LyricsState::new(p.lyrics_backdrop),
             spectrum_style: p.spectrum_style,
             spectrum_visual: SpectrumVisualState::default(),
+            spectrum_analyzer: SpectrumAnalyzer::new(),
+            spectrum_cursor: 0,
+            spectrum_scratch: Vec::with_capacity(2048),
             vu_meter_style: p.vu_meter_style,
             vu_ballistics: VuBallistics::default(),
             mini_mode: false,
@@ -493,6 +524,10 @@ impl RustbarApp {
             command_palette: CommandPaletteState::default(),
             properties_modal_open: false,
             properties_modal_ids: Vec::new(),
+            status_text_cache: None,
+            dock_meta_cache: None,
+            hero_banner_cache: None,
+            properties_cache: None,
             radio: RadioState::default(),
             console_log: startup_logs,
             bg_tx,
@@ -514,14 +549,7 @@ impl RustbarApp {
             app.log("Running in Portable Mode.");
         }
         if !startup_paths.is_empty() {
-            let had_count = app.tracks.len();
-            let prev_pl = app.active_playlist_idx;
-            app.import_files(startup_paths);
-            if (app.tracks.len() > had_count || app.active_playlist_idx != prev_pl)
-                && !app.visible_track_ids.is_empty()
-            {
-                app.play_visible_row(0);
-            }
+            app.import_files_with_autoplay(startup_paths, true);
         }
         app
     }
@@ -702,12 +730,11 @@ impl eframe::App for RustbarApp {
             self.last_effective_accent = effective_accent;
             self.active_tokens = apply_theme(&ctx, &self.theme, Some(effective_accent));
         }
-        if self.window_icon_accent != Some(effective_accent) {
-            self.window_icon_accent = Some(effective_accent);
-            self.tray.set_accent(effective_accent);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
-                build_cassette_icon_data(effective_accent, 64),
-            ))));
+        if self.window_icon_accent != Some(effective_accent)
+            && self.pending_icon_accent != Some(effective_accent)
+        {
+            self.pending_icon_accent = Some(effective_accent);
+            jobs::spawn_build_accent_icons(effective_accent, self.bg_tx.clone());
         }
         let tokens = self.active_tokens;
 
@@ -720,7 +747,17 @@ impl eframe::App for RustbarApp {
         self.audio.metrics.set_spectrum_active(needs_spectrum);
         if !self.mini_mode && !self.window_hidden && (has_spectrum_pane(&self.tree) || reactive_active) {
             let raw_spec = if is_playing {
-                self.audio.metrics.spectrum()
+                self.audio
+                    .metrics
+                    .drain_spectrum_samples(&mut self.spectrum_cursor, &mut self.spectrum_scratch);
+                if self.spectrum_scratch.is_empty() {
+                    self.spectrum_visual.smoothed
+                } else {
+                    self.spectrum_analyzer.push_mono(
+                        &self.spectrum_scratch,
+                        self.audio.metrics.output_sample_rate(),
+                    )
+                }
             } else {
                 [0.0; rb_audio::SPECTRUM_BANDS]
             };
@@ -765,8 +802,8 @@ impl eframe::App for RustbarApp {
             draw_mini_deck(self, &ctx, ui, &tokens);
             show_command_palette(self, &ctx, &tokens);
             if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            } else if self.scanning || self.active_bg_jobs > 0 {
+                ctx.request_repaint();
+            } else if !self.window_hidden && (self.scanning || self.active_bg_jobs > 0) {
                 ctx.request_repaint_after(Duration::from_millis(80));
             }
             return;
@@ -874,11 +911,15 @@ impl eframe::App for RustbarApp {
         }
 
         // Preferences & Tool Modals (read from cached `library_roots`, never hitting SQLite per frame)
-        let prev_sort_col = self.sort_col.and_then(|(idx, asc)| {
-            self.columns
-                .get(idx)
-                .map(|c| (c.title.clone(), c.pattern.clone(), asc))
-        });
+        let prev_sort_col = if self.prefs_state.open {
+            self.sort_col.and_then(|(idx, asc)| {
+                self.columns
+                    .get(idx)
+                    .map(|c| (c.title.clone(), c.pattern.clone(), asc))
+            })
+        } else {
+            None
+        };
         let pref_actions = show_preferences_window(
             &ctx,
             &mut self.prefs_state,
@@ -927,20 +968,24 @@ impl eframe::App for RustbarApp {
             );
         }
         if let Some(r) = pref_actions.remove_root {
-            if let Err(e) = self.db.remove_root(&r) {
-                warn!("Failed to remove root {}: {e}", r.display());
-                self.log(format!("DB error removing root {}: {e}", r.display()));
-            }
-            self.library_roots = self.db.roots().unwrap_or_else(|e| {
-                warn!("Failed to reload roots: {e}");
-                self.library_roots.clone()
-            });
-            if let Err(e) = self.db.demote_tracks_outside_roots(&self.library_roots) {
-                warn!("Failed to update library membership after root removal: {e}");
-            }
+            self.library_roots.retain(|root| root != &r);
             for t in &mut self.tracks {
                 if t.in_library && !self.library_roots.iter().any(|root| t.path.starts_with(root)) {
                     t.in_library = false;
+                }
+            }
+            if let Some(ref tx) = self.db_writer_tx {
+                let _ = tx.send(DbWriteMsg::RemoveLibraryRoot {
+                    root: r,
+                    remaining_roots: self.library_roots.clone(),
+                });
+            } else {
+                if let Err(e) = self.db.remove_root(&r) {
+                    warn!("Failed to remove root {}: {e}", r.display());
+                    self.log(format!("DB error removing root {}: {e}", r.display()));
+                }
+                if let Err(e) = self.db.demote_tracks_outside_roots(&self.library_roots) {
+                    warn!("Failed to update library membership after root removal: {e}");
                 }
             }
             self.rebuild_track_index();
@@ -953,16 +998,14 @@ impl eframe::App for RustbarApp {
 
         handle_modals_and_dialogs(self, &ctx, &tokens);
 
-        // Adaptive 60 Hz FPS when visualizers, audio-reactive effects, or scrubbing are active; 30 Hz keeps dock meters & playhead smooth.
-        if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
-            if has_live_visualizer(&self.tree) || reactive_active || self.seeking_ms.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(33));
-            }
-        } else if !self.window_hidden && self.spectrum_visual.bass_energy > 0.002 {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.scanning || self.active_bg_jobs > 0 {
+        // VSync-paced 60+ FPS during playback or bass decay; low-rate polling only when idle with background jobs.
+        let _ = has_live_visualizer(&self.tree);
+        if !self.window_hidden
+            && (self.audio.metrics.state() == PlaybackState::Playing
+                || self.spectrum_visual.bass_energy > 0.002)
+        {
+            ctx.request_repaint();
+        } else if !self.window_hidden && (self.scanning || self.active_bg_jobs > 0) {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }

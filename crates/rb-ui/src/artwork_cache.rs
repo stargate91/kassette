@@ -4,8 +4,9 @@ use crossbeam_channel::{Sender, unbounded};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use rb_core::{Track, TrackId};
 use rb_library::ops::extract_album_art;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::{debug, error, warn};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,7 @@ impl ArtworkKey {
 }
 
 enum ArtworkRequest {
-    Thumb { key: ArtworkKey, path: PathBuf },
+    Thumb { key: Arc<ArtworkKey>, path: PathBuf },
     Full { track_id: TrackId, path: PathBuf },
 }
 
@@ -46,14 +47,17 @@ struct CachedEntry<T> {
 }
 
 pub(crate) struct ArtworkCache {
-    thumbs: HashMap<ArtworkKey, CachedEntry<TextureHandle>>,
-    track_keys: HashMap<TrackId, ArtworkKey>,
-    pending_thumbs: HashSet<ArtworkKey>,
-    failed_thumbs: HashSet<ArtworkKey>,
+    thumbs: HashMap<Arc<ArtworkKey>, CachedEntry<TextureHandle>>,
+    thumb_order: VecDeque<(Arc<ArtworkKey>, u64)>,
+    track_keys: HashMap<TrackId, Arc<ArtworkKey>>,
+    pending_thumbs: HashSet<Arc<ArtworkKey>>,
+    failed_thumbs: HashSet<Arc<ArtworkKey>>,
     full: HashMap<TrackId, CachedEntry<TextureHandle>>,
+    full_order: VecDeque<(TrackId, u64)>,
     pending_full: HashSet<TrackId>,
     failed_full: HashSet<TrackId>,
     tick: u64,
+    loaded_rev: u64,
     max_thumbs: usize,
     max_full: usize,
     req_tx: Sender<ArtworkRequest>,
@@ -105,15 +109,18 @@ impl ArtworkCache {
         }
 
         Self {
-            thumbs: HashMap::new(),
-            track_keys: HashMap::new(),
+            thumbs: HashMap::with_capacity(256),
+            thumb_order: VecDeque::with_capacity(256),
+            track_keys: HashMap::with_capacity(1024),
             pending_thumbs: HashSet::new(),
             failed_thumbs: HashSet::new(),
-            full: HashMap::new(),
+            full: HashMap::with_capacity(16),
+            full_order: VecDeque::with_capacity(16),
             pending_full: HashSet::new(),
             failed_full: HashSet::new(),
             tick: 1,
-            max_thumbs: 400,
+            loaded_rev: 1,
+            max_thumbs: 1024,
             max_full: 8,
             req_tx,
         }
@@ -121,6 +128,10 @@ impl ArtworkCache {
 
     pub(crate) fn begin_frame(&mut self) {
         self.tick = self.tick.saturating_add(1);
+    }
+
+    pub(crate) fn loaded_rev(&self) -> u64 {
+        self.loaded_rev
     }
 
     pub(crate) fn get_or_request_thumb_for_track(
@@ -131,15 +142,15 @@ impl ArtworkCache {
         self.get_or_request_thumb(&key, &track.path)
     }
 
-    fn resolved_track_key(&mut self, track: &Track) -> ArtworkKey {
+    fn resolved_track_key(&mut self, track: &Track) -> Arc<ArtworkKey> {
         if let Some(key) = self.track_keys.get(&track.id) {
-            return key.clone();
+            return Arc::clone(key);
         }
-        let key = ArtworkKey::for_track(track);
-        if self.track_keys.len() >= 8192 {
+        let key = Arc::new(ArtworkKey::for_track(track));
+        if self.track_keys.len() >= 16_384 {
             self.track_keys.clear();
         }
-        self.track_keys.insert(track.id, key.clone());
+        self.track_keys.insert(track.id, Arc::clone(&key));
         key
     }
 
@@ -148,7 +159,7 @@ impl ArtworkCache {
     where
         I: IntoIterator<Item = &'a Track>,
     {
-        let mut distinct: Vec<(ArtworkKey, PathBuf)> = Vec::new();
+        let mut distinct: Vec<(Arc<ArtworkKey>, PathBuf)> = Vec::new();
         for t in tracks {
             let key = self.resolved_track_key(t);
             if !distinct.iter().any(|(k, _)| k == &key) {
@@ -162,7 +173,9 @@ impl ArtworkCache {
             return CoverSelectionState::Single(None);
         };
         if distinct.len() == 1 {
-            let tex = self.get_or_request_thumb(first_key, first_path).map(|(id, _)| id);
+            let tex = self
+                .get_or_request_thumb(first_key, first_path)
+                .map(|(id, _)| id);
             return CoverSelectionState::Single(tex);
         }
 
@@ -182,21 +195,33 @@ impl ArtworkCache {
 
     pub(crate) fn get_or_request_thumb(
         &mut self,
-        key: &ArtworkKey,
+        key: &Arc<ArtworkKey>,
         path: &Path,
     ) -> Option<(TextureId, Option<[u8; 3]>)> {
         if let Some(entry) = self.thumbs.get_mut(key) {
-            entry.last_used = self.tick;
-            return Some((entry.value.id(), entry.dominant_rgb));
+            let res = (entry.value.id(), entry.dominant_rgb);
+            let updated = if entry.last_used != self.tick {
+                entry.last_used = self.tick;
+                true
+            } else {
+                false
+            };
+            if updated {
+                self.thumb_order.push_back((Arc::clone(key), self.tick));
+                if self.thumb_order.len() > self.max_thumbs.saturating_mul(2) {
+                    compact_order(&self.thumbs, &mut self.thumb_order);
+                }
+            }
+            return Some(res);
         }
         if !self.pending_thumbs.contains(key) && !self.failed_thumbs.contains(key) {
             if let Err(e) = self.req_tx.send(ArtworkRequest::Thumb {
-                key: key.clone(),
+                key: Arc::clone(key),
                 path: path.to_path_buf(),
             }) {
                 warn!("Artwork worker channel closed while queuing thumb: {e}");
             } else {
-                self.pending_thumbs.insert(key.clone());
+                self.pending_thumbs.insert(Arc::clone(key));
             }
         }
         None
@@ -208,8 +233,20 @@ impl ArtworkCache {
         path: &Path,
     ) -> Option<TextureId> {
         if let Some(entry) = self.full.get_mut(&track_id) {
-            entry.last_used = self.tick;
-            return Some(entry.value.id());
+            let tex_id = entry.value.id();
+            let updated = if entry.last_used != self.tick {
+                entry.last_used = self.tick;
+                true
+            } else {
+                false
+            };
+            if updated {
+                self.full_order.push_back((track_id, self.tick));
+                if self.full_order.len() > self.max_full.saturating_mul(2) {
+                    compact_order(&self.full, &mut self.full_order);
+                }
+            }
+            return Some(tex_id);
         }
         if !self.pending_full.contains(&track_id) && !self.failed_full.contains(&track_id) {
             if let Err(e) = self.req_tx.send(ArtworkRequest::Full {
@@ -227,11 +264,12 @@ impl ArtworkCache {
     pub(crate) fn on_thumb_loaded(
         &mut self,
         ctx: &egui::Context,
-        key: ArtworkKey,
+        key: Arc<ArtworkKey>,
         image: Option<ColorImage>,
         dominant_rgb: Option<[u8; 3]>,
     ) {
         self.pending_thumbs.remove(&key);
+        self.loaded_rev = self.loaded_rev.wrapping_add(1);
         let Some(img) = image else {
             if self.failed_thumbs.len() >= 2048 {
                 self.failed_thumbs.clear();
@@ -241,13 +279,14 @@ impl ArtworkCache {
         };
         self.failed_thumbs.remove(&key);
         if self.thumbs.len() >= self.max_thumbs && !self.thumbs.contains_key(&key) {
-            evict_oldest(&mut self.thumbs);
+            evict_oldest(&mut self.thumbs, &mut self.thumb_order);
         }
-        let tex_name = match &key {
+        let tex_name = match key.as_ref() {
             ArtworkKey::Album { artist, album } => format!("thumb_alb_{artist}_{album}"),
             ArtworkKey::Track(tid) => format!("thumb_trk_{}", tid.0),
         };
         let tex = ctx.load_texture(tex_name, img, TextureOptions::LINEAR);
+        self.thumb_order.push_back((Arc::clone(&key), self.tick));
         self.thumbs.insert(
             key,
             CachedEntry {
@@ -274,9 +313,10 @@ impl ArtworkCache {
         };
         self.failed_full.remove(&track_id);
         if self.full.len() >= self.max_full && !self.full.contains_key(&track_id) {
-            evict_oldest(&mut self.full);
+            evict_oldest(&mut self.full, &mut self.full_order);
         }
         let tex = ctx.load_texture(format!("art_full_{}", track_id.0), img, TextureOptions::LINEAR);
+        self.full_order.push_back((track_id, self.tick));
         self.full.insert(
             track_id,
             CachedEntry {
@@ -289,32 +329,50 @@ impl ArtworkCache {
 
     pub(crate) fn invalidate_all(&mut self) {
         self.thumbs.clear();
+        self.thumb_order.clear();
         self.track_keys.clear();
         self.failed_thumbs.clear();
         self.full.clear();
+        self.full_order.clear();
         self.failed_full.clear();
+        self.loaded_rev = self.loaded_rev.wrapping_add(1);
     }
 
     pub(crate) fn invalidate_track(&mut self, track: &Track) {
         let key = self
             .track_keys
             .remove(&track.id)
-            .unwrap_or_else(|| ArtworkKey::for_track(track));
+            .unwrap_or_else(|| Arc::new(ArtworkKey::for_track(track)));
         self.thumbs.remove(&key);
         self.failed_thumbs.remove(&key);
         self.full.remove(&track.id);
         self.failed_full.remove(&track.id);
+        self.loaded_rev = self.loaded_rev.wrapping_add(1);
     }
 }
 
-fn evict_oldest<K: Eq + std::hash::Hash + Clone, V>(map: &mut HashMap<K, CachedEntry<V>>) {
-    if let Some(oldest_key) = map
-        .iter()
-        .min_by_key(|(_, entry)| entry.last_used)
-        .map(|(k, _)| k.clone())
-    {
-        map.remove(&oldest_key);
+fn evict_oldest<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut HashMap<K, CachedEntry<V>>,
+    order: &mut VecDeque<(K, u64)>,
+) {
+    while let Some((k, gen_tick)) = order.pop_front() {
+        if let Some(entry) = map.get(&k)
+            && entry.last_used == gen_tick
+        {
+            map.remove(&k);
+            return;
+        }
     }
+    if let Some(any_key) = map.keys().next().cloned() {
+        map.remove(&any_key);
+    }
+}
+
+fn compact_order<K: Eq + std::hash::Hash, V>(
+    map: &HashMap<K, CachedEntry<V>>,
+    order: &mut VecDeque<(K, u64)>,
+) {
+    order.retain(|(k, gen_tick)| map.get(k).is_some_and(|e| e.last_used == *gen_tick));
 }
 
 fn decode_thumb(path: &Path) -> Option<(ColorImage, Option<[u8; 3]>)> {
@@ -399,6 +457,7 @@ mod tests {
     #[test]
     fn evict_oldest_removes_least_recently_used_entry() {
         let mut map = HashMap::new();
+        let mut order = VecDeque::new();
         map.insert(
             "a",
             CachedEntry {
@@ -407,6 +466,7 @@ mod tests {
                 last_used: 10,
             },
         );
+        order.push_back(("a", 10));
         map.insert(
             "b",
             CachedEntry {
@@ -415,6 +475,7 @@ mod tests {
                 last_used: 3,
             },
         );
+        order.push_back(("b", 3));
         map.insert(
             "c",
             CachedEntry {
@@ -423,7 +484,10 @@ mod tests {
                 last_used: 8,
             },
         );
-        evict_oldest(&mut map);
+        order.push_back(("c", 8));
+        // Simulate b being oldest in FIFO order (b has tick 3 at front after a was bumped or put in order):
+        order = VecDeque::from([("b", 3), ("c", 8), ("a", 10)]);
+        evict_oldest(&mut map, &mut order);
         assert!(!map.contains_key("b"));
         assert_eq!(map.len(), 2);
     }
@@ -447,12 +511,11 @@ mod tests {
             CoverSelectionState::Multiple
         );
         // If all distinct keys failed to find cover art -> Single(None)
-        cache.failed_thumbs.insert(ArtworkKey::for_track(&a1));
-        cache.failed_thumbs.insert(ArtworkKey::for_track(&b1));
+        cache.failed_thumbs.insert(Arc::new(ArtworkKey::for_track(&a1)));
+        cache.failed_thumbs.insert(Arc::new(ArtworkKey::for_track(&b1)));
         assert_eq!(
             cache.inspect_selection_cover([&a1, &b1]),
             CoverSelectionState::Single(None)
         );
     }
 }
-

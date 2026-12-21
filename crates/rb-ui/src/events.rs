@@ -25,14 +25,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         if !paths.is_empty() {
-            let had_count = app.tracks.len();
-            let prev_pl = app.active_playlist_idx;
-            app.import_files(paths);
-            if (app.tracks.len() > had_count || app.active_playlist_idx != prev_pl)
-                && !app.visible_track_ids.is_empty()
-            {
-                app.play_visible_row(0);
-            }
+            app.import_files_with_autoplay(paths, true);
         }
     }
 

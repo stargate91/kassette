@@ -507,6 +507,7 @@ impl PendingAction {
         {
             app.facets.patterns[col_idx] = pat;
             app.facets.selected[col_idx..].fill(None);
+            app.facets.recompile();
             app.rebuild_facets();
             app.rebuild_visible_rows();
         }

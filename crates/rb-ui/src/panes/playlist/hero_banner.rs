@@ -4,7 +4,19 @@ use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align, Color32, RichText, Sense, Vec2};
-use rb_core::format_duration_ms;
+use rb_core::{TrackId, format_duration_ms};
+
+#[derive(Clone)]
+pub(crate) struct HeroBannerCache {
+    artist: String,
+    album: Option<String>,
+    metadata_rev: u64,
+    visible_len: usize,
+    track_count: usize,
+    total_ms: u64,
+    sample_track_id: TrackId,
+    meta_summary: String,
+}
 
 pub(super) fn draw_active_filter_banner(
     app: &mut RustbarApp,
@@ -72,6 +84,70 @@ pub(super) fn draw_active_filter_banner(
     }
 }
 
+fn ensure_hero_banner_cache<'a>(
+    app: &'a mut RustbarApp,
+    filter_artist: &str,
+    filter_album: Option<&str>,
+) -> Option<&'a HeroBannerCache> {
+    let rev = app.metadata_rev.get();
+    let vis_len = app.visible_track_ids.len();
+    let hit = app.hero_banner_cache.as_ref().is_some_and(|c| {
+        c.metadata_rev == rev
+            && c.visible_len == vis_len
+            && c.artist == filter_artist
+            && c.album.as_deref() == filter_album
+    });
+    if !hit {
+        let mut track_count = 0_usize;
+        let mut total_ms = 0_u64;
+        let mut first_opt = None;
+        for &id in &app.visible_track_ids {
+            if let Some(t) = app.get_track(id) {
+                if first_opt.is_none() {
+                    first_opt = Some(t);
+                }
+                track_count += 1;
+                total_ms = total_ms.saturating_add(t.effective_duration_ms());
+            }
+        }
+        let first = first_opt?;
+        let year = first.tags.get_first("DATE").unwrap_or("").trim();
+        let genre = first.tags.get_first("GENRE").unwrap_or("").trim();
+        let sample_rate = first.audio.sample_rate;
+        let codec = if first.audio.codec.trim().is_empty() {
+            "PCM".to_string()
+        } else {
+            first.audio.codec.to_ascii_uppercase()
+        };
+        let mut meta_parts = Vec::new();
+        if filter_album.is_some() && !filter_artist.trim().is_empty() {
+            meta_parts.push(filter_artist.to_string());
+        }
+        if !year.is_empty() {
+            meta_parts.push(year.to_string());
+        }
+        if !genre.is_empty() {
+            meta_parts.push(genre.to_string());
+        }
+        meta_parts.push(format!("{codec} {sample_rate} Hz"));
+        meta_parts.push(format!(
+            "{track_count} tracks · {}",
+            format_duration_ms(total_ms)
+        ));
+        app.hero_banner_cache = Some(HeroBannerCache {
+            artist: filter_artist.to_string(),
+            album: filter_album.map(str::to_string),
+            metadata_rev: rev,
+            visible_len: vis_len,
+            track_count,
+            total_ms,
+            sample_track_id: first.id,
+            meta_summary: meta_parts.join(" · "),
+        });
+    }
+    app.hero_banner_cache.as_ref()
+}
+
 fn draw_album_hero_banner(
     app: &mut RustbarApp,
     action: &mut PendingAction,
@@ -80,19 +156,11 @@ fn draw_album_hero_banner(
     filter_artist: &str,
     filter_album: Option<&str>,
 ) {
-    let mut track_count = 0_usize;
-    let mut total_ms = 0_u64;
-    let mut first_opt = None;
-    for &id in &app.visible_track_ids {
-        if let Some(t) = app.get_track(id) {
-            if first_opt.is_none() {
-                first_opt = Some(t);
-            }
-            track_count += 1;
-            total_ms = total_ms.saturating_add(t.effective_duration_ms());
-        }
-    }
-    let Some(first) = first_opt else {
+    let Some(cached) = ensure_hero_banner_cache(app, filter_artist, filter_album).cloned() else {
+        return;
+    };
+    let _ = (cached.track_count, cached.total_ms);
+    let Some(first) = app.get_track(cached.sample_track_id) else {
         return;
     };
 
@@ -108,14 +176,6 @@ fn draw_album_hero_banner(
     let title = filter_album
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(filter_artist);
-    let year = first.tags.get_first("DATE").unwrap_or("").trim().to_string();
-    let genre = first.tags.get_first("GENRE").unwrap_or("").trim().to_string();
-    let sample_rate = first.audio.sample_rate;
-    let codec = if first.audio.codec.trim().is_empty() {
-        "PCM".to_string()
-    } else {
-        first.audio.codec.to_ascii_uppercase()
-    };
 
     let bg = Color32::from_rgba_unmultiplied(
         hero_accent.r(),
@@ -148,23 +208,8 @@ fn draw_album_hero_banner(
                             .strong()
                             .color(tokens.text_primary),
                     );
-                    let mut meta_parts = Vec::new();
-                    if filter_album.is_some() && !filter_artist.trim().is_empty() {
-                        meta_parts.push(filter_artist.to_string());
-                    }
-                    if !year.is_empty() {
-                        meta_parts.push(year);
-                    }
-                    if !genre.is_empty() {
-                        meta_parts.push(genre);
-                    }
-                    meta_parts.push(format!("{codec} {sample_rate} Hz"));
-                    meta_parts.push(format!(
-                        "{track_count} tracks · {}",
-                        format_duration_ms(total_ms)
-                    ));
                     ui.label(
-                        RichText::new(meta_parts.join(" · "))
+                        RichText::new(&cached.meta_summary)
                             .small()
                             .color(tokens.text_muted),
                     );

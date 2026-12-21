@@ -87,71 +87,78 @@ fn draw_queue_contents(
         return;
     }
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        let len = app.playback.queue.len();
-        for (idx, &tid) in app.playback.queue.iter().enumerate() {
-            let Some(t) = app.get_track(tid) else {
-                continue;
-            };
-            let title = rb_titlefmt::resolve_field("title", t).text;
-            let artist = rb_titlefmt::resolve_field("artist", t).text;
-            let dur = format_duration_ms(t.effective_duration_ms());
-            let label = if artist.is_empty() {
-                format!("{}. {} ({})", idx + 1, title, dur)
-            } else {
-                format!("{}. {} - {} ({})", idx + 1, artist, title, dur)
-            };
+    let row_h = ui.spacing().interact_size.y.max(20.0);
+    let len = app.playback.queue.len();
+    egui::ScrollArea::vertical()
+        .id_salt("playback_queue_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, len, |ui, row_range| {
+            for idx in row_range {
+                let Some(&tid) = app.playback.queue.get(idx) else {
+                    continue;
+                };
+                let Some(t) = app.get_track(tid) else {
+                    continue;
+                };
+                let title = rb_titlefmt::resolve_field("title", t).text;
+                let artist = rb_titlefmt::resolve_field("artist", t).text;
+                let dur = format_duration_ms(t.effective_duration_ms());
+                let label = if artist.is_empty() {
+                    format!("{}. {} ({})", idx + 1, title, dur)
+                } else {
+                    format!("{}. {} - {} ({})", idx + 1, artist, title, dur)
+                };
 
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled_ui(idx > 0, |ui| {
-                        icon_button(
-                            ui,
-                            IconKind::ChevronUp,
-                            Vec2::splat(18.0),
-                            "Move Up",
-                            false,
-                            tokens.accent,
-                        )
-                    })
-                    .inner
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled_ui(idx > 0, |ui| {
+                            icon_button(
+                                ui,
+                                IconKind::ChevronUp,
+                                Vec2::splat(18.0),
+                                "Move Up",
+                                false,
+                                tokens.accent,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        action.queue_move = Some((idx, -1));
+                    }
+                    if ui
+                        .add_enabled_ui(idx + 1 < len, |ui| {
+                            icon_button(
+                                ui,
+                                IconKind::ChevronDown,
+                                Vec2::splat(18.0),
+                                "Move Down",
+                                false,
+                                tokens.accent,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        action.queue_move = Some((idx, 1));
+                    }
+                    if icon_button(
+                        ui,
+                        IconKind::Close,
+                        Vec2::splat(18.0),
+                        "Remove from Queue",
+                        false,
+                        tokens.danger,
+                    )
                     .clicked()
-                {
-                    action.queue_move = Some((idx, -1));
-                }
-                if ui
-                    .add_enabled_ui(idx + 1 < len, |ui| {
-                        icon_button(
-                            ui,
-                            IconKind::ChevronDown,
-                            Vec2::splat(18.0),
-                            "Move Down",
-                            false,
-                            tokens.accent,
-                        )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    action.queue_move = Some((idx, 1));
-                }
-                if icon_button(
-                    ui,
-                    IconKind::Close,
-                    Vec2::splat(18.0),
-                    "Remove from Queue",
-                    false,
-                    tokens.danger,
-                )
-                .clicked()
-                {
-                    action.queue_remove_idx = Some(idx);
-                }
-                let resp = ui.selectable_label(false, label);
-                if resp.double_clicked() {
-                    action.queue_play_idx = Some(idx);
-                }
-            });
-        }
-    });
+                    {
+                        action.queue_remove_idx = Some(idx);
+                    }
+                    let resp = ui.add(egui::Button::selectable(false, label).truncate());
+                    if resp.double_clicked() {
+                        action.queue_play_idx = Some(idx);
+                    }
+                });
+            }
+        });
 }

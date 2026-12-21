@@ -1,12 +1,32 @@
 use crate::RustbarApp;
-use crate::jobs::{BgJobMsg, spawn_incremental_library_scan, spawn_load_waveform, spawn_tag_updates};
+use crate::jobs::{
+    BgJobMsg, spawn_import_paths, spawn_incremental_library_scan, spawn_load_waveform,
+    spawn_tag_updates,
+};
 use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
-use rb_library::m3u::{is_playlist_file, load_playlist_file};
+use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryDb, LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
 impl RustbarApp {
+    pub(crate) fn merge_loaded_tracks(&mut self, tracks: Vec<Track>) {
+        for t in tracks {
+            let tid = t.id;
+            if t.subsong_index.is_none() {
+                self.path_index.insert(t.path.clone(), tid);
+            }
+            if let Some(&idx) = self.track_index.get(&tid) {
+                self.tracks[idx] = t;
+            } else {
+                let idx = self.tracks.len();
+                self.tracks.push(t);
+                self.track_index.insert(tid, idx);
+            }
+            self.invalidate_cell_cache_for(tid);
+        }
+    }
+
     pub(crate) fn trigger_rescan(&mut self, extra_roots: Vec<PathBuf>) {
         if self.scanning {
             return;
@@ -77,8 +97,8 @@ impl RustbarApp {
         path: &Path,
         stream_title: Option<&str>,
     ) -> Option<TrackId> {
-        if let Some(existing) = self.tracks.iter().find(|t| t.path == path) {
-            return Some(existing.id);
+        if let Some(&tid) = self.path_index.get(path) {
+            return Some(tid);
         }
         let path_str = path.to_string_lossy();
         let track_res = if path_str.starts_with("http://") || path_str.starts_with("https://") {
@@ -112,6 +132,9 @@ impl RustbarApp {
             Ok(mut track) => match self.db.upsert_single_track(&track) {
                 Ok(tid) => {
                     track.id = tid;
+                    if track.subsong_index.is_none() {
+                        self.path_index.insert(track.path.clone(), tid);
+                    }
                     if let Some(&idx) = self.track_index.get(&tid) {
                         track.in_library = self.tracks[idx].in_library;
                         self.tracks[idx] = track;
@@ -136,6 +159,10 @@ impl RustbarApp {
     }
 
     pub(crate) fn import_files(&mut self, paths: Vec<PathBuf>) {
+        self.import_files_with_autoplay(paths, false);
+    }
+
+    pub(crate) fn import_files_with_autoplay(&mut self, paths: Vec<PathBuf>, auto_play_first: bool) {
         let target = if self
             .playlists
             .get(self.active_playlist_idx)
@@ -145,13 +172,22 @@ impl RustbarApp {
         } else {
             None
         };
-        self.import_files_to_playlist(paths, target);
+        self.import_files_to_playlist_inner(paths, target, auto_play_first);
     }
 
     pub(crate) fn import_files_to_playlist(
         &mut self,
         paths: Vec<PathBuf>,
         target_playlist_idx: Option<usize>,
+    ) {
+        self.import_files_to_playlist_inner(paths, target_playlist_idx, false);
+    }
+
+    fn import_files_to_playlist_inner(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target_playlist_idx: Option<usize>,
+        auto_play_first: bool,
     ) {
         let mut playlist_files = Vec::new();
         let mut media_paths = Vec::new();
@@ -163,90 +199,46 @@ impl RustbarApp {
             }
         }
 
-        for p in playlist_files {
-            match load_playlist_file(&p) {
-                Ok(entries) => {
-                    let mut pl_ids = Vec::new();
-                    for entry in entries {
-                        if let Some(tid) =
-                            self.upsert_imported_track(&entry.path, entry.title.as_deref())
-                        {
-                            pl_ids.push(tid);
-                        }
-                    }
-                    if !pl_ids.is_empty() {
-                        let pl_name = p
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Imported Playlist")
-                            .to_string();
-                        self.create_playlist_with_tracks(pl_name.clone(), pl_ids);
-                        self.log(format!("Imported playlist '{pl_name}'."));
-                    }
-                }
-                Err(e) => self.log(format!("Failed to load playlist {}: {e}", p.display())),
-            }
-        }
-
-        if media_paths.is_empty() {
+        if playlist_files.is_empty() && media_paths.is_empty() {
             return;
         }
 
-        let has_dir_or_cue = media_paths.iter().any(|p| {
-            p.is_dir()
-                || p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-        });
-
-        // Route folders, CUE sheets, and multi-file drops to the background rayon scanner +
-        // single-transaction upsert, loading back only the imported track IDs.
-        if has_dir_or_cue || media_paths.len() > 1 {
-            let db_path = self.db_path.clone();
-            let tx = self.bg_tx.clone();
-            let label = media_paths
-                .first()
-                .and_then(|p| p.file_name().or_else(|| p.file_stem()))
-                .and_then(|s| s.to_str())
-                .unwrap_or("Imported Folder")
-                .to_string();
-            self.active_bg_jobs += 1;
-            self.log(format!("Importing {} path(s) ('{label}')...", media_paths.len()));
-            std::thread::spawn(move || match LibraryDb::open(&db_path) {
-                Ok(mut db) => match db.scan_paths_collecting_ids(&media_paths) {
-                    Ok(added_ids) => match db.load_tracks_by_ids(&added_ids) {
-                        Ok(tracks) => {
-                            let _ = tx.send(BgJobMsg::ImportPathsDone {
-                                target_playlist_idx,
-                                tracks,
-                                added_ids,
-                                label,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(BgJobMsg::Error(format!(
-                                "Failed to load imported tracks: {e}"
-                            )));
-                        }
-                    },
-                    Err(e) => {
-                        let _ = tx.send(BgJobMsg::Error(format!("Folder import failed: {e}")));
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!(
-                        "Failed to open library DB for import: {e}"
-                    )));
-                }
-            });
-            return;
-        }
-
-        if let Some(p) = media_paths.into_iter().next()
-            && let Some(tid) = self.upsert_imported_track(&p, None)
+        // Fast path: single already-indexed non-CUE audio file needs zero disk I/O or DB work.
+        if playlist_files.is_empty()
+            && media_paths.len() == 1
+            && let Some(p) = media_paths.first()
+            && !p.is_dir()
+            && !p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+            && let Some(&tid) = self.path_index.get(p)
         {
             self.apply_imported_track_ids(vec![tid], target_playlist_idx, "Imported Files");
+            if auto_play_first && !self.visible_track_ids.is_empty() {
+                self.play_visible_row(0);
+            }
+            return;
         }
+
+        let label = media_paths
+            .first()
+            .or_else(|| playlist_files.first())
+            .and_then(|p| p.file_name().or_else(|| p.file_stem()))
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported Files")
+            .to_string();
+        let total = playlist_files.len() + media_paths.len();
+        self.active_bg_jobs += 1;
+        self.log(format!("Importing {total} path(s) ('{label}')..."));
+        spawn_import_paths(
+            self.db_path.clone(),
+            playlist_files,
+            media_paths,
+            target_playlist_idx,
+            auto_play_first,
+            self.bg_tx.clone(),
+        );
     }
 
     pub(crate) fn apply_imported_track_ids(

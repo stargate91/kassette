@@ -3,16 +3,20 @@ mod workers;
 
 pub(crate) use db_writer::{DbWriteMsg, spawn_playlist_writer};
 pub(crate) use workers::{
-    spawn_album_rg_scan, spawn_converter, spawn_cover_embed, spawn_dr_analysis, spawn_file_ops,
-    spawn_incremental_library_scan, spawn_list_output_devices, spawn_load_local_lyrics,
-    spawn_load_waveform, spawn_lyrics_fetch, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
-    spawn_radio_search, spawn_tag_updates, spawn_track_rg_scan,
+    spawn_album_rg_scan, spawn_build_accent_icons, spawn_converter, spawn_cover_embed,
+    spawn_dr_analysis, spawn_file_ops, spawn_import_paths, spawn_incremental_library_scan,
+    spawn_list_output_devices, spawn_load_local_lyrics, spawn_load_waveform, spawn_lyrics_fetch,
+    spawn_mb_apply, spawn_mb_detail, spawn_mb_search, spawn_radio_search, spawn_rebuild_album_cards,
+    spawn_rebuild_album_tree, spawn_rebuild_insights, spawn_tag_updates, spawn_track_rg_scan,
 };
 
 use crate::RustbarApp;
+use crate::album_cards::AlbumCard;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
+use crate::library_tree::LibraryTreeNode;
 use crate::musicbrainz::MbReleaseCandidate;
+use crate::panes::insights::ListeningInsights;
 use eframe::egui;
 use egui::ColorImage;
 use rb_audio::TrackReplayGainUpdate;
@@ -20,6 +24,7 @@ use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
 use rb_library::ops::apply_replay_gain_to_track;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::{error, warn};
 
 pub(crate) enum BgJobMsg {
@@ -41,7 +46,7 @@ pub(crate) enum BgJobMsg {
         track_id: TrackId,
     },
     ThumbArtworkDone {
-        key: ArtworkKey,
+        key: Arc<ArtworkKey>,
         image: Option<ColorImage>,
         dominant_rgb: Option<[u8; 3]>,
     },
@@ -94,6 +99,30 @@ pub(crate) enum BgJobMsg {
         tracks: Vec<Track>,
         added_ids: Vec<TrackId>,
         label: String,
+        auto_play_first: bool,
+    },
+    ImportedPlaylistFile {
+        name: String,
+        tracks: Vec<Track>,
+        track_ids: Vec<TrackId>,
+        auto_play_first: bool,
+    },
+    AccentIconsReady {
+        accent: [u8; 3],
+        rgba_64: Vec<u8>,
+        rgba_32: Vec<u8>,
+    },
+    AlbumTreeReady {
+        gen_id: u64,
+        nodes: Arc<Vec<LibraryTreeNode>>,
+    },
+    AlbumCardsReady {
+        gen_id: u64,
+        cards: Arc<Vec<AlbumCard>>,
+    },
+    InsightsReady {
+        gen_id: u64,
+        insights: Arc<ListeningInsights>,
     },
     FileDialogPaths {
         target: FileDialogTarget,
@@ -174,12 +203,15 @@ impl RustbarApp {
                     image,
                     dominant_rgb,
                 } => {
-                    self.artwork_cache
-                        .borrow_mut()
-                        .on_thumb_loaded(ctx, key.clone(), image, dominant_rgb);
+                    self.artwork_cache.borrow_mut().on_thumb_loaded(
+                        ctx,
+                        Arc::clone(&key),
+                        image,
+                        dominant_rgb,
+                    );
                     if let Some(tid) = self.playback.playing_track_id
                         && let Some(t) = self.get_track(tid)
-                        && ArtworkKey::for_track(t) == key
+                        && *key == ArtworkKey::for_track(t)
                     {
                         self.adaptive_accent_rgb = dominant_rgb;
                     }
@@ -286,20 +318,68 @@ impl RustbarApp {
                     tracks,
                     added_ids,
                     label,
+                    auto_play_first,
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    for t in tracks {
-                        let tid = t.id;
-                        if let Some(&idx) = self.track_index.get(&tid) {
-                            self.tracks[idx] = t;
-                        } else {
-                            let idx = self.tracks.len();
-                            self.tracks.push(t);
-                            self.track_index.insert(tid, idx);
-                        }
-                        self.invalidate_cell_cache_for(tid);
-                    }
+                    self.merge_loaded_tracks(tracks);
                     self.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
+                    if auto_play_first && !self.visible_track_ids.is_empty() {
+                        self.play_visible_row(0);
+                    }
+                }
+                BgJobMsg::ImportedPlaylistFile {
+                    name,
+                    tracks,
+                    track_ids,
+                    auto_play_first,
+                } => {
+                    self.merge_loaded_tracks(tracks);
+                    self.create_playlist_with_tracks(name.clone(), track_ids);
+                    self.log(format!("Imported playlist '{name}'."));
+                    if auto_play_first && !self.visible_track_ids.is_empty() {
+                        self.play_visible_row(0);
+                    }
+                }
+                BgJobMsg::AccentIconsReady {
+                    accent,
+                    rgba_64,
+                    rgba_32,
+                } => {
+                    if self.pending_icon_accent == Some(accent) {
+                        self.pending_icon_accent = None;
+                    }
+                    if accent == self.resolved_effective_accent() {
+                        self.window_icon_accent = Some(accent);
+                        self.tray.set_accent_rgba(accent, rgba_32);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
+                            egui::IconData {
+                                rgba: rgba_64,
+                                width: 64,
+                                height: 64,
+                            },
+                        ))));
+                    }
+                }
+                BgJobMsg::AlbumTreeReady { gen_id, nodes } => {
+                    if gen_id == self.album_tree_gen {
+                        self.cached_album_tree = nodes;
+                        self.album_tree_dirty = false;
+                        self.album_tree_building = false;
+                    }
+                }
+                BgJobMsg::AlbumCardsReady { gen_id, cards } => {
+                    if gen_id == self.album_cards_gen {
+                        self.cached_album_cards = cards;
+                        self.album_cards_dirty = false;
+                        self.album_cards_building = false;
+                    }
+                }
+                BgJobMsg::InsightsReady { gen_id, insights } => {
+                    if gen_id == self.insights_gen {
+                        self.cached_insights = insights;
+                        self.insights_dirty = false;
+                        self.insights_building = false;
+                    }
                 }
                 BgJobMsg::FileDialogPaths { target, paths } => {
                     self.handle_file_dialog_paths(ctx, target, paths);
@@ -400,6 +480,9 @@ impl RustbarApp {
                         let tid = t.id;
                         self.invalidate_cell_cache_for(tid);
                         self.artwork_cache.borrow_mut().invalidate_track(&t);
+                        if t.subsong_index.is_none() {
+                            self.path_index.insert(t.path.clone(), tid);
+                        }
                         if let Some(&idx) = self.track_index.get(&tid) {
                             self.tracks[idx] = t;
                         } else {

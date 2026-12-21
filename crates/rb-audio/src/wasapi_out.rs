@@ -308,6 +308,7 @@ fn run_wasapi_thread(
             metrics.flush_ack.store(req, Ordering::Release);
             float_buf.fill(0.0);
             ramp_tail_to_zero(&mut float_buf, out_channels, &mut last_frame);
+            metrics.clear_meters();
             encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
             if let Err(e) = render_client.write_to_device(&byte_buf, None) {
                 warn!("WASAPI exclusive flush write error: {e}");
@@ -332,8 +333,10 @@ fn run_wasapi_thread(
                     metrics
                         .played_frames
                         .fetch_add((avail / ch) as u64, Ordering::Relaxed);
+                    metrics.publish_output_telemetry(&float_buf[..avail], ch);
                 } else {
                     smooth_gain.current = 0.0;
+                    metrics.clear_meters();
                 }
                 if avail < samples_needed {
                     float_buf[avail..].fill(0.0);
@@ -344,6 +347,7 @@ fn run_wasapi_thread(
                 smooth_gain.current = 0.0;
                 last_frame.fill(0.0);
                 byte_buf.fill(0);
+                metrics.clear_meters();
             }
         } else {
             let avail = (consumer.slots().min(samples_needed) / ch) * ch;
@@ -362,9 +366,13 @@ fn run_wasapi_thread(
             if avail < samples_needed {
                 metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
                 float_buf[avail..].fill(0.0);
+                if avail == 0 {
+                    metrics.clear_meters();
+                }
             }
             if avail > 0 {
                 smooth_gain.apply_interleaved(&mut float_buf[..avail], ch, metrics.volume());
+                metrics.publish_output_telemetry(&float_buf[..avail], ch);
             }
             record_last_frame(&float_buf, ch, &mut last_frame);
             encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);

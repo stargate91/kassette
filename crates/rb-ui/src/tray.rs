@@ -84,14 +84,14 @@ impl SystemTray {
         }
     }
 
-    pub(crate) fn set_accent(&mut self, accent_rgb: [u8; 3]) {
+    pub(crate) fn set_accent_rgba(&mut self, accent_rgb: [u8; 3], rgba_32: Vec<u8>) {
         if self.last_accent == Some(accent_rgb) {
             return;
         }
         let Some(ref tray) = self.tray else {
             return;
         };
-        if let Ok(icon) = build_tray_cassette_icon(accent_rgb)
+        if let Ok(icon) = Icon::from_rgba(rgba_32, 32, 32)
             && let Err(e) = tray.set_icon(Some(icon))
         {
             warn!("Failed to update tray icon accent: {e}");

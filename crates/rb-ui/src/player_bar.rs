@@ -116,28 +116,24 @@ fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 #[derive(Clone)]
-struct DockTrackMeta {
-    track_id: rb_core::TrackId,
-    rev: u64,
-    title: String,
-    sub: String,
-    codec: String,
-    bit_depth: Option<u8>,
+pub(crate) struct DockTrackMeta {
+    pub(crate) track_id: rb_core::TrackId,
+    pub(crate) rev: u64,
+    pub(crate) title: String,
+    pub(crate) sub: String,
+    pub(crate) codec: String,
+    pub(crate) bit_depth: Option<u8>,
 }
 
-fn cached_dock_meta(
-    app: &RustbarApp,
-    ui: &egui::Ui,
-    t: &rb_core::Track,
-) -> std::sync::Arc<DockTrackMeta> {
-    let meta_id = egui::Id::unique("dock_track_meta_cache");
+fn cached_dock_meta(app: &mut RustbarApp, tid: rb_core::TrackId) -> Option<std::sync::Arc<DockTrackMeta>> {
     let rev = app.metadata_rev.get();
-    if let Some(hit) = ui.ctx().data(|d| {
-        d.get_temp::<std::sync::Arc<DockTrackMeta>>(meta_id)
-            .filter(|m| m.track_id == t.id && m.rev == rev)
-    }) {
-        return hit;
+    if let Some(ref hit) = app.dock_meta_cache
+        && hit.track_id == tid
+        && hit.rev == rev
+    {
+        return Some(std::sync::Arc::clone(hit));
     }
+    let t = app.get_track(tid)?;
     let title = rb_titlefmt::resolve_field("title", t).text;
     let artist = rb_titlefmt::resolve_field("artist", t).text;
     let album = rb_titlefmt::resolve_field("album", t).text;
@@ -153,16 +149,15 @@ fn cached_dock_meta(
             .to_string(),
     };
     let meta = std::sync::Arc::new(DockTrackMeta {
-        track_id: t.id,
+        track_id: tid,
         rev,
         title,
         sub,
         codec: t.audio.codec.clone(),
         bit_depth: t.audio.bit_depth,
     });
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(meta_id, std::sync::Arc::clone(&meta)));
-    meta
+    app.dock_meta_cache = Some(std::sync::Arc::clone(&meta));
+    Some(meta)
 }
 
 fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens, dock_h: f32) {
@@ -212,9 +207,8 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         if let Some(tid) = playing_tid
-            && let Some(t) = app.get_track(tid)
+            && let Some(dock_meta) = cached_dock_meta(app, tid)
         {
-            let dock_meta = cached_dock_meta(app, ui, t);
 
             let title_resp = ui.add(
                 egui::Label::new(

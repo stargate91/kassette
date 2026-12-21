@@ -400,12 +400,22 @@ impl RustbarApp {
             .library_node_filter
             .as_ref()
             .map(|(_, ids)| ids.iter().copied().collect());
-        let query = match QueryExpr::parse(&self.search_query) {
-            Ok(q) => q,
-            Err(e) => {
-                tracing::debug!("Invalid playlist filter query '{}': {e}", self.search_query);
-                None
-            }
+        let query = if let Some((ref cached_raw, ref cached_expr)) = self.cached_search_query
+            && cached_raw == &self.search_query
+        {
+            cached_expr.as_ref()
+        } else {
+            let parsed = match QueryExpr::parse(&self.search_query) {
+                Ok(q) => q,
+                Err(e) => {
+                    tracing::debug!("Invalid playlist filter query '{}': {e}", self.search_query);
+                    None
+                }
+            };
+            self.cached_search_query = Some((self.search_query.clone(), parsed));
+            self.cached_search_query
+                .as_ref()
+                .and_then(|(_, expr)| expr.as_ref())
         };
         let facet_allow = self.facets.matching_ids.as_ref();
 
@@ -425,7 +435,7 @@ impl RustbarApp {
             {
                 return false;
             }
-            if let Some(ref q) = query {
+            if let Some(q) = query {
                 return q.matches(t);
             }
             true

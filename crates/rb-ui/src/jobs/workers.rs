@@ -1,10 +1,15 @@
 use super::BgJobMsg;
+use crate::album_cards::build_album_cards;
+use crate::cassette_icon::build_cassette_icon_rgba;
+use crate::library_tree::{LibraryViewMode, build_library_tree};
 use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
+use crate::panes::insights::compute_listening_insights;
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
 use rb_audio::{ConverterFormat, convert_track_range, scan_album_replay_gain, scan_replay_gain};
-use rb_core::{Track, TrackId};
+use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
 use rb_library::LibraryDb;
+use rb_library::m3u::load_playlist_file;
 use rb_library::ops::{
     apply_replay_gain_to_track, embed_album_art, move_track_file, preview_target_path,
     sanitize_filename, write_track_tags,
@@ -12,6 +17,7 @@ use rb_library::ops::{
 use rb_titlefmt::TitleFormat;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{error, warn};
 
@@ -528,6 +534,206 @@ pub(crate) fn spawn_tag_updates(
             errors,
             error_samples,
         });
+    });
+}
+
+pub(crate) fn spawn_build_accent_icons(accent: [u8; 3], tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let rgba_64 = build_cassette_icon_rgba(accent, 64);
+        let rgba_32 = build_cassette_icon_rgba(accent, 32);
+        let _ = tx.send(BgJobMsg::AccentIconsReady {
+            accent,
+            rgba_64,
+            rgba_32,
+        });
+    });
+}
+
+pub(crate) fn spawn_rebuild_album_tree(
+    gen_id: u64,
+    tracks: Vec<Track>,
+    mode: LibraryViewMode,
+    roots: Vec<PathBuf>,
+    tx: Sender<BgJobMsg>,
+) {
+    std::thread::spawn(move || {
+        let nodes = Arc::new(build_library_tree(&tracks, mode, &roots));
+        let _ = tx.send(BgJobMsg::AlbumTreeReady { gen_id, nodes });
+    });
+}
+
+pub(crate) fn spawn_rebuild_album_cards(
+    gen_id: u64,
+    tracks: Vec<Track>,
+    tx: Sender<BgJobMsg>,
+) {
+    std::thread::spawn(move || {
+        let cards = Arc::new(build_album_cards(&tracks));
+        let _ = tx.send(BgJobMsg::AlbumCardsReady { gen_id, cards });
+    });
+}
+
+pub(crate) fn spawn_rebuild_insights(gen_id: u64, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let insights = Arc::new(compute_listening_insights(&tracks));
+        let _ = tx.send(BgJobMsg::InsightsReady { gen_id, insights });
+    });
+}
+
+pub(crate) fn spawn_import_paths(
+    db_path: PathBuf,
+    playlist_files: Vec<PathBuf>,
+    media_paths: Vec<PathBuf>,
+    target_playlist_idx: Option<usize>,
+    auto_play_first: bool,
+    tx: Sender<BgJobMsg>,
+) {
+    let label = media_paths
+        .first()
+        .and_then(|p| p.file_name().or_else(|| p.file_stem()))
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported Files")
+        .to_string();
+
+    std::thread::spawn(move || {
+        let mut db = match LibraryDb::open(&db_path) {
+            Ok(db) => db,
+            Err(e) => {
+                let _ = tx.send(BgJobMsg::Error(format!(
+                    "Failed to open library DB for import: {e}"
+                )));
+                return;
+            }
+        };
+
+        for p in playlist_files {
+            match load_playlist_file(&p) {
+                Ok(entries) => {
+                    let mut local_paths = Vec::new();
+                    let mut stream_entries = Vec::new();
+                    for entry in entries {
+                        let s = entry.path.to_string_lossy();
+                        if s.starts_with("http://") || s.starts_with("https://") {
+                            stream_entries.push(entry);
+                        } else {
+                            local_paths.push(entry.path);
+                        }
+                    }
+
+                    let mut pl_ids = Vec::new();
+                    let mut loaded_tracks = Vec::new();
+                    if !local_paths.is_empty() {
+                        match db.scan_paths_collecting_ids(&local_paths) {
+                            Ok(ids) => match db.load_tracks_by_ids(&ids) {
+                                Ok(tracks) => {
+                                    pl_ids.extend(ids);
+                                    loaded_tracks.extend(tracks);
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(BgJobMsg::Warning(format!(
+                                        "Failed to load imported playlist tracks: {e}"
+                                    )));
+                                }
+                            },
+                            Err(e) => {
+                                let _ = tx.send(BgJobMsg::Warning(format!(
+                                    "Failed to scan playlist entries in {}: {e}",
+                                    p.display()
+                                )));
+                            }
+                        }
+                    }
+                    for entry in stream_entries {
+                        let path_str = entry.path.to_string_lossy().into_owned();
+                        let mut tags = TagMap::new();
+                        let title = entry
+                            .title
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&path_str);
+                        tags.set_single("TITLE", title);
+                        let mut track = Track {
+                            id: TrackId(0),
+                            path: entry.path,
+                            subsong_index: None,
+                            start_ms: None,
+                            end_ms: None,
+                            file_size: 0,
+                            modified_unix_secs: 0,
+                            added_unix_secs: 0,
+                            last_played_unix_secs: None,
+                            audio: AudioProperties {
+                                codec: "HTTP Stream".into(),
+                                ..Default::default()
+                            },
+                            replay_gain: ReplayGainInfo::default(),
+                            tags,
+                            rating: None,
+                            play_count: 0,
+                            in_library: false,
+                        };
+                        match db.upsert_single_track(&track) {
+                            Ok(tid) => {
+                                track.id = tid;
+                                pl_ids.push(tid);
+                                loaded_tracks.push(track);
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgJobMsg::Warning(format!(
+                                    "DB error importing stream {}: {e}",
+                                    path_str
+                                )));
+                            }
+                        }
+                    }
+                    if !pl_ids.is_empty() {
+                        let pl_name = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Imported Playlist")
+                            .to_string();
+                        let _ = tx.send(BgJobMsg::ImportedPlaylistFile {
+                            name: pl_name,
+                            tracks: loaded_tracks,
+                            track_ids: pl_ids,
+                            auto_play_first,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(BgJobMsg::Warning(format!(
+                        "Failed to load playlist {}: {e}",
+                        p.display()
+                    )));
+                }
+            }
+        }
+
+        if media_paths.is_empty() {
+            return;
+        }
+
+        match db.scan_paths_collecting_ids(&media_paths) {
+            Ok(added_ids) => match db.load_tracks_by_ids(&added_ids) {
+                Ok(tracks) => {
+                    let _ = tx.send(BgJobMsg::ImportPathsDone {
+                        target_playlist_idx,
+                        tracks,
+                        added_ids,
+                        label,
+                        auto_play_first,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgJobMsg::Error(format!(
+                        "Failed to load imported tracks: {e}"
+                    )));
+                }
+            },
+            Err(e) => {
+                let _ = tx.send(BgJobMsg::Error(format!("Import failed: {e}")));
+            }
+        }
     });
 }
 

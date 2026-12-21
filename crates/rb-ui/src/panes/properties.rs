@@ -10,6 +10,19 @@ use eframe::egui;
 use egui::RichText;
 use rb_core::{Track, TrackId, format_duration_ms};
 
+#[derive(Clone)]
+pub(crate) struct PropertiesSummaryCache {
+    target_ids: Vec<TrackId>,
+    metadata_rev: u64,
+    artwork_rev: u64,
+    fields_sig: (usize, usize),
+    label_w: f32,
+    cover_state: CoverSelectionState,
+    total_ms: u64,
+    common_rating: Option<u8>,
+    total_bytes: u64,
+}
+
 pub(crate) fn show_properties_window(
     app: &mut RustbarApp,
     ctx: &egui::Context,
@@ -148,20 +161,71 @@ fn draw_properties_contents(
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let content_w = ui.available_width();
+        let meta_rev = app.metadata_rev.get();
+        let art_rev = app.artwork_cache.borrow().loaded_rev();
+        let fields_sig = app
+            .tag_draft
+            .as_ref()
+            .map(|d| (d.fields.len(), d.fields.iter().filter(|f| !f.removed).count()))
+            .unwrap_or((0, 0));
+
+        let summary_hit = app.properties_cache.as_ref().is_some_and(|c| {
+            c.metadata_rev == meta_rev
+                && c.artwork_rev == art_rev
+                && c.fields_sig == fields_sig
+                && c.target_ids == target_ids
+        });
+        if !summary_hit {
+            let label_w = if let Some(ref draft) = app.tag_draft {
+                let body_font = egui::TextStyle::Body.resolve(ui.style());
+                draft
+                    .fields
+                    .iter()
+                    .filter(|e| !e.removed)
+                    .map(|e| {
+                        ui.painter()
+                            .layout_no_wrap(e.label.clone(), body_font.clone(), tokens.text_primary)
+                            .size()
+                            .x
+                    })
+                    .fold(88.0_f32, f32::max)
+                    .clamp(88.0, 155.0)
+            } else {
+                88.0
+            };
+            let cover_state = {
+                let mut cache = app.artwork_cache.borrow_mut();
+                cache.inspect_selection_cover(target_ids.iter().filter_map(|&tid| app.get_track(tid)))
+            };
+            let mut total_ms = 0_u64;
+            let mut total_bytes = 0_u64;
+            let first_rating = app.get_track(first_track_id).and_then(|t| t.rating);
+            let mut rating_matches = true;
+            for &tid in target_ids {
+                if let Some(t) = app.get_track(tid) {
+                    total_ms = total_ms.saturating_add(t.effective_duration_ms());
+                    total_bytes = total_bytes.saturating_add(t.file_size);
+                    if t.rating != first_rating {
+                        rating_matches = false;
+                    }
+                }
+            }
+            app.properties_cache = Some(PropertiesSummaryCache {
+                target_ids: target_ids.to_vec(),
+                metadata_rev: meta_rev,
+                artwork_rev: art_rev,
+                fields_sig,
+                label_w,
+                cover_state,
+                total_ms,
+                common_rating: rating_matches.then_some(first_rating).flatten(),
+                total_bytes,
+            });
+        }
+        let summary = app.properties_cache.clone().expect("populated");
+        let label_w = summary.label_w;
+
         if let Some(ref mut draft) = app.tag_draft {
-            let body_font = egui::TextStyle::Body.resolve(ui.style());
-            let label_w = draft
-                .fields
-                .iter()
-                .filter(|e| !e.removed)
-                .map(|e| {
-                    ui.painter()
-                        .layout_no_wrap(e.label.clone(), body_font.clone(), tokens.text_primary)
-                        .size()
-                        .x
-                })
-                .fold(88.0_f32, f32::max)
-                .clamp(88.0, 155.0);
             let field_w = (content_w - label_w - 48.0).max(180.0);
 
             egui::Grid::new("tag_edit_grid")
@@ -237,10 +301,7 @@ fn draw_properties_contents(
         };
 
         ui.separator();
-        let cover_state = {
-            let mut cache = app.artwork_cache.borrow_mut();
-            cache.inspect_selection_cover(target_ids.iter().filter_map(|&tid| app.get_track(tid)))
-        };
+        let cover_state = summary.cover_state;
         ui.horizontal(|ui| {
             let thumb_size = egui::Vec2::splat(42.0);
             match cover_state {
@@ -338,21 +399,8 @@ fn draw_properties_contents(
         });
 
         ui.separator();
-        let total_ms: u64 = target_ids
-            .iter()
-            .filter_map(|&tid| app.get_track(tid))
-            .map(Track::effective_duration_ms)
-            .sum();
-        let first_rating = first_track.rating;
-        let common_rating = if target_ids
-            .iter()
-            .filter_map(|&tid| app.get_track(tid))
-            .all(|t| t.rating == first_rating)
-        {
-            first_rating
-        } else {
-            None
-        };
+        let total_ms = summary.total_ms;
+        let common_rating = summary.common_rating;
         egui::Grid::new("tech_props_grid")
             .num_columns(2)
             .striped(true)
@@ -410,11 +458,7 @@ fn draw_properties_contents(
                         ui.end_row();
                     }
                 } else {
-                    let total_bytes: u64 = target_ids
-                        .iter()
-                        .filter_map(|&tid| app.get_track(tid))
-                        .map(|t| t.file_size)
-                        .sum();
+                    let total_bytes = summary.total_bytes;
                     ui.strong("Selected Files");
                     ui.label(RichText::new(format!(
                         "{track_count} tracks ({:.2} MB)",

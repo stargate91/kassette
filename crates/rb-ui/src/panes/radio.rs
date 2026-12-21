@@ -94,10 +94,16 @@ pub(crate) fn show_radio_browser_pane(
         return;
     }
 
+    let row_h = ui.spacing().interact_size.y.max(22.0);
+    let count = app.radio.stations.len();
     egui::ScrollArea::vertical()
         .id_salt("radio_browser_scroll")
-        .show(ui, |ui| {
-            for st in &app.radio.stations {
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, count, |ui, row_range| {
+            for idx in row_range {
+                let Some(st) = app.radio.stations.get(idx) else {
+                    continue;
+                };
                 let Some(url) = st.stream_url() else {
                     continue;
                 };

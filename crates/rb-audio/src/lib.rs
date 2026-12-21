@@ -24,10 +24,11 @@ pub use dsp::{
     ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig, TrackCrossfadeConfig,
     equal_power_gains,
 };
-pub use spectrum::SPECTRUM_BANDS;
+pub use spectrum::{SPECTRUM_BANDS, SpectrumAnalyzer};
 pub use output::{list_output_devices, lower_background_thread_priority};
 
 pub const SCOPE_SAMPLES: usize = 128;
+const SPEC_RING_LEN: usize = 4096;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use engine::decoder_loop;
@@ -138,6 +139,8 @@ pub struct SharedPlaybackMetrics {
     pub(crate) underrun_count: AtomicU64,
     pub(crate) spectrum: [AtomicU32; SPECTRUM_BANDS],
     pub(crate) scope: [AtomicU32; SCOPE_SAMPLES],
+    spec_ring: [AtomicU32; SPEC_RING_LEN],
+    spec_write_pos: AtomicU64,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +186,8 @@ impl Default for SharedPlaybackMetrics {
             underrun_count: AtomicU64::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
+            spec_ring: std::array::from_fn(|_| AtomicU32::new(0)),
+            spec_write_pos: AtomicU64::new(0),
         }
     }
 }
@@ -252,6 +257,77 @@ impl SharedPlaybackMetrics {
 
     pub fn spectrum(&self) -> [f32; SPECTRUM_BANDS] {
         std::array::from_fn(|i| f32::from_bits(self.spectrum[i].load(Ordering::Relaxed)))
+    }
+
+    /// Drains newly played mono audio samples from the lock-free output ring into `dst`.
+    pub fn drain_spectrum_samples(&self, cursor: &mut u64, dst: &mut Vec<f32>) {
+        dst.clear();
+        let write_pos = self.spec_write_pos.load(Ordering::Acquire);
+        if write_pos <= *cursor {
+            if write_pos < *cursor {
+                *cursor = write_pos;
+            }
+            return;
+        }
+        let avail = (write_pos - *cursor).min(SPEC_RING_LEN as u64);
+        let start = write_pos - avail;
+        dst.reserve(avail as usize);
+        for idx in start..write_pos {
+            let bits = self.spec_ring[(idx as usize) & (SPEC_RING_LEN - 1)].load(Ordering::Relaxed);
+            dst.push(f32::from_bits(bits));
+        }
+        *cursor = write_pos;
+    }
+
+    /// Publishes peak, RMS, oscilloscope, and mono spectrum samples directly from rendered hardware output.
+    pub(crate) fn publish_output_telemetry(&self, slice: &[f32], out_channels: usize) {
+        let ch = out_channels.max(1);
+        let frames = slice.len() / ch;
+        if frames == 0 {
+            return;
+        }
+        let (mut pl, mut pr) = (0.0_f32, 0.0_f32);
+        let (mut sum_sq_l, mut sum_sq_r) = (0.0_f32, 0.0_f32);
+        let capture_spec = self.spectrum_active.load(Ordering::Relaxed);
+        let mut w = if capture_spec {
+            self.spec_write_pos.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+
+        for frame in slice.chunks_exact(ch) {
+            let l = frame[0];
+            let r = if ch > 1 { frame[1] } else { l };
+            pl = pl.max(l.abs());
+            pr = pr.max(r.abs());
+            sum_sq_l += l * l;
+            sum_sq_r += r * r;
+            if capture_spec {
+                let mono = 0.5 * (l + r);
+                self.spec_ring[(w as usize) & (SPEC_RING_LEN - 1)]
+                    .store(mono.to_bits(), Ordering::Relaxed);
+                w = w.wrapping_add(1);
+            }
+        }
+        if capture_spec {
+            self.spec_write_pos.store(w, Ordering::Release);
+        }
+
+        let inv_f = 1.0 / frames as f32;
+        self.peak_left_bits.store(pl.to_bits(), Ordering::Relaxed);
+        self.peak_right_bits.store(pr.to_bits(), Ordering::Relaxed);
+        self.rms_left_bits
+            .store((sum_sq_l * inv_f).sqrt().to_bits(), Ordering::Relaxed);
+        self.rms_right_bits
+            .store((sum_sq_r * inv_f).sqrt().to_bits(), Ordering::Relaxed);
+
+        for (i, slot) in self.scope.iter().enumerate() {
+            let f_idx = (i * frames) / SCOPE_SAMPLES;
+            let base = f_idx * ch;
+            let l = slice[base];
+            let r = if ch > 1 { slice[base + 1] } else { l };
+            slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
+        }
     }
 
     pub fn output_sample_rate(&self) -> u32 {
@@ -548,5 +624,24 @@ mod tests {
         assert_eq!(m.position_ms(), 0);
         m.played_frames.store(96_000, Ordering::Relaxed);
         assert_eq!(m.position_ms(), 1_000);
+    }
+
+    #[test]
+    fn output_telemetry_publishes_meters_and_drains_mono_spectrum_ring() {
+        let m = SharedPlaybackMetrics::default();
+        m.set_spectrum_active(true);
+        let stereo = vec![0.5_f32, -0.5, 0.25, 0.75, -0.8, 0.4, 0.1, -0.1];
+        m.publish_output_telemetry(&stereo, 2);
+        let (pl, pr) = m.peaks();
+        assert!((pl - 0.8).abs() < 1e-5);
+        assert!((pr - 0.75).abs() < 1e-5);
+
+        let mut cursor = 0_u64;
+        let mut mono = Vec::new();
+        m.drain_spectrum_samples(&mut cursor, &mut mono);
+        assert_eq!(cursor, 4);
+        assert_eq!(mono.len(), 4);
+        assert!((mono[0] - 0.0).abs() < 1e-5);
+        assert!((mono[1] - 0.5).abs() < 1e-5);
     }
 }

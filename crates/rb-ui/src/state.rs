@@ -220,9 +220,13 @@ pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {
 impl RustbarApp {
     pub(crate) fn rebuild_track_index(&mut self) {
         self.track_index.clear();
+        self.path_index.clear();
         let mut lib_ids = Vec::new();
         for (i, t) in self.tracks.iter().enumerate() {
             self.track_index.insert(t.id, i);
+            if t.subsong_index.is_none() {
+                self.path_index.insert(t.path.clone(), t.id);
+            }
             if t.in_library {
                 lib_ids.push(t.id);
             }
@@ -237,28 +241,58 @@ impl RustbarApp {
     }
 
     pub(crate) fn invalidate_album_tree(&mut self) {
+        self.album_tree_gen = self.album_tree_gen.wrapping_add(1);
         self.album_tree_dirty = true;
+        self.album_tree_building = false;
     }
 
     pub(crate) fn invalidate_album_cards(&mut self) {
+        self.album_cards_gen = self.album_cards_gen.wrapping_add(1);
         self.album_cards_dirty = true;
+        self.album_cards_building = false;
     }
 
     pub(crate) fn ensure_album_tree(&mut self) {
-        if self.album_tree_dirty {
+        if !self.album_tree_dirty || self.album_tree_building {
+            return;
+        }
+        if self.tracks.len() <= 1000 {
             self.cached_album_tree = Arc::new(build_library_tree(
                 &self.tracks,
                 self.library_view_mode,
                 &self.library_roots,
             ));
             self.album_tree_dirty = false;
+        } else {
+            self.album_tree_building = true;
+            let lib_tracks: Vec<Track> =
+                self.tracks.iter().filter(|t| t.in_library).cloned().collect();
+            crate::jobs::spawn_rebuild_album_tree(
+                self.album_tree_gen,
+                lib_tracks,
+                self.library_view_mode,
+                self.library_roots.clone(),
+                self.bg_tx.clone(),
+            );
         }
     }
 
     pub(crate) fn ensure_album_cards(&mut self) {
-        if self.album_cards_dirty {
+        if !self.album_cards_dirty || self.album_cards_building {
+            return;
+        }
+        if self.tracks.len() <= 1000 {
             self.cached_album_cards = Arc::new(build_album_cards(&self.tracks));
             self.album_cards_dirty = false;
+        } else {
+            self.album_cards_building = true;
+            let lib_tracks: Vec<Track> =
+                self.tracks.iter().filter(|t| t.in_library).cloned().collect();
+            crate::jobs::spawn_rebuild_album_cards(
+                self.album_cards_gen,
+                lib_tracks,
+                self.bg_tx.clone(),
+            );
         }
     }
 
@@ -269,12 +303,26 @@ impl RustbarApp {
     }
 
     pub(crate) fn invalidate_insights(&mut self) {
+        self.insights_gen = self.insights_gen.wrapping_add(1);
         self.insights_dirty = true;
+        self.insights_building = false;
     }
 
     pub(crate) fn ensure_insights(&mut self) {
-        if self.insights_dirty {
+        if !self.insights_dirty || self.insights_building {
+            return;
+        }
+        if self.tracks.len() <= 1000 {
             self.rebuild_insights();
+        } else {
+            self.insights_building = true;
+            let lib_tracks: Vec<Track> =
+                self.tracks.iter().filter(|t| t.in_library).cloned().collect();
+            crate::jobs::spawn_rebuild_insights(
+                self.insights_gen,
+                lib_tracks,
+                self.bg_tx.clone(),
+            );
         }
     }
 
@@ -283,6 +331,7 @@ impl RustbarApp {
             &self.tracks,
         ));
         self.insights_dirty = false;
+        self.insights_building = false;
     }
 
     pub(crate) fn invalidate_cell_cache_for(&self, tid: TrackId) {

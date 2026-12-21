@@ -1,10 +1,9 @@
 use crate::decoder::OpenedDecoder;
 use crate::dsp::{DspRack, equal_power_gains};
 use crate::output::{TimerPeriodGuard, boost_audio_thread_priority};
-use crate::spectrum::SpectrumAnalyzer;
 use crate::{
     AudioCommand, AudioError, AudioEvent, OutputMode, OutputRequest, RING_CAPACITY,
-    SCOPE_SAMPLES, SharedPlaybackMetrics, TrackCrossfadeConfig,
+    SharedPlaybackMetrics, TrackCrossfadeConfig,
 };
 use crossbeam_channel::{Receiver, Sender, TryRecvError, select, unbounded};
 use rb_core::{PlaybackState, Track};
@@ -126,7 +125,6 @@ struct DecoderLoopState {
     preload_req_tx: Sender<PreloadReq>,
     preload_rx: Receiver<PreloadMsg>,
     dsp: DspRack,
-    spectrum: SpectrumAnalyzer,
     output_mode: OutputMode,
     last_negotiated_rate: Option<u32>,
     scrub_active_until: Option<Instant>,
@@ -199,7 +197,6 @@ impl DecoderLoopState {
             preload_req_tx,
             preload_rx,
             dsp: DspRack::new(out_rate),
-            spectrum: SpectrumAnalyzer::new(),
             output_mode: OutputMode::Shared,
             last_negotiated_rate: None,
             scrub_active_until: None,
@@ -478,7 +475,6 @@ impl DecoderLoopState {
         self.bump_open_gen();
         self.bump_preload_gen();
         self.dsp.reset();
-        self.spectrum.reset();
         self.metrics.set_state(PlaybackState::Stopped);
         self.metrics.source_sample_rate.store(0, Ordering::Relaxed);
         self.metrics.source_bit_depth.store(0, Ordering::Relaxed);
@@ -588,7 +584,6 @@ impl DecoderLoopState {
                         trigger_flush(&self.metrics);
                         self.metrics.reset_clock(ms);
                         self.dsp.reset();
-                        self.spectrum.reset();
                         cur.seek_relative_ms(ms);
                         let now = Instant::now();
                         let rapid_scrub = self
@@ -619,7 +614,6 @@ impl DecoderLoopState {
                     self.metrics.reset_clock(0);
                     self.current = None;
                     self.dsp.reset();
-                    self.spectrum.reset();
                     self.preloaded_next = None;
                     self.active_xfade = None;
                     self.scrub_active_until = None;
@@ -846,7 +840,6 @@ impl DecoderLoopState {
 
                         self.current = None;
                         self.dsp.reset();
-                        self.spectrum.reset();
                         self.metrics.set_state(PlaybackState::Stopped);
                         self.metrics.reset_clock(0);
                         self.metrics.playing_uses_ffmpeg.store(false, Ordering::Relaxed);
@@ -940,12 +933,10 @@ impl DecoderLoopState {
                     }
 
                     if committed_samples > 0 {
-                        publish_telemetry(
-                            &mut self.spectrum,
+                        sync_hardware_clock(
                             &self.metrics,
                             self.out_channels,
                             self.out_rate,
-                            &self.xfade_mix_buf,
                             buffered + committed_samples,
                             rel_pos_ms,
                         );
@@ -978,12 +969,10 @@ impl DecoderLoopState {
                     d2.copy_from_slice(&slice[n1..]);
                     chunk.commit_all();
                     cur.out_pending_pos += to_write;
-                    publish_telemetry(
-                        &mut self.spectrum,
+                    sync_hardware_clock(
                         &self.metrics,
                         self.out_channels,
                         self.out_rate,
-                        slice,
                         buffered + to_write,
                         cur.current_relative_ms(),
                     );
@@ -993,59 +982,14 @@ impl DecoderLoopState {
     }
 }
 
-fn publish_telemetry(
-    spectrum: &mut SpectrumAnalyzer,
+fn sync_hardware_clock(
     metrics: &SharedPlaybackMetrics,
     out_channels: usize,
     out_rate: u32,
-    slice: &[f32],
     new_buffered: usize,
     rel_pos_ms: u64,
 ) {
-    let vol = metrics.volume();
-    let (mut pl, mut pr) = (0.0_f32, 0.0_f32);
-    let (mut sum_sq_l, mut sum_sq_r) = (0.0_f32, 0.0_f32);
     let ch = out_channels.max(1);
-    let mut frames = 0_usize;
-    for frame in slice.chunks(ch) {
-        let l = frame[0] * vol;
-        let r = if frame.len() > 1 { frame[1] * vol } else { l };
-        pl = pl.max(l.abs());
-        pr = pr.max(r.abs());
-        sum_sq_l += l * l;
-        sum_sq_r += r * r;
-        frames += 1;
-    }
-    let (rms_l, rms_r) = if frames > 0 {
-        (
-            (sum_sq_l / frames as f32).sqrt(),
-            (sum_sq_r / frames as f32).sqrt(),
-        )
-    } else {
-        (0.0, 0.0)
-    };
-    metrics.peak_left_bits.store(pl.to_bits(), Ordering::Relaxed);
-    metrics.peak_right_bits.store(pr.to_bits(), Ordering::Relaxed);
-    metrics.rms_left_bits.store(rms_l.to_bits(), Ordering::Relaxed);
-    metrics.rms_right_bits.store(rms_r.to_bits(), Ordering::Relaxed);
-
-    if frames > 0 {
-        for (i, slot) in metrics.scope.iter().enumerate() {
-            let f_idx = (i * frames) / SCOPE_SAMPLES;
-            let base = f_idx * ch;
-            let l = slice[base] * vol;
-            let r = if ch > 1 { slice[base + 1] * vol } else { l };
-            slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    if metrics.spectrum_active.load(Ordering::Relaxed) {
-        let bands = spectrum.push_interleaved(slice, out_channels, out_rate);
-        for (i, &val) in bands.iter().enumerate() {
-            metrics.spectrum[i].store(val.to_bits(), Ordering::Relaxed);
-        }
-    }
-
     let buffered_ms = (new_buffered as u64 * 1000) / (out_rate as u64 * ch as u64).max(1);
     let dac_pos_ms = rel_pos_ms.saturating_sub(buffered_ms);
     let clock_pos_ms = metrics.position_ms();

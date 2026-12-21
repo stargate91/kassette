@@ -340,6 +340,7 @@ impl CpalRenderState {
             self.metrics.flush_ack.store(req, Ordering::Release);
             buf.fill(0.0);
             ramp_tail_to_zero(buf, ch, &mut self.last_frame);
+            self.metrics.clear_meters();
             return;
         }
 
@@ -358,8 +359,10 @@ impl CpalRenderState {
                     self.metrics
                         .played_frames
                         .fetch_add((avail / ch) as u64, Ordering::Relaxed);
+                    self.metrics.publish_output_telemetry(&buf[..avail], ch);
                 } else {
                     self.smooth_gain.current = 0.0;
+                    self.metrics.clear_meters();
                 }
                 if avail < len {
                     buf[avail..].fill(0.0);
@@ -367,6 +370,7 @@ impl CpalRenderState {
             } else {
                 self.smooth_gain.current = 0.0;
                 buf.fill(0.0);
+                self.metrics.clear_meters();
             }
             record_last_frame(buf, ch, &mut self.last_frame);
             return;
@@ -386,10 +390,14 @@ impl CpalRenderState {
             self.metrics
                 .played_frames
                 .fetch_add((avail / ch) as u64, Ordering::Relaxed);
+            self.metrics.publish_output_telemetry(&buf[..avail], ch);
         }
         if avail < len {
             self.metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
             buf[avail..].fill(0.0);
+            if avail == 0 {
+                self.metrics.clear_meters();
+            }
         }
         record_last_frame(buf, ch, &mut self.last_frame);
     }

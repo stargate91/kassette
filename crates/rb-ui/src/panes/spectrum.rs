@@ -355,36 +355,64 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
             );
 
             let stroke_w = ((std::f32::consts::TAU * inner_r / n as f32) * 0.56).clamp(2.5, 7.5);
+            let half_core = stroke_w * 0.5;
+            let half_glow = (stroke_w + 3.0) * 0.5;
+            let peak_r = (stroke_w * 0.42).max(1.3);
+            let peak_col = tokens.text_primary.gamma_multiply(0.85);
+            let mut glow_mesh = egui::Mesh::default();
+            let mut core_mesh = egui::Mesh::default();
+
             for i in 0..n {
                 let val = bands[i];
                 let pk = peaks[i];
                 let angle = -std::f32::consts::FRAC_PI_2
                     + (i as f32 / n as f32) * std::f32::consts::TAU;
                 let dir = Vec2::new(angle.cos(), angle.sin());
+                let perp = Vec2::new(-dir.y, dir.x);
                 let p0 = center + dir * (inner_r + 2.0);
                 let len = (bar_span * val).max(2.0);
                 let p1 = center + dir * (inner_r + 2.0 + len);
                 let col = band_color(val, tokens);
 
                 if val > 0.04 {
-                    painter.line_segment(
-                        [p0, p1],
-                        Stroke::new(stroke_w + 3.0, col.gamma_multiply(0.18 + 0.14 * val)),
+                    push_oriented_quad(
+                        &mut glow_mesh,
+                        p0,
+                        p1,
+                        perp * half_glow,
+                        col.gamma_multiply(0.18 + 0.14 * val),
                     );
                 }
-                painter.line_segment([p0, p1], Stroke::new(stroke_w, col));
+                push_oriented_quad(&mut core_mesh, p0, p1, perp * half_core, col);
 
                 if pk > 0.03 {
                     let pk_pos = center + dir * (inner_r + 2.0 + bar_span * pk);
-                    painter.circle_filled(
-                        pk_pos,
-                        (stroke_w * 0.42).max(1.3),
-                        tokens.text_primary.gamma_multiply(0.85),
+                    core_mesh.add_colored_rect(
+                        Rect::from_center_size(pk_pos, Vec2::splat(peak_r * 2.0)),
+                        peak_col,
                     );
                 }
             }
+            painter.add(egui::Shape::mesh(glow_mesh));
+            painter.add(egui::Shape::mesh(core_mesh));
         }
     }
+}
+
+fn push_oriented_quad(
+    mesh: &mut egui::Mesh,
+    p0: Pos2,
+    p1: Pos2,
+    offset: Vec2,
+    color: Color32,
+) {
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(p0 - offset, color);
+    mesh.colored_vertex(p0 + offset, color);
+    mesh.colored_vertex(p1 + offset, color);
+    mesh.colored_vertex(p1 - offset, color);
+    mesh.add_triangle(base, base + 1, base + 2);
+    mesh.add_triangle(base, base + 2, base + 3);
 }
 
 fn band_color(level: f32, tokens: ThemeTokens) -> Color32 {

@@ -130,24 +130,21 @@ impl BackdropState {
         let uv = compute_cover_uv(screen.size(), tex.resolution());
         let p = ctx.layer_painter(egui::LayerId::background());
         p.rect_filled(screen, 0.0, tokens.bg_canvas);
-        p.image(tex.id(), screen, uv, Color32::WHITE);
 
         let pulse = bass_pulse.clamp(0.0, 1.0);
         let dim = tokens.backdrop_dim_overlay;
-        if dim.a() > 0 {
-            let dim_alpha = if pulse > 0.005 {
-                ((dim.a() as f32) * (1.0 - pulse * 0.28)).round().clamp(0.0, 255.0) as u8
-            } else {
-                dim.a()
-            };
-            if dim_alpha > 0 {
-                p.rect_filled(
-                    screen,
-                    0.0,
-                    Color32::from_rgba_unmultiplied(dim.r(), dim.g(), dim.b(), dim_alpha),
-                );
-            }
-        }
+        let dim_alpha = if dim.a() > 0 && pulse > 0.005 {
+            ((dim.a() as f32) * (1.0 - pulse * 0.28)).round().clamp(0.0, 255.0) as u8
+        } else {
+            dim.a()
+        };
+        let img_alpha = 255_u8.saturating_sub(dim_alpha);
+        p.image(
+            tex.id(),
+            screen,
+            uv,
+            Color32::from_rgba_unmultiplied(255, 255, 255, img_alpha),
+        );
         if pulse > 0.005 {
             let lift_alpha = (pulse * 18.0).round().clamp(0.0, 22.0) as u8;
             if lift_alpha > 0 {

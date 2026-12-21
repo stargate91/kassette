@@ -1,29 +1,18 @@
 use crate::RustbarApp;
-use crate::abx::{AbxAction, show_abx_window};
-use crate::command_palette::show_command_palette;
 use crate::jobs::{
-    spawn_album_rg_scan, spawn_converter, spawn_cover_embed, spawn_dr_analysis, spawn_file_ops,
-    spawn_lyrics_fetch, spawn_mb_apply, spawn_mb_detail, spawn_mb_search, spawn_radio_search,
-    spawn_track_rg_scan,
+    spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch,
+    spawn_radio_search, spawn_track_rg_scan,
 };
-use crate::modals::{
-    MasstaggerAction, MbDialogAction, PrefTab, show_autoplaylist_dialog, show_converter_dialog,
-    show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog, show_musicbrainz_dialog,
-    show_open_location_dialog, show_rename_playlist_dialog,
-};
+use crate::modals::PrefTab;
 use crate::state::{
     ColumnSpec, LibraryViewMode, PlaylistSortField, TagEditDraft, compile_columns,
-    eval_facet_value, reorder_manual_track,
+    eval_facet_values, reorder_manual_track,
 };
-use crate::theme::ThemeTokens;
-use crate::widgets::draw_signal_path_popover;
 use eframe::egui;
 use rb_audio::AudioCommand;
-use rb_core::{Playlist, PlaylistId, Track, TrackId};
-use rb_library::masstagger::apply_guessed_tags;
-use rb_library::ops::write_track_tags;
+use rb_core::{Track, TrackId};
 use std::path::PathBuf;
-use tracing::{error, warn};
+use tracing::error;
 
 #[derive(Clone, Copy)]
 pub(crate) enum AlbumContextAction {
@@ -47,98 +36,14 @@ fn apply_track_batch_context(
             app.play_library_tracks(&ids, None);
         }
         AlbumContextAction::SendToNew => {
-            let mut pl = Playlist {
-                id: PlaylistId(0),
-                name: label,
-                tracks: ids,
-                active_index: None,
-                auto_query: None,
-            };
-            if let Ok(pid) = app.db.save_playlist(&pl) {
-                pl.id = pid;
-            }
-            app.playlists.push(pl);
-            app.active_playlist_idx = app.playlists.len() - 1;
-            app.selected_rows.clear();
-            app.primary_row = None;
-            app.rebuild_visible_rows();
+            app.create_playlist_with_tracks(label, ids);
         }
         AlbumContextAction::SendToCurrent | AlbumContextAction::AddToCurrent => {
-            if app
-                .playlists
-                .get(app.active_playlist_idx)
-                .is_some_and(|pl| pl.auto_query.is_none())
-            {
-                app.push_undo_snapshot();
-                if matches!(kind, AlbumContextAction::SendToCurrent) {
-                    app.playlists[app.active_playlist_idx].tracks = ids;
-                } else {
-                    app.playlists[app.active_playlist_idx].tracks.extend(ids);
-                }
-                app.save_playlist_persist(app.active_playlist_idx);
-                app.rebuild_visible_rows();
-            } else {
-                let mut pl = Playlist {
-                    id: PlaylistId(0),
-                    name: label,
-                    tracks: ids,
-                    active_index: None,
-                    auto_query: None,
-                };
-                if let Ok(pid) = app.db.save_playlist(&pl) {
-                    pl.id = pid;
-                }
-                app.playlists.push(pl);
-                app.active_playlist_idx = app.playlists.len() - 1;
-                app.rebuild_visible_rows();
+            let replace = matches!(kind, AlbumContextAction::SendToCurrent);
+            if !app.add_tracks_to_playlist_idx(app.active_playlist_idx, ids.clone(), replace) {
+                app.create_playlist_with_tracks(label, ids);
             }
         }
-    }
-}
-
-fn add_or_insert_stream_track(
-    app: &mut RustbarApp,
-    url: &str,
-    name: Option<&str>,
-    play_now: bool,
-) {
-    let Some(tid) = app.upsert_imported_track(std::path::Path::new(url), name) else {
-        return;
-    };
-    let target_idx = if app
-        .playlists
-        .get(app.active_playlist_idx)
-        .is_some_and(|pl| pl.auto_query.is_none())
-    {
-        Some(app.active_playlist_idx)
-    } else {
-        app.playlists.iter().position(|pl| pl.auto_query.is_none())
-    };
-    if let Some(idx) = target_idx {
-        let pl = &mut app.playlists[idx];
-        if !pl.tracks.contains(&tid) {
-            pl.tracks.push(tid);
-            app.save_playlist_persist(idx);
-        }
-    } else {
-        let mut pl = Playlist {
-            id: PlaylistId(0),
-            name: "Radio Streams".into(),
-            tracks: vec![tid],
-            active_index: None,
-            auto_query: None,
-        };
-        if let Ok(pid) = app.db.save_playlist(&pl) {
-            pl.id = pid;
-        }
-        app.playlists.push(pl);
-        app.active_playlist_idx = app.playlists.len() - 1;
-    }
-    app.rebuild_visible_rows();
-    if play_now {
-        app.play_track_id(tid, None, true);
-    } else if let Some(lbl) = name {
-        app.log(format!("Added radio station '{lbl}' to playlist."));
     }
 }
 
@@ -300,31 +205,13 @@ impl PendingAction {
         }
         if let Some(idx) = self.switch_playlist {
             app.active_playlist_idx = idx;
+            app.clear_library_browse_filters();
             app.selected_rows.clear();
             app.primary_row = None;
             app.rebuild_visible_rows();
         }
-        if let Some((target_pl_idx, tids)) = self.send_to_playlist
-            && let Some(pl) = app.playlists.get_mut(target_pl_idx)
-        {
-            if pl.auto_query.is_none() {
-                app.undo_stack.push(crate::state::PlaylistSnapshot {
-                    playlist_idx: target_pl_idx,
-                    tracks: pl.tracks.clone(),
-                });
-                if app.undo_stack.len() > 50 {
-                    app.undo_stack.remove(0);
-                }
-                app.redo_stack.clear();
-            }
-            if let Some(pl) = app.playlists.get_mut(target_pl_idx) {
-                pl.tracks.extend(tids);
-            }
-            app.save_playlist_persist(target_pl_idx);
-            if target_pl_idx == app.active_playlist_idx {
-                app.rebuild_visible_rows();
-                app.queue_next_track();
-            }
+        if let Some((target_pl_idx, tids)) = self.send_to_playlist {
+            app.add_tracks_to_playlist_idx(target_pl_idx, tids, false);
         }
         if let Some(col_nr) = self.toggle_sort_col
             && col_nr > 0
@@ -347,16 +234,16 @@ impl PendingAction {
             app.rebuild_visible_rows();
         }
         if let Some(filter) = self.album_filter {
-            app.album_filter = filter;
-            if app.album_filter.is_some() {
-                app.library_node_filter = None;
+            if filter.is_some() {
+                app.clear_library_browse_filters();
             }
+            app.album_filter = filter;
             app.rebuild_visible_rows();
         } else if let Some(node_filter) = self.library_node_filter {
-            app.library_node_filter = node_filter;
-            if app.library_node_filter.is_some() {
-                app.album_filter = None;
+            if node_filter.is_some() {
+                app.clear_library_browse_filters();
             }
+            app.library_node_filter = node_filter;
             app.rebuild_visible_rows();
         } else if self.rebuild_filter {
             app.rebuild_visible_rows();
@@ -428,42 +315,12 @@ impl PendingAction {
             && !ids.is_empty()
         {
             let count = ids.len();
-            match target_pl {
-                Some(pl_idx)
-                    if app
-                        .playlists
-                        .get(pl_idx)
-                        .is_some_and(|p| p.auto_query.is_none()) =>
-                {
-                    if pl_idx == app.active_playlist_idx {
-                        app.push_undo_snapshot();
-                    }
-                    let pl_name = app.playlists[pl_idx].name.clone();
-                    app.playlists[pl_idx].tracks.extend(ids);
-                    app.save_playlist_persist(pl_idx);
-                    if pl_idx == app.active_playlist_idx {
-                        app.rebuild_visible_rows();
-                        app.queue_next_track();
-                    }
-                    app.log(format!("Added {count} track(s) to playlist '{pl_name}'."));
-                }
-                _ => {
-                    let name = format!("Playlist {}", app.playlists.len() + 1);
-                    let mut pl = Playlist {
-                        id: PlaylistId(0),
-                        name: name.clone(),
-                        tracks: ids,
-                        active_index: None,
-                        auto_query: None,
-                    };
-                    if let Ok(pid) = app.db.save_playlist(&pl) {
-                        pl.id = pid;
-                    }
-                    app.playlists.push(pl);
-                    app.active_playlist_idx = app.playlists.len() - 1;
-                    app.rebuild_visible_rows();
-                    app.log(format!("Created playlist '{name}' with {count} track(s)."));
-                }
+            let added_to_existing = target_pl
+                .is_some_and(|pl_idx| app.add_tracks_to_playlist_idx(pl_idx, ids.clone(), false));
+            if !added_to_existing {
+                let name = format!("Playlist {}", app.playlists.len() + 1);
+                app.create_playlist_with_tracks(name.clone(), ids);
+                app.log(format!("Created playlist '{name}' with {count} track(s)."));
             }
         }
         if let Some((target_pl, paths)) = self.drop_os_paths_to_playlist
@@ -531,61 +388,17 @@ impl PendingAction {
             app.set_tracks_rating(&ids, rating);
         }
         if let Some(draft) = self.save_tags {
-            let mut saved = 0_usize;
-            let mut errors = 0_usize;
-            for tid in &draft.track_ids {
-                let Some(&idx) = app.track_index.get(tid) else {
-                    continue;
-                };
-                let mut updated = app.tracks[idx].clone();
-                draft.apply_to_tag_map(&mut updated.tags);
-                if updated.subsong_index.is_some() {
-                    if let Err(e) = app.db.upsert_single_track(&updated) {
-                        errors += 1;
-                        error!("Failed to save edited CUE tags to DB: {e}");
-                    } else {
-                        saved += 1;
-                    }
-                    app.cell_cache.borrow_mut().remove(&updated.id);
-                    app.artwork_cache.borrow_mut().invalidate_track(&updated);
-                    app.tracks[idx] = updated;
-                    continue;
-                }
-                match write_track_tags(&updated.path, &updated.tags) {
-                    Ok(()) => {
-                        if let Err(e) = app.db.upsert_single_track(&updated) {
-                            errors += 1;
-                            error!("Failed to save edited tags to DB: {e}");
-                            app.log(format!("Tags written to file, but DB save failed: {e}"));
-                        } else {
-                            saved += 1;
-                        }
-                        app.cell_cache.borrow_mut().remove(&updated.id);
-                        app.artwork_cache.borrow_mut().invalidate_track(&updated);
-                        app.tracks[idx] = updated;
-                    }
-                    Err(e) => {
-                        errors += 1;
-                        warn!("Failed to write tags to {}: {e}", updated.path.display());
-                        app.log(format!(
-                            "Failed to write tags ({}): {e}",
-                            updated.path.display()
-                        ));
-                    }
-                }
-            }
-            app.rebuild_album_tree();
-            app.rebuild_facets();
-            app.lyrics_track_id = None;
-            app.tag_draft = None;
-            app.log(format!(
-                "Saved tags for {saved} track(s){}.",
-                if errors > 0 {
-                    format!(" ({errors} error(s))")
-                } else {
-                    String::new()
-                }
-            ));
+            let updated: Vec<Track> = draft
+                .track_ids
+                .iter()
+                .filter_map(|tid| {
+                    let &idx = app.track_index.get(tid)?;
+                    let mut t = app.tracks[idx].clone();
+                    draft.apply_to_tag_map(&mut t.tags);
+                    Some(t)
+                })
+                .collect();
+            app.persist_tag_updates(updated, "Tag Editor");
         }
         if let Some(tracks) = self.open_file_ops {
             app.file_ops_dlg.tracks = tracks;
@@ -673,6 +486,10 @@ impl PendingAction {
         if let Some((col_idx, val_opt)) = self.facet_select
             && col_idx < app.facets.selected.len()
         {
+            if val_opt.is_some() {
+                app.album_filter = None;
+                app.library_node_filter = None;
+            }
             app.facets.selected[col_idx] = val_opt;
             app.facets.selected[(col_idx + 1)..].fill(None);
             app.rebuild_facets();
@@ -681,34 +498,29 @@ impl PendingAction {
         if let Some((col_idx, val)) = self.facet_play
             && col_idx < app.facets.selected.len()
         {
+            app.album_filter = None;
+            app.library_node_filter = None;
             app.facets.selected[col_idx] = Some(val.clone());
             app.facets.selected[(col_idx + 1)..].fill(None);
             app.rebuild_facets();
             if let Some(Some(tf)) = app.facets.compiled.get(col_idx) {
+                let pat = app
+                    .facets
+                    .patterns
+                    .get(col_idx)
+                    .map(String::as_str)
+                    .unwrap_or("");
                 let ids: Vec<TrackId> = app
                     .tracks
                     .iter()
                     .filter(|t| {
-                        app.facets.matches_track(t, col_idx) && eval_facet_value(tf, t) == val
+                        app.facets.matches_track(t, col_idx)
+                            && eval_facet_values(pat, tf, t).iter().any(|v| v == &val)
                     })
                     .map(|t| t.id)
                     .collect();
-                if !ids.is_empty() {
-                    let mut pl = Playlist {
-                        id: PlaylistId(0),
-                        name: format!("Facets: {val}"),
-                        tracks: ids,
-                        active_index: None,
-                        auto_query: None,
-                    };
-                    if let Ok(pid) = app.db.save_playlist(&pl) {
-                        pl.id = pid;
-                    }
-                    app.playlists.push(pl);
-                    app.active_playlist_idx = app.playlists.len() - 1;
-                    app.rebuild_visible_rows();
-                    app.play_visible_row(0);
-                }
+                app.rebuild_visible_rows();
+                app.play_library_tracks(&ids, None);
             }
         }
         if let Some((range, ctrl, shift)) = self.click_row_range {
@@ -733,10 +545,10 @@ impl PendingAction {
             app.abx_state.open_with_tracks(a, b);
         }
         if let Some(tid) = self.fetch_lyrics
-            && app.lyrics_fetching != Some(tid)
+            && app.lyrics.fetching != Some(tid)
             && let Some(t) = app.get_track(tid).cloned()
         {
-            app.lyrics_fetching = Some(tid);
+            app.lyrics.fetching = Some(tid);
             app.active_bg_jobs += 1;
             let artist = rb_titlefmt::resolve_field("artist", &t).text;
             let title = rb_titlefmt::resolve_field("title", &t).text;
@@ -744,15 +556,15 @@ impl PendingAction {
             spawn_lyrics_fetch(tid, t, app.bg_tx.clone());
         }
         if let Some((query, tag)) = self.search_radio
-            && !app.radio_searching
+            && !app.radio.searching
         {
-            app.radio_searching = true;
-            app.radio_error = None;
+            app.radio.searching = true;
+            app.radio.error = None;
             app.active_bg_jobs += 1;
             spawn_radio_search(query, tag, app.bg_tx.clone());
         }
         if let Some((url, name, play_now)) = self.play_or_add_stream {
-            add_or_insert_stream_track(app, &url, Some(&name), play_now);
+            app.add_or_insert_stream_track(&url, Some(&name), play_now);
         }
         if let Some((mut ids, shuffle)) = self.play_tracks_ids
             && !ids.is_empty()
@@ -760,199 +572,8 @@ impl PendingAction {
             if shuffle {
                 app.playback.shuffle_slice(&mut ids);
             }
-            let first = ids[0];
-            app.playback.queue.clear();
-            app.playback.queue.extend_from_slice(&ids[1..]);
-            app.play_track_id(first, None, true);
+            app.play_library_tracks(&ids, None);
         }
     }
-}
-
-pub(crate) fn handle_modals_and_dialogs(
-    app: &mut RustbarApp,
-    ctx: &egui::Context,
-    tokens: &ThemeTokens,
-) {
-    if let Some((edit_idx, name, query)) =
-        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.tracks)
-    {
-        if let Some(idx) = edit_idx
-            && let Some(pl) = app.playlists.get_mut(idx)
-        {
-            pl.name = name;
-            pl.auto_query = Some(query);
-            app.save_playlist_persist(idx);
-            app.active_playlist_idx = idx;
-        } else {
-            let mut pl = Playlist {
-                id: PlaylistId(0),
-                name,
-                tracks: Vec::new(),
-                active_index: None,
-                auto_query: Some(query),
-            };
-            if let Ok(pid) = app.db.save_playlist(&pl) {
-                pl.id = pid;
-            }
-            app.playlists.push(pl);
-            app.active_playlist_idx = app.playlists.len() - 1;
-        }
-        app.refresh_autoplaylists();
-        app.rebuild_visible_rows();
-    }
-
-    if let Some((idx, new_name)) =
-        show_rename_playlist_dialog(ctx, &mut app.rename_playlist_dlg)
-        && let Some(pl) = app.playlists.get_mut(idx)
-    {
-        pl.name = new_name;
-        app.save_playlist_persist(idx);
-    }
-
-    if let Some((base_dir, pattern, tracks)) = show_file_ops_dialog(ctx, &mut app.file_ops_dlg) {
-        app.active_bg_jobs += 1;
-        app.log(format!("Running File Operations on {} track(s)...", tracks.len()));
-        spawn_file_ops(
-            app.db_path.clone(),
-            base_dir,
-            pattern,
-            tracks,
-            app.bg_tx.clone(),
-        );
-    }
-
-    if let Some((out_dir, fmt, tracks)) = show_converter_dialog(ctx, &mut app.converter_dlg) {
-        let total = tracks.len();
-        app.active_bg_jobs += 1;
-        app.converter_progress = Some((0, total));
-        app.log(format!("Converting {total} track(s) to {}...", fmt.label()));
-        spawn_converter(out_dir, fmt, tracks, app.bg_tx.clone());
-    }
-
-    if let Some(MasstaggerAction::ApplyBatch(updates)) =
-        show_masstagger_dialog(ctx, &mut app.masstagger_dlg)
-    {
-        let mut saved = 0;
-        let mut errors = 0;
-        for (mut t, guessed) in updates {
-            apply_guessed_tags(&mut t.tags, &guessed);
-            match write_track_tags(&t.path, &t.tags) {
-                Ok(()) => {
-                    if let Err(e) = app.db.upsert_single_track(&t) {
-                        errors += 1;
-                        warn!("Masstagger DB update failed for {}: {e}", t.path.display());
-                        app.log(format!("DB error ({}): {e}", t.path.display()));
-                    } else {
-                        saved += 1;
-                    }
-                    app.cell_cache.borrow_mut().remove(&t.id);
-                    if let Some(&idx) = app.track_index.get(&t.id) {
-                        app.tracks[idx] = t;
-                    }
-                }
-                Err(e) => {
-                    errors += 1;
-                    warn!("Masstagger tag write failed for {}: {e}", t.path.display());
-                    app.log(format!("Tag write error ({}): {e}", t.path.display()));
-                }
-            }
-        }
-        app.rebuild_album_tree();
-        app.tag_draft = None;
-        app.log(format!(
-            "Masstagger updated {saved} file(s), {errors} error(s)."
-        ));
-    }
-
-    if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.musicbrainz_dlg) {
-        match mb_act {
-            MbDialogAction::Search { artist, album } => {
-                app.musicbrainz_dlg.searching = true;
-                app.musicbrainz_dlg.error = None;
-                app.active_bg_jobs += 1;
-                spawn_mb_search(artist, album, app.bg_tx.clone());
-            }
-            MbDialogAction::FetchDetail { mbid, fetch_cover } => {
-                app.musicbrainz_dlg.fetching_detail = true;
-                app.musicbrainz_dlg.error = None;
-                app.active_bg_jobs += 1;
-                spawn_mb_detail(mbid, fetch_cover, app.bg_tx.clone());
-            }
-            MbDialogAction::Apply {
-                tracks,
-                release,
-                cover_bytes,
-            } => {
-                app.active_bg_jobs += 1;
-                app.log(format!(
-                    "Applying MusicBrainz release '{}' to {} track(s)...",
-                    release.title,
-                    tracks.len()
-                ));
-                spawn_mb_apply(
-                    app.db_path.clone(),
-                    tracks,
-                    release,
-                    cover_bytes,
-                    app.bg_tx.clone(),
-                );
-            }
-        }
-    }
-
-    show_dr_report_dialog(ctx, &mut app.dr_report_dlg);
-
-    if app.signal_path_open {
-        let mut sp_open = app.signal_path_open;
-        let playing_track = app.playback.playing_track_id.and_then(|id| app.get_track(id));
-        let sp = app.audio.metrics.signal_path();
-        let dev_label = app
-            .active_output_device
-            .as_deref()
-            .or(app.output_device.as_deref())
-            .unwrap_or("Default Output Device");
-        draw_signal_path_popover(
-            ctx,
-            &mut sp_open,
-            playing_track,
-            &sp,
-            &app.dsp_order,
-            dev_label,
-            tokens,
-        );
-        app.signal_path_open = sp_open;
-    }
-
-    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.open_location_dlg) {
-        add_or_insert_stream_track(app, &url, title.as_deref(), true);
-    }
-
-    if let Some(abx_act) = show_abx_window(
-        ctx,
-        &mut app.abx_state,
-        app.audio.metrics.state(),
-        app.audio.metrics.position_ms(),
-    ) {
-        match abx_act {
-            AbxAction::PlaySlot { track, seek_ms } => {
-                app.playback.abx_playback_active = true;
-                let rg = app.playback.linear_gain_for(&track);
-                app.audio.send(AudioCommand::QueueNext(None));
-                app.audio.send(AudioCommand::PlayTrack {
-                    track: *track,
-                    replay_gain_linear: rg,
-                });
-                if seek_ms > 0 {
-                    app.audio.send(AudioCommand::SeekMs(seek_ms));
-                }
-            }
-            AbxAction::Stop => {
-                app.playback.abx_playback_active = false;
-                app.audio.send(AudioCommand::Stop);
-            }
-        }
-    }
-
-    show_command_palette(app, ctx, tokens);
 }
 

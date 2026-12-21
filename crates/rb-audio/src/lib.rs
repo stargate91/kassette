@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod convert;
 mod decoder;
 pub mod dsp;
 mod engine;
@@ -10,7 +11,10 @@ pub mod wasapi_out;
 pub use analysis::{
     AlbumDrSummary, TrackDrResult, TrackReplayGainUpdate, analyze_album_dr, compute_track_dr_range,
     compute_waveform_peaks, compute_waveform_peaks_range, scan_album_replay_gain,
-    scan_replay_gain, stream_as_wav,
+    scan_replay_gain,
+};
+pub use convert::{
+    ConverterFormat, build_ffmpeg_convert_args, convert_track, convert_track_range, stream_as_wav,
 };
 pub use dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,

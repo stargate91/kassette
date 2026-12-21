@@ -107,7 +107,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                     continue;
                 }
                 app.playback.on_track_started(tid, &app.visible_track_ids);
-                app.lyrics_last_scrolled = None;
+                app.lyrics.last_scrolled = None;
                 match app.db.increment_play_count(tid) {
                     Ok(played_ts) => {
                         if let Some(&idx) = app.track_index.get(&tid) {

@@ -1,25 +1,25 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::musicbrainz::MbReleaseCandidate;
+use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
 use crossbeam_channel::Sender;
 use eframe::egui;
 use egui::ColorImage;
 use rayon::prelude::*;
 use rb_audio::{
-    TrackReplayGainUpdate, compute_waveform_peaks_range, scan_album_replay_gain, scan_replay_gain,
+    ConverterFormat, TrackReplayGainUpdate, convert_track_range, scan_album_replay_gain,
+    scan_replay_gain,
 };
-use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
-use rb_library::m3u::{is_playlist_file, load_playlist_file};
+use rb_core::{Track, TrackId};
 use rb_library::ops::{
-    ConverterFormat, convert_track_range, embed_album_art, move_track_file, preview_target_path,
+    apply_replay_gain_to_track, embed_album_art, move_track_file, preview_target_path,
     write_track_tags,
 };
-use rb_library::{LibraryDb, LibraryWatcher, ScanStats, read_track_metadata};
+use rb_library::{LibraryDb, ScanStats};
 use rb_titlefmt::TitleFormat;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tracing::{debug, error, warn};
+use tracing::{error, warn};
 
 pub(crate) enum BgJobMsg {
     ScanDone {
@@ -99,29 +99,22 @@ pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>
                 if let Some(orig) = album_tracks.iter().find(|t| t.id == u.track_id)
                     && orig.subsong_index.is_none()
                 {
-                    let mut tags = orig.tags.clone();
-                    tags.set_single(
-                        "REPLAYGAIN_TRACK_GAIN",
-                        format!("{:+.2} dB", u.track_gain_db),
+                    let mut updated = orig.clone();
+                    apply_replay_gain_to_track(
+                        &mut updated,
+                        u.track_gain_db,
+                        u.track_peak,
+                        u.album_gain_db,
+                        u.album_peak,
                     );
-                    tags.set_single(
-                        "REPLAYGAIN_TRACK_PEAK",
-                        format!("{:.6}", u.track_peak),
-                    );
-                    if let Some(ag) = u.album_gain_db {
-                        tags.set_single("REPLAYGAIN_ALBUM_GAIN", format!("{ag:+.2} dB"));
-                    }
-                    if let Some(ap) = u.album_peak {
-                        tags.set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
-                    }
-                    if let Err(e) = write_track_tags(&orig.path, &tags) {
+                    if let Err(e) = write_track_tags(&updated.path, &updated.tags) {
                         warn!(
                             "Failed to write ReplayGain tags to {}: {e}",
-                            orig.path.display()
+                            updated.path.display()
                         );
                         let _ = tx.send(BgJobMsg::Warning(format!(
                             "ReplayGain tag write failed for {}: {e}",
-                            orig.path.display()
+                            updated.path.display()
                         )));
                     }
                 }
@@ -137,14 +130,7 @@ pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>
 pub(crate) fn spawn_track_rg_scan(mut track: Track, tx: Sender<BgJobMsg>) {
     std::thread::spawn(move || match scan_replay_gain(&track.path) {
         Ok((gain_db, peak)) => {
-            track.replay_gain.track_gain_db = Some(gain_db);
-            track.replay_gain.track_peak = Some(peak);
-            track
-                .tags
-                .set_single("REPLAYGAIN_TRACK_GAIN", format!("{gain_db:+.2} dB"));
-            track
-                .tags
-                .set_single("REPLAYGAIN_TRACK_PEAK", format!("{peak:.6}"));
+            apply_replay_gain_to_track(&mut track, gain_db, peak, None, None);
             if track.subsong_index.is_none()
                 && let Err(e) = write_track_tags(&track.path, &track.tags)
             {
@@ -396,28 +382,7 @@ pub(crate) fn spawn_mb_apply(
             if t.subsong_index.is_some() || t.is_stream() {
                 continue;
             }
-            if !release.artist.trim().is_empty() {
-                t.tags.set_single("ARTIST", release.artist.trim());
-                t.tags.set_single("ALBUM ARTIST", release.artist.trim());
-            }
-            if !release.title.trim().is_empty() {
-                t.tags.set_single("ALBUM", release.title.trim());
-            }
-            if !release.date.trim().is_empty() {
-                t.tags.set_single("DATE", release.date.trim());
-            }
-            if !release.label.trim().is_empty() {
-                t.tags.set_single("PUBLISHER", release.label.trim());
-            }
-            if let Some(mb_trk) = release.tracks.get(idx) {
-                if !mb_trk.title.trim().is_empty() {
-                    t.tags.set_single("TITLE", mb_trk.title.trim());
-                }
-                if !mb_trk.number.trim().is_empty() {
-                    t.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
-                }
-                t.tags.set_single("DISCNUMBER", mb_trk.disc.to_string());
-            }
+            apply_release_to_track(t, &release, idx);
             if let Err(e) = write_track_tags(&t.path, &t.tags) {
                 errors.push(format!("{}: {e}", t.path.display()));
                 continue;
@@ -442,353 +407,6 @@ pub(crate) fn spawn_mb_apply(
 }
 
 impl RustbarApp {
-    pub(crate) fn trigger_rescan(&mut self, extra_roots: Vec<PathBuf>) {
-        if self.scanning {
-            return;
-        }
-        for r in &extra_roots {
-            if let Err(e) = self.db.add_root(r) {
-                warn!("Failed to persist library root {}: {e}", r.display());
-                self.log(format!("DB error adding root {}: {e}", r.display()));
-            }
-        }
-        self.library_roots = match self.db.roots() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("Failed to load library roots: {e}");
-                self.log(format!("DB error reading roots: {e}"));
-                extra_roots
-            }
-        };
-        let roots = self.library_roots.clone();
-        if roots.is_empty() {
-            self.log("No library folders configured.");
-            return;
-        }
-        self.watcher = match LibraryWatcher::watch(&roots) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                warn!("Failed to start library watcher: {e}");
-                self.log(format!("Filesystem watcher unavailable: {e}"));
-                None
-            }
-        };
-        self.scanning = true;
-        self.log(format!("Scanning {} root folder(s)...", roots.len()));
-        let db_path = self.db_path.clone();
-        let tx = self.bg_tx.clone();
-        std::thread::spawn(move || match LibraryDb::open(&db_path) {
-            Ok(mut db) => match db.scan_directories(&roots) {
-                Ok(stats) => match db.load_all_tracks() {
-                    Ok(tracks) => {
-                        let _ = tx.send(BgJobMsg::ScanDone { stats, tracks });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(BgJobMsg::Error(format!(
-                            "Failed to reload tracks after scan: {e}"
-                        )));
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(e.to_string()));
-                }
-            },
-            Err(e) => {
-                let _ = tx.send(BgJobMsg::Error(e.to_string()));
-            }
-        });
-    }
-
-    pub(crate) fn upsert_imported_track(
-        &mut self,
-        path: &Path,
-        stream_title: Option<&str>,
-    ) -> Option<TrackId> {
-        if let Some(existing) = self.tracks.iter().find(|t| t.path == path) {
-            return Some(existing.id);
-        }
-        let path_str = path.to_string_lossy();
-        let track_res = if path_str.starts_with("http://") || path_str.starts_with("https://") {
-            let mut tags = TagMap::new();
-            let title = stream_title.filter(|s| !s.is_empty()).unwrap_or(&path_str);
-            tags.set_single("TITLE", title);
-            Ok(Track {
-                id: TrackId(0),
-                path: path.to_path_buf(),
-                subsong_index: None,
-                start_ms: None,
-                end_ms: None,
-                file_size: 0,
-                modified_unix_secs: 0,
-                added_unix_secs: 0,
-                last_played_unix_secs: None,
-                audio: AudioProperties {
-                    codec: "HTTP Stream".into(),
-                    ..Default::default()
-                },
-                replay_gain: ReplayGainInfo::default(),
-                tags,
-                rating: None,
-                play_count: 0,
-            })
-        } else {
-            read_track_metadata(path)
-        };
-        match track_res {
-            Ok(mut track) => match self.db.upsert_single_track(&track) {
-                Ok(tid) => {
-                    track.id = tid;
-                    if let Some(&idx) = self.track_index.get(&tid) {
-                        self.tracks[idx] = track;
-                    } else {
-                        let idx = self.tracks.len();
-                        self.tracks.push(track);
-                        self.track_index.insert(tid, idx);
-                    }
-                    self.cell_cache.borrow_mut().remove(&tid);
-                    Some(tid)
-                }
-                Err(e) => {
-                    self.log(format!("DB error: {e}"));
-                    None
-                }
-            },
-            Err(e) => {
-                self.log(format!("Metadata error ({}): {e}", path.display()));
-                None
-            }
-        }
-    }
-
-    pub(crate) fn import_files(&mut self, paths: Vec<PathBuf>) {
-        let target = if self
-            .playlists
-            .get(self.active_playlist_idx)
-            .is_some_and(|pl| pl.auto_query.is_none())
-        {
-            Some(self.active_playlist_idx)
-        } else {
-            None
-        };
-        self.import_files_to_playlist(paths, target);
-    }
-
-    pub(crate) fn import_files_to_playlist(
-        &mut self,
-        paths: Vec<PathBuf>,
-        target_playlist_idx: Option<usize>,
-    ) {
-        let has_dir_or_cue = paths.iter().any(|p| {
-            p.is_dir()
-                || p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-        });
-
-        if has_dir_or_cue {
-            let db_path = self.db_path.clone();
-            let tx = self.bg_tx.clone();
-            let label = paths
-                .first()
-                .and_then(|p| p.file_name().or_else(|| p.file_stem()))
-                .and_then(|s| s.to_str())
-                .unwrap_or("Imported Folder")
-                .to_string();
-            let scan_paths: Vec<PathBuf> = paths
-                .into_iter()
-                .filter(|p| !is_playlist_file(p))
-                .collect();
-            if scan_paths.is_empty() {
-                return;
-            }
-            self.active_bg_jobs += 1;
-            self.log(format!("Importing {} path(s) ('{label}')...", scan_paths.len()));
-            std::thread::spawn(move || match LibraryDb::open(&db_path) {
-                Ok(mut db) => match db.scan_paths_collecting_ids(&scan_paths) {
-                    Ok(added_ids) => match db.load_all_tracks() {
-                        Ok(tracks) => {
-                            let _ = tx.send(BgJobMsg::ImportPathsDone {
-                                target_playlist_idx,
-                                tracks,
-                                added_ids,
-                                label,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(BgJobMsg::Error(format!(
-                                "Failed to reload library after import: {e}"
-                            )));
-                        }
-                    },
-                    Err(e) => {
-                        let _ = tx.send(BgJobMsg::Error(format!("Folder import failed: {e}")));
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!(
-                        "Failed to open library DB for import: {e}"
-                    )));
-                }
-            });
-            return;
-        }
-
-        let mut added_ids = Vec::new();
-        for p in paths {
-            if is_playlist_file(&p) {
-                match load_playlist_file(&p) {
-                    Ok(entries) => {
-                        let mut pl_ids = Vec::new();
-                        for entry in entries {
-                            if let Some(tid) =
-                                self.upsert_imported_track(&entry.path, entry.title.as_deref())
-                            {
-                                pl_ids.push(tid);
-                            }
-                        }
-                        if !pl_ids.is_empty() {
-                            let pl_name = p
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Imported Playlist")
-                                .to_string();
-                            let mut pl = Playlist {
-                                id: PlaylistId(0),
-                                name: pl_name.clone(),
-                                tracks: pl_ids.clone(),
-                                active_index: None,
-                                auto_query: None,
-                            };
-                            if let Ok(pid) = self.db.save_playlist(&pl) {
-                                pl.id = pid;
-                            }
-                            self.playlists.push(pl);
-                            self.active_playlist_idx = self.playlists.len() - 1;
-                            let _ = pl_ids;
-                            self.rebuild_album_tree();
-                            self.refresh_autoplaylists();
-                            self.rebuild_visible_rows();
-                            self.log(format!("Imported playlist '{pl_name}'."));
-                        }
-                    }
-                    Err(e) => self.log(format!("Failed to load playlist {}: {e}", p.display())),
-                }
-                continue;
-            }
-            if let Some(tid) = self.upsert_imported_track(&p, None) {
-                added_ids.push(tid);
-            }
-        }
-        if !added_ids.is_empty() {
-            self.apply_imported_track_ids(added_ids, target_playlist_idx, "Imported Files");
-        }
-    }
-
-    pub(crate) fn apply_imported_track_ids(
-        &mut self,
-        added_ids: Vec<TrackId>,
-        target_playlist_idx: Option<usize>,
-        fallback_name: &str,
-    ) {
-        if added_ids.is_empty() {
-            return;
-        }
-        self.rebuild_album_tree();
-
-        match target_playlist_idx {
-            Some(idx)
-                if self
-                    .playlists
-                    .get(idx)
-                    .is_some_and(|pl| pl.auto_query.is_none()) =>
-            {
-                if idx == self.active_playlist_idx {
-                    self.push_undo_snapshot();
-                }
-                let pl_name = self.playlists[idx].name.clone();
-                let added_count = added_ids.len();
-                self.playlists[idx].tracks.extend(&added_ids);
-                self.save_playlist_persist(idx);
-                self.log(format!(
-                    "Added {added_count} track(s) to playlist '{pl_name}'."
-                ));
-            }
-            None => {
-                let mut pl = Playlist {
-                    id: PlaylistId(0),
-                    name: fallback_name.to_string(),
-                    tracks: added_ids.clone(),
-                    active_index: None,
-                    auto_query: None,
-                };
-                if let Ok(pid) = self.db.save_playlist(&pl) {
-                    pl.id = pid;
-                }
-                self.playlists.push(pl);
-                self.active_playlist_idx = self.playlists.len() - 1;
-                self.log(format!(
-                    "Created playlist '{fallback_name}' with {} track(s).",
-                    added_ids.len()
-                ));
-            }
-            Some(_) => {}
-        }
-        self.refresh_autoplaylists();
-        self.rebuild_visible_rows();
-    }
-
-    pub(crate) fn ensure_waveform(&mut self, tid: TrackId) {
-        if self.waveform_cache.contains_key(&tid) || self.waveform_pending.contains(&tid) {
-            return;
-        }
-        if let Err(e) = self.db.load_waveform(tid).map(|opt| {
-            if let Some(cached) = opt {
-                self.waveform_cache.insert(tid, cached);
-                true
-            } else {
-                false
-            }
-        }) {
-            warn!("Failed to read cached waveform for track {}: {e}", tid.0);
-        } else if self.waveform_cache.contains_key(&tid) {
-            return;
-        }
-        let Some(track) = self.get_track(tid).cloned() else {
-            return;
-        };
-        self.waveform_pending.insert(tid);
-        let tx = self.bg_tx.clone();
-        std::thread::spawn(move || {
-            match compute_waveform_peaks_range(&track.path, track.start_ms, track.end_ms, 400) {
-                Ok(peaks) => {
-                    let _ = tx.send(BgJobMsg::WaveformDone {
-                        track_id: tid,
-                        peaks,
-                    });
-                }
-                Err(e) => {
-                    debug!(
-                        "Waveform peak generation skipped for {}: {e}",
-                        track.path.display()
-                    );
-                    let _ = tx.send(BgJobMsg::WaveformFailed { track_id: tid });
-                }
-            }
-        });
-    }
-
-    pub(crate) fn ensure_dock_artwork(&mut self, tid: TrackId) {
-        if let Some(t) = self.get_track(tid) {
-            let key = ArtworkKey::for_track(t);
-            let dom = self
-                .artwork_cache
-                .borrow_mut()
-                .get_or_request_thumb(&key, &t.path)
-                .and_then(|(_, d)| d);
-            self.adaptive_accent_rgb = dom;
-        }
-    }
-
     pub(crate) fn poll_bg_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
@@ -834,26 +452,13 @@ impl RustbarApp {
                     for u in updates {
                         if let Some(&idx) = self.track_index.get(&u.track_id) {
                             let mut t = self.tracks[idx].clone();
-                            t.replay_gain.track_gain_db = Some(u.track_gain_db);
-                            t.replay_gain.track_peak = Some(u.track_peak);
-                            t.replay_gain.album_gain_db = u.album_gain_db;
-                            t.replay_gain.album_peak = u.album_peak;
-                            t.tags.set_single(
-                                "REPLAYGAIN_TRACK_GAIN",
-                                format!("{:+.2} dB", u.track_gain_db),
+                            apply_replay_gain_to_track(
+                                &mut t,
+                                u.track_gain_db,
+                                u.track_peak,
+                                u.album_gain_db,
+                                u.album_peak,
                             );
-                            t.tags.set_single(
-                                "REPLAYGAIN_TRACK_PEAK",
-                                format!("{:.6}", u.track_peak),
-                            );
-                            if let Some(ag) = u.album_gain_db {
-                                t.tags
-                                    .set_single("REPLAYGAIN_ALBUM_GAIN", format!("{ag:+.2} dB"));
-                            }
-                            if let Some(ap) = u.album_peak {
-                                t.tags
-                                    .set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
-                            }
                             if let Err(e) = self.db.upsert_single_track(&t) {
                                 error!(
                                     "Failed to persist Album ReplayGain for track {}: {e}",
@@ -936,8 +541,8 @@ impl RustbarApp {
                 }
                 BgJobMsg::LyricsFetched { track_id, result } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    if self.lyrics_fetching == Some(track_id) {
-                        self.lyrics_fetching = None;
+                    if self.lyrics.fetching == Some(track_id) {
+                        self.lyrics.fetching = None;
                     }
                     match result {
                         Ok(Some(raw)) => {
@@ -954,11 +559,11 @@ impl RustbarApp {
                                     warn!("Failed to write {}: {e}", lrc_path.display());
                                 }
                             }
-                            if self.lyrics_track_id == Some(track_id) {
+                            if self.lyrics.track_id == Some(track_id) {
                                 let (lines, synced) = crate::panes::lyrics::parse_lyrics(&raw);
-                                self.lyrics_lines = lines;
-                                self.lyrics_is_synced = synced;
-                                self.lyrics_last_scrolled = None;
+                                self.lyrics.lines = lines;
+                                self.lyrics.is_synced = synced;
+                                self.lyrics.last_scrolled = None;
                             }
                             self.log("Fetched lyrics from LRCLIB.");
                         }
@@ -985,19 +590,19 @@ impl RustbarApp {
                 }
                 BgJobMsg::RadioSearchDone(res) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.radio_searching = false;
+                    self.radio.searching = false;
                     match res {
                         Ok(stations) => {
-                            self.radio_error = None;
+                            self.radio.error = None;
                             self.log(format!(
                                 "Radio Browser returned {} station(s).",
                                 stations.len()
                             ));
-                            self.radio_stations = stations;
+                            self.radio.stations = stations;
                         }
                         Err(e) => {
                             warn!("Radio Browser search failed: {e}");
-                            self.radio_error = Some(e.clone());
+                            self.radio.error = Some(e.clone());
                             self.log(format!("Radio Browser search failed: {e}"));
                         }
                     }

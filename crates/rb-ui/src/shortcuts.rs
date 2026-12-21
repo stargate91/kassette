@@ -334,16 +334,9 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
         }
     }
     if clear_filter_or_sel {
-        if !app.search_query.is_empty()
-            || app.album_filter.is_some()
-            || app.library_node_filter.is_some()
-            || app.facets.has_active_filter()
-        {
+        if !app.search_query.is_empty() || app.has_library_browse_filter() {
             app.search_query.clear();
-            app.album_filter = None;
-            app.library_node_filter = None;
-            app.facets.selected.fill(None);
-            app.rebuild_facets();
+            app.clear_library_browse_filters();
             app.rebuild_visible_rows();
         } else {
             app.selected_rows.clear();

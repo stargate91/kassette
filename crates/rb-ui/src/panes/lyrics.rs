@@ -4,7 +4,31 @@ use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
-use rb_core::Track;
+use rb_core::{Track, TrackId};
+
+pub(crate) struct LyricsState {
+    pub(crate) track_id: Option<TrackId>,
+    pub(crate) lines: Vec<LyricLine>,
+    pub(crate) is_synced: bool,
+    pub(crate) follow_selection: bool,
+    pub(crate) backdrop: bool,
+    pub(crate) fetching: Option<TrackId>,
+    pub(crate) last_scrolled: Option<usize>,
+}
+
+impl LyricsState {
+    pub(crate) fn new(backdrop: bool) -> Self {
+        Self {
+            track_id: None,
+            lines: Vec::new(),
+            is_synced: false,
+            follow_selection: false,
+            backdrop,
+            fetching: None,
+            last_scrolled: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LyricLine {
@@ -104,7 +128,7 @@ pub(crate) fn show_lyrics_pane(
     let sel_tid = app
         .primary_row
         .and_then(|r| app.visible_track_ids.get(r).copied());
-    let target_tid = if app.lyrics_follow_selection {
+    let target_tid = if app.lyrics.follow_selection {
         sel_tid.or(app.playback.playing_track_id)
     } else {
         app.playback.playing_track_id.or(sel_tid)
@@ -112,23 +136,23 @@ pub(crate) fn show_lyrics_pane(
 
     ui.horizontal(|ui| {
         ui.strong("Lyrics");
-        let follow_lbl = if app.lyrics_follow_selection {
+        let follow_lbl = if app.lyrics.follow_selection {
             "Follow: Selection"
         } else {
             "Follow: Playing"
         };
         if ui.small_button(follow_lbl).clicked() {
-            app.lyrics_follow_selection = !app.lyrics_follow_selection;
+            app.lyrics.follow_selection = !app.lyrics.follow_selection;
         }
         if ui
-            .selectable_label(app.lyrics_backdrop, "Backdrop")
+            .selectable_label(app.lyrics.backdrop, "Backdrop")
             .on_hover_text("Show dimmed album cover behind lyrics")
             .clicked()
         {
-            app.lyrics_backdrop = !app.lyrics_backdrop;
+            app.lyrics.backdrop = !app.lyrics.backdrop;
         }
         if let Some(tid) = target_tid {
-            let fetching = app.lyrics_fetching == Some(tid);
+            let fetching = app.lyrics.fetching == Some(tid);
             let btn_lbl = if fetching { "Fetching..." } else { "Fetch LRCLIB" };
             if ui
                 .add_enabled(!fetching, egui::Button::new(btn_lbl).small())
@@ -138,7 +162,7 @@ pub(crate) fn show_lyrics_pane(
                 action.fetch_lyrics = Some(tid);
             }
         }
-        if app.lyrics_is_synced {
+        if app.lyrics.is_synced {
             ui.label(RichText::new("Synced").small().color(tokens.accent));
         }
     });
@@ -151,8 +175,8 @@ pub(crate) fn show_lyrics_pane(
         return;
     };
 
-    if app.lyrics_track_id != Some(tid) {
-        app.lyrics_track_id = Some(tid);
+    if app.lyrics.track_id != Some(tid) {
+        app.lyrics.track_id = Some(tid);
         if let Some(t) = app.get_track(tid) {
             let (mut lines, mut synced) = load_lyrics_for_track(t);
             if lines.is_empty()
@@ -162,17 +186,17 @@ pub(crate) fn show_lyrics_pane(
                 lines = c_lines;
                 synced = c_synced;
             }
-            app.lyrics_lines = lines;
-            app.lyrics_is_synced = synced;
+            app.lyrics.lines = lines;
+            app.lyrics.is_synced = synced;
         } else {
-            app.lyrics_lines.clear();
-            app.lyrics_is_synced = false;
+            app.lyrics.lines.clear();
+            app.lyrics.is_synced = false;
         }
     }
 
     // Optional dimmed cover art backdrop behind the lyrics area
     let body_rect = ui.available_rect_before_wrap();
-    if app.lyrics_backdrop
+    if app.lyrics.backdrop
         && let Some(t) = app.get_track(tid)
     {
         let key = ArtworkKey::for_track(t);
@@ -193,7 +217,7 @@ pub(crate) fn show_lyrics_pane(
         }
     }
 
-    if app.lyrics_lines.is_empty() {
+    if app.lyrics.lines.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(
                 RichText::new("No local or embedded lyrics found. Click 'Fetch LRCLIB' to look up online.")
@@ -205,9 +229,10 @@ pub(crate) fn show_lyrics_pane(
 
     let is_active_playing = app.playback.playing_track_id == Some(tid);
     let pos_ms = app.audio.metrics.position_ms();
-    let active_idx = if app.lyrics_is_synced && is_active_playing {
+    let active_idx = if app.lyrics.is_synced && is_active_playing {
         let pp = app
-            .lyrics_lines
+            .lyrics
+            .lines
             .partition_point(|l| l.timestamp_ms.unwrap_or(0) <= pos_ms);
         pp.checked_sub(1)
     } else {
@@ -220,13 +245,13 @@ pub(crate) fn show_lyrics_pane(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.add_space(12.0);
-            for (i, line) in app.lyrics_lines.iter().enumerate() {
+            for (i, line) in app.lyrics.lines.iter().enumerate() {
                 let is_cur = active_idx == Some(i);
                 let txt = if line.text.is_empty() { " " } else { line.text.as_str() };
                 let mut rt = RichText::new(txt);
                 if is_cur {
                     rt = rt.size(16.5).strong().color(accent);
-                } else if app.lyrics_is_synced && line.timestamp_ms.is_some() {
+                } else if app.lyrics.is_synced && line.timestamp_ms.is_some() {
                     let dist = active_idx.map(|a| a.abs_diff(i)).unwrap_or(4);
                     let col = if dist <= 1 {
                         tokens.text_primary.gamma_multiply(0.72)
@@ -239,8 +264,8 @@ pub(crate) fn show_lyrics_pane(
                 }
                 ui.vertical_centered(|ui| {
                     let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
-                    if is_cur && app.lyrics_last_scrolled != Some(i) {
-                        app.lyrics_last_scrolled = Some(i);
+                    if is_cur && app.lyrics.last_scrolled != Some(i) {
+                        app.lyrics.last_scrolled = Some(i);
                         resp.scroll_to_me(Some(egui::Align::Center));
                     }
                     if resp.clicked()

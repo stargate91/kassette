@@ -21,9 +21,62 @@ use insights::show_insights_pane;
 use lyrics::show_lyrics_pane;
 use queue::show_queue_pane;
 use radio::show_radio_browser_pane;
-use rb_core::TrackId;
+use rb_core::{Playlist, TrackId};
 use serde::{Deserialize, Serialize};
 use vumeter::show_vumeter_pane;
+
+/// Shared context-menu section for playing, queueing, and sending library tracks to playlists.
+pub(crate) fn draw_library_playlist_menu(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    playlists: &[Playlist],
+    active_playlist_idx: usize,
+    label: &str,
+    ids: Vec<TrackId>,
+    start_tid: Option<TrackId>,
+) {
+    if ui.button("Play").clicked() {
+        action.play_library_tracks = Some((ids.clone(), start_tid));
+        ui.close();
+    }
+    if ui.button("Add to Playback Queue").clicked() {
+        action.queue_add = Some((ids.clone(), false));
+        ui.close();
+    }
+    if ui.button("Queue Next").clicked() {
+        action.queue_add = Some((ids.clone(), true));
+        ui.close();
+    }
+    ui.separator();
+    for (kind, txt) in [
+        (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
+        (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
+        (AlbumContextAction::SendToNew, "Send to New Playlist"),
+    ] {
+        if ui.button(txt).clicked() {
+            action.library_node_context = Some((kind, label.to_string(), ids.clone()));
+            ui.close();
+        }
+    }
+    let has_manual_targets = playlists.iter().any(|pl| pl.auto_query.is_none());
+    if has_manual_targets {
+        ui.menu_button("Send to Playlist", |ui| {
+            for (p_idx, pl) in playlists.iter().enumerate() {
+                if pl.auto_query.is_none() {
+                    let item_label = if p_idx == active_playlist_idx {
+                        format!("{} (Current)", pl.name)
+                    } else {
+                        pl.name.clone()
+                    };
+                    if ui.button(item_label).clicked() {
+                        action.send_to_playlist = Some((p_idx, ids.clone()));
+                        ui.close();
+                    }
+                }
+            }
+        });
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneKind {

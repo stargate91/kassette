@@ -3,7 +3,6 @@ use ebur128::{EbuR128, Mode};
 use rayon::prelude::*;
 use rb_core::{Track, TrackId};
 use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -197,16 +196,16 @@ pub fn analyze_album_dr(tracks: &[Track]) -> Result<AlbumDrSummary, AudioError> 
     })
 }
 
-struct OpenedAnalysisTrack {
-    reader: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
-    track_idx: u32,
-    rate: u32,
-    channels: usize,
-    total_frames: u64,
+pub(crate) struct OpenedAnalysisTrack {
+    pub(crate) reader: Box<dyn FormatReader>,
+    pub(crate) decoder: Box<dyn AudioDecoder>,
+    pub(crate) track_idx: u32,
+    pub(crate) rate: u32,
+    pub(crate) channels: usize,
+    pub(crate) total_frames: u64,
 }
 
-fn open_symphonia_track(path: &Path, start_ms: Option<u64>) -> Result<OpenedAnalysisTrack, AudioError> {
+pub(crate) fn open_symphonia_track(path: &Path, start_ms: Option<u64>) -> Result<OpenedAnalysisTrack, AudioError> {
     let file = File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file) as Box<dyn MediaSource>, Default::default());
     let mut hint = Hint::new();
@@ -408,51 +407,6 @@ pub fn compute_waveform_peaks_range(
     }
 
     Ok(out)
-}
-
-/// Decodes an audio file and writes a standard 16-bit PCM WAV stream to `writer`.
-pub fn stream_as_wav(path: &Path, writer: &mut impl Write) -> Result<(u32, u16), AudioError> {
-    let mut opened = open_symphonia_track(path, None)?;
-    let channels = opened.channels as u16;
-    let rate = opened.rate;
-
-    let data_bytes = (opened.total_frames * channels as u64 * 2).min(u32::MAX as u64 - 36) as u32;
-    let riff_size = if opened.total_frames > 0 { 36 + data_bytes } else { u32::MAX };
-    let data_chunk_size = if opened.total_frames > 0 { data_bytes } else { u32::MAX };
-
-    writer.write_all(b"RIFF")?;
-    writer.write_all(&riff_size.to_le_bytes())?;
-    writer.write_all(b"WAVEfmt ")?;
-    writer.write_all(&16_u32.to_le_bytes())?;
-    writer.write_all(&1_u16.to_le_bytes())?;
-    writer.write_all(&channels.to_le_bytes())?;
-    writer.write_all(&rate.to_le_bytes())?;
-    writer.write_all(&(rate * channels as u32 * 2).to_le_bytes())?;
-    writer.write_all(&(channels * 2).to_le_bytes())?;
-    writer.write_all(&16_u16.to_le_bytes())?;
-    writer.write_all(b"data")?;
-    writer.write_all(&data_chunk_size.to_le_bytes())?;
-
-    let mut pcm: Vec<f32> = Vec::new();
-    let mut bytes_buf = Vec::new();
-    while let Ok(Some(pkt)) = opened.reader.next_packet() {
-        if pkt.track_id != opened.track_idx {
-            continue;
-        }
-        if let Ok(decoded) = opened.decoder.decode(&pkt) {
-            pcm.clear();
-            decoded.copy_to_vec_interleaved(&mut pcm);
-            bytes_buf.clear();
-            bytes_buf.reserve(pcm.len() * 2);
-            for &s in &pcm {
-                let sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                bytes_buf.extend_from_slice(&sample.to_le_bytes());
-            }
-            writer.write_all(&bytes_buf)?;
-        }
-    }
-    writer.flush()?;
-    Ok((rate, channels))
 }
 
 #[cfg(test)]

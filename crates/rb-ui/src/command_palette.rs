@@ -595,12 +595,14 @@ fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
         PaletteAction::SwitchPlaylist(idx) => {
             if idx < app.playlists.len() {
                 app.active_playlist_idx = idx;
+                app.clear_library_browse_filters();
                 app.selected_rows.clear();
                 app.primary_row = None;
                 app.rebuild_visible_rows();
             }
         }
         PaletteAction::FilterAlbum { artist, album } => {
+            app.clear_library_browse_filters();
             app.album_filter = Some((artist, Some(album)));
             app.rebuild_visible_rows();
             app.focus_or_open_pane(PaneKind::PlaylistView);

@@ -1,0 +1,183 @@
+use crate::RustbarApp;
+use crate::abx::{AbxAction, show_abx_window};
+use crate::command_palette::show_command_palette;
+use crate::jobs::{
+    spawn_converter, spawn_file_ops, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
+};
+use crate::modals::{
+    MasstaggerAction, MbDialogAction, draw_signal_path_popover, show_autoplaylist_dialog,
+    show_converter_dialog, show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog,
+    show_musicbrainz_dialog, show_open_location_dialog, show_rename_playlist_dialog,
+};
+use crate::theme::ThemeTokens;
+use eframe::egui;
+use rb_audio::AudioCommand;
+use rb_core::{Playlist, PlaylistId, Track};
+use rb_library::masstagger::apply_guessed_tags;
+
+pub(crate) fn handle_modals_and_dialogs(
+    app: &mut RustbarApp,
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+) {
+    if let Some((edit_idx, name, query)) =
+        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.tracks)
+    {
+        if let Some(idx) = edit_idx
+            && let Some(pl) = app.playlists.get_mut(idx)
+        {
+            pl.name = name;
+            pl.auto_query = Some(query);
+            app.save_playlist_persist(idx);
+            app.active_playlist_idx = idx;
+        } else {
+            let mut pl = Playlist {
+                id: PlaylistId(0),
+                name,
+                tracks: Vec::new(),
+                active_index: None,
+                auto_query: Some(query),
+            };
+            if let Ok(pid) = app.db.save_playlist(&pl) {
+                pl.id = pid;
+            }
+            app.playlists.push(pl);
+            app.active_playlist_idx = app.playlists.len() - 1;
+        }
+        app.clear_library_browse_filters();
+        app.refresh_autoplaylists();
+        app.rebuild_visible_rows();
+    }
+
+    if let Some((idx, new_name)) = show_rename_playlist_dialog(ctx, &mut app.rename_playlist_dlg)
+        && let Some(pl) = app.playlists.get_mut(idx)
+    {
+        pl.name = new_name;
+        app.save_playlist_persist(idx);
+    }
+
+    if let Some((base_dir, pattern, tracks)) = show_file_ops_dialog(ctx, &mut app.file_ops_dlg) {
+        app.active_bg_jobs += 1;
+        app.log(format!("Running File Operations on {} track(s)...", tracks.len()));
+        spawn_file_ops(
+            app.db_path.clone(),
+            base_dir,
+            pattern,
+            tracks,
+            app.bg_tx.clone(),
+        );
+    }
+
+    if let Some((out_dir, fmt, tracks)) = show_converter_dialog(ctx, &mut app.converter_dlg) {
+        let total = tracks.len();
+        app.active_bg_jobs += 1;
+        app.converter_progress = Some((0, total));
+        app.log(format!("Converting {total} track(s) to {}...", fmt.label()));
+        spawn_converter(out_dir, fmt, tracks, app.bg_tx.clone());
+    }
+
+    if let Some(MasstaggerAction::ApplyBatch(updates)) =
+        show_masstagger_dialog(ctx, &mut app.masstagger_dlg)
+    {
+        let updated: Vec<Track> = updates
+            .into_iter()
+            .map(|(mut t, guessed)| {
+                apply_guessed_tags(&mut t.tags, &guessed);
+                t
+            })
+            .collect();
+        app.persist_tag_updates(updated, "Masstagger");
+    }
+
+    if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.musicbrainz_dlg) {
+        match mb_act {
+            MbDialogAction::Search { artist, album } => {
+                app.musicbrainz_dlg.searching = true;
+                app.musicbrainz_dlg.error = None;
+                app.active_bg_jobs += 1;
+                spawn_mb_search(artist, album, app.bg_tx.clone());
+            }
+            MbDialogAction::FetchDetail { mbid, fetch_cover } => {
+                app.musicbrainz_dlg.fetching_detail = true;
+                app.musicbrainz_dlg.error = None;
+                app.active_bg_jobs += 1;
+                spawn_mb_detail(mbid, fetch_cover, app.bg_tx.clone());
+            }
+            MbDialogAction::Apply {
+                tracks,
+                release,
+                cover_bytes,
+            } => {
+                app.active_bg_jobs += 1;
+                app.log(format!(
+                    "Applying MusicBrainz release '{}' to {} track(s)...",
+                    release.title,
+                    tracks.len()
+                ));
+                spawn_mb_apply(
+                    app.db_path.clone(),
+                    tracks,
+                    release,
+                    cover_bytes,
+                    app.bg_tx.clone(),
+                );
+            }
+        }
+    }
+
+    show_dr_report_dialog(ctx, &mut app.dr_report_dlg);
+
+    if app.signal_path_open {
+        let mut sp_open = app.signal_path_open;
+        let playing_track = app.playback.playing_track_id.and_then(|id| app.get_track(id));
+        let sp = app.audio.metrics.signal_path();
+        let dev_label = app
+            .active_output_device
+            .as_deref()
+            .or(app.output_device.as_deref())
+            .unwrap_or("Default Output Device");
+        draw_signal_path_popover(
+            ctx,
+            &mut sp_open,
+            playing_track,
+            &sp,
+            &app.dsp_order,
+            dev_label,
+            tokens,
+        );
+        app.signal_path_open = sp_open;
+    }
+
+    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.open_location_dlg) {
+        app.add_or_insert_stream_track(&url, title.as_deref(), true);
+    }
+
+    if let Some(abx_act) = show_abx_window(
+        ctx,
+        &mut app.abx_state,
+        app.audio.metrics.state(),
+        app.audio.metrics.position_ms(),
+    ) {
+        match abx_act {
+            AbxAction::PlaySlot { track, seek_ms } => {
+                app.playback.abx_playback_active = true;
+                let rg = app.playback.linear_gain_for(&track);
+                app.audio.send(AudioCommand::QueueNext(None));
+                app.audio.send(AudioCommand::PlayTrack {
+                    track: *track,
+                    replay_gain_linear: rg,
+                });
+                if seek_ms > 0 {
+                    app.audio.send(AudioCommand::SeekMs(seek_ms));
+                }
+            }
+            AbxAction::Stop => {
+                app.playback.abx_playback_active = false;
+                app.audio.send(AudioCommand::Stop);
+            }
+        }
+    }
+
+    show_command_palette(app, ctx, tokens);
+}
+

@@ -5,6 +5,7 @@ mod command_palette;
 mod events;
 mod icons;
 mod jobs;
+mod library_import;
 mod library_tree;
 mod lyrics_fetch;
 mod media_keys;
@@ -16,6 +17,7 @@ mod panes;
 mod playback;
 mod playback_order;
 mod player_bar;
+mod playlist_state;
 mod radio;
 mod shortcuts;
 mod state;
@@ -23,13 +25,14 @@ mod tag_draft;
 mod theme;
 mod tray;
 mod widgets;
+mod window_chrome;
 
 pub use panes::PaneKind;
 pub use state::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 
 use abx::AbxState;
-use actions::{PendingAction, handle_modals_and_dialogs};
+use actions::PendingAction;
 use artwork_cache::ArtworkCache;
 use command_palette::{CommandPaletteState, show_command_palette};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -43,13 +46,16 @@ use mini_deck::{compute_restored_window_rect, draw_mini_deck};
 use modals::{
     AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerDialog,
     MusicBrainzDialog, OpenLocationDialog, PrefWindowArgs, PreferencesState, RenamePlaylistDialog,
-    show_preferences_window,
+    handle_modals_and_dialogs, show_preferences_window,
 };
-use panes::lyrics::LyricLine;
+use panes::lyrics::LyricsState;
+use panes::radio::RadioState;
 use panes::visuals::{SpectrumStyle, SpectrumVisualState};
 use panes::vumeter::{VuBallistics, VuMeterStyle};
 use panes::{RustbarTileBehavior, default_layout_tree, has_live_visualizer};
 use playback::PlaybackController;
+use playback_order::PlaylistSnapshot;
+use playlist_state::PlaylistDisplayRow;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
     TrackCrossfadeConfig,
@@ -64,8 +70,7 @@ use rb_titlefmt::{StyledSpan, TitleFormat};
 use shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use state::{
     AlbumCard, AlbumSortMode, FacetState, LibraryTreeNode, LibraryViewMode, PersistedUiState,
-    PlaylistDisplayRow, PlaylistSnapshot, TagEditDraft, compile_columns, default_dsp_order,
-    default_facet_patterns,
+    TagEditDraft, compile_columns, default_dsp_order, default_facet_patterns,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -76,7 +81,7 @@ use std::time::{Duration, Instant};
 use theme::{ThemeTokens, apply_theme, install_fonts};
 use tracing::{error, warn};
 use tray::SystemTray;
-use widgets::handle_window_resize_edges;
+use window_chrome::handle_window_resize_edges;
 
 pub struct RustbarApp {
     pub(crate) db_path: PathBuf,
@@ -159,13 +164,7 @@ pub struct RustbarApp {
     pub(crate) waveform_pending: BTreeSet<TrackId>,
     pub(crate) artwork_cache: RefCell<ArtworkCache>,
     pub(crate) artwork_follow_selection: bool,
-    pub(crate) lyrics_track_id: Option<TrackId>,
-    pub(crate) lyrics_lines: Vec<LyricLine>,
-    pub(crate) lyrics_is_synced: bool,
-    pub(crate) lyrics_follow_selection: bool,
-    pub(crate) lyrics_backdrop: bool,
-    pub(crate) lyrics_fetching: Option<TrackId>,
-    pub(crate) lyrics_last_scrolled: Option<usize>,
+    pub(crate) lyrics: LyricsState,
     pub(crate) spectrum_style: SpectrumStyle,
     pub(crate) spectrum_visual: SpectrumVisualState,
     pub(crate) vu_meter_style: VuMeterStyle,
@@ -190,11 +189,7 @@ pub struct RustbarApp {
     pub(crate) abx_state: AbxState,
     pub(crate) command_palette: CommandPaletteState,
 
-    pub(crate) radio_query: String,
-    pub(crate) radio_tag: String,
-    pub(crate) radio_stations: Vec<radio::RadioStation>,
-    pub(crate) radio_searching: bool,
-    pub(crate) radio_error: Option<String>,
+    pub(crate) radio: RadioState,
 
     pub(crate) console_log: Vec<String>,
     pub(crate) bg_tx: Sender<BgJobMsg>,
@@ -586,13 +581,7 @@ impl RustbarApp {
             waveform_pending: BTreeSet::new(),
             artwork_cache,
             artwork_follow_selection: false,
-            lyrics_track_id: None,
-            lyrics_lines: Vec::new(),
-            lyrics_is_synced: false,
-            lyrics_follow_selection: false,
-            lyrics_backdrop,
-            lyrics_fetching: None,
-            lyrics_last_scrolled: None,
+            lyrics: LyricsState::new(lyrics_backdrop),
             spectrum_style,
             spectrum_visual: SpectrumVisualState::default(),
             vu_meter_style,
@@ -618,11 +607,7 @@ impl RustbarApp {
             dr_report_dlg: DrReportDialog::default(),
             abx_state: AbxState::default(),
             command_palette: CommandPaletteState::default(),
-            radio_query: String::new(),
-            radio_tag: String::new(),
-            radio_stations: Vec::new(),
-            radio_searching: false,
-            radio_error: None,
+            radio: RadioState::default(),
             console_log: startup_logs,
             bg_tx,
             bg_rx,
@@ -708,7 +693,7 @@ impl eframe::App for RustbarApp {
             library_view_mode: self.library_view_mode,
             spectrum_style: self.spectrum_style,
             vu_meter_style: self.vu_meter_style,
-            lyrics_backdrop: self.lyrics_backdrop,
+            lyrics_backdrop: self.lyrics.backdrop,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
         };

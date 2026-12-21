@@ -238,6 +238,37 @@ pub(crate) fn fetch_release_details_and_cover(
     Ok((release, cover_bytes))
 }
 
+pub(crate) fn apply_release_to_track(
+    track: &mut rb_core::Track,
+    release: &MbReleaseCandidate,
+    track_idx: usize,
+) {
+    if !release.artist.trim().is_empty() {
+        track.tags.set_single("ARTIST", release.artist.trim());
+        track.tags.set_single("ALBUM ARTIST", release.artist.trim());
+    }
+    if !release.title.trim().is_empty() {
+        track.tags.set_single("ALBUM", release.title.trim());
+    }
+    if !release.date.trim().is_empty() {
+        track.tags.set_single("DATE", release.date.trim());
+    }
+    if !release.label.trim().is_empty() {
+        track.tags.set_single("PUBLISHER", release.label.trim());
+    }
+    if let Some(mb_trk) = release.tracks.get(track_idx) {
+        if !mb_trk.title.trim().is_empty() {
+            track.tags.set_single("TITLE", mb_trk.title.trim());
+        }
+        if !mb_trk.number.trim().is_empty() {
+            track.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
+        }
+        track
+            .tags
+            .set_single("DISCNUMBER", mb_trk.disc.to_string());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +315,34 @@ mod tests {
         assert_eq!(detail.tracks.len(), 2);
         assert_eq!(detail.tracks[1].title, "An Eagle in Your Mind");
         assert_eq!(detail.tracks[1].disc, 1);
+
+        let mut tags = rb_core::TagMap::new();
+        tags.set_single("ARTIST", "Old");
+        tags.set_single("ALBUM", "OldAlb");
+        let mut trk = rb_core::Track {
+            id: rb_core::TrackId(10),
+            path: std::path::PathBuf::from("/music/10.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: rb_core::AudioProperties::default(),
+            replay_gain: rb_core::ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+        };
+        apply_release_to_track(&mut trk, &detail, 1);
+        assert_eq!(trk.tags.get_first("ARTIST"), Some("Boards of Canada"));
+        assert_eq!(trk.tags.get_first("ALBUM ARTIST"), Some("Boards of Canada"));
+        assert_eq!(trk.tags.get_first("ALBUM"), Some("Music Has the Right to Children"));
+        assert_eq!(trk.tags.get_first("DATE"), Some("1998-04-20"));
+        assert_eq!(trk.tags.get_first("TITLE"), Some("An Eagle in Your Mind"));
+        assert_eq!(trk.tags.get_first("TRACKNUMBER"), Some("2"));
+        assert_eq!(trk.tags.get_first("DISCNUMBER"), Some("1"));
     }
 }
 

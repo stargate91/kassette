@@ -250,6 +250,27 @@ pub(crate) fn show_playlist_view(
                 action.library_node_filter = Some(None);
             }
         });
+    } else if app.facets.has_active_filter() {
+        let active_parts: Vec<&str> = app
+            .facets
+            .selected
+            .iter()
+            .filter_map(|s| s.as_deref())
+            .collect();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Facets Filter: {} ({} tracks)",
+                    active_parts.join(" · "),
+                    app.visible_track_ids.len()
+                ))
+                .small()
+                .color(tokens.accent),
+            );
+            if ui.small_button("Show All").clicked() {
+                action.facet_reset = true;
+            }
+        });
     }
 
     let table_drop_rect = ui.available_rect_before_wrap();

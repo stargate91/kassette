@@ -1,5 +1,5 @@
 use crate::RustbarApp;
-use crate::panes::{AlbumContextAction, DragTracksPayload, PendingAction};
+use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::state::{LibraryTreeNode, LibraryViewMode, filter_library_tree};
 use crate::widgets::clear_icon_button;
 use eframe::egui;
@@ -8,6 +8,7 @@ use rb_core::TrackId;
 use std::sync::Arc;
 
 fn node_context_menu(
+    app: &RustbarApp,
     action: &mut PendingAction,
     resp: &egui::Response,
     label: &str,
@@ -15,28 +16,36 @@ fn node_context_menu(
     sibling_track_ids: &[TrackId],
 ) {
     resp.context_menu(|ui| {
-        if ui.button("Play").clicked() {
-            if let Some(tid) = node.track_id {
-                let ids = if sibling_track_ids.is_empty() {
-                    vec![tid]
-                } else {
-                    sibling_track_ids.to_vec()
-                };
-                action.play_library_tracks = Some((ids, Some(tid)));
+        let (play_ids, start_tid) = if let Some(tid) = node.track_id {
+            let ids = if sibling_track_ids.is_empty() {
+                vec![tid]
             } else {
-                action.play_library_tracks = Some((node.track_ids.clone(), None));
-            }
+                sibling_track_ids.to_vec()
+            };
+            (ids, Some(tid))
+        } else {
+            (node.track_ids.clone(), None)
+        };
+        if ui.button("Play").clicked() {
+            action.play_library_tracks = Some((play_ids, start_tid));
             ui.close();
+            return;
         }
         if ui.button("Add to Playback Queue").clicked() {
             action.queue_add = Some((node.track_ids.clone(), false));
             ui.close();
+            return;
+        }
+        if ui.button("Queue Next").clicked() {
+            action.queue_add = Some((node.track_ids.clone(), true));
+            ui.close();
+            return;
         }
         ui.separator();
         for (kind, txt) in [
-            (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
-            (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
-            (AlbumContextAction::SendToNew, "Send to New Playlist"),
+            (crate::panes::AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
+            (crate::panes::AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
+            (crate::panes::AlbumContextAction::SendToNew, "Send to New Playlist"),
         ] {
             if ui.button(txt).clicked() {
                 if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
@@ -47,6 +56,24 @@ fn node_context_menu(
                 }
                 ui.close();
             }
+        }
+        let has_manual_targets = app.playlists.iter().any(|pl| pl.auto_query.is_none());
+        if has_manual_targets {
+            ui.menu_button("Send to Playlist", |ui| {
+                for (p_idx, pl) in app.playlists.iter().enumerate() {
+                    if pl.auto_query.is_none() {
+                        let item_label = if p_idx == app.active_playlist_idx {
+                            format!("{} (Current)", pl.name)
+                        } else {
+                            pl.name.clone()
+                        };
+                        if ui.button(item_label).clicked() {
+                            action.send_to_playlist = Some((p_idx, node.track_ids.clone()));
+                            ui.close();
+                        }
+                    }
+                }
+            });
         }
     });
 }
@@ -92,7 +119,7 @@ fn draw_library_node(
                 label: node.label.clone(),
             });
         }
-        node_context_menu(action, &resp, &node.label, node, sibling_track_ids);
+        node_context_menu(app, action, &resp, &node.label, node, sibling_track_ids);
         return;
     }
 
@@ -119,7 +146,7 @@ fn draw_library_node(
                 label: node.label.clone(),
             });
         }
-        node_context_menu(action, &resp, &node.label, node, sibling_track_ids);
+        node_context_menu(app, action, &resp, &node.label, node, sibling_track_ids);
     } else {
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
@@ -147,7 +174,7 @@ fn draw_library_node(
                     label: node.label.clone(),
                 });
             }
-            node_context_menu(action, &resp, &node.label, node, sibling_track_ids);
+            node_context_menu(app, action, &resp, &node.label, node, sibling_track_ids);
         });
         header_res.body(|ui| {
             let child_siblings: Vec<TrackId> = node
@@ -239,26 +266,15 @@ pub(crate) fn show_album_list(
             });
         }
         all_resp.context_menu(|ui| {
-            if ui.button("Play All").clicked() {
-                action.play_library_tracks = Some((all_ids.clone(), None));
-                ui.close();
-            }
-            if ui.button("Add to Current Playlist").clicked() {
-                action.library_node_context = Some((
-                    AlbumContextAction::AddToCurrent,
-                    "All Music".into(),
-                    all_ids.clone(),
-                ));
-                ui.close();
-            }
-            if ui.button("Send to New Playlist").clicked() {
-                action.library_node_context = Some((
-                    AlbumContextAction::SendToNew,
-                    "All Music".into(),
-                    all_ids.clone(),
-                ));
-                ui.close();
-            }
+            draw_library_playlist_menu(
+                ui,
+                action,
+                &app.playlists,
+                app.active_playlist_idx,
+                "All Music",
+                all_ids.clone(),
+                None,
+            );
         });
 
         for node in nodes {

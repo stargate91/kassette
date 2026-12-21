@@ -1,9 +1,9 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::panes::PendingAction;
+use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::{RichText, Stroke, Vec2};
+use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, TrackId, format_duration_ms};
 use std::collections::HashMap;
 
@@ -180,7 +180,8 @@ pub(crate) fn show_insights_pane(
                                             egui::Button::new(
                                                 RichText::new(&alb.album).strong().small(),
                                             )
-                                            .frame(false),
+                                            .frame(false)
+                                            .sense(Sense::click_and_drag()),
                                         );
                                         if resp.clicked() {
                                             action.album_filter = Some(Some((
@@ -188,6 +189,41 @@ pub(crate) fn show_insights_pane(
                                                 Some(alb.album.clone()),
                                             )));
                                         }
+                                        if resp.double_clicked() {
+                                            let ids = app.tracks_for_album_filter(
+                                                &alb.artist,
+                                                Some(&alb.album),
+                                            );
+                                            action.play_library_tracks = Some((ids, None));
+                                        }
+                                        if resp.drag_started() {
+                                            let ids = app.tracks_for_album_filter(
+                                                &alb.artist,
+                                                Some(&alb.album),
+                                            );
+                                            if !ids.is_empty() {
+                                                resp.dnd_set_drag_payload(DragTracksPayload {
+                                                    source_playlist_idx: None,
+                                                    track_ids: ids,
+                                                    label: format!("{} - {}", alb.artist, alb.album),
+                                                });
+                                            }
+                                        }
+                                        resp.context_menu(|ui| {
+                                            let ids = app.tracks_for_album_filter(
+                                                &alb.artist,
+                                                Some(&alb.album),
+                                            );
+                                            draw_library_playlist_menu(
+                                                ui,
+                                                action,
+                                                &app.playlists,
+                                                app.active_playlist_idx,
+                                                &format!("{} - {}", alb.artist, alb.album),
+                                                ids,
+                                                None,
+                                            );
+                                        });
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(format!(
@@ -213,12 +249,42 @@ pub(crate) fn show_insights_pane(
                     cols[0].label(RichText::new("No play history yet.").small().color(tokens.text_muted));
                 } else {
                     for (idx, (art, plays, cnt)) in insights.top_artists.iter().enumerate() {
-                        if cols[0]
-                            .selectable_label(false, format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art))
-                            .clicked()
-                        {
+                        let resp = cols[0].add(
+                            egui::Button::selectable(
+                                false,
+                                format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art),
+                            )
+                            .sense(Sense::click_and_drag()),
+                        );
+                        if resp.clicked() {
                             action.album_filter = Some(Some((art.clone(), None)));
                         }
+                        if resp.double_clicked() {
+                            let ids = app.tracks_for_album_filter(art, None);
+                            action.play_library_tracks = Some((ids, None));
+                        }
+                        if resp.drag_started() {
+                            let ids = app.tracks_for_album_filter(art, None);
+                            if !ids.is_empty() {
+                                resp.dnd_set_drag_payload(DragTracksPayload {
+                                    source_playlist_idx: None,
+                                    track_ids: ids,
+                                    label: art.clone(),
+                                });
+                            }
+                        }
+                        resp.context_menu(|ui| {
+                            let ids = app.tracks_for_album_filter(art, None);
+                            draw_library_playlist_menu(
+                                ui,
+                                action,
+                                &app.playlists,
+                                app.active_playlist_idx,
+                                art,
+                                ids,
+                                None,
+                            );
+                        });
                     }
                 }
 
@@ -239,12 +305,31 @@ pub(crate) fn show_insights_pane(
                             } else {
                                 format!("{artist} - {title}")
                             };
-                            if cols[1]
-                                .selectable_label(false, format!("▶ {lbl} ({}x)", t.play_count))
-                                .double_clicked()
-                            {
-                                action.play_tracks_ids = Some((vec![tid], false));
+                            let resp = cols[1].add(
+                                egui::Button::selectable(false, format!("▶ {lbl} ({}x)", t.play_count))
+                                    .sense(Sense::click_and_drag()),
+                            );
+                            if resp.double_clicked() {
+                                action.play_library_tracks = Some((vec![tid], Some(tid)));
                             }
+                            if resp.drag_started() {
+                                resp.dnd_set_drag_payload(DragTracksPayload {
+                                    source_playlist_idx: None,
+                                    track_ids: vec![tid],
+                                    label: lbl.clone(),
+                                });
+                            }
+                            resp.context_menu(|ui| {
+                                draw_library_playlist_menu(
+                                    ui,
+                                    action,
+                                    &app.playlists,
+                                    app.active_playlist_idx,
+                                    &lbl,
+                                    vec![tid],
+                                    Some(tid),
+                                );
+                            });
                         }
                     }
                 }

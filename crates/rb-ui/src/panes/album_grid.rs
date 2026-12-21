@@ -1,9 +1,12 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, paint_icon};
-use crate::panes::{AlbumContextAction, DragTracksPayload, PendingAction};
+use crate::panes::{
+    AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
+};
 use crate::state::{AlbumCard, AlbumSortMode};
 use crate::theme::ThemeTokens;
+use crate::widgets::clear_icon_button;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::format_duration_ms;
@@ -31,6 +34,18 @@ pub(crate) fn show_album_grid(
                 }
             });
 
+        let filter_w = (ui.available_width() * 0.35).clamp(90.0, 200.0);
+        ui.add_sized(
+            [filter_w, 22.0],
+            egui::TextEdit::singleline(&mut app.library_search_query)
+                .hint_text("Filter albums / artists..."),
+        );
+        if !app.library_search_query.trim().is_empty()
+            && clear_icon_button(ui, "Clear Album Filter").clicked()
+        {
+            app.library_search_query.clear();
+        }
+
         if app.album_filter.is_some() && ui.small_button("Show All").clicked() {
             action.album_filter = Some(None);
         }
@@ -46,7 +61,7 @@ pub(crate) fn show_album_grid(
     ui.separator();
 
     let cards_arc = Arc::clone(&app.cached_album_cards);
-    let q = app.search_query.trim().to_ascii_lowercase();
+    let q = app.library_search_query.trim().to_ascii_lowercase();
     let mut indices: Vec<usize> = cards_arc
         .iter()
         .enumerate()
@@ -314,22 +329,17 @@ fn draw_album_card(
     ));
 
     resp.context_menu(|ui| {
-        for (kind, label) in [
-            (AlbumContextAction::Play, "Play Album"),
-            (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
-            (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
-            (AlbumContextAction::SendToNew, "Send to New Playlist"),
-        ] {
-            if ui.button(label).clicked() {
-                action.album_context = Some((kind, card.artist.clone(), Some(card.album.clone())));
-                ui.close();
-            }
-        }
+        let label = format!("{} - {}", card.artist, card.album);
+        draw_library_playlist_menu(
+            ui,
+            action,
+            &app.playlists,
+            app.active_playlist_idx,
+            &label,
+            card.track_ids.clone(),
+            None,
+        );
         ui.separator();
-        if ui.button("Add Album to Playback Queue").clicked() {
-            action.queue_add = Some((card.track_ids.clone(), false));
-            ui.close();
-        }
         if ui.button("Scan ReplayGain (as Album)").clicked() {
             let tracks: Vec<_> = card
                 .track_ids

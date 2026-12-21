@@ -6,7 +6,7 @@ use crate::panes::{
     preset_facets_lyrics_tree,
 };
 use crate::theme::ThemeTokens;
-use crate::widgets::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
+use crate::window_chrome::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
 use eframe::egui;
 use egui::RichText;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track};

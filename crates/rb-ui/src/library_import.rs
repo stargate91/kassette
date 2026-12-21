@@ -7,27 +7,13 @@ use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Tra
 use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tracing::warn;
 
 impl RustbarApp {
     pub(crate) fn merge_loaded_tracks(&mut self, tracks: Vec<Track>) {
         for t in tracks {
-            let tid = t.id;
-            if t.subsong_index.is_none() {
-                self.path_index.insert(t.path.clone(), tid);
-            }
-            let arc_t = Arc::new(t);
-            if let Some(&idx) = self.track_index.get(&tid) {
-                self.tracks[idx] = arc_t;
-            } else {
-                let idx = self.tracks.len();
-                self.tracks.push(arc_t);
-                self.track_index.insert(tid, idx);
-            }
-            self.invalidate_cell_cache_for(tid);
+            self.catalog.upsert_track(t, false);
         }
-        self.cached_lib_snapshot = None;
     }
 
     pub(crate) fn trigger_rescan(&mut self, extra_roots: Vec<PathBuf>) {
@@ -40,7 +26,7 @@ impl RustbarApp {
                 self.log(format!("DB error adding root {}: {e}", r.display()));
             }
         }
-        self.library_roots = match self.db.roots() {
+        self.catalog.roots = match self.db.roots() {
             Ok(r) => r,
             Err(e) => {
                 warn!("Failed to load library roots: {e}");
@@ -48,7 +34,7 @@ impl RustbarApp {
                 return;
             }
         };
-        let roots = self.library_roots.clone();
+        let roots = self.catalog.roots.clone();
         if roots.is_empty() {
             self.log("No library folders configured.");
             return;
@@ -79,7 +65,7 @@ impl RustbarApp {
         path: &Path,
         stream_title: Option<&str>,
     ) -> Option<TrackId> {
-        if let Some(&tid) = self.path_index.get(path) {
+        if let Some(&tid) = self.catalog.path_index.get(path) {
             return Some(tid);
         }
         let path_str = path.to_string_lossy();
@@ -114,19 +100,7 @@ impl RustbarApp {
             Ok(mut track) => match self.db.upsert_single_track(&track) {
                 Ok(tid) => {
                     track.id = tid;
-                    if track.subsong_index.is_none() {
-                        self.path_index.insert(track.path.clone(), tid);
-                    }
-                    if let Some(&idx) = self.track_index.get(&tid) {
-                        track.in_library = self.tracks[idx].in_library;
-                        self.tracks[idx] = Arc::new(track);
-                    } else {
-                        let idx = self.tracks.len();
-                        self.tracks.push(Arc::new(track));
-                        self.track_index.insert(tid, idx);
-                    }
-                    self.cached_lib_snapshot = None;
-                    self.cell_cache.borrow_mut().remove(&tid);
+                    self.catalog.upsert_track(track, true);
                     Some(tid)
                 }
                 Err(e) => {
@@ -195,7 +169,7 @@ impl RustbarApp {
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-            && let Some(&tid) = self.path_index.get(p)
+            && let Some(&tid) = self.catalog.path_index.get(p)
         {
             self.apply_imported_track_ids(vec![tid], target_playlist_idx, "Imported Files");
             if auto_play_first && !self.visible_track_ids.is_empty() {
@@ -323,7 +297,7 @@ impl RustbarApp {
     ) {
         let filtered: Vec<Track> = updated_tracks
             .into_iter()
-            .filter(|t| self.track_index.contains_key(&t.id))
+            .filter(|t| self.catalog.contains(t.id))
             .collect();
         if filtered.is_empty() {
             return;

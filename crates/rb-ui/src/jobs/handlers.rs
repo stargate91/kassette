@@ -5,7 +5,7 @@ use crate::file_dialogs::FileDialogTarget;
 use eframe::egui;
 use rb_audio::TrackReplayGainUpdate;
 use rb_core::{Track, TrackId};
-use rb_library::ops::apply_replay_gain_to_track;
+use rb_library::metadata::apply_replay_gain_to_track;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, warn};
@@ -16,8 +16,7 @@ impl RustbarApp {
             match msg {
                 BgJobMsg::ScanDone { stats, tracks } => {
                     self.scanning = false;
-                    self.tracks = tracks.into_iter().map(Arc::new).collect();
-                    self.rebuild_track_index();
+                    self.catalog.replace_all(tracks);
                     if stats.tracks_updated > 0 || stats.cue_tracks_added > 0 {
                         self.artwork_cache.borrow_mut().invalidate_all();
                     }
@@ -85,8 +84,7 @@ impl RustbarApp {
                     tracks,
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.tracks = tracks.into_iter().map(Arc::new).collect();
-                    self.rebuild_track_index();
+                    self.catalog.replace_all(tracks);
                     self.rebuild_visible_rows();
                     self.log(format!(
                         "File Operations finished: {moved} moved/renamed, {errors} error(s)."
@@ -218,25 +216,13 @@ impl RustbarApp {
                     }
                 }
                 BgJobMsg::AlbumTreeReady { gen_id, nodes } => {
-                    if gen_id == self.album_tree_gen {
-                        self.cached_album_tree = nodes;
-                        self.album_tree_dirty = false;
-                        self.album_tree_building = false;
-                    }
+                    self.catalog.on_album_tree_ready(gen_id, nodes);
                 }
                 BgJobMsg::AlbumCardsReady { gen_id, cards } => {
-                    if gen_id == self.album_cards_gen {
-                        self.cached_album_cards = cards;
-                        self.album_cards_dirty = false;
-                        self.album_cards_building = false;
-                    }
+                    self.catalog.on_album_cards_ready(gen_id, cards);
                 }
                 BgJobMsg::InsightsReady { gen_id, insights } => {
-                    if gen_id == self.insights_gen {
-                        self.cached_insights = insights;
-                        self.insights_dirty = false;
-                        self.insights_building = false;
-                    }
+                    self.catalog.on_insights_ready(gen_id, insights);
                 }
                 BgJobMsg::FileDialogPaths { target, paths } => {
                     self.handle_file_dialog_paths(ctx, target, paths);
@@ -333,14 +319,13 @@ impl RustbarApp {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
         let saved = saved_tracks.len();
         for updated in saved_tracks {
-            if let Some(&idx) = self.track_index.get(&updated.id) {
-                self.invalidate_cell_cache_for(updated.id);
+            if self.catalog.contains(updated.id) {
                 self.artwork_cache.borrow_mut().invalidate_track(&updated);
-                self.tracks[idx] = Arc::new(updated);
+                self.catalog.upsert_track(updated, false);
             }
         }
         if saved > 0 {
-            self.rebuild_album_tree();
+            self.catalog.invalidate_album_views();
             self.rebuild_facets();
             self.refresh_autoplaylists();
             self.rebuild_visible_rows();
@@ -368,33 +353,15 @@ impl RustbarApp {
         let count = tracks.len();
         let mut added_new = false;
         for t in tracks {
-            let tid = t.id;
-            self.invalidate_cell_cache_for(tid);
             self.artwork_cache.borrow_mut().invalidate_track(&t);
-            if t.subsong_index.is_none() {
-                self.path_index.insert(t.path.clone(), tid);
-            }
-            if let Some(&idx) = self.track_index.get(&tid) {
-                self.tracks[idx] = Arc::new(t);
-            } else {
-                let idx = self.tracks.len();
-                self.tracks.push(Arc::new(t));
-                self.track_index.insert(tid, idx);
+            if self.catalog.upsert_track(t, false) {
                 added_new = true;
             }
         }
-        self.cached_lib_snapshot = None;
         if added_new {
-            let lib_ids: Vec<TrackId> = self
-                .tracks
-                .iter()
-                .filter(|t| t.in_library)
-                .map(|t| t.id)
-                .collect();
-            self.cached_library_count = lib_ids.len();
-            self.cached_all_library_ids = Arc::new(lib_ids);
+            self.catalog.refresh_library_ids();
         }
-        self.rebuild_album_tree();
+        self.catalog.invalidate_album_views();
         self.invalidate_facets();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
@@ -406,10 +373,11 @@ impl RustbarApp {
         match self.db.upsert_single_track(&track) {
             Ok(tid) => {
                 track.id = tid;
-                if let Some(&idx) = self.track_index.get(&tid) {
-                    self.tracks[idx] = Arc::new(track.clone());
+                if self.catalog.contains(tid) {
+                    self.catalog.upsert_track(track.clone(), false);
+                } else {
+                    self.catalog.invalidate_cell_cache_for(tid);
                 }
-                self.invalidate_cell_cache_for(tid);
                 self.log(format!(
                     "ReplayGain scanned: {:+.2} dB (peak {:.4})",
                     track.replay_gain.track_gain_db.unwrap_or(0.0),
@@ -428,8 +396,8 @@ impl RustbarApp {
         let count = updates.len();
         let mut updated_batch = Vec::with_capacity(count);
         for u in updates {
-            if let Some(&idx) = self.track_index.get(&u.track_id) {
-                let mut t = (*self.tracks[idx]).clone();
+            if let Some(orig) = self.get_track(u.track_id) {
+                let mut t = orig.clone();
                 apply_replay_gain_to_track(
                     &mut t,
                     u.track_gain_db,
@@ -445,9 +413,8 @@ impl RustbarApp {
             self.log(format!("DB error saving ReplayGain: {e}"));
         }
         for t in updated_batch {
-            if let Some(&idx) = self.track_index.get(&t.id) {
-                self.invalidate_cell_cache_for(t.id);
-                self.tracks[idx] = Arc::new(t);
+            if self.catalog.contains(t.id) {
+                self.catalog.upsert_track(t, false);
             }
         }
         self.log(format!("Album ReplayGain updated for {count} track(s)."));
@@ -474,7 +441,7 @@ impl RustbarApp {
                     }
                 }
                 if self.lyrics.track_id == Some(track_id) {
-                    let (lines, synced) = crate::panes::lyrics::parse_lyrics(&raw);
+                    let (lines, synced) = crate::lyrics::parse_lyrics(&raw);
                     self.lyrics.lines = lines;
                     self.lyrics.is_synced = synced;
                     self.lyrics.last_scrolled = None;
@@ -519,14 +486,12 @@ impl RustbarApp {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
         let count = updated_tracks.len();
         for t in updated_tracks {
-            self.cell_cache.borrow_mut().remove(&t.id);
             self.artwork_cache.borrow_mut().invalidate_track(&t);
-            if let Some(&idx) = self.track_index.get(&t.id) {
-                self.tracks[idx] = Arc::new(t);
+            if self.catalog.contains(t.id) {
+                self.catalog.upsert_track(t, false);
             }
         }
-        self.cached_lib_snapshot = None;
-        self.rebuild_album_tree();
+        self.catalog.invalidate_album_views();
         self.rebuild_visible_rows();
         self.tag_draft = None;
         self.log(format!(

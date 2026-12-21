@@ -66,8 +66,7 @@ impl ToolActions {
                 .track_ids
                 .iter()
                 .filter_map(|tid| {
-                    let &idx = app.track_index.get(tid)?;
-                    let mut t = (*app.tracks[idx]).clone();
+                    let mut t = app.get_track(*tid)?.clone();
                     draft.apply_to_tag_map(&mut t.tags);
                     Some(t)
                 })

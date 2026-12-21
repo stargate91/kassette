@@ -35,7 +35,7 @@ pub(crate) fn show_properties_window(
         .properties_modal_ids
         .iter()
         .copied()
-        .filter(|tid| app.track_index.contains_key(tid))
+        .filter(|tid| app.catalog.contains(*tid))
         .collect();
     if target_ids.is_empty() {
         app.properties_modal_open = false;
@@ -161,7 +161,7 @@ fn draw_properties_contents(
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let content_w = ui.available_width();
-        let meta_rev = app.metadata_rev.get();
+        let meta_rev = app.catalog.metadata_rev();
         let art_rev = app.artwork_cache.borrow().loaded_rev();
         let fields_sig = app
             .tag_draft

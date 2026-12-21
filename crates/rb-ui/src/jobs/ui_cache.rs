@@ -3,7 +3,7 @@ use super::runtime::{send_bg, spawn_worker};
 use crate::album_cards::build_album_cards;
 use crate::cassette_icon::build_cassette_icon_rgba;
 use crate::library_tree::{LibraryViewMode, build_library_tree};
-use crate::panes::insights::compute_listening_insights;
+use crate::insights::compute_listening_insights;
 use crossbeam_channel::Sender;
 use rb_core::Track;
 use std::path::PathBuf;

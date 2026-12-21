@@ -66,7 +66,7 @@ impl LibraryActions {
             app.library_view_mode = mode;
             app.library_node_filter = None;
             app.album_filter = None;
-            app.invalidate_album_tree();
+            app.catalog.invalidate_album_tree();
             app.rebuild_visible_rows();
         }
         let mut filter_rebuilt = false;
@@ -99,7 +99,7 @@ impl LibraryActions {
             app.play_library_tracks(&ids, start_tid);
         }
         if let Some((kind, artist, album)) = self.album_context {
-            let ids = app.tracks_for_album_filter(&artist, album.as_deref());
+            let ids = app.catalog.tracks_for_album_filter(&artist, album.as_deref());
             let label = match &album {
                 Some(alb) => format!("{artist} - {alb}"),
                 None => artist,
@@ -151,6 +151,7 @@ impl LibraryActions {
                     .map(String::as_str)
                     .unwrap_or("");
                 let ids: Vec<TrackId> = app
+                    .catalog
                     .tracks
                     .iter()
                     .filter(|t| {

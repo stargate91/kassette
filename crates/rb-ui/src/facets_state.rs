@@ -130,17 +130,17 @@ pub(crate) fn eval_facet_values(pattern: &str, tf: &TitleFormat, track: &Track) 
 
 impl RustbarApp {
     pub(crate) fn invalidate_facets(&mut self) {
-        self.facets_dirty = true;
+        self.catalog.invalidate_facets();
     }
 
     pub(crate) fn ensure_facets(&mut self) {
-        if self.facets_dirty {
+        if self.catalog.facets_dirty {
             self.rebuild_facets();
         }
     }
 
     pub(crate) fn rebuild_facets(&mut self) {
-        self.facets_dirty = false;
+        self.catalog.facets_dirty = false;
         let col_count = self.facets.patterns.len();
         if self.facets.compiled.len() != col_count
             || self.facets.selected.len() != col_count
@@ -149,6 +149,7 @@ impl RustbarApp {
             self.facets.recompile();
         }
         let mut pool: Vec<&Track> = self
+            .catalog
             .tracks
             .iter()
             .map(AsRef::as_ref)

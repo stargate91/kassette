@@ -4,7 +4,8 @@ use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
 use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
 use rb_library::LibraryDb;
-use rb_library::ops::{embed_album_art, write_track_tags};
+use rb_library::cover_art::embed_album_art;
+use rb_library::metadata::write_track_tags;
 use std::path::PathBuf;
 use tracing::{error, warn};
 
@@ -36,12 +37,12 @@ pub(crate) fn spawn_lyrics_fetch(tid: TrackId, track: Track, tx: Sender<BgJobMsg
 pub(crate) fn spawn_load_local_lyrics(db_path: PathBuf, track: Track, tx: Sender<BgJobMsg>) {
     let tid = track.id;
     spawn_worker("rb-local-lyrics", tx, BgJobMsg::Error, move |tx| {
-        let (mut lines, mut is_synced) = crate::panes::lyrics::load_lyrics_for_track(&track);
+        let (mut lines, mut is_synced) = crate::lyrics::load_lyrics_for_track(&track);
         if lines.is_empty() {
             match LibraryDb::open(&db_path) {
                 Ok(db) => match db.load_lyrics_cache(tid) {
                     Ok(Some(cached)) => {
-                        (lines, is_synced) = crate::panes::lyrics::parse_lyrics(&cached);
+                        (lines, is_synced) = crate::lyrics::parse_lyrics(&cached);
                     }
                     Ok(None) => {}
                     Err(e) => {

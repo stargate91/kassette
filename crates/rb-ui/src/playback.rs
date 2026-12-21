@@ -456,8 +456,11 @@ impl RustbarApp {
     }
 
     pub(crate) fn rebuild_shuffle_deck(&mut self) {
-        self.playback
-            .rebuild_shuffle_deck(&self.visible_track_ids, &self.track_index, &self.tracks);
+        self.playback.rebuild_shuffle_deck(
+            &self.visible_track_ids,
+            &self.catalog.track_index,
+            &self.catalog.tracks,
+        );
     }
 
     pub(crate) fn play_visible_row(&mut self, row_idx: usize) {
@@ -508,7 +511,7 @@ impl RustbarApp {
         let Some((tid, from_queue)) = self.playback.resolve_next_track_candidate(
             &self.visible_track_ids,
             self.primary_row,
-            &self.track_index,
+            &self.catalog.track_index,
         ) else {
             self.playback.queued_next_from_queue = None;
             self.audio.send(AudioCommand::QueueNext(None));

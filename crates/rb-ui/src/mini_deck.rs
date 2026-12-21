@@ -19,7 +19,7 @@ struct MiniDeckTrackMeta {
 
 fn cached_mini_deck_meta(app: &RustbarApp, ui: &egui::Ui, t: &Track) -> Arc<MiniDeckTrackMeta> {
     let cache_id = egui::Id::unique("mini_deck_track_meta");
-    let rev = app.metadata_rev.get();
+    let rev = app.catalog.metadata_rev();
     if let Some(hit) = ui.ctx().data(|d| {
         d.get_temp::<Arc<MiniDeckTrackMeta>>(cache_id)
             .filter(|m| m.track_id == t.id && m.rev == rev)

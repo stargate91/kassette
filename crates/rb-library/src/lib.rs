@@ -1,8 +1,9 @@
+pub mod cover_art;
 pub mod cue;
 pub mod db;
+pub mod file_ops;
 pub mod m3u;
 pub mod metadata;
-pub mod ops;
 pub mod scanner;
 pub mod watcher;
 

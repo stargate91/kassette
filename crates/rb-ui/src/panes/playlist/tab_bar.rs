@@ -194,7 +194,7 @@ pub(super) fn draw_playlist_tab_bar(
                 app.focus_search_requested = false;
             }
             if search_resp.changed() {
-                if app.tracks.len() > 1500 {
+                if app.catalog.tracks.len() > 1500 {
                     action.playlist.schedule_filter_debounce = true;
                 } else {
                     action.playlist.rebuild_filter = true;

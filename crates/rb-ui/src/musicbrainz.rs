@@ -219,7 +219,7 @@ pub(crate) fn fetch_release_details_and_cover(
         );
         match agent.get(&cover_url).call() {
             Ok(mut r) => match r.body_mut().read_to_vec() {
-                Ok(bytes) if rb_library::ops::detect_image_mime(&bytes).is_some() => Some(bytes),
+                Ok(bytes) if rb_library::cover_art::detect_image_mime(&bytes).is_some() => Some(bytes),
                 Ok(_) => {
                     tracing::warn!("Cover Art Archive returned unrecognized image bytes for {mbid}");
                     None

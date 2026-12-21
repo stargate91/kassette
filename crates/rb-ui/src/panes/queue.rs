@@ -15,7 +15,7 @@ struct QueueLabelCache {
 }
 
 fn cached_queue_row_body(app: &RustbarApp, ui: &egui::Ui, tid: TrackId) -> Option<String> {
-    let rev = app.metadata_rev.get();
+    let rev = app.catalog.metadata_rev();
     let cache_id = egui::Id::unique("queue_row_label_cache");
     let map_arc = ui.ctx().data_mut(|d| {
         let existing = d

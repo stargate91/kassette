@@ -1,6 +1,8 @@
 use crate::now_unix_secs;
+use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
 use lofty::prelude::{Accessor, ItemKey, TaggedFileExt};
+use lofty::tag::{ItemValue, Tag, TagItem};
 use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -155,5 +157,194 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
 
 fn parse_rg_db(s: &str) -> Option<f32> {
     s.split_whitespace().next()?.trim().parse::<f32>().ok()
+}
+
+/// Writes common metadata tags and ReplayGain tags back to the audio file on disk.
+pub fn write_track_tags(
+    path: &Path,
+    tags: &TagMap,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut tagged_file = lofty::read_from_path(path)?;
+    let primary_type = tagged_file.primary_tag_type();
+    if tagged_file.primary_tag().is_none() {
+        tagged_file.insert_tag(Tag::new(primary_type));
+    }
+    let tag = tagged_file
+        .primary_tag_mut()
+        .ok_or("failed to create primary tag")?;
+
+    let set_or_remove = |tag: &mut Tag, key: ItemKey, field: &str| {
+        if let Some(v) = tags.get_first(field) {
+            tag.insert_text(key, v.to_string());
+        } else {
+            tag.remove_key(key);
+        }
+    };
+    let set_multi_or_remove = |tag: &mut Tag, key: ItemKey, field: &str| {
+        tag.remove_key(key);
+        for v in tags.get_all(field) {
+            tag.push(TagItem::new(key, ItemValue::Text(v.clone())));
+        }
+    };
+
+    if let Some(v) = tags.get_first("TITLE") {
+        tag.set_title(v.to_string());
+    } else {
+        tag.remove_title();
+    }
+    set_multi_or_remove(tag, ItemKey::TrackArtist, "ARTIST");
+    if let Some(v) = tags.get_first("ALBUM") {
+        tag.set_album(v.to_string());
+    } else {
+        tag.remove_album();
+    }
+    set_multi_or_remove(tag, ItemKey::Genre, "GENRE");
+    if let Some(t) = tags
+        .get_first("TRACKNUMBER")
+        .and_then(|s| s.split('/').next())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    {
+        tag.set_track(t);
+    } else {
+        tag.remove_track();
+    }
+    if let Some(d) = tags
+        .get_first("DISCNUMBER")
+        .and_then(|s| s.split('/').next())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    {
+        tag.set_disk(d);
+    } else {
+        tag.remove_disk();
+    }
+
+    set_multi_or_remove(tag, ItemKey::AlbumArtist, "ALBUM ARTIST");
+    set_or_remove(tag, ItemKey::RecordingDate, "DATE");
+    set_multi_or_remove(tag, ItemKey::Composer, "COMPOSER");
+    set_or_remove(tag, ItemKey::Comment, "COMMENT");
+    set_or_remove(tag, ItemKey::Label, "PUBLISHER");
+    set_multi_or_remove(tag, ItemKey::Conductor, "CONDUCTOR");
+    set_or_remove(tag, ItemKey::Lyrics, "LYRICS");
+    set_or_remove(tag, ItemKey::ReplayGainTrackGain, "REPLAYGAIN_TRACK_GAIN");
+    set_or_remove(tag, ItemKey::ReplayGainTrackPeak, "REPLAYGAIN_TRACK_PEAK");
+    set_or_remove(tag, ItemKey::ReplayGainAlbumGain, "REPLAYGAIN_ALBUM_GAIN");
+    set_or_remove(tag, ItemKey::ReplayGainAlbumPeak, "REPLAYGAIN_ALBUM_PEAK");
+
+    const HANDLED_KEYS: &[&str] = &[
+        "TITLE",
+        "ARTIST",
+        "ALBUM",
+        "GENRE",
+        "TRACKNUMBER",
+        "DISCNUMBER",
+        "ALBUM ARTIST",
+        "DATE",
+        "COMPOSER",
+        "COMMENT",
+        "PUBLISHER",
+        "CONDUCTOR",
+        "LYRICS",
+        "REPLAYGAIN_TRACK_GAIN",
+        "REPLAYGAIN_TRACK_PEAK",
+        "REPLAYGAIN_ALBUM_GAIN",
+        "REPLAYGAIN_ALBUM_PEAK",
+    ];
+    let tag_type = tag.tag_type();
+    let existing_extra: Vec<(ItemKey, String)> = tag
+        .items()
+        .filter_map(|it| {
+            let k = it.key();
+            let name = k
+                .map_key(lofty::tag::TagType::VorbisComments)
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_else(|| format!("{k:?}").to_ascii_uppercase());
+            (!HANDLED_KEYS.contains(&name.as_str())).then_some((k, name))
+        })
+        .collect();
+    for (ik, name) in existing_extra {
+        if tags.get_first(&name).is_none() {
+            tag.remove_key(ik);
+        }
+    }
+    for (k, vals) in tags.iter() {
+        if HANDLED_KEYS.contains(&k) {
+            continue;
+        }
+        if let Some(ik) = ItemKey::from_key(tag_type, k)
+            .or_else(|| ItemKey::from_key(lofty::tag::TagType::VorbisComments, k))
+        {
+            tag.remove_key(ik);
+            for v in vals {
+                tag.push(TagItem::new(ik, ItemValue::Text(v.clone())));
+            }
+        }
+    }
+
+    tagged_file.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+/// Applies computed ReplayGain track and optional album values to both `track.replay_gain` and `track.tags`.
+pub fn apply_replay_gain_to_track(
+    track: &mut Track,
+    track_gain_db: f32,
+    track_peak: f32,
+    album_gain_db: Option<f32>,
+    album_peak: Option<f32>,
+) {
+    track.replay_gain.track_gain_db = Some(track_gain_db);
+    track.replay_gain.track_peak = Some(track_peak);
+    track
+        .tags
+        .set_single("REPLAYGAIN_TRACK_GAIN", format!("{track_gain_db:+.2} dB"));
+    track
+        .tags
+        .set_single("REPLAYGAIN_TRACK_PEAK", format!("{track_peak:.6}"));
+    if let Some(ag) = album_gain_db {
+        track.replay_gain.album_gain_db = Some(ag);
+        track
+            .tags
+            .set_single("REPLAYGAIN_ALBUM_GAIN", format!("{ag:+.2} dB"));
+    }
+    if let Some(ap) = album_peak {
+        track.replay_gain.album_peak = Some(ap);
+        track
+            .tags
+            .set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn apply_replay_gain_to_track_updates_fields_and_tags() {
+        let mut track = Track {
+            id: TrackId(1),
+            path: PathBuf::from("/tmp/01.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 0,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags: TagMap::new(),
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        apply_replay_gain_to_track(&mut track, -6.25, 0.912345, Some(-7.1), Some(0.987654));
+        assert_eq!(track.replay_gain.track_gain_db, Some(-6.25));
+        assert_eq!(track.replay_gain.album_gain_db, Some(-7.1));
+        assert_eq!(track.tags.get_first("REPLAYGAIN_TRACK_GAIN"), Some("-6.25 dB"));
+        assert_eq!(track.tags.get_first("REPLAYGAIN_TRACK_PEAK"), Some("0.912345"));
+        assert_eq!(track.tags.get_first("REPLAYGAIN_ALBUM_GAIN"), Some("-7.10 dB"));
+        assert_eq!(track.tags.get_first("REPLAYGAIN_ALBUM_PEAK"), Some("0.987654"));
+    }
 }
 

@@ -3,7 +3,7 @@ use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode, extract_domi
 use crossbeam_channel::Sender;
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use rb_core::{Track, TrackId};
-use rb_library::ops::extract_album_art;
+use rb_library::cover_art::extract_album_art;
 use std::path::PathBuf;
 use tracing::debug;
 

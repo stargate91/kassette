@@ -21,7 +21,7 @@ pub(crate) fn handle_modals_and_dialogs(
     tokens: &ThemeTokens,
 ) {
     if let Some((edit_idx, name, query)) =
-        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.tracks, tokens)
+        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.catalog.tracks, tokens)
     {
         if let Some(idx) = edit_idx
             && let Some(pl) = app.playlists.get_mut(idx)
@@ -171,9 +171,9 @@ pub(crate) fn handle_modals_and_dialogs(
         }
     }
 
-    crate::panes::properties::show_properties_window(app, ctx, tokens);
+    crate::modals::properties::show_properties_window(app, ctx, tokens);
     show_queue_window(app, ctx, tokens);
-    crate::panes::artwork::show_artwork_fullscreen(app, ctx, tokens);
+    crate::modals::artwork_fullscreen::show_artwork_fullscreen(app, ctx, tokens);
     show_command_palette(app, ctx, tokens);
 }
 

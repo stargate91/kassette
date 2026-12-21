@@ -1,7 +1,8 @@
 use crate::jobs::BgJobMsg;
 use crossbeam_channel::Sender;
 use rb_core::Track;
-use rb_library::ops::{export_album_art, sanitize_filename};
+use rb_library::cover_art::export_album_art;
+use rb_library::file_ops::sanitize_filename;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 

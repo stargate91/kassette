@@ -3,7 +3,7 @@ use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
 };
-use crate::state::{FlatLibraryRow, LibraryTreeNode, LibraryViewMode, filter_library_tree};
+use crate::state::{LibraryTreeNode, LibraryViewMode, filter_library_tree};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
@@ -11,6 +11,27 @@ use egui::{RichText, Sense};
 use rb_core::TrackId;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct FlatLibraryRow {
+    pub(crate) depth: usize,
+    pub(crate) indices: Vec<usize>,
+    pub(crate) sibling_ids: Arc<Vec<TrackId>>,
+}
+
+#[derive(Default)]
+pub(crate) struct LibraryTreeCache {
+    pub(crate) tree_ptr: usize,
+    pub(crate) tree_len: usize,
+    pub(crate) query: String,
+    pub(crate) nodes: Arc<Vec<LibraryTreeNode>>,
+    pub(crate) expanded_keys: BTreeSet<String>,
+    pub(crate) flat_tree_ptr: usize,
+    pub(crate) flat_tree_len: usize,
+    pub(crate) flat_force_open: bool,
+    pub(crate) flat_dirty: bool,
+    pub(crate) flat_rows: Vec<FlatLibraryRow>,
+}
 
 fn node_context_menu(
     app: &RustbarApp,
@@ -297,7 +318,7 @@ pub(crate) fn show_album_list(
             )
             .on_hover_text("Filter by text or titleformat query (e.g. %artist% HAS ...)");
         if resp.changed() {
-            if app.tracks.len() > 1500 {
+            if app.catalog.tracks.len() > 1500 {
                 app.pending_library_filter_at =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
             } else {
@@ -314,7 +335,7 @@ pub(crate) fn show_album_list(
     ui.separator();
 
     app.ensure_album_tree();
-    let tree = Arc::clone(&app.cached_album_tree);
+    let tree = Arc::clone(&app.catalog.cached_album_tree);
     let q_trim = app.applied_library_search_query.trim();
     let filtering = !q_trim.is_empty();
     let nodes_arc: Arc<Vec<LibraryTreeNode>> = if filtering {
@@ -324,7 +345,8 @@ pub(crate) fn show_album_list(
             || app.library_tree_cache.tree_len != tree_len
             || app.library_tree_cache.query != q_trim
         {
-            let filtered = filter_library_tree(&tree, q_trim, &app.tracks, &app.track_index);
+            let filtered =
+                filter_library_tree(&tree, q_trim, &app.catalog.tracks, &app.catalog.track_index);
             app.library_tree_cache.tree_ptr = tree_ptr;
             app.library_tree_cache.tree_len = tree_len;
             app.library_tree_cache.query = q_trim.to_string();
@@ -336,7 +358,7 @@ pub(crate) fn show_album_list(
         tree
     };
 
-    let all_ids = Arc::clone(&app.cached_all_library_ids);
+    let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
     let nodes_ptr = Arc::as_ptr(&nodes_arc) as usize;
     let nodes_len = nodes_arc.len();
     if app.library_tree_cache.flat_dirty

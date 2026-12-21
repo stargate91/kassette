@@ -12,6 +12,15 @@ use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::format_duration_ms;
 use std::sync::Arc;
 
+#[derive(Default)]
+pub(crate) struct AlbumGridCache {
+    pub(crate) cards_ptr: usize,
+    pub(crate) cards_len: usize,
+    pub(crate) query: String,
+    pub(crate) sort_mode: AlbumSortMode,
+    pub(crate) indices: Arc<Vec<usize>>,
+}
+
 pub(crate) fn show_album_grid(
     app: &mut RustbarApp,
     action: &mut PendingAction,
@@ -42,7 +51,7 @@ pub(crate) fn show_album_grid(
                 .hint_text("Filter albums / artists..."),
         );
         if search_resp.changed() {
-            if app.tracks.len() > 1500 {
+            if app.catalog.tracks.len() > 1500 {
                 app.pending_library_filter_at =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
             } else {
@@ -65,7 +74,7 @@ pub(crate) fn show_album_grid(
         app.ensure_album_cards();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                RichText::new(format!("{} albums", app.cached_album_cards.len()))
+                RichText::new(format!("{} albums", app.catalog.cached_album_cards.len()))
                     .small()
                     .color(tokens.text_muted),
             );
@@ -73,7 +82,7 @@ pub(crate) fn show_album_grid(
     });
     ui.separator();
 
-    let cards_arc = Arc::clone(&app.cached_album_cards);
+    let cards_arc = Arc::clone(&app.catalog.cached_album_cards);
     let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
     let cards_len = cards_arc.len();
     let q_trimmed = app.applied_library_search_query.trim();

@@ -89,7 +89,7 @@ fn ensure_hero_banner_cache<'a>(
     filter_artist: &str,
     filter_album: Option<&str>,
 ) -> Option<&'a HeroBannerCache> {
-    let rev = app.metadata_rev.get();
+    let rev = app.catalog.metadata_rev();
     let vis_len = app.visible_track_ids.len();
     let hit = app.hero_banner_cache.as_ref().is_some_and(|c| {
         c.metadata_rev == rev

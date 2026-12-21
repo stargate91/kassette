@@ -1,0 +1,108 @@
+use rb_core::Track;
+use rb_titlefmt::TitleFormat;
+use std::path::{Path, PathBuf};
+
+/// Computes the target path for a File Operations rename/move using a compiled `TitleFormat` pattern.
+pub fn preview_target_path(track: &Track, base_dir: &Path, pattern: &TitleFormat) -> PathBuf {
+    let raw = pattern.evaluate(track);
+    let mut out = base_dir.to_path_buf();
+    for segment in raw.split(['/', '\\']) {
+        let clean = sanitize_filename(segment);
+        if !clean.is_empty() {
+            out.push(clean);
+        }
+    }
+    if let Some(ext) = track.path.extension().and_then(|e| e.to_str()) {
+        out.set_extension(ext);
+    }
+    out
+}
+
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(17) {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(18) {
+        return true;
+    }
+    false
+}
+
+/// Renames or moves `track.path` to `dest_path` (creating parent directories if needed).
+pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if src == dest {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(err) if is_cross_device_error(&err) => {
+            // Fallback across filesystems: copy then remove; clean up copy if removal fails.
+            std::fs::copy(src, dest)?;
+            if let Err(rm_err) = std::fs::remove_file(src) {
+                let _ = std::fs::remove_file(dest);
+                return Err(rm_err);
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect::<String>()
+        .trim_end_matches('.')
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap, TrackId};
+
+    #[test]
+    fn preview_target_path_sanitizes_invalid_chars() {
+        let mut tags = TagMap::new();
+        tags.add("ARTIST", "AC/DC");
+        tags.add("ALBUM", "Who Made Who?");
+        tags.add("TRACKNUMBER", "1");
+        tags.add("TITLE", "Who Made Who: Extended");
+        let track = Track {
+            id: TrackId(1),
+            path: PathBuf::from("/tmp/01.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 0,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        let tf = TitleFormat::compile("%artist%/%album%/%tracknumber% - %title%").unwrap();
+        let dest = preview_target_path(&track, Path::new("/out"), &tf);
+        let s = dest.to_string_lossy();
+        assert!(s.ends_with(".flac"));
+        assert!(!s.contains('?'));
+    }
+}
+

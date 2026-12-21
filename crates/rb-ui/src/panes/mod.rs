@@ -6,7 +6,6 @@ pub mod facets;
 pub mod insights;
 pub mod lyrics;
 pub mod playlist;
-pub mod properties;
 pub mod queue;
 pub mod radio;
 pub mod spectrum;

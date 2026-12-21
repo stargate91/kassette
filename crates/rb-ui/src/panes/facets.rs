@@ -24,7 +24,7 @@ fn cached_facet_matching_ids(
     val: &str,
 ) -> Vec<TrackId> {
     let cache_id = egui::Id::unique("facet_ctx_menu_ids");
-    let rev = app.metadata_rev.get();
+    let rev = app.catalog.metadata_rev();
     if let Some(hit) = ui.ctx().data(|d| {
         d.get_temp::<CachedFacetMenuIds>(cache_id)
             .filter(|c| c.col_idx == col_idx && c.val == val && c.rev == rev)
@@ -61,7 +61,8 @@ fn facet_matching_ids(app: &RustbarApp, col_idx: usize, val: &str) -> Vec<TrackI
         return Vec::new();
     };
     let pat = app.facets.patterns.get(col_idx).map(String::as_str).unwrap_or("");
-    app.tracks
+    app.catalog
+        .tracks
         .iter()
         .filter(|t| {
             t.in_library

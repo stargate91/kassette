@@ -144,7 +144,7 @@ pub(crate) fn cached_dock_meta(
     app: &mut RustbarApp,
     tid: rb_core::TrackId,
 ) -> Option<std::sync::Arc<DockTrackMeta>> {
-    let rev = app.metadata_rev.get();
+    let rev = app.catalog.metadata_rev();
     if let Some(ref hit) = app.dock_meta_cache
         && hit.track_id == tid
         && hit.rev == rev

@@ -28,9 +28,10 @@ pub(crate) use ui_cache::{
 use crate::album_cards::AlbumCard;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
+use crate::insights::ListeningInsights;
 use crate::library_tree::LibraryTreeNode;
+use crate::lyrics::LyricLine;
 use crate::musicbrainz::MbReleaseCandidate;
-use crate::panes::insights::ListeningInsights;
 use egui::ColorImage;
 use rb_audio::TrackReplayGainUpdate;
 use rb_core::{Track, TrackId};
@@ -152,7 +153,7 @@ pub(crate) enum BgJobMsg {
     },
     LocalLyricsLoaded {
         track_id: TrackId,
-        lines: Vec<crate::panes::lyrics::LyricLine>,
+        lines: Vec<LyricLine>,
         is_synced: bool,
     },
     OutputDevicesLoaded(Vec<String>),

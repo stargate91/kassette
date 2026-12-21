@@ -9,7 +9,7 @@ fn cached_status_text(app: &mut RustbarApp) -> Arc<str> {
     let Some(tid) = app.playback.playing_track_id else {
         return Arc::from("Ready");
     };
-    let rev = app.metadata_rev.get();
+    let rev = app.catalog.metadata_rev();
     if let Some((c_tid, c_rev, ref text)) = app.status_text_cache
         && c_tid == tid
         && c_rev == rev
@@ -34,7 +34,7 @@ fn cached_count_summary(app: &RustbarApp, ui: &egui::Ui) -> String {
     let vis_len = app.visible_track_ids.len();
     let sel_count = app.selected_rows.len();
     let sel_rev = app.selected_rows.rev();
-    let meta_rev = app.metadata_rev.get();
+    let meta_rev = app.catalog.metadata_rev();
     let sig = (vis_len, sel_count, sel_rev ^ meta_rev.rotate_left(17));
     let cache_id = egui::Id::unique("status_count_summary");
     if let Some(hit) = ui.ctx().data(|d| {

@@ -1,6 +1,6 @@
 use crate::decoder::OpenedDecoder;
 use crate::dsp::{DspRack, equal_power_gains};
-use crate::output::{TimerPeriodGuard, boost_audio_thread_priority};
+use crate::platform::{TimerPeriodGuard, boost_audio_thread_priority};
 use crate::{
     AudioCommand, AudioError, AudioEvent, OutputMode, OutputRequest, RING_CAPACITY,
     SharedPlaybackMetrics, TrackCrossfadeConfig,

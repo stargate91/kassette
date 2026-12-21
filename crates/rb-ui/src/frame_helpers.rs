@@ -8,7 +8,6 @@ use crate::state::compile_columns;
 use crate::theme::{ThemeTokens, WorkspaceBackdropMode, apply_theme};
 use eframe::egui;
 use egui::RichText;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{error, warn};
 
@@ -187,7 +186,7 @@ impl RustbarApp {
             &mut self.columns,
             &mut self.theme,
             &mut self.shortcuts,
-            &self.library_roots,
+            &self.catalog.roots,
             tokens,
         );
         self.audio_cfg.apply_pref_actions(&pref_actions, &self.audio);
@@ -202,7 +201,7 @@ impl RustbarApp {
                     .map(|idx| (idx, asc))
             });
             self.compiled_cols = compile_columns(&self.columns);
-            self.clear_cell_caches();
+            self.catalog.clear_cell_caches();
             if let Some(tid) = self.playlist_table_id {
                 panes::playlist::sync_playlist_table_state(ctx, tid, &self.columns);
             }
@@ -227,16 +226,12 @@ impl RustbarApp {
             );
         }
         if let Some(r) = pref_actions.remove_root {
-            self.library_roots.retain(|root| root != &r);
-            for t in &mut self.tracks {
-                if t.in_library && !self.library_roots.iter().any(|root| t.path.starts_with(root)) {
-                    Arc::make_mut(t).in_library = false;
-                }
-            }
+            self.catalog.roots.retain(|root| root != &r);
+            self.catalog.demote_outside_roots();
             let dispatched = if let Some(ref tx) = self.db_writer_tx {
                 match tx.send(DbWriteMsg::RemoveLibraryRoot {
                     root: r.clone(),
-                    remaining_roots: self.library_roots.clone(),
+                    remaining_roots: self.catalog.roots.clone(),
                 }) {
                     Ok(()) => true,
                     Err(e) => {
@@ -255,11 +250,11 @@ impl RustbarApp {
                     warn!("Failed to remove root {}: {e}", r.display());
                     self.log(format!("DB error removing root {}: {e}", r.display()));
                 }
-                if let Err(e) = self.db.demote_tracks_outside_roots(&self.library_roots) {
+                if let Err(e) = self.db.demote_tracks_outside_roots(&self.catalog.roots) {
                     warn!("Failed to update library membership after root removal: {e}");
                 }
             }
-            self.rebuild_track_index();
+            self.catalog.rebuild_track_index();
             self.refresh_autoplaylists();
             self.rebuild_visible_rows();
         }

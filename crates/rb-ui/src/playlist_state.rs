@@ -25,8 +25,8 @@ impl RustbarApp {
         if !self.group_by_album {
             return;
         }
-        let tracks = &self.tracks;
-        let track_index = &self.track_index;
+        let tracks = &self.catalog.tracks;
+        let track_index = &self.catalog.track_index;
         self.display_rows = build_display_rows(
             &self.visible_track_ids,
             &self.collapsed_album_groups,
@@ -194,6 +194,7 @@ impl RustbarApp {
                 match QueryExpr::parse(q) {
                     Ok(Some(expr)) => {
                         pl.tracks = self
+                            .catalog
                             .tracks
                             .iter()
                             .filter(|t| t.in_library && expr.matches(t))
@@ -222,6 +223,7 @@ impl RustbarApp {
             match QueryExpr::parse(q) {
                 Ok(Some(expr)) => {
                     pl.tracks = self
+                        .catalog
                         .tracks
                         .iter()
                         .filter(|t| t.in_library && expr.matches(t))
@@ -238,7 +240,7 @@ impl RustbarApp {
 
     pub(crate) fn rebuild_visible_rows(&mut self) {
         self.ensure_autoplaylist_fresh(self.active_playlist_idx);
-        if self.facets_dirty && self.facets.has_active_filter() {
+        if self.catalog.facets_dirty && self.facets.has_active_filter() {
             self.ensure_facets();
         }
         let browsing_library = self.has_library_browse_filter();
@@ -289,6 +291,7 @@ impl RustbarApp {
 
         if browsing_library {
             self.visible_track_ids = self
+                .catalog
                 .tracks
                 .iter()
                 .filter(|t| t.in_library && matches_filters(t))
@@ -297,7 +300,7 @@ impl RustbarApp {
         } else {
             let Some(pl) = self.playlists.get(self.active_playlist_idx) else {
                 self.visible_track_ids.clear();
-                self.metadata_rev.set(self.metadata_rev.get().wrapping_add(1));
+                self.catalog.bump_metadata_rev();
                 return;
             };
             self.visible_track_ids = pl
@@ -311,7 +314,7 @@ impl RustbarApp {
         if let Some((col_nr, asc)) = self.sort_col {
             self.apply_sort(col_nr, asc);
         }
-        self.metadata_rev.set(self.metadata_rev.get().wrapping_add(1));
+        self.catalog.bump_metadata_rev();
         self.rebuild_display_rows();
         self.sync_playing_row_idx();
         self.rebuild_shuffle_deck();
@@ -344,8 +347,8 @@ impl RustbarApp {
             return;
         };
         let keyed: Vec<(TrackId, String)> = if self.visible_track_ids.len() >= 1500 {
-            let tracks = &self.tracks;
-            let track_index = &self.track_index;
+            let tracks = &self.catalog.tracks;
+            let track_index = &self.catalog.track_index;
             let mut pairs: Vec<(TrackId, String)> = self
                 .visible_track_ids
                 .par_iter()
@@ -370,7 +373,7 @@ impl RustbarApp {
             pairs
         } else {
             let mut pairs: Vec<(TrackId, String)> = {
-                let mut cell_cache = self.cell_cache.borrow_mut();
+                let mut cell_cache = self.catalog.cell_cache.borrow_mut();
                 let mut buf = String::with_capacity(48);
                 self.visible_track_ids
                     .iter()
@@ -599,6 +602,68 @@ impl RustbarApp {
         }
         self.rebuild_visible_rows();
         self.queue_next_track();
+    }
+
+    pub(crate) fn selected_total_duration_ms(&self) -> u64 {
+        let sel_rev = self.selected_rows.rev();
+        let meta_rev = self.catalog.metadata_rev();
+        let (cached_sel, cached_meta, cached_ms) = self.sel_duration_cache.get();
+        if cached_sel == sel_rev && cached_meta == meta_rev && meta_rev != 0 {
+            return cached_ms;
+        }
+        let sum: u64 = self
+            .selected_rows
+            .iter()
+            .filter_map(|&r| self.visible_track_ids.get(r).copied())
+            .filter_map(|tid| self.get_track(tid))
+            .map(Track::effective_duration_ms)
+            .sum();
+        self.sel_duration_cache.set((sel_rev, meta_rev, sum));
+        sum
+    }
+
+    pub(crate) fn selected_track_ids(&self) -> Vec<TrackId> {
+        let mut out: Vec<TrackId> = self
+            .selected_rows
+            .iter()
+            .filter_map(|&r| self.visible_track_ids.get(r).copied())
+            .filter(|tid| self.catalog.contains(*tid))
+            .collect();
+        if out.is_empty()
+            && let Some(tid) = self.selected_library_track_id
+            && self.catalog.contains(tid)
+        {
+            out.push(tid);
+        }
+        if out.is_empty()
+            && let Some(tid) = self.playback.playing_track_id
+            && self.catalog.contains(tid)
+        {
+            out.push(tid);
+        }
+        out
+    }
+
+    pub(crate) fn selected_tracks(&self) -> Vec<Track> {
+        let mut out: Vec<Track> = self
+            .selected_rows
+            .iter()
+            .filter_map(|&r| self.visible_track_ids.get(r).copied())
+            .filter_map(|tid| self.get_track(tid).cloned())
+            .collect();
+        if out.is_empty()
+            && let Some(tid) = self.selected_library_track_id
+            && let Some(t) = self.get_track(tid)
+        {
+            out.push(t.clone());
+        }
+        if out.is_empty()
+            && let Some(tid) = self.playback.playing_track_id
+            && let Some(t) = self.get_track(tid)
+        {
+            out.push(t.clone());
+        }
+        out
     }
 }
 

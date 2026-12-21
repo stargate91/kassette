@@ -5,30 +5,29 @@ use crate::audio_config::AudioChainConfig;
 use crate::backdrop::BackdropState;
 use crate::command_palette::CommandPaletteState;
 use crate::jobs::spawn_playlist_writer;
+use crate::library_catalog::LibraryCatalog;
 use crate::media_keys::OsMediaControls;
 use crate::modals::{
     AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MusicBrainzDialog,
     OpenLocationDialog, PreferencesState, RenamePlaylistDialog,
 };
-use crate::panes::insights::ListeningInsights;
 use crate::panes::lyrics::LyricsState;
 use crate::panes::radio::RadioState;
 use crate::panes::spectrum::SpectrumVisualState;
 use crate::panes::vumeter::VuBallistics;
 use crate::playback::PlaybackController;
 use crate::shortcuts::default_shortcuts;
-use crate::state::{self, FacetState, PersistedUiState, TrackedSelection, compile_columns};
+use crate::state::{FacetState, PersistedUiState, TrackedSelection, compile_columns};
 use crate::theme::{apply_theme, install_fonts};
 use crate::tray::SystemTray;
 use crossbeam_channel::unbounded;
 use rb_audio::{AudioEngine, SpectrumAnalyzer};
-use rb_core::{Playlist, PlaylistId, Track};
+use rb_core::{Playlist, PlaylistId};
 use rb_library::{LibraryDb, LibraryWatcher};
 use rb_titlefmt::TitleFormat;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 use tracing::{error, warn};
 
@@ -134,12 +133,9 @@ impl RustbarApp {
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         audio_cfg.send_all(&audio);
 
-        let tracks: Vec<Arc<Track>> = db
+        let tracks = db
             .load_all_tracks()
-            .expect("failed to load library tracks from SQLite database")
-            .into_iter()
-            .map(Arc::new)
-            .collect();
+            .expect("failed to load library tracks from SQLite database");
         let mut playlists = db
             .load_playlists()
             .expect("failed to load playlists from SQLite database");
@@ -201,18 +197,15 @@ impl RustbarApp {
             pending_fs_paths: HashSet::new(),
             fs_full_rescan_needed: false,
             suppress_fs_watcher_until: None,
-            tracks,
-            cached_lib_snapshot: None,
-            track_index: HashMap::new(),
-            path_index: HashMap::new(),
+            catalog: LibraryCatalog::new(tracks, roots),
             playlists,
             active_playlist_idx: 0,
             visible_track_ids: Vec::new(),
+
             selected_rows: TrackedSelection::default(),
             primary_row: None,
             selection_anchor: None,
             sel_duration_cache: Cell::new((0, 0, 0)),
-            metadata_rev: Cell::new(1),
             stale_autoplaylists: HashSet::new(),
             playback,
             undo_stack: Vec::new(),
@@ -235,24 +228,8 @@ impl RustbarApp {
             selected_library_key: None,
             selected_library_track_id: None,
             os_drop_consumed: false,
-            library_roots: roots,
-            cached_album_tree: Arc::new(Vec::new()),
-            album_tree_dirty: true,
-            album_tree_building: false,
-            album_tree_gen: 1,
-            cached_album_cards: Arc::new(Vec::new()),
-            album_cards_dirty: true,
-            album_cards_building: false,
-            album_cards_gen: 1,
-            cached_insights: Arc::new(ListeningInsights::default()),
-            insights_dirty: true,
-            insights_building: false,
-            insights_gen: 1,
-            facets_dirty: true,
-            cached_all_library_ids: Arc::new(Vec::new()),
-            cached_library_count: 0,
-            album_grid_cache: state::AlbumGridCache::default(),
-            library_tree_cache: state::LibraryTreeCache::default(),
+            album_grid_cache: crate::panes::album_grid::AlbumGridCache::default(),
+            library_tree_cache: crate::panes::album_list::LibraryTreeCache::default(),
             album_grid_sort: p.album_grid_sort,
             library_view_mode: p.library_view_mode,
             facets: FacetState::new(p.facet_patterns),
@@ -261,7 +238,6 @@ impl RustbarApp {
             display_rows: Vec::new(),
             display_row_offsets: Vec::new(),
             shortcuts: p.shortcuts,
-            cell_cache: RefCell::new(state::CellCache::default()),
             layout_editing_mode: false,
             playlist_table_id: None,
             tree: p.tree,
@@ -343,7 +319,6 @@ impl RustbarApp {
             ipc_rx,
             corrupt_ui_state_backup,
         };
-        app.rebuild_track_index();
         app.refresh_autoplaylists();
         app.rebuild_visible_rows();
         if portable_mode {

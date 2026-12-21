@@ -1,5 +1,5 @@
-use crate::output::{record_last_frame, ramp_tail_to_zero};
-use crate::{AudioError, SharedPlaybackMetrics, SmoothGain};
+use crate::render::RingRenderSink;
+use crate::{AudioError, SharedPlaybackMetrics};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -296,7 +296,7 @@ fn run_wasapi_thread(
         return;
     }
 
-    let Some(mut consumer) = consumer_slot.lock().ok().and_then(|mut g| g.take()) else {
+    let Some(consumer) = consumer_slot.lock().ok().and_then(|mut g| g.take()) else {
         let _ = init_tx.send(Err(AudioError::Cpal(
             "WASAPI audio consumer slot unexpectedly empty".into(),
         )));
@@ -314,11 +314,9 @@ fn run_wasapi_thread(
 
     crate::boost_audio_thread_priority(true);
 
-    let mut local_gen = metrics.flush_req.load(Ordering::Relaxed);
-    let mut smooth_gain = SmoothGain::new(metrics.volume());
+    let mut sink = RingRenderSink::new(consumer, metrics, out_channels);
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
     let mut byte_buf = vec![0_u8; buffer_frames * blockalign];
-    let mut last_frame = [0.0_f32; 8];
 
     while !stop_flag.load(Ordering::Relaxed) {
         if h_event.wait_for_event(250).is_err() {
@@ -336,88 +334,10 @@ fn run_wasapi_thread(
             byte_buf.resize(buffer_frames * blockalign, 0);
         }
 
-        let req = metrics.flush_req.load(Ordering::Acquire);
-        if req != local_gen {
-            let drop_n = consumer.slots();
-            if drop_n > 0
-                && let Ok(chunk) = consumer.read_chunk(drop_n)
-            {
-                chunk.commit_all();
-            }
-            local_gen = req;
-            smooth_gain.current = 0.0;
-            metrics.played_frames.store(0, Ordering::Release);
-            metrics.flush_ack.store(req, Ordering::Release);
-            float_buf.fill(0.0);
-            ramp_tail_to_zero(&mut float_buf, out_channels, &mut last_frame);
-            metrics.clear_meters();
+        if sink.render_block(&mut float_buf) {
             encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
-            if let Err(e) = render_client.write_to_device(&byte_buf, None) {
-                warn!("WASAPI exclusive flush write error: {e}");
-                break;
-            }
-            continue;
-        }
-
-        let ch = out_channels.max(1);
-        if metrics.paused_gate.load(Ordering::Acquire) {
-            if smooth_gain.current > 1e-4 {
-                let avail = (consumer.slots().min(samples_needed) / ch) * ch;
-                if avail > 0
-                    && let Ok(chunk) = consumer.read_chunk(avail)
-                {
-                    let (s1, s2) = chunk.as_slices();
-                    let n1 = s1.len();
-                    float_buf[..n1].copy_from_slice(s1);
-                    float_buf[n1..avail].copy_from_slice(s2);
-                    chunk.commit_all();
-                    smooth_gain.apply_interleaved(&mut float_buf[..avail], ch, 0.0);
-                    metrics
-                        .played_frames
-                        .fetch_add((avail / ch) as u64, Ordering::Relaxed);
-                    metrics.publish_output_telemetry(&float_buf[..avail], ch);
-                } else {
-                    smooth_gain.current = 0.0;
-                    metrics.clear_meters();
-                }
-                if avail < samples_needed {
-                    float_buf[avail..].fill(0.0);
-                }
-                record_last_frame(&float_buf, ch, &mut last_frame);
-                encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
-            } else {
-                smooth_gain.current = 0.0;
-                last_frame.fill(0.0);
-                byte_buf.fill(0);
-                metrics.clear_meters();
-            }
         } else {
-            let avail = (consumer.slots().min(samples_needed) / ch) * ch;
-            if avail > 0
-                && let Ok(chunk) = consumer.read_chunk(avail)
-            {
-                let (s1, s2) = chunk.as_slices();
-                let n1 = s1.len();
-                float_buf[..n1].copy_from_slice(s1);
-                float_buf[n1..avail].copy_from_slice(s2);
-                chunk.commit_all();
-                metrics
-                    .played_frames
-                    .fetch_add((avail / ch) as u64, Ordering::Relaxed);
-            }
-            if avail < samples_needed {
-                metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
-                float_buf[avail..].fill(0.0);
-                if avail == 0 {
-                    metrics.clear_meters();
-                }
-            }
-            if avail > 0 {
-                smooth_gain.apply_interleaved(&mut float_buf[..avail], ch, metrics.volume());
-                metrics.publish_output_telemetry(&float_buf[..avail], ch);
-            }
-            record_last_frame(&float_buf, ch, &mut last_frame);
-            encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
+            byte_buf.fill(0);
         }
 
         if let Err(e) = render_client.write_to_device(&byte_buf, None) {

@@ -3,7 +3,7 @@ use crate::theme::extract_dominant_accent;
 use crossbeam_channel::{Sender, unbounded};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use rb_core::{Track, TrackId};
-use rb_library::ops::extract_album_art;
+use rb_library::cover_art::extract_album_art;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

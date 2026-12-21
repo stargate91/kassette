@@ -1,8 +1,9 @@
 #[cfg(target_os = "windows")]
 use crate::wasapi_out;
+use crate::render::RingRenderSink;
 use crate::{
     AudioCommand, AudioError, AudioEvent, OutputMode, OutputRequest, RING_CAPACITY,
-    SharedPlaybackMetrics, SmoothGain,
+    SharedPlaybackMetrics,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
@@ -290,13 +291,8 @@ fn build_cpal_stream(
 }
 
 struct CpalRenderState {
-    consumer: rtrb::Consumer<f32>,
-    metrics: Arc<SharedPlaybackMetrics>,
-    smooth_gain: SmoothGain,
-    local_gen: u64,
-    out_ch: usize,
+    sink: RingRenderSink,
     scratch: Vec<f32>,
-    last_frame: [f32; 8],
 }
 
 impl CpalRenderState {
@@ -305,16 +301,9 @@ impl CpalRenderState {
         metrics: Arc<SharedPlaybackMetrics>,
         out_ch: usize,
     ) -> Self {
-        let initial_vol = metrics.volume();
-        let local_gen = metrics.flush_req.load(Ordering::Relaxed);
         Self {
-            consumer,
-            metrics,
-            smooth_gain: SmoothGain::new(initial_vol),
-            local_gen,
-            out_ch: out_ch.max(1),
+            sink: RingRenderSink::new(consumer, metrics, out_ch),
             scratch: Vec::with_capacity(32_768),
-            last_frame: [0.0; 8],
         }
     }
 
@@ -328,200 +317,7 @@ impl CpalRenderState {
     }
 
     fn render_slice(&mut self, buf: &mut [f32]) {
-        let len = buf.len();
-        let ch = self.out_ch.max(1);
-        let req = self.metrics.flush_req.load(Ordering::Acquire);
-        if req != self.local_gen {
-            let drop_n = self.consumer.slots();
-            if drop_n > 0
-                && let Ok(chunk) = self.consumer.read_chunk(drop_n)
-            {
-                chunk.commit_all();
-            }
-            self.local_gen = req;
-            self.smooth_gain.current = 0.0;
-            self.metrics.played_frames.store(0, Ordering::Release);
-            self.metrics.flush_ack.store(req, Ordering::Release);
-            buf.fill(0.0);
-            ramp_tail_to_zero(buf, ch, &mut self.last_frame);
-            self.metrics.clear_meters();
-            return;
-        }
-
-        if self.metrics.paused_gate.load(Ordering::Acquire) {
-            if self.smooth_gain.current > 1e-4 {
-                let avail = (self.consumer.slots().min(len) / ch) * ch;
-                if avail > 0
-                    && let Ok(chunk) = self.consumer.read_chunk(avail)
-                {
-                    let (s1, s2) = chunk.as_slices();
-                    let n1 = s1.len();
-                    buf[..n1].copy_from_slice(s1);
-                    buf[n1..avail].copy_from_slice(s2);
-                    chunk.commit_all();
-                    self.smooth_gain.apply_interleaved(&mut buf[..avail], ch, 0.0);
-                    self.metrics
-                        .played_frames
-                        .fetch_add((avail / ch) as u64, Ordering::Relaxed);
-                    self.metrics.publish_output_telemetry(&buf[..avail], ch);
-                } else {
-                    self.smooth_gain.current = 0.0;
-                    self.metrics.clear_meters();
-                }
-                if avail < len {
-                    buf[avail..].fill(0.0);
-                }
-            } else {
-                self.smooth_gain.current = 0.0;
-                buf.fill(0.0);
-                self.metrics.clear_meters();
-            }
-            record_last_frame(buf, ch, &mut self.last_frame);
-            return;
-        }
-
-        let avail = (self.consumer.slots().min(len) / ch) * ch;
-        if avail > 0
-            && let Ok(chunk) = self.consumer.read_chunk(avail)
-        {
-            let (s1, s2) = chunk.as_slices();
-            let n1 = s1.len();
-            buf[..n1].copy_from_slice(s1);
-            buf[n1..avail].copy_from_slice(s2);
-            chunk.commit_all();
-            self.smooth_gain
-                .apply_interleaved(&mut buf[..avail], ch, self.metrics.volume());
-            self.metrics
-                .played_frames
-                .fetch_add((avail / ch) as u64, Ordering::Relaxed);
-            self.metrics.publish_output_telemetry(&buf[..avail], ch);
-        }
-        if avail < len {
-            self.metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
-            buf[avail..].fill(0.0);
-            if avail == 0 {
-                self.metrics.clear_meters();
-            }
-        }
-        record_last_frame(buf, ch, &mut self.last_frame);
-    }
-}
-
-pub(crate) fn record_last_frame(buf: &[f32], ch: usize, last_frame: &mut [f32; 8]) {
-    let c = ch.clamp(1, 8);
-    if buf.len() >= ch {
-        let base = buf.len() - ch;
-        last_frame[..c].copy_from_slice(&buf[base..base + c]);
-    } else {
-        last_frame[..c].fill(0.0);
-    }
-}
-
-pub(crate) fn ramp_tail_to_zero(buf: &mut [f32], ch: usize, last_frame: &mut [f32; 8]) {
-    let c = ch.clamp(1, 8);
-    let has_tail = last_frame[..c].iter().any(|&v| v.abs() > 1e-4);
-    if has_tail {
-        let total_frames = buf.len() / ch.max(1);
-        let ramp_frames = total_frames.min(64);
-        if ramp_frames > 0 {
-            for (f_idx, frame) in buf[..ramp_frames * ch.max(1)]
-                .chunks_exact_mut(ch.max(1))
-                .enumerate()
-            {
-                let g = 1.0 - (f_idx + 1) as f32 / ramp_frames as f32;
-                for i in 0..c {
-                    frame[i] = last_frame[i] * g;
-                }
-            }
-        }
-    }
-    last_frame.fill(0.0);
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn boost_audio_thread_priority(highest: bool) {
-    const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
-    const THREAD_PRIORITY_HIGHEST: i32 = 2;
-    unsafe extern "system" {
-        fn GetCurrentThread() -> isize;
-        fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
-    }
-    let prio = if highest {
-        THREAD_PRIORITY_HIGHEST
-    } else {
-        THREAD_PRIORITY_ABOVE_NORMAL
-    };
-    unsafe {
-        if SetThreadPriority(GetCurrentThread(), prio) == 0 {
-            tracing::debug!("SetThreadPriority({prio}) failed");
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn boost_audio_thread_priority(_highest: bool) {}
-
-/// Lowers background worker thread priority so waveform/analysis I/O never stalls audio decoding.
-#[cfg(target_os = "windows")]
-pub fn lower_background_thread_priority() {
-    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
-    unsafe extern "system" {
-        fn GetCurrentThread() -> isize;
-        fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
-    }
-    unsafe {
-        if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) == 0 {
-            tracing::debug!("SetThreadPriority(BELOW_NORMAL) failed");
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn lower_background_thread_priority() {}
-
-#[cfg(target_os = "windows")]
-pub(crate) struct TimerPeriodGuard(u32);
-
-#[cfg(target_os = "windows")]
-impl TimerPeriodGuard {
-    pub(crate) fn acquire(period_ms: u32) -> Self {
-        #[link(name = "winmm")]
-        unsafe extern "system" {
-            fn timeBeginPeriod(u_period: u32) -> u32;
-        }
-        unsafe {
-            let res = timeBeginPeriod(period_ms);
-            if res != 0 {
-                tracing::debug!("timeBeginPeriod({period_ms}) returned {res}");
-            }
-        }
-        Self(period_ms)
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for TimerPeriodGuard {
-    fn drop(&mut self) {
-        #[link(name = "winmm")]
-        unsafe extern "system" {
-            fn timeEndPeriod(u_period: u32) -> u32;
-        }
-        unsafe {
-            let res = timeEndPeriod(self.0);
-            if res != 0 {
-                tracing::debug!("timeEndPeriod({}) returned {res}", self.0);
-            }
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) struct TimerPeriodGuard;
-
-#[cfg(not(target_os = "windows"))]
-impl TimerPeriodGuard {
-    pub(crate) fn acquire(_period_ms: u32) -> Self {
-        Self
+        self.sink.render_block(buf);
     }
 }
 

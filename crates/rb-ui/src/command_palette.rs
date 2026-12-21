@@ -314,7 +314,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
     let q = query.trim().to_ascii_lowercase();
     if !q.is_empty() {
         let mut album_hits = 0usize;
-        for card in app.cached_album_cards.iter() {
+        for card in app.catalog.cached_album_cards.iter() {
             if card.album_lower.contains(&q) || card.artist_lower.contains(&q) {
                 items.push(PaletteItem {
                     category: "Album",
@@ -337,7 +337,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         let mut track_hits = 0usize;
         let mut title_buf = String::with_capacity(64);
         let mut artist_buf = String::with_capacity(64);
-        for t in app.tracks.iter().filter(|t| t.in_library) {
+        for t in app.catalog.tracks.iter().filter(|t| t.in_library) {
             title_buf.clear();
             rb_titlefmt::resolve_field_into("title", t, &mut title_buf);
             artist_buf.clear();

@@ -104,13 +104,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                     }
                 };
                 if ok_db {
-                    if let Some(&idx) = app.track_index.get(&tid) {
-                        let trk = std::sync::Arc::make_mut(&mut app.tracks[idx]);
-                        trk.play_count += 1;
-                        trk.last_played_unix_secs = Some(now_unix);
-                        app.cell_cache.borrow_mut().remove(&tid);
-                    }
-                    app.invalidate_insights();
+                    app.catalog.increment_play_count_in_memory(tid, now_unix);
                 }
                 app.ensure_waveform(tid);
                 app.ensure_dock_artwork(tid);
@@ -135,38 +129,21 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                 app.queue_next_track();
             }
             AudioEvent::StreamMetadata { track_id, title } => {
-                if let Some(&idx) = app.track_index.get(&track_id) {
-                    {
-                        let trk = std::sync::Arc::make_mut(&mut app.tracks[idx]);
-                        if let Some((artist, song)) = title.split_once(" - ") {
-                            let art = artist.trim();
-                            let t_str = song.trim();
-                            if !art.is_empty() && !t_str.is_empty() {
-                                trk.tags.set_single("ARTIST", art.to_string());
-                                trk.tags.set_single("TITLE", t_str.to_string());
-                            } else {
-                                trk.tags.set_single("TITLE", title.clone());
-                            }
-                        } else {
-                            trk.tags.set_single("TITLE", title.clone());
-                        }
-                    }
-                    app.invalidate_cell_cache_for(track_id);
-                    if app.playback.playing_track_id == Some(track_id) {
-                        let t = std::sync::Arc::clone(&app.tracks[idx]);
-                        let title_win = app.window_title_pattern.evaluate(&t);
-                        app.current_window_title = title_win.clone();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
-                        let md_title = rb_titlefmt::resolve_field("title", &t).text;
-                        let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
-                        let md_album = rb_titlefmt::resolve_field("album", &t).text;
-                        app.os_media.set_metadata(
-                            Some(&md_title),
-                            Some(&md_artist),
-                            (!md_album.is_empty()).then_some(md_album.as_str()),
-                            t.effective_duration_ms(),
-                        );
-                    }
+                if let Some(t) = app.catalog.apply_stream_metadata(track_id, &title)
+                    && app.playback.playing_track_id == Some(track_id)
+                {
+                    let title_win = app.window_title_pattern.evaluate(&t);
+                    app.current_window_title = title_win.clone();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
+                    let md_title = rb_titlefmt::resolve_field("title", &t).text;
+                    let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
+                    let md_album = rb_titlefmt::resolve_field("album", &t).text;
+                    app.os_media.set_metadata(
+                        Some(&md_title),
+                        Some(&md_artist),
+                        (!md_album.is_empty()).then_some(md_album.as_str()),
+                        t.effective_duration_ms(),
+                    );
                 }
                 app.log(format!("Stream now playing: {title}"));
             }

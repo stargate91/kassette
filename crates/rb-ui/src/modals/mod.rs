@@ -1,14 +1,18 @@
+pub mod artwork_fullscreen;
+pub mod converter;
 pub mod dispatch;
 pub mod dr_report;
 pub mod file_ops;
 pub mod musicbrainz;
 pub mod playlist_dialogs;
 pub mod prefs;
+pub mod properties;
 pub mod signal_path;
 
+pub use converter::{ConverterDialog, show_converter_dialog};
 pub(crate) use dispatch::handle_modals_and_dialogs;
 pub use dr_report::{DrReportDialog, show_dr_report_dialog};
-pub use file_ops::{ConverterDialog, FileOpsDialog, show_converter_dialog, show_file_ops_dialog};
+pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
 pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
 pub use playlist_dialogs::{
     AutoplaylistDialog, OpenLocationDialog, RenamePlaylistDialog, show_autoplaylist_dialog,

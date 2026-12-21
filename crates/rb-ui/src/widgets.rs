@@ -580,6 +580,21 @@ pub(crate) fn draw_signal_path_popover(
                     tokens.accent
                 },
             );
+            step_row(
+                ui,
+                "Buffer Health",
+                if snap.underruns == 0 {
+                    "800 ms ringbuffer · 0 underruns".into()
+                } else {
+                    format!("{} buffer underrun(s) detected", snap.underruns)
+                },
+                snap.underruns > 0,
+                if snap.underruns == 0 {
+                    Color32::from_rgb(76, 195, 118)
+                } else {
+                    tokens.warn
+                },
+            );
         });
     *open = is_open;
 }

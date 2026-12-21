@@ -123,6 +123,7 @@ pub struct SharedPlaybackMetrics {
     resampler_active: AtomicBool,
     active_rg_linear_bits: AtomicU32,
     active_dsp_mask: AtomicU32,
+    pub(crate) underrun_count: AtomicU64,
     spectrum: [AtomicU32; SPECTRUM_BANDS],
     scope: [AtomicU32; SCOPE_SAMPLES],
 }
@@ -139,6 +140,7 @@ pub struct SignalPathSnapshot {
     pub volume: f32,
     pub active_dsp_mask: u32,
     pub is_bit_perfect: bool,
+    pub underruns: u64,
 }
 
 impl Default for SharedPlaybackMetrics {
@@ -163,6 +165,7 @@ impl Default for SharedPlaybackMetrics {
             resampler_active: AtomicBool::new(false),
             active_rg_linear_bits: AtomicU32::new(1.0_f32.to_bits()),
             active_dsp_mask: AtomicU32::new(0),
+            underrun_count: AtomicU64::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
         }
@@ -247,6 +250,7 @@ impl SharedPlaybackMetrics {
             f32::from_bits(self.active_rg_linear_bits.load(Ordering::Relaxed));
         let volume = self.volume();
         let active_dsp_mask = self.active_dsp_mask.load(Ordering::Relaxed);
+        let underruns = self.underrun_count.load(Ordering::Relaxed);
         let is_bit_perfect = source_sample_rate > 0
             && output_mode == OutputMode::WasapiExclusive
             && !resampling_active
@@ -264,7 +268,12 @@ impl SharedPlaybackMetrics {
             volume,
             active_dsp_mask,
             is_bit_perfect,
+            underruns,
         }
+    }
+
+    pub fn underruns(&self) -> u64 {
+        self.underrun_count.load(Ordering::Relaxed)
     }
 
     fn set_effective_output_mode(&self, mode: OutputMode) {
@@ -716,6 +725,7 @@ fn build_cpal_stream(
                         );
                     }
                     if avail < data.len() {
+                        fb_metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
                         data[avail..].fill(0.0);
                     }
                 },
@@ -794,6 +804,7 @@ fn build_cpal_stream(
                         chunk.commit_all();
                     }
                     if avail < data.len() {
+                        fb_metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
                         data[avail..].fill(0);
                     }
                 },
@@ -1019,6 +1030,9 @@ fn decoder_loop(
     mut out_rate: u32,
     mut out_channels: usize,
 ) {
+    boost_audio_thread_priority(false);
+    let _timer_guard = TimerPeriodGuard::acquire(1);
+
     let mut current: Option<OpenedDecoder> = None;
     let mut next_queued: Option<(Track, f32)> = None;
     let mut preloaded_next: Option<OpenedDecoder> = None;
@@ -1219,7 +1233,38 @@ fn decoder_loop(
                                     &out_tx,
                                 );
                                 current = Some(opened);
-                                if let Some(ref cur) = current {
+                                if let Some(ref mut cur) = current {
+                                    // Pre-fill ~60 ms before unmuting hardware output so Play never triggers a startup underrun.
+                                    let prefill_cap =
+                                        ((out_rate as usize * out_channels.max(1) * 6) / 100)
+                                            .min(producer.slots());
+                                    let mut prefilled = 0_usize;
+                                    while prefilled < prefill_cap {
+                                        if cur.out_pending_pos >= cur.out_pending.len() {
+                                            match cur.decode_more(out_channels, &mut dsp) {
+                                                Ok(true) => {}
+                                                _ => break,
+                                            }
+                                        }
+                                        let rem = &cur.out_pending[cur.out_pending_pos..];
+                                        let n = rem.len().min(prefill_cap - prefilled).min(producer.slots());
+                                        if n == 0 {
+                                            break;
+                                        }
+                                        if let Ok(mut chunk) = producer.write_chunk(n) {
+                                            let slice = &rem[..n];
+                                            let (d1, d2) = chunk.as_mut_slices();
+                                            let n1 = d1.len();
+                                            d1.copy_from_slice(&slice[..n1]);
+                                            d2.copy_from_slice(&slice[n1..]);
+                                            chunk.commit_all();
+                                            cur.out_pending_pos += n;
+                                            prefilled += n;
+                                        } else {
+                                            break;
+                                        }
+                                    }
+
                                     metrics
                                         .source_sample_rate
                                         .store(cur.src_rate, Ordering::Relaxed);
@@ -1317,10 +1362,10 @@ fn decoder_loop(
             continue;
         }
 
-        // Maintain ~240 ms ringbuffer fill to absorb OS timer/scheduler jitter without audio dropouts.
+        // Maintain ~800 ms ringbuffer fill to absorb OS/disk/GPU scheduling spikes without dropouts.
         let free = producer.slots();
-        let target_buffered = ((out_rate as usize * out_channels.max(1) * 24) / 100)
-            .clamp(8192, RING_CAPACITY.saturating_sub(2048));
+        let target_buffered = ((out_rate as usize * out_channels.max(1) * 80) / 100)
+            .clamp(16384, RING_CAPACITY.saturating_sub(2048));
         let buffered = RING_CAPACITY.saturating_sub(free);
         let headroom = target_buffered.saturating_sub(buffered).min(free);
         if headroom < 512 {
@@ -1540,6 +1585,67 @@ fn decoder_loop(
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn boost_audio_thread_priority(highest: bool) {
+    const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
+    const THREAD_PRIORITY_HIGHEST: i32 = 2;
+    unsafe extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+    }
+    let prio = if highest {
+        THREAD_PRIORITY_HIGHEST
+    } else {
+        THREAD_PRIORITY_ABOVE_NORMAL
+    };
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), prio);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn boost_audio_thread_priority(_highest: bool) {}
+
+#[cfg(target_os = "windows")]
+struct TimerPeriodGuard(u32);
+
+#[cfg(target_os = "windows")]
+impl TimerPeriodGuard {
+    fn acquire(period_ms: u32) -> Self {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(u_period: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeBeginPeriod(period_ms);
+        }
+        Self(period_ms)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for TimerPeriodGuard {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(u_period: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(self.0);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+struct TimerPeriodGuard;
+
+#[cfg(not(target_os = "windows"))]
+impl TimerPeriodGuard {
+    fn acquire(_period_ms: u32) -> Self {
+        Self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1571,6 +1677,7 @@ mod tests {
         let m = SharedPlaybackMetrics::default();
         assert_eq!(m.effective_output_mode(), OutputMode::Shared);
         assert_eq!(m.source_bit_depth(), None);
+        assert_eq!(m.underruns(), 0);
         m.set_effective_output_mode(OutputMode::WasapiExclusive);
         m.output_sample_rate.store(96_000, Ordering::Relaxed);
         m.source_sample_rate.store(96_000, Ordering::Relaxed);
@@ -1582,6 +1689,7 @@ mod tests {
 
         let snap = m.signal_path();
         assert!(snap.is_bit_perfect);
+        assert_eq!(snap.underruns, 0);
 
         m.active_dsp_mask.store(1 << 2, Ordering::Relaxed);
         assert!(!m.signal_path().is_bit_perfect);

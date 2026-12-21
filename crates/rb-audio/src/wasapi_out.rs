@@ -257,6 +257,8 @@ fn run_wasapi_thread(
         format!("{label} [Exclusive]"),
     )));
 
+    crate::boost_audio_thread_priority(true);
+
     let mut local_gen = metrics.flush_req.load(Ordering::Relaxed);
     let mut smooth_gain = SmoothGain::new(metrics.volume());
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
@@ -326,6 +328,7 @@ fn run_wasapi_thread(
                 chunk.commit_all();
             }
             if avail < samples_needed {
+                metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
                 float_buf[avail..].fill(0.0);
             }
             if avail > 0 {

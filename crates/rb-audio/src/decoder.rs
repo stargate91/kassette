@@ -15,7 +15,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 
@@ -201,7 +201,12 @@ impl OpenedDecoder {
         }
         let sym_err = match File::open(&track.path) {
             Ok(file) => {
-                let mss = MediaSourceStream::new(Box::new(file) as Box<dyn MediaSource>, Default::default());
+                let mss = MediaSourceStream::new(
+                    Box::new(file) as Box<dyn MediaSource>,
+                    MediaSourceStreamOptions {
+                        buffer_len: 256 * 1024,
+                    },
+                );
                 match Self::open_source(mss, track.clone(), rg_linear, out_rate) {
                     Ok(opened) => return Ok(opened),
                     Err(e) => e,

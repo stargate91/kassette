@@ -301,6 +301,15 @@ impl RustbarApp {
         portable_mode: bool,
         ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     ) -> Self {
+        // Reserve CPU headroom for real-time audio threads during parallel background scans/RG/DR.
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let bg_threads = cores.saturating_sub(1).max(1);
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(bg_threads)
+            .build_global();
+
         let db = LibraryDb::open(&db_path).expect("failed to open library database");
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
         let os_media = OsMediaControls::new(cc);

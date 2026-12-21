@@ -1,10 +1,14 @@
 mod abx;
 mod actions;
+mod album_cards;
 mod artwork_cache;
 mod audio_config;
 mod backdrop;
+mod cassette_icon;
+mod cell_cache;
 mod command_palette;
 mod events;
+mod facets_state;
 mod file_dialogs;
 mod icons;
 mod jobs;
@@ -34,7 +38,7 @@ mod window_chrome;
 pub use panes::PaneKind;
 pub use state::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
-pub use window_chrome::{build_cassette_icon_data, build_cassette_icon_rgba};
+pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
 
 use abx::AbxState;
 use actions::PendingAction;

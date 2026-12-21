@@ -1,5 +1,5 @@
 use crate::RustbarApp;
-use crate::library_tree::track_matches_album_filter;
+use crate::album_cards::track_matches_album_filter;
 use crate::playback_order::{PlaylistSnapshot, mix_seed, reorder_selected_indices};
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_titlefmt::QueryExpr;

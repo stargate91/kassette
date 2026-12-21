@@ -1,12 +1,15 @@
 use crate::RustbarApp;
-pub(crate) use crate::library_tree::{
-    AlbumCard, AlbumSortMode, LibraryTreeNode, LibraryViewMode, build_album_cards,
-    build_library_tree, filter_library_tree, push_unique_ci, resolve_library_artists,
-    tracks_matching_album,
+pub(crate) use crate::album_cards::{
+    AlbumCard, AlbumSortMode, build_album_cards, tracks_matching_album,
 };
-use crate::panes::{PaneKind, default_layout_tree};
+pub(crate) use crate::cell_cache::{CellCache, TrackedSelection};
+pub(crate) use crate::facets_state::{FacetState, default_facet_patterns, eval_facet_values};
+pub(crate) use crate::library_tree::{
+    LibraryTreeNode, LibraryViewMode, build_library_tree, filter_library_tree,
+};
 use crate::panes::spectrum::SpectrumStyle;
 use crate::panes::vumeter::VuMeterStyle;
+use crate::panes::{PaneKind, default_layout_tree};
 pub(crate) use crate::playlist_state::{PlaylistDisplayRow, PlaylistSortField};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 pub(crate) use crate::tag_draft::TagEditDraft;
@@ -17,138 +20,12 @@ use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
     TrackCrossfadeConfig,
 };
-use rb_core::{PlaybackOrder, ReplayGainMode, TagMap, Track, TrackId};
+use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tracing::{error, warn};
-
-type CachedRowCells = Arc<Vec<Vec<StyledSpan>>>;
-
-pub(crate) struct CellCache {
-    map: HashMap<TrackId, (u64, CachedRowCells)>,
-    order: VecDeque<(TrackId, u64)>,
-    tick: u64,
-    max_entries: usize,
-}
-
-impl Default for CellCache {
-    fn default() -> Self {
-        Self::new(4096)
-    }
-}
-
-impl CellCache {
-    pub(crate) fn new(max_entries: usize) -> Self {
-        Self {
-            map: HashMap::with_capacity(max_entries.min(512)),
-            order: VecDeque::with_capacity(max_entries.min(512)),
-            tick: 0,
-            max_entries: max_entries.max(1),
-        }
-    }
-
-    pub(crate) fn get(&mut self, tid: &TrackId) -> Option<CachedRowCells> {
-        let entry = self.map.get_mut(tid)?;
-        self.tick = self.tick.wrapping_add(1);
-        entry.0 = self.tick;
-        let cloned = Arc::clone(&entry.1);
-        self.order.push_back((*tid, self.tick));
-        if self.order.len() > self.max_entries.saturating_mul(2) {
-            self.compact_order();
-        }
-        Some(cloned)
-    }
-
-    pub(crate) fn insert(&mut self, tid: TrackId, val: CachedRowCells) {
-        if !self.map.contains_key(&tid) && self.map.len() >= self.max_entries {
-            self.evict_one();
-        }
-        self.tick = self.tick.wrapping_add(1);
-        self.map.insert(tid, (self.tick, val));
-        self.order.push_back((tid, self.tick));
-        if self.order.len() > self.max_entries.saturating_mul(2) {
-            self.compact_order();
-        }
-    }
-
-    pub(crate) fn remove(&mut self, tid: &TrackId) {
-        self.map.remove(tid);
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.map.clear();
-        self.order.clear();
-    }
-
-    fn evict_one(&mut self) {
-        while let Some((tid, gen_tick)) = self.order.pop_front() {
-            if let Some(&(cur_tick, _)) = self.map.get(&tid)
-                && cur_tick == gen_tick
-            {
-                self.map.remove(&tid);
-                return;
-            }
-        }
-        if let Some(&any_tid) = self.map.keys().next() {
-            self.map.remove(&any_tid);
-        }
-    }
-
-    fn compact_order(&mut self) {
-        let map = &self.map;
-        self.order
-            .retain(|&(tid, gen_tick)| map.get(&tid).is_some_and(|&(t, _)| t == gen_tick));
-    }
-}
-
-#[derive(Default, Clone)]
-pub(crate) struct TrackedSelection {
-    rows: BTreeSet<usize>,
-    rev: u64,
-}
-
-impl std::ops::Deref for TrackedSelection {
-    type Target = BTreeSet<usize>;
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-
-impl TrackedSelection {
-    pub(crate) fn clear(&mut self) {
-        if !self.rows.is_empty() {
-            self.rows.clear();
-            self.rev = self.rev.wrapping_add(1);
-        }
-    }
-
-    pub(crate) fn insert(&mut self, value: usize) -> bool {
-        let changed = self.rows.insert(value);
-        if changed {
-            self.rev = self.rev.wrapping_add(1);
-        }
-        changed
-    }
-
-    pub(crate) fn remove(&mut self, value: &usize) -> bool {
-        let changed = self.rows.remove(value);
-        if changed {
-            self.rev = self.rev.wrapping_add(1);
-        }
-        changed
-    }
-
-    pub(crate) fn replace(&mut self, new_rows: BTreeSet<usize>) {
-        self.rows = new_rows;
-        self.rev = self.rev.wrapping_add(1);
-    }
-
-    pub(crate) fn rev(&self) -> u64 {
-        self.rev
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct AlbumGridCache {
@@ -314,126 +191,12 @@ impl Default for PersistedUiState {
     }
 }
 
-pub(crate) fn default_facet_patterns() -> Vec<String> {
-    vec![
-        "%genre%".into(),
-        "%album artist%".into(),
-        "%album%".into(),
-    ]
-}
-
 pub(crate) fn default_dsp_order() -> Vec<DspKind> {
     DspKind::DEFAULT_ORDER.to_vec()
 }
 
-pub(crate) struct FacetState {
-    pub(crate) patterns: Vec<String>,
-    pub(crate) compiled: Vec<Option<TitleFormat>>,
-    pub(crate) selected: Vec<Option<String>>,
-    pub(crate) cached_cols: Vec<Vec<(String, usize)>>,
-    pub(crate) matching_ids: Option<HashSet<TrackId>>,
-}
-
-impl FacetState {
-    pub(crate) fn new(patterns: Vec<String>) -> Self {
-        let len = patterns.len();
-        let compiled = compile_facet_patterns(&patterns);
-        Self {
-            patterns,
-            compiled,
-            selected: vec![None; len],
-            cached_cols: vec![Vec::new(); len],
-            matching_ids: None,
-        }
-    }
-
-    pub(crate) fn has_active_filter(&self) -> bool {
-        self.selected.iter().any(Option::is_some)
-    }
-
-    pub(crate) fn recompile(&mut self) {
-        self.compiled = compile_facet_patterns(&self.patterns);
-        self.selected.resize(self.patterns.len(), None);
-        self.cached_cols.resize(self.patterns.len(), Vec::new());
-    }
-
-    pub(crate) fn matches_track(&self, track: &Track, up_to_col: usize) -> bool {
-        for col in 0..up_to_col.min(self.selected.len()) {
-            if let Some(ref target) = self.selected[col]
-                && let Some(Some(tf)) = self.compiled.get(col)
-            {
-                let pat = self.patterns.get(col).map(String::as_str).unwrap_or("");
-                if !eval_facet_values(pat, tf, track)
-                    .iter()
-                    .any(|val| val == target)
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-}
-
-fn compile_facet_patterns(patterns: &[String]) -> Vec<Option<TitleFormat>> {
-    patterns
-        .iter()
-        .map(|p| match TitleFormat::compile(p) {
-            Ok(tf) => Some(tf),
-            Err(e) => {
-                warn!("Invalid facet TitleFormat pattern '{p}': {e}");
-                None
-            }
-        })
-        .collect()
-}
-
 fn default_true() -> bool {
     true
-}
-
-pub(crate) fn eval_facet_value(tf: &TitleFormat, track: &Track) -> String {
-    let raw = tf.evaluate(track);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        "[Unknown]".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub(crate) fn eval_facet_values(pattern: &str, tf: &TitleFormat, track: &Track) -> Vec<String> {
-    let pat_norm = pattern.trim().to_ascii_lowercase();
-    match pat_norm.as_str() {
-        "%artist%" => {
-            let mut out = Vec::new();
-            for v in track.tags.get_all("ARTIST") {
-                for part in TagMap::split_multi_value(v) {
-                    push_unique_ci(&mut out, &part);
-                }
-            }
-            if out.is_empty() {
-                vec![eval_facet_value(tf, track)]
-            } else {
-                out
-            }
-        }
-        "%album artist%" | "%albumartist%" => resolve_library_artists(track),
-        "%genre%" => {
-            let mut out = Vec::new();
-            for v in track.tags.get_all("GENRE") {
-                for part in TagMap::split_multi_value(v) {
-                    push_unique_ci(&mut out, &part);
-                }
-            }
-            if out.is_empty() {
-                vec!["[Unknown]".to_string()]
-            } else {
-                out
-            }
-        }
-        _ => vec![eval_facet_value(tf, track)],
-    }
 }
 
 pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {
@@ -505,16 +268,6 @@ impl RustbarApp {
         self.invalidate_insights();
     }
 
-    pub(crate) fn invalidate_facets(&mut self) {
-        self.facets_dirty = true;
-    }
-
-    pub(crate) fn ensure_facets(&mut self) {
-        if self.facets_dirty {
-            self.rebuild_facets();
-        }
-    }
-
     pub(crate) fn invalidate_insights(&mut self) {
         self.insights_dirty = true;
     }
@@ -530,45 +283,6 @@ impl RustbarApp {
             &self.tracks,
         ));
         self.insights_dirty = false;
-    }
-
-    pub(crate) fn rebuild_facets(&mut self) {
-        self.facets_dirty = false;
-        self.facets.recompile();
-        let col_count = self.facets.patterns.len();
-        let mut pool: Vec<&Track> = self.tracks.iter().filter(|t| t.in_library).collect();
-        for col in 0..col_count {
-            let Some(Some(tf)) = self.facets.compiled.get(col) else {
-                self.facets.cached_cols[col].clear();
-                continue;
-            };
-            let pat = self.facets.patterns.get(col).map(String::as_str).unwrap_or("");
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            if let Some(target) = self.facets.selected.get(col).and_then(|s| s.as_ref()) {
-                pool.retain(|&t| {
-                    let mut matched = false;
-                    for val in eval_facet_values(pat, tf, t) {
-                        if &val == target {
-                            matched = true;
-                        }
-                        *counts.entry(val).or_insert(0) += 1;
-                    }
-                    matched
-                });
-            } else {
-                for &t in &pool {
-                    for val in eval_facet_values(pat, tf, t) {
-                        *counts.entry(val).or_insert(0) += 1;
-                    }
-                }
-            }
-            self.facets.cached_cols[col] = counts.into_iter().collect();
-        }
-        self.facets.matching_ids = if self.facets.has_active_filter() {
-            Some(pool.into_iter().map(|t| t.id).collect())
-        } else {
-            None
-        };
     }
 
     pub(crate) fn invalidate_cell_cache_for(&self, tid: TrackId) {
@@ -707,36 +421,3 @@ impl RustbarApp {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cell_cache_evicts_least_recently_used_entry() {
-        let mut cache = CellCache::new(2);
-        let v1 = Arc::new(vec![vec![StyledSpan {
-            text: "one".into(),
-            color: None,
-        }]]);
-        let v2 = Arc::new(vec![vec![StyledSpan {
-            text: "two".into(),
-            color: None,
-        }]]);
-        let v3 = Arc::new(vec![vec![StyledSpan {
-            text: "three".into(),
-            color: None,
-        }]]);
-
-        cache.insert(TrackId(1), Arc::clone(&v1));
-        cache.insert(TrackId(2), Arc::clone(&v2));
-        // Access TrackId(1) so TrackId(2) becomes the least recently used entry.
-        assert!(cache.get(&TrackId(1)).is_some());
-        cache.insert(TrackId(3), Arc::clone(&v3));
-
-        assert!(cache.get(&TrackId(1)).is_some());
-        assert!(cache.get(&TrackId(2)).is_none());
-        assert!(cache.get(&TrackId(3)).is_some());
-    }
-}
-

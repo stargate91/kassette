@@ -1,5 +1,5 @@
 use crate::theme::ThemeConfig;
-use crate::window_chrome::build_cassette_icon_rgba;
+use crate::cassette_icon::build_cassette_icon_rgba;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tracing::warn;

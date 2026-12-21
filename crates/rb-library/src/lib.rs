@@ -1,11 +1,14 @@
 pub mod cue;
 pub mod db;
 pub mod m3u;
+pub mod metadata;
 pub mod ops;
 pub mod scanner;
+pub mod watcher;
 
 pub use db::LibraryDb;
-pub use scanner::{LibraryWatcher, is_audio_file, is_fs_remove_or_rename, read_track_metadata};
+pub use metadata::{is_audio_file, read_track_metadata};
+pub use watcher::{LibraryWatcher, is_fs_remove_or_rename};
 
 use thiserror::Error;
 

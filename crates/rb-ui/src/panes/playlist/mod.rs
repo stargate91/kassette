@@ -1,4 +1,6 @@
+mod group_header;
 mod hero_banner;
+mod menus;
 mod tab_bar;
 mod table;
 

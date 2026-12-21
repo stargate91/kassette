@@ -5,16 +5,15 @@ use crate::jobs::{
     spawn_converter, spawn_file_ops, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
 };
 use crate::modals::{
-    MasstaggerAction, MbDialogAction, draw_signal_path_popover, show_autoplaylist_dialog,
-    show_converter_dialog, show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog,
-    show_musicbrainz_dialog, show_open_location_dialog, show_rename_playlist_dialog,
+    MbDialogAction, draw_signal_path_popover, show_autoplaylist_dialog, show_converter_dialog,
+    show_dr_report_dialog, show_file_ops_dialog, show_musicbrainz_dialog,
+    show_open_location_dialog, show_rename_playlist_dialog,
 };
 use crate::panes::queue::show_queue_window;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_audio::AudioCommand;
-use rb_core::{Playlist, PlaylistId, Track};
-use rb_library::masstagger::apply_guessed_tags;
+use rb_core::{Playlist, PlaylistId};
 
 pub(crate) fn handle_modals_and_dialogs(
     app: &mut RustbarApp,
@@ -54,7 +53,8 @@ pub(crate) fn handle_modals_and_dialogs(
         app.rebuild_visible_rows();
     }
 
-    if let Some((idx, new_name)) = show_rename_playlist_dialog(ctx, &mut app.rename_playlist_dlg)
+    if let Some((idx, new_name)) =
+        show_rename_playlist_dialog(ctx, &mut app.rename_playlist_dlg, tokens)
         && let Some(pl) = app.playlists.get_mut(idx)
     {
         pl.name = new_name;
@@ -76,26 +76,13 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     if let Some((out_dir, fmt, tracks)) =
-        show_converter_dialog(ctx, &mut app.converter_dlg, &app.bg_tx)
+        show_converter_dialog(ctx, &mut app.converter_dlg, &app.bg_tx, tokens)
     {
         let total = tracks.len();
         app.active_bg_jobs += 1;
         app.converter_progress = Some((0, total));
         app.log(format!("Converting {total} track(s) to {}...", fmt.label()));
         spawn_converter(out_dir, fmt, tracks, app.bg_tx.clone());
-    }
-
-    if let Some(MasstaggerAction::ApplyBatch(updates)) =
-        show_masstagger_dialog(ctx, &mut app.masstagger_dlg, tokens)
-    {
-        let updated: Vec<Track> = updates
-            .into_iter()
-            .map(|(mut t, guessed)| {
-                apply_guessed_tags(&mut t.tags, &guessed);
-                t
-            })
-            .collect();
-        app.persist_tag_updates(updated, "Masstagger");
     }
 
     if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.musicbrainz_dlg, tokens) {
@@ -153,7 +140,7 @@ pub(crate) fn handle_modals_and_dialogs(
         app.signal_path_open = sp_open;
     }
 
-    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.open_location_dlg) {
+    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.open_location_dlg, tokens) {
         app.add_or_insert_stream_track(&url, title.as_deref(), true);
     }
 

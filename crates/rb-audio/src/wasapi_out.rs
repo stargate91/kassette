@@ -1,3 +1,4 @@
+use crate::output::{record_last_frame, ramp_tail_to_zero};
 use crate::{AudioError, SharedPlaybackMetrics, SmoothGain};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -275,6 +276,7 @@ fn run_wasapi_thread(
     let mut smooth_gain = SmoothGain::new(metrics.volume());
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
     let mut byte_buf = vec![0_u8; buffer_frames * blockalign];
+    let mut last_frame = [0.0_f32; 8];
 
     while !stop_flag.load(Ordering::Relaxed) {
         if h_event.wait_for_event(250).is_err() {
@@ -282,6 +284,14 @@ fn run_wasapi_thread(
         }
         if stop_flag.load(Ordering::Relaxed) {
             break;
+        }
+
+        let samples_needed = buffer_frames * out_channels;
+        if float_buf.len() != samples_needed {
+            float_buf.resize(samples_needed, 0.0);
+        }
+        if byte_buf.len() != buffer_frames * blockalign {
+            byte_buf.resize(buffer_frames * blockalign, 0);
         }
 
         let req = metrics.flush_req.load(Ordering::Acquire);
@@ -294,15 +304,16 @@ fn run_wasapi_thread(
             }
             local_gen = req;
             smooth_gain.current = 0.0;
+            metrics.played_frames.store(0, Ordering::Release);
             metrics.flush_ack.store(req, Ordering::Release);
-        }
-
-        let samples_needed = buffer_frames * out_channels;
-        if float_buf.len() != samples_needed {
-            float_buf.resize(samples_needed, 0.0);
-        }
-        if byte_buf.len() != buffer_frames * blockalign {
-            byte_buf.resize(buffer_frames * blockalign, 0);
+            float_buf.fill(0.0);
+            ramp_tail_to_zero(&mut float_buf, out_channels, &mut last_frame);
+            encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
+            if let Err(e) = render_client.write_to_device(&byte_buf, None) {
+                warn!("WASAPI exclusive flush write error: {e}");
+                break;
+            }
+            continue;
         }
 
         if metrics.paused_gate.load(Ordering::Relaxed) {
@@ -317,15 +328,20 @@ fn run_wasapi_thread(
                     float_buf[n1..avail].copy_from_slice(s2);
                     chunk.commit_all();
                     smooth_gain.apply_interleaved(&mut float_buf[..avail], out_channels, 0.0);
+                    metrics
+                        .played_frames
+                        .fetch_add((avail / out_channels.max(1)) as u64, Ordering::Relaxed);
                 } else {
                     smooth_gain.current = 0.0;
                 }
                 if avail < samples_needed {
                     float_buf[avail..].fill(0.0);
                 }
+                record_last_frame(&float_buf, out_channels, &mut last_frame);
                 encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
             } else {
                 smooth_gain.current = 0.0;
+                last_frame.fill(0.0);
                 byte_buf.fill(0);
             }
         } else {
@@ -338,6 +354,9 @@ fn run_wasapi_thread(
                 float_buf[..n1].copy_from_slice(s1);
                 float_buf[n1..avail].copy_from_slice(s2);
                 chunk.commit_all();
+                metrics
+                    .played_frames
+                    .fetch_add((avail / out_channels.max(1)) as u64, Ordering::Relaxed);
             }
             if avail < samples_needed {
                 metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
@@ -346,6 +365,7 @@ fn run_wasapi_thread(
             if avail > 0 {
                 smooth_gain.apply_interleaved(&mut float_buf[..avail], out_channels, metrics.volume());
             }
+            record_last_frame(&float_buf, out_channels, &mut last_frame);
             encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
         }
 

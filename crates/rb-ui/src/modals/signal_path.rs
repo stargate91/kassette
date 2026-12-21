@@ -14,12 +14,15 @@ pub(crate) fn draw_signal_path_popover(
     tokens: &ThemeTokens,
 ) {
     let mut is_open = *open;
-    egui::Window::new("Audio Signal Path")
-        .open(&mut is_open)
-        .collapsible(false)
-        .resizable(true)
-        .default_size([380.0, 320.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        "Audio Signal Path",
+        &mut is_open,
+        tokens,
+        [380.0, 320.0],
+        true,
+        None,
+        |ui| {
             let (badge_txt, badge_col, active_badge) = if snap.source_sample_rate == 0 {
                 ("Stopped", tokens.text_muted, false)
             } else if snap.is_bit_perfect {

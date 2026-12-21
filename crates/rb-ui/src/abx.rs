@@ -110,10 +110,15 @@ pub fn show_abx_window(
         state.active_slot = None;
     }
 
-    egui::Window::new("ABX Blind Comparator")
-        .open(&mut open)
-        .default_size([460.0, 290.0])
-        .show(ctx, |ui| {
+    crate::modals::show_themed_window(
+        ctx,
+        "ABX Blind Comparator",
+        &mut open,
+        tokens,
+        [460.0, 290.0],
+        true,
+        None,
+        |ui| {
             let label_for = |opt: &Option<Track>| -> String {
                 match opt {
                     Some(t) => format!(

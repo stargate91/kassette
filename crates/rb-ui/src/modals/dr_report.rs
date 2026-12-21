@@ -46,10 +46,15 @@ pub fn show_dr_report_dialog(
     } else {
         format!("Dynamic Range — {}", dlg.title)
     };
-    egui::Window::new(heading)
-        .open(&mut open)
-        .default_size([560.0, 340.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        heading,
+        &mut open,
+        tokens,
+        [560.0, 340.0],
+        true,
+        Some("kassette_dr_report"),
+        |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Save .txt...").clicked() {
                     let txt = format_dr_report_text(&dlg.title, summary);

@@ -420,8 +420,13 @@ impl RustbarApp {
             self.seeking_ms = None;
         } else {
             self.seeking_ms = Some(new_ms);
-            if self.last_live_seek.elapsed() >= std::time::Duration::from_millis(85)
-                && new_ms.abs_diff(self.last_live_seek_ms) >= 250
+            let (min_interval_ms, min_delta_ms) = if self.audio.metrics.is_ffmpeg_active() {
+                (280, 400)
+            } else {
+                (65, 150)
+            };
+            if self.last_live_seek.elapsed() >= std::time::Duration::from_millis(min_interval_ms)
+                && new_ms.abs_diff(self.last_live_seek_ms) >= min_delta_ms
             {
                 self.audio.send(AudioCommand::SeekMs(new_ms));
                 self.last_live_seek_ms = new_ms;

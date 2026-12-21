@@ -427,6 +427,10 @@ fn draw_group_header_cell(
             action.analyze_dr_tracks = Some((group_key.clone(), collect_album_tracks()));
             ui.close();
         }
+        if track_count > 0 && ui.button("Edit Album Tags...").clicked() {
+            action.open_properties = Some(Some(track_rows.clone().collect()));
+            ui.close();
+        }
         if track_count > 0 && ui.button("Lookup on MusicBrainz...").clicked() {
             action.open_musicbrainz = Some(collect_album_tracks());
             ui.close();
@@ -708,8 +712,18 @@ fn draw_track_context_menu(
         action.analyze_dr_tracks = Some((label, tracks));
         ui.close();
     }
-    if ui.button("Masstagger...").clicked() {
-        action.open_masstagger = Some(materialize_tracks());
+    let edit_tags_lbl = if sel_ids.len() > 1 {
+        format!("Edit Tags ({} tracks, Alt+Enter)...", sel_ids.len())
+    } else {
+        "Edit Tags / Properties (Alt+Enter)...".to_string()
+    };
+    if ui.button(edit_tags_lbl).clicked() {
+        let rows_override = if app.selected_rows.contains(&row_idx) {
+            None
+        } else {
+            Some(vec![row_idx])
+        };
+        action.open_properties = Some(rows_override);
         ui.close();
     }
     if ui.button("Lookup on MusicBrainz...").clicked() {

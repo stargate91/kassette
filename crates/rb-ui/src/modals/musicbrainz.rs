@@ -56,10 +56,15 @@ pub(crate) fn show_musicbrainz_dialog(
     let mut action = None;
     let mut open = dlg.open;
 
-    egui::Window::new("MusicBrainz & Cover Art Archive Lookup")
-        .open(&mut open)
-        .default_size([660.0, 440.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        "MusicBrainz & Cover Art Archive Lookup",
+        &mut open,
+        tokens,
+        [660.0, 440.0],
+        true,
+        None,
+        |ui| {
             ui.horizontal_wrapped(|ui| {
                 let avail = ui.available_width();
                 let artist_w = (avail * 0.30).clamp(110.0, 190.0);

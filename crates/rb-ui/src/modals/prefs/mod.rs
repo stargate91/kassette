@@ -78,11 +78,15 @@ pub(crate) fn show_preferences_window(
     }
 
     let mut open = state.open;
-    egui::Window::new("Preferences")
-        .open(&mut open)
-        .default_size([590.0, 440.0])
-        .resizable(true)
-        .show(ctx, |ui| {
+    crate::modals::show_themed_window(
+        ctx,
+        "Preferences",
+        &mut open,
+        tokens,
+        [590.0, 440.0],
+        true,
+        None,
+        |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut state.tab, PrefTab::Playback, "Playback & Output");
                 ui.selectable_value(&mut state.tab, PrefTab::Equalizer, "Equalizer (DSP)");

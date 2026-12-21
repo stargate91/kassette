@@ -221,161 +221,59 @@ fn build_cpal_stream(
     device: &cpal::Device,
     config: &StreamConfig,
     sample_format: SampleFormat,
-    mut consumer: rtrb::Consumer<f32>,
+    consumer: rtrb::Consumer<f32>,
     metrics: Arc<SharedPlaybackMetrics>,
 ) -> Result<Stream, AudioError> {
     let err_fn = |err| error!("cpal stream error: {err}");
-    let mut local_gen = metrics.flush_req.load(Ordering::Relaxed);
-    let out_ch = config.channels as usize;
+    let mut state = CpalRenderState::new(consumer, metrics, config.channels as usize);
 
     let stream = match sample_format {
-        SampleFormat::F32 => {
-            let fb_metrics = Arc::clone(&metrics);
-            let mut smooth_gain = SmoothGain::new(fb_metrics.volume());
-            device.build_output_stream(
-                *config,
-                move |data: &mut [f32], _| {
-                    let req = fb_metrics.flush_req.load(Ordering::Acquire);
-                    if req != local_gen {
-                        let drop_n = consumer.slots();
-                        if drop_n > 0
-                            && let Ok(chunk) = consumer.read_chunk(drop_n)
-                        {
-                            chunk.commit_all();
-                        }
-                        local_gen = req;
-                        smooth_gain.current = 0.0;
-                        fb_metrics.flush_ack.store(req, Ordering::Release);
-                        data.fill(0.0);
-                        return;
-                    }
-                    if fb_metrics.paused_gate.load(Ordering::Relaxed) {
-                        if smooth_gain.current > 1e-4 {
-                            let avail = consumer.slots().min(data.len());
-                            if avail > 0
-                                && let Ok(chunk) = consumer.read_chunk(avail)
-                            {
-                                let (s1, s2) = chunk.as_slices();
-                                let n1 = s1.len();
-                                data[..n1].copy_from_slice(s1);
-                                data[n1..avail].copy_from_slice(s2);
-                                chunk.commit_all();
-                                smooth_gain.apply_interleaved(&mut data[..avail], out_ch, 0.0);
-                            } else {
-                                smooth_gain.current = 0.0;
-                            }
-                            if avail < data.len() {
-                                data[avail..].fill(0.0);
-                            }
-                        } else {
-                            smooth_gain.current = 0.0;
-                            data.fill(0.0);
-                        }
-                        return;
-                    }
-                    let avail = consumer.slots().min(data.len());
-                    if avail > 0
-                        && let Ok(chunk) = consumer.read_chunk(avail)
-                    {
-                        let (s1, s2) = chunk.as_slices();
-                        let n1 = s1.len();
-                        data[..n1].copy_from_slice(s1);
-                        data[n1..avail].copy_from_slice(s2);
-                        chunk.commit_all();
-                        smooth_gain.apply_interleaved(
-                            &mut data[..avail],
-                            out_ch,
-                            fb_metrics.volume(),
-                        );
-                    }
-                    if avail < data.len() {
-                        fb_metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
-                        data[avail..].fill(0.0);
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
-        SampleFormat::I16 => {
-            let fb_metrics = Arc::clone(&metrics);
-            let mut smooth_gain = SmoothGain::new(fb_metrics.volume());
-            device.build_output_stream(
-                *config,
-                move |data: &mut [i16], _| {
-                    let req = fb_metrics.flush_req.load(Ordering::Acquire);
-                    if req != local_gen {
-                        let drop_n = consumer.slots();
-                        if drop_n > 0
-                            && let Ok(chunk) = consumer.read_chunk(drop_n)
-                        {
-                            chunk.commit_all();
-                        }
-                        local_gen = req;
-                        smooth_gain.current = 0.0;
-                        fb_metrics.flush_ack.store(req, Ordering::Release);
-                        data.fill(0);
-                        return;
-                    }
-                    if fb_metrics.paused_gate.load(Ordering::Relaxed) {
-                        if smooth_gain.current > 1e-4 {
-                            let ch = out_ch.max(1);
-                            let avail = consumer.slots().min(data.len());
-                            if avail > 0
-                                && let Ok(chunk) = consumer.read_chunk(avail)
-                            {
-                                let (s1, s2) = chunk.as_slices();
-                                let mut g = smooth_gain.current;
-                                for (idx, (dst, &src)) in data[..avail]
-                                    .iter_mut()
-                                    .zip(s1.iter().chain(s2.iter()))
-                                    .enumerate()
-                                {
-                                    if idx % ch == 0 {
-                                        g = smooth_gain.step_frame(0.0);
-                                    }
-                                    *dst = ((src * g).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                                }
-                                chunk.commit_all();
-                            } else {
-                                smooth_gain.current = 0.0;
-                            }
-                            if avail < data.len() {
-                                data[avail..].fill(0);
-                            }
-                        } else {
-                            smooth_gain.current = 0.0;
-                            data.fill(0);
-                        }
-                        return;
-                    }
-                    let target_vol = fb_metrics.volume();
-                    let ch = out_ch.max(1);
-                    let avail = consumer.slots().min(data.len());
-                    if avail > 0
-                        && let Ok(chunk) = consumer.read_chunk(avail)
-                    {
-                        let (s1, s2) = chunk.as_slices();
-                        let mut g = smooth_gain.current;
-                        for (idx, (dst, &src)) in
-                            data[..avail].iter_mut().zip(s1.iter().chain(s2.iter())).enumerate()
-                        {
-                            if idx % ch == 0 {
-                                g = smooth_gain.step_frame(target_vol);
-                            }
-                            *dst = ((src * g).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        }
-                        chunk.commit_all();
-                    }
-                    if avail < data.len() {
-                        fb_metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
-                        data[avail..].fill(0);
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
+        SampleFormat::F32 => device.build_output_stream(
+            *config,
+            move |data: &mut [f32], _| {
+                state.render_into(data.len());
+                data.copy_from_slice(&state.scratch[..data.len()]);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I16 => device.build_output_stream(
+            *config,
+            move |data: &mut [i16], _| {
+                let len = data.len();
+                state.render_into(len);
+                for (dst, &s) in data.iter_mut().zip(state.scratch[..len].iter()) {
+                    *dst = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                }
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I32 => device.build_output_stream(
+            *config,
+            move |data: &mut [i32], _| {
+                let len = data.len();
+                state.render_into(len);
+                for (dst, &s) in data.iter_mut().zip(state.scratch[..len].iter()) {
+                    *dst = (s.clamp(-1.0, 1.0) as f64 * i32::MAX as f64) as i32;
+                }
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::U16 => device.build_output_stream(
+            *config,
+            move |data: &mut [u16], _| {
+                let len = data.len();
+                state.render_into(len);
+                for (dst, &s) in data.iter_mut().zip(state.scratch[..len].iter()) {
+                    let norm = (s.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32;
+                    *dst = norm.round() as u16;
+                }
+            },
+            err_fn,
+            None,
+        ),
         other => {
             return Err(AudioError::Cpal(format!(
                 "unsupported output sample format: {other:?}"
@@ -386,6 +284,141 @@ fn build_cpal_stream(
 
     stream.play().map_err(|e| AudioError::Cpal(e.to_string()))?;
     Ok(stream)
+}
+
+struct CpalRenderState {
+    consumer: rtrb::Consumer<f32>,
+    metrics: Arc<SharedPlaybackMetrics>,
+    smooth_gain: SmoothGain,
+    local_gen: u64,
+    out_ch: usize,
+    scratch: Vec<f32>,
+    last_frame: [f32; 8],
+}
+
+impl CpalRenderState {
+    fn new(
+        consumer: rtrb::Consumer<f32>,
+        metrics: Arc<SharedPlaybackMetrics>,
+        out_ch: usize,
+    ) -> Self {
+        let initial_vol = metrics.volume();
+        let local_gen = metrics.flush_req.load(Ordering::Relaxed);
+        Self {
+            consumer,
+            metrics,
+            smooth_gain: SmoothGain::new(initial_vol),
+            local_gen,
+            out_ch: out_ch.max(1),
+            scratch: Vec::with_capacity(4096),
+            last_frame: [0.0; 8],
+        }
+    }
+
+    fn render_into(&mut self, len: usize) {
+        if self.scratch.len() < len {
+            self.scratch.resize(len, 0.0);
+        }
+        let buf = &mut self.scratch[..len];
+        let ch = self.out_ch;
+        let req = self.metrics.flush_req.load(Ordering::Acquire);
+        if req != self.local_gen {
+            let drop_n = self.consumer.slots();
+            if drop_n > 0
+                && let Ok(chunk) = self.consumer.read_chunk(drop_n)
+            {
+                chunk.commit_all();
+            }
+            self.local_gen = req;
+            self.smooth_gain.current = 0.0;
+            self.metrics.played_frames.store(0, Ordering::Release);
+            self.metrics.flush_ack.store(req, Ordering::Release);
+            buf.fill(0.0);
+            ramp_tail_to_zero(buf, ch, &mut self.last_frame);
+            return;
+        }
+
+        if self.metrics.paused_gate.load(Ordering::Relaxed) {
+            if self.smooth_gain.current > 1e-4 {
+                let avail = self.consumer.slots().min(len);
+                if avail > 0
+                    && let Ok(chunk) = self.consumer.read_chunk(avail)
+                {
+                    let (s1, s2) = chunk.as_slices();
+                    let n1 = s1.len();
+                    buf[..n1].copy_from_slice(s1);
+                    buf[n1..avail].copy_from_slice(s2);
+                    chunk.commit_all();
+                    self.smooth_gain.apply_interleaved(&mut buf[..avail], ch, 0.0);
+                    self.metrics
+                        .played_frames
+                        .fetch_add((avail / ch) as u64, Ordering::Relaxed);
+                } else {
+                    self.smooth_gain.current = 0.0;
+                }
+                if avail < len {
+                    buf[avail..].fill(0.0);
+                }
+            } else {
+                self.smooth_gain.current = 0.0;
+                buf.fill(0.0);
+            }
+            record_last_frame(buf, ch, &mut self.last_frame);
+            return;
+        }
+
+        let avail = self.consumer.slots().min(len);
+        if avail > 0
+            && let Ok(chunk) = self.consumer.read_chunk(avail)
+        {
+            let (s1, s2) = chunk.as_slices();
+            let n1 = s1.len();
+            buf[..n1].copy_from_slice(s1);
+            buf[n1..avail].copy_from_slice(s2);
+            chunk.commit_all();
+            self.smooth_gain
+                .apply_interleaved(&mut buf[..avail], ch, self.metrics.volume());
+            self.metrics
+                .played_frames
+                .fetch_add((avail / ch) as u64, Ordering::Relaxed);
+        }
+        if avail < len {
+            self.metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
+            buf[avail..].fill(0.0);
+        }
+        record_last_frame(buf, ch, &mut self.last_frame);
+    }
+}
+
+pub(crate) fn record_last_frame(buf: &[f32], ch: usize, last_frame: &mut [f32; 8]) {
+    let c = ch.clamp(1, 8);
+    if buf.len() >= ch {
+        let base = buf.len() - ch;
+        last_frame[..c].copy_from_slice(&buf[base..base + c]);
+    } else {
+        last_frame[..c].fill(0.0);
+    }
+}
+
+pub(crate) fn ramp_tail_to_zero(buf: &mut [f32], ch: usize, last_frame: &mut [f32; 8]) {
+    let c = ch.clamp(1, 8);
+    let has_tail = last_frame[..c].iter().any(|&v| v.abs() > 1e-4);
+    if has_tail {
+        let total_frames = buf.len() / ch.max(1);
+        let ramp_frames = total_frames.min(64);
+        if ramp_frames > 0 {
+            for (f_idx, frame) in buf[..ramp_frames * ch.max(1)]
+                .chunks_exact_mut(ch.max(1))
+                .enumerate()
+            {
+                let g = 1.0 - (f_idx + 1) as f32 / ramp_frames as f32;
+                for i in 0..c {
+                    frame[i] = last_frame[i] * g;
+                }
+            }
+        }
+    }
+    last_frame.fill(0.0);
 }
 
 #[cfg(target_os = "windows")]
@@ -410,6 +443,24 @@ pub(crate) fn boost_audio_thread_priority(highest: bool) {
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn boost_audio_thread_priority(_highest: bool) {}
+
+/// Lowers background worker thread priority so waveform/analysis I/O never stalls audio decoding.
+#[cfg(target_os = "windows")]
+pub fn lower_background_thread_priority() {
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+    unsafe extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+    }
+    unsafe {
+        if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) == 0 {
+            tracing::debug!("SetThreadPriority(BELOW_NORMAL) failed");
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn lower_background_thread_priority() {}
 
 #[cfg(target_os = "windows")]
 pub(crate) struct TimerPeriodGuard(u32);

@@ -23,7 +23,7 @@ pub use dsp::{
     equal_power_gains, parse_autoeq_txt,
 };
 pub use spectrum::SPECTRUM_BANDS;
-pub use output::list_output_devices;
+pub use output::{list_output_devices, lower_background_thread_priority};
 
 pub const SCOPE_SAMPLES: usize = 128;
 
@@ -34,7 +34,7 @@ use output::output_manager_loop;
 use rb_core::{PlaybackState, Track, TrackId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use tracing::{error, warn};
 use thiserror::Error;
@@ -111,12 +111,15 @@ pub enum AudioEvent {
 
 /// Lock-free playback telemetry read by the UI thread.
 pub struct SharedPlaybackMetrics {
-    pub(crate) position_ms: AtomicU64,
+    pub(crate) clock_offset_ms: AtomicI64,
+    pub(crate) played_frames: AtomicU64,
     pub(crate) duration_ms: AtomicU64,
     state: AtomicU8,
     paused_gate: AtomicBool,
     pub(crate) flush_req: AtomicU64,
     pub(crate) flush_ack: AtomicU64,
+    pub(crate) spectrum_active: AtomicBool,
+    pub(crate) playing_uses_ffmpeg: AtomicBool,
     pub(crate) volume_bits: AtomicU32,
     pub(crate) peak_left_bits: AtomicU32,
     pub(crate) peak_right_bits: AtomicU32,
@@ -153,12 +156,15 @@ pub struct SignalPathSnapshot {
 impl Default for SharedPlaybackMetrics {
     fn default() -> Self {
         Self {
-            position_ms: AtomicU64::new(0),
+            clock_offset_ms: AtomicI64::new(0),
+            played_frames: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             state: AtomicU8::new(0),
             paused_gate: AtomicBool::new(true),
             flush_req: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
+            spectrum_active: AtomicBool::new(true),
+            playing_uses_ffmpeg: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0_f32.to_bits()),
             peak_left_bits: AtomicU32::new(0.0_f32.to_bits()),
             peak_right_bits: AtomicU32::new(0.0_f32.to_bits()),
@@ -181,7 +187,31 @@ impl Default for SharedPlaybackMetrics {
 
 impl SharedPlaybackMetrics {
     pub fn position_ms(&self) -> u64 {
-        self.position_ms.load(Ordering::Relaxed)
+        let offset = self.clock_offset_ms.load(Ordering::Acquire);
+        let played_f = self.played_frames.load(Ordering::Acquire);
+        let rate = self.output_sample_rate.load(Ordering::Relaxed).max(1) as u64;
+        let played_ms = ((played_f * 1000) / rate) as i64;
+        let raw = (played_ms.saturating_add(offset)).max(0) as u64;
+        let dur = self.duration_ms.load(Ordering::Relaxed);
+        if dur > 0 { raw.min(dur) } else { raw }
+    }
+
+    pub fn set_spectrum_active(&self, active: bool) {
+        self.spectrum_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_ffmpeg_active(&self) -> bool {
+        self.playing_uses_ffmpeg.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn played_ms(&self, out_rate: u32) -> u64 {
+        let played_f = self.played_frames.load(Ordering::Acquire);
+        (played_f * 1000) / out_rate.max(1) as u64
+    }
+
+    pub(crate) fn reset_clock(&self, base_ms: u64) {
+        self.played_frames.store(0, Ordering::Release);
+        self.clock_offset_ms.store(base_ms as i64, Ordering::Release);
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -350,16 +380,6 @@ impl SmoothGain {
             }
         }
     }
-
-    #[inline]
-    pub(crate) fn step_frame(&mut self, target: f32) -> f32 {
-        if (self.current - target).abs() < 1e-5 {
-            self.current = target;
-        } else {
-            self.current += (target - self.current) * 0.01;
-        }
-        self.current
-    }
 }
 
 pub struct AudioEngine {
@@ -502,5 +522,24 @@ mod tests {
 
         m.active_dsp_mask.store(1 << 2, Ordering::Relaxed);
         assert!(!m.signal_path().is_bit_perfect);
+    }
+
+    #[test]
+    fn hardware_clock_position_advances_and_clamps_gapless_lead() {
+        let m = SharedPlaybackMetrics::default();
+        m.output_sample_rate.store(48_000, Ordering::Relaxed);
+        m.duration_ms.store(10_000, Ordering::Relaxed);
+        m.reset_clock(2_500);
+        assert_eq!(m.position_ms(), 2_500);
+
+        // Advance hardware played frames by 0.5 seconds (24,000 frames @ 48 kHz)
+        m.played_frames.store(24_000, Ordering::Relaxed);
+        assert_eq!(m.position_ms(), 3_000);
+
+        // Gapless pre-buffered lead (negative offset while previous track tail drains)
+        m.clock_offset_ms.store(-1_000, Ordering::Relaxed);
+        assert_eq!(m.position_ms(), 0);
+        m.played_frames.store(96_000, Ordering::Relaxed);
+        assert_eq!(m.position_ms(), 1_000);
     }
 }

@@ -174,4 +174,56 @@ mod tests {
         draft.apply_to_tag_map(&mut updated);
         assert_eq!(updated.get_all("ARTIST"), ["Artist1", "Artist2", "Artist3"]);
     }
+
+    #[test]
+    fn batch_tag_draft_overwrites_only_modified_field_across_tracks() {
+        let make_track = |id: i64, title: &str, genre: &str| {
+            let mut tags = TagMap::new();
+            tags.set_single("TITLE", title.to_string());
+            tags.set_single("GENRE", genre.to_string());
+            Track {
+                id: TrackId(id),
+                path: PathBuf::from(format!("/music/{id}.flac")),
+                subsong_index: None,
+                start_ms: None,
+                end_ms: None,
+                file_size: 100,
+                modified_unix_secs: 0,
+                added_unix_secs: 0,
+                last_played_unix_secs: None,
+                audio: AudioProperties::default(),
+                replay_gain: ReplayGainInfo::default(),
+                tags,
+                rating: None,
+                play_count: 0,
+                in_library: true,
+            }
+        };
+
+        let mut tracks = vec![
+            make_track(1, "Track A", "House"),
+            make_track(2, "Track B", "Techno"),
+            make_track(3, "Track C", "Ambient"),
+        ];
+        let mut draft = TagEditDraft::from_tracks(&tracks);
+        let genre = draft.fields.iter().find(|f| f.key == "GENRE").unwrap();
+        assert!(genre.mixed);
+        assert_eq!(genre.value, "");
+
+        let genre_mut = draft.fields.iter_mut().find(|f| f.key == "GENRE").unwrap();
+        genre_mut.value = "Electronic".into();
+        genre_mut.mixed = false;
+        genre_mut.changed = true;
+
+        for t in &mut tracks {
+            draft.apply_to_tag_map(&mut t.tags);
+        }
+
+        assert_eq!(tracks[0].tags.get_first("GENRE"), Some("Electronic"));
+        assert_eq!(tracks[1].tags.get_first("GENRE"), Some("Electronic"));
+        assert_eq!(tracks[2].tags.get_first("GENRE"), Some("Electronic"));
+        assert_eq!(tracks[0].tags.get_first("TITLE"), Some("Track A"));
+        assert_eq!(tracks[1].tags.get_first("TITLE"), Some("Track B"));
+        assert_eq!(tracks[2].tags.get_first("TITLE"), Some("Track C"));
+    }
 }

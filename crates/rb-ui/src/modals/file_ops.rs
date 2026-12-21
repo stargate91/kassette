@@ -56,10 +56,15 @@ pub fn show_file_ops_dialog(
     }
     let mut run_job = None;
     let mut open = dlg.open;
-    egui::Window::new("File Operations — Rename / Move")
-        .open(&mut open)
-        .default_size([620.0, 360.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        "File Operations — Rename / Move",
+        &mut open,
+        tokens,
+        [620.0, 360.0],
+        true,
+        None,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label("Base Folder:");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -126,16 +131,22 @@ pub fn show_converter_dialog(
     ctx: &egui::Context,
     dlg: &mut ConverterDialog,
     bg_tx: &Sender<BgJobMsg>,
+    tokens: &ThemeTokens,
 ) -> Option<(PathBuf, ConverterFormat, Vec<Track>)> {
     if !dlg.open {
         return None;
     }
     let mut run_job = None;
     let mut open = dlg.open;
-    egui::Window::new("Converter (Batch Audio Transcode)")
-        .open(&mut open)
-        .default_size([500.0, 240.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        "Converter (Batch Audio Transcode)",
+        &mut open,
+        tokens,
+        [500.0, 240.0],
+        true,
+        None,
+        |ui| {
             ui.label(format!("Selected tracks: {}", dlg.tracks.len()));
             ui.horizontal(|ui| {
                 ui.label("Output Folder:");

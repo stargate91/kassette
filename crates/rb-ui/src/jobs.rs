@@ -540,6 +540,9 @@ pub(crate) fn spawn_load_waveform(
                 warn!("Failed to open library DB for waveform lookup: {e}");
             }
         }
+        // Yield briefly and run at lower thread priority so playback startup / seeking gets I/O precedence.
+        rb_audio::lower_background_thread_priority();
+        std::thread::sleep(std::time::Duration::from_millis(200));
         match rb_audio::compute_waveform_peaks_range(&track.path, track.start_ms, track.end_ms, 400)
         {
             Ok(peaks) => {

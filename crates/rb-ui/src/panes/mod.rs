@@ -248,7 +248,7 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
                 PaneKind::TrackProperties => {
                     properties::show_properties(self.app, self.action, self.tokens, ui)
                 }
-                PaneKind::Artwork => artwork::show_artwork(self.app, ui),
+                PaneKind::Artwork => artwork::show_artwork(self.app, self.action, ui),
                 PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.tokens, ui),
                 PaneKind::Console => console::show_console(self.app, ui),
                 PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),
@@ -286,6 +286,12 @@ pub(crate) fn has_live_visualizer(tree: &Tree<PaneKind>) -> bool {
     })
 }
 
+pub(crate) fn has_spectrum_pane(tree: &Tree<PaneKind>) -> bool {
+    tree.active_tiles().into_iter().any(|tid| {
+        matches!(tree.tiles.get(tid), Some(Tile::Pane(PaneKind::Spectrum)))
+    })
+}
+
 pub(crate) fn default_layout_tree() -> Tree<PaneKind> {
     let mut tiles = Tiles::default();
     let album_list = tiles.insert_pane(PaneKind::AlbumList);
@@ -311,10 +317,11 @@ pub(crate) fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
     let left = tiles.insert_vertical_tile(vec![facets, playlist]);
 
     let artwork = tiles.insert_pane(PaneKind::Artwork);
+    let properties = tiles.insert_pane(PaneKind::TrackProperties);
     let lyrics = tiles.insert_pane(PaneKind::Lyrics);
     let queue = tiles.insert_pane(PaneKind::Queue);
     let vu = tiles.insert_pane(PaneKind::VuMeter);
-    let right = tiles.insert_tab_tile(vec![lyrics, artwork, queue, vu]);
+    let right = tiles.insert_tab_tile(vec![lyrics, artwork, properties, queue, vu]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
@@ -338,9 +345,10 @@ pub(crate) fn preset_cover_grid_tree() -> Tree<PaneKind> {
     let left = tiles.insert_vertical_tile(vec![grid, playlist]);
 
     let artwork = tiles.insert_pane(PaneKind::Artwork);
+    let properties = tiles.insert_pane(PaneKind::TrackProperties);
     let lyrics = tiles.insert_pane(PaneKind::Lyrics);
     let queue = tiles.insert_pane(PaneKind::Queue);
-    let right = tiles.insert_tab_tile(vec![artwork, lyrics, queue]);
+    let right = tiles.insert_tab_tile(vec![artwork, properties, lyrics, queue]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)

@@ -153,6 +153,30 @@ pub(crate) fn push_undo_snapshot_to(
     redo_stack.clear();
 }
 
+pub(crate) fn apply_range_selection(
+    selected_rows: &mut crate::state::TrackedSelection,
+    primary_row: &mut Option<usize>,
+    selection_anchor: &mut Option<usize>,
+    target: usize,
+    clear_existing: bool,
+) {
+    let anchor = selection_anchor.or(*primary_row).unwrap_or(target);
+    *selection_anchor = Some(anchor);
+    let (lo, hi) = if anchor <= target {
+        (anchor, target)
+    } else {
+        (target, anchor)
+    };
+    if clear_existing {
+        selected_rows.replace((lo..=hi).collect());
+    } else {
+        for r in lo..=hi {
+            selected_rows.insert(r);
+        }
+    }
+    *primary_row = Some(target);
+}
+
 impl RustbarApp {
     pub(crate) fn toggle_album_group(&mut self, key: &str) {
         if !self.collapsed_album_groups.remove(key) {
@@ -261,9 +285,31 @@ impl RustbarApp {
         }
         self.playlists.push(pl);
         self.active_playlist_idx = self.playlists.len() - 1;
+        self.clear_playlist_selection();
+        self.rebuild_visible_rows();
+    }
+
+    pub(crate) fn clear_playlist_selection(&mut self) {
         self.selected_rows.clear();
         self.primary_row = None;
-        self.rebuild_visible_rows();
+        self.selection_anchor = None;
+    }
+
+    pub(crate) fn select_single_row(&mut self, row: usize) {
+        self.primary_row = Some(row);
+        self.selection_anchor = Some(row);
+        self.selected_rows.clear();
+        self.selected_rows.insert(row);
+    }
+
+    pub(crate) fn extend_selection_to_row(&mut self, target: usize, clear_existing: bool) {
+        apply_range_selection(
+            &mut self.selected_rows,
+            &mut self.primary_row,
+            &mut self.selection_anchor,
+            target,
+            clear_existing,
+        );
     }
 
     pub(crate) fn add_tracks_to_playlist_idx(
@@ -291,8 +337,7 @@ impl RustbarApp {
         self.save_playlist_persist(target_pl_idx);
         if target_pl_idx == self.active_playlist_idx {
             self.clear_library_browse_filters();
-            self.selected_rows.clear();
-            self.primary_row = None;
+            self.clear_playlist_selection();
             self.rebuild_visible_rows();
             self.queue_next_track();
         }
@@ -576,8 +621,7 @@ impl RustbarApp {
         });
         self.active_playlist_idx = snap.playlist_idx;
         self.save_playlist_persist(snap.playlist_idx);
-        self.selected_rows.clear();
-        self.primary_row = None;
+        self.clear_playlist_selection();
         self.rebuild_visible_rows();
         self.queue_next_track();
         self.log("Undid playlist edit.");
@@ -596,8 +640,7 @@ impl RustbarApp {
         });
         self.active_playlist_idx = snap.playlist_idx;
         self.save_playlist_persist(snap.playlist_idx);
-        self.selected_rows.clear();
-        self.primary_row = None;
+        self.clear_playlist_selection();
         self.rebuild_visible_rows();
         self.queue_next_track();
         self.log("Redid playlist edit.");
@@ -616,8 +659,7 @@ impl RustbarApp {
         if let Some(pl) = self.playlists.get_mut(self.active_playlist_idx) {
             pl.tracks.retain(|id| !remove_ids.contains(id));
             self.save_playlist_persist(self.active_playlist_idx);
-            self.selected_rows.clear();
-            self.primary_row = None;
+            self.clear_playlist_selection();
             self.rebuild_visible_rows();
             self.queue_next_track();
         }
@@ -649,6 +691,7 @@ impl RustbarApp {
             new_sel.iter().next_back().copied()
         };
         self.primary_row = new_primary;
+        self.selection_anchor = None;
         self.selected_rows.replace(new_sel);
         if let Some(p) = new_primary {
             self.scroll_to_row = Some(p);
@@ -762,6 +805,34 @@ mod tests {
         assert_eq!(undo.len(), MAX_UNDO_HISTORY);
         assert_eq!(undo[0].tracks, vec![TrackId(5)]);
         assert!(redo.is_empty());
+    }
+
+    #[test]
+    fn shift_arrow_range_selection_extends_and_deselects_around_anchor() {
+        let mut selected = crate::state::TrackedSelection::default();
+        let mut primary = Some(5);
+        let mut anchor = Some(5);
+        selected.insert(5);
+
+        // Shift+Down twice: 5 -> 6 -> 7
+        apply_range_selection(&mut selected, &mut primary, &mut anchor, 6, true);
+        assert_eq!(selected.iter().copied().collect::<Vec<_>>(), vec![5, 6]);
+        apply_range_selection(&mut selected, &mut primary, &mut anchor, 7, true);
+        assert_eq!(selected.iter().copied().collect::<Vec<_>>(), vec![5, 6, 7]);
+        assert_eq!(primary, Some(7));
+        assert_eq!(anchor, Some(5));
+
+        // Shift+Up back toward anchor: 7 -> 6 deselects row 7
+        apply_range_selection(&mut selected, &mut primary, &mut anchor, 6, true);
+        assert_eq!(selected.iter().copied().collect::<Vec<_>>(), vec![5, 6]);
+
+        // Shift+Up back onto anchor, then past anchor: 6 -> 5 -> 4
+        apply_range_selection(&mut selected, &mut primary, &mut anchor, 5, true);
+        assert_eq!(selected.iter().copied().collect::<Vec<_>>(), vec![5]);
+        apply_range_selection(&mut selected, &mut primary, &mut anchor, 4, true);
+        assert_eq!(selected.iter().copied().collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(primary, Some(4));
+        assert_eq!(anchor, Some(5));
     }
 }
 

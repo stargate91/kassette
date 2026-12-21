@@ -25,14 +25,18 @@ pub(crate) fn show_queue_window(
     }
     let mut is_open = app.queue_popover_open;
     let mut action = PendingAction::default();
-    egui::Window::new("Playback Queue")
-        .open(&mut is_open)
-        .collapsible(false)
-        .resizable(true)
-        .default_size([340.0, 340.0])
-        .show(ctx, |ui| {
+    crate::modals::show_themed_window(
+        ctx,
+        "Playback Queue",
+        &mut is_open,
+        tokens,
+        [340.0, 340.0],
+        true,
+        None,
+        |ui| {
             draw_queue_contents(app, &mut action, *tokens, ui, false);
-        });
+        },
+    );
     app.queue_popover_open = is_open;
     action.apply(app, ctx);
 }

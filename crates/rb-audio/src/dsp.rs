@@ -72,6 +72,10 @@ impl BiquadCoeffs {
         }
     }
 
+    fn is_identity(self) -> bool {
+        self.b0 == 1.0 && self.b1 == 0.0 && self.b2 == 0.0 && self.a1 == 0.0 && self.a2 == 0.0
+    }
+
     fn normalize(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
         Self {
             b0: b0 / a0,
@@ -167,6 +171,8 @@ pub struct GraphicEq {
     config: EqConfig,
     preamp_linear: f32,
     coeffs: [BiquadCoeffs; 10],
+    active_bands: [usize; 10],
+    active_len: usize,
     left: [BiquadState; 10],
     right: [BiquadState; 10],
 }
@@ -182,6 +188,8 @@ impl GraphicEq {
             config: config.clone(),
             preamp_linear: 1.0,
             coeffs: [BiquadCoeffs::default(); 10],
+            active_bands: [0; 10],
+            active_len: 0,
             left: [BiquadState::default(); 10],
             right: [BiquadState::default(); 10],
         };
@@ -201,10 +209,16 @@ impl GraphicEq {
         } else {
             1.0
         };
+        let mut active_len = 0;
         for (i, &freq) in EQ_BAND_CENTERS_HZ.iter().enumerate() {
-            self.coeffs[i] =
-                BiquadCoeffs::peaking(self.sample_rate as f32, freq, 1.41, config.bands_db[i]);
+            let c = BiquadCoeffs::peaking(self.sample_rate as f32, freq, 1.41, config.bands_db[i]);
+            self.coeffs[i] = c;
+            if !c.is_identity() {
+                self.active_bands[active_len] = i;
+                active_len += 1;
+            }
         }
+        self.active_len = active_len;
         self.config = config;
     }
 
@@ -218,10 +232,14 @@ impl GraphicEq {
             return;
         }
         let preamp = self.preamp_linear;
+        let active = &self.active_bands[..self.active_len];
+        if active.is_empty() && (preamp - 1.0).abs() < 1e-6 {
+            return;
+        }
         for frame in samples.as_chunks_mut::<2>().0 {
             let mut l = frame[0] * preamp;
             let mut r = frame[1] * preamp;
-            for band in 0..10 {
+            for &band in active {
                 let c = self.coeffs[band];
                 l = self.left[band].process(l, c);
                 r = self.right[band].process(r, c);
@@ -400,6 +418,7 @@ pub struct ParametricEqDsp {
     config: ParametricEqConfig,
     preamp_linear: f32,
     coeffs: Vec<BiquadCoeffs>,
+    active_indices: Vec<usize>,
     left: Vec<BiquadState>,
     right: Vec<BiquadState>,
 }
@@ -415,6 +434,7 @@ impl ParametricEqDsp {
             config: ParametricEqConfig::default(),
             preamp_linear: 1.0,
             coeffs: Vec::new(),
+            active_indices: Vec::new(),
             left: Vec::new(),
             right: Vec::new(),
         };
@@ -433,17 +453,21 @@ impl ParametricEqDsp {
         self.preamp_linear = 10.0_f32.powf(config.preamp_db.clamp(-24.0, 24.0) / 20.0);
         self.coeffs.clear();
         self.coeffs.reserve(config.bands.len());
-        for b in &config.bands {
-            if !b.enabled {
-                self.coeffs.push(BiquadCoeffs::identity());
+        self.active_indices.clear();
+        for (idx, b) in config.bands.iter().enumerate() {
+            let c = if !b.enabled {
+                BiquadCoeffs::identity()
             } else {
-                let c = match b.kind {
+                match b.kind {
                     ParametricFilterKind::Peaking => BiquadCoeffs::peaking(sr, b.freq_hz, b.q, b.gain_db),
                     ParametricFilterKind::LowShelf => BiquadCoeffs::low_shelf(sr, b.freq_hz, b.q, b.gain_db),
                     ParametricFilterKind::HighShelf => BiquadCoeffs::high_shelf(sr, b.freq_hz, b.q, b.gain_db),
-                };
-                self.coeffs.push(c);
+                }
+            };
+            if !c.is_identity() {
+                self.active_indices.push(idx);
             }
+            self.coeffs.push(c);
         }
         if self.left.len() != self.coeffs.len() {
             self.left.resize(self.coeffs.len(), BiquadState::default());
@@ -462,10 +486,14 @@ impl ParametricEqDsp {
             return;
         }
         let preamp = self.preamp_linear;
+        if self.active_indices.is_empty() && (preamp - 1.0).abs() < 1e-6 {
+            return;
+        }
         for frame in samples.as_chunks_mut::<2>().0 {
             let mut l = frame[0] * preamp;
             let mut r = frame[1] * preamp;
-            for (idx, &c) in self.coeffs.iter().enumerate() {
+            for &idx in &self.active_indices {
+                let c = self.coeffs[idx];
                 l = self.left[idx].process(l, c);
                 r = self.right[idx].process(r, c);
             }

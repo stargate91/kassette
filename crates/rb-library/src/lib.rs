@@ -1,7 +1,6 @@
 pub mod cue;
 pub mod db;
 pub mod m3u;
-pub mod masstagger;
 pub mod ops;
 pub mod scanner;
 

@@ -53,10 +53,15 @@ pub fn show_autoplaylist_dialog(
     } else {
         "New Autoplaylist"
     };
-    egui::Window::new(title)
-        .open(&mut open)
-        .default_size([480.0, 230.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        title,
+        &mut open,
+        tokens,
+        [480.0, 230.0],
+        true,
+        Some("kassette_autoplaylist"),
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name:");
                 ui.add_sized(
@@ -125,6 +130,7 @@ pub fn show_autoplaylist_dialog(
 pub fn show_rename_playlist_dialog(
     ctx: &egui::Context,
     dlg: &mut RenamePlaylistDialog,
+    tokens: &ThemeTokens,
 ) -> Option<(usize, String)> {
     if !dlg.open {
         return None;
@@ -135,10 +141,15 @@ pub fn show_rename_playlist_dialog(
     };
     let mut result = None;
     let mut open = dlg.open;
-    egui::Window::new("Rename Playlist")
-        .open(&mut open)
-        .default_size([320.0, 110.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        "Rename Playlist",
+        &mut open,
+        tokens,
+        [320.0, 110.0],
+        false,
+        None,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name:");
                 let resp = ui.text_edit_singleline(&mut dlg.name);
@@ -165,16 +176,22 @@ pub fn show_rename_playlist_dialog(
 pub fn show_open_location_dialog(
     ctx: &egui::Context,
     dlg: &mut OpenLocationDialog,
+    tokens: &ThemeTokens,
 ) -> Option<(String, Option<String>)> {
     if !dlg.open {
         return None;
     }
     let mut submitted = None;
     let mut open = dlg.open;
-    egui::Window::new("Open Location (HTTP Radio / Stream)")
-        .open(&mut open)
-        .default_size([440.0, 140.0])
-        .show(ctx, |ui| {
+    super::show_themed_window(
+        ctx,
+        "Open Location (HTTP Radio / Stream)",
+        &mut open,
+        tokens,
+        [440.0, 140.0],
+        false,
+        None,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label("URL:");
                 ui.add_sized(

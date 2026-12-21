@@ -408,6 +408,9 @@ impl OpenedDecoder {
                 ) {
                     Ok(_) => {
                         decoder.reset();
+                        if let Some(ref mut rs) = self.resampler {
+                            rs.reset();
+                        }
                         self.resample_in.clear();
                         self.resample_in_pos = 0;
                         self.out_pending.clear();
@@ -440,6 +443,9 @@ impl OpenedDecoder {
                     *last_icy_title = None;
                     byte_buf.clear();
                     *byte_pos = 0;
+                    if let Some(ref mut rs) = self.resampler {
+                        rs.reset();
+                    }
                     self.resample_in.clear();
                     self.resample_in_pos = 0;
                     self.out_pending.clear();
@@ -458,6 +464,10 @@ impl OpenedDecoder {
 
     pub(crate) fn rg_linear(&self) -> f32 {
         self.rg_linear
+    }
+
+    pub(crate) fn is_ffmpeg(&self) -> bool {
+        matches!(self.backend, DecoderBackend::Ffmpeg { .. })
     }
 
     pub(crate) fn current_relative_ms(&self) -> u64 {
@@ -715,7 +725,7 @@ impl OpenedDecoder {
 fn build_resampler(src_rate: u32, out_rate: u32) -> Result<Option<Fft<f32>>, AudioError> {
     if src_rate != out_rate {
         Ok(Some(
-            Fft::<f32>::new(src_rate as usize, out_rate as usize, 1024, 2, FixedSync::Both)
+            Fft::<f32>::new(src_rate as usize, out_rate as usize, 512, 2, FixedSync::Both)
                 .map_err(|e| AudioError::Decode(e.to_string()))?,
         ))
     } else {

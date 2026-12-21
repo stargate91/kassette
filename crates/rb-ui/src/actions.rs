@@ -79,7 +79,7 @@ pub(crate) struct PendingAction {
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) open_file_ops: Option<Vec<Track>>,
     pub(crate) open_converter: Option<Vec<Track>>,
-    pub(crate) open_masstagger: Option<Vec<Track>>,
+    pub(crate) open_properties: Option<Option<Vec<usize>>>,
     pub(crate) open_musicbrainz: Option<Vec<Track>>,
     pub(crate) embed_cover: Option<(Vec<Track>, Vec<u8>)>,
     pub(crate) open_abx: Option<(Track, Track)>,
@@ -225,8 +225,7 @@ impl PendingAction {
         if let Some(idx) = self.switch_playlist {
             app.active_playlist_idx = idx;
             app.clear_library_browse_filters();
-            app.selected_rows.clear();
-            app.primary_row = None;
+            app.clear_playlist_selection();
             app.rebuild_visible_rows();
         }
         if let Some((target_pl_idx, tids)) = self.send_to_playlist {
@@ -289,8 +288,7 @@ impl PendingAction {
         if let Some((key, tid)) = self.select_library_node {
             app.selected_library_key = key;
             app.selected_library_track_id = tid;
-            app.selected_rows.clear();
-            app.primary_row = None;
+            app.clear_playlist_selection();
             if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 app.tag_draft = None;
             }
@@ -300,27 +298,16 @@ impl PendingAction {
         }
         if let Some((row, ctrl, shift)) = self.click_row {
             app.selected_library_track_id = None;
-            if shift && let Some(anchor) = app.primary_row {
-                let (lo, hi) = if anchor <= row {
-                    (anchor, row)
-                } else {
-                    (row, anchor)
-                };
-                if !ctrl {
-                    app.selected_rows.clear();
-                }
-                for r in lo..=hi {
-                    app.selected_rows.insert(r);
-                }
+            if shift {
+                app.extend_selection_to_row(row, !ctrl);
             } else if ctrl {
                 if !app.selected_rows.remove(&row) {
                     app.selected_rows.insert(row);
                 }
                 app.primary_row = Some(row);
+                app.selection_anchor = Some(row);
             } else {
-                app.selected_rows.clear();
-                app.selected_rows.insert(row);
-                app.primary_row = Some(row);
+                app.select_single_row(row);
             }
             if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 app.tag_draft = None;
@@ -380,6 +367,7 @@ impl PendingAction {
                 {
                     app.save_playlist_persist(app.active_playlist_idx);
                     app.primary_row = new_sel.iter().next().copied();
+                    app.selection_anchor = None;
                     app.selected_rows.replace(new_sel);
                     app.rebuild_visible_rows();
                     app.playback.sync_playing_row(&app.visible_track_ids);
@@ -436,6 +424,9 @@ impl PendingAction {
                     Some(t)
                 })
                 .collect();
+            if let Some(ref mut d) = app.tag_draft {
+                d.dirty = false;
+            }
             app.persist_tag_updates(updated, "Tag Editor");
         }
         if let Some(tracks) = self.open_file_ops {
@@ -446,9 +437,18 @@ impl PendingAction {
             app.converter_dlg.tracks = tracks;
             app.converter_dlg.open = true;
         }
-        if let Some(tracks) = self.open_masstagger {
-            app.masstagger_dlg.tracks = tracks;
-            app.masstagger_dlg.open = true;
+        if let Some(rows_opt) = self.open_properties {
+            if let Some(rows) = rows_opt
+                && !rows.is_empty()
+            {
+                app.primary_row = rows.first().copied();
+                app.selection_anchor = app.primary_row;
+                app.selected_rows.replace(rows.into_iter().collect());
+                if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+                    app.tag_draft = None;
+                }
+            }
+            app.focus_or_open_properties();
         }
         if let Some(tracks) = self.open_musicbrainz
             && !tracks.is_empty()
@@ -569,6 +569,7 @@ impl PendingAction {
                 app.selected_rows.insert(r);
             }
             app.primary_row = Some(range.start);
+            app.selection_anchor = Some(range.start);
             if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 app.tag_draft = None;
             }

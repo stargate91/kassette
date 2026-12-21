@@ -50,16 +50,16 @@ use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{compute_restored_window_rect, draw_mini_deck};
 use modals::{
-    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerDialog,
-    MusicBrainzDialog, OpenLocationDialog, PreferencesState, RenamePlaylistDialog,
-    handle_modals_and_dialogs, show_preferences_window,
+    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MusicBrainzDialog,
+    OpenLocationDialog, PreferencesState, RenamePlaylistDialog, handle_modals_and_dialogs,
+    show_preferences_window,
 };
 use panes::insights::ListeningInsights;
 use panes::lyrics::LyricsState;
 use panes::radio::RadioState;
 use panes::spectrum::{SpectrumStyle, SpectrumVisualState};
 use panes::vumeter::{VuBallistics, VuMeterStyle};
-use panes::{RustbarTileBehavior, has_live_visualizer};
+use panes::{RustbarTileBehavior, has_live_visualizer, has_spectrum_pane};
 use playback::PlaybackController;
 use playback_order::PlaylistSnapshot;
 use playlist_state::PlaylistDisplayRow;
@@ -105,6 +105,7 @@ pub struct RustbarApp {
 
     pub(crate) selected_rows: TrackedSelection,
     pub(crate) primary_row: Option<usize>,
+    pub(crate) selection_anchor: Option<usize>,
     pub(crate) sel_duration_cache: Cell<(u64, u64, u64)>,
     pub(crate) metadata_rev: Cell<u64>,
     pub(crate) stale_autoplaylists: HashSet<PlaylistId>,
@@ -194,7 +195,6 @@ pub struct RustbarApp {
     pub(crate) rename_playlist_dlg: RenamePlaylistDialog,
     pub(crate) file_ops_dlg: FileOpsDialog,
     pub(crate) converter_dlg: ConverterDialog,
-    pub(crate) masstagger_dlg: MasstaggerDialog,
     pub(crate) musicbrainz_dlg: MusicBrainzDialog,
     pub(crate) open_location_dlg: OpenLocationDialog,
     pub(crate) dr_report_dlg: DrReportDialog,
@@ -381,6 +381,7 @@ impl RustbarApp {
             visible_track_ids: Vec::new(),
             selected_rows: TrackedSelection::default(),
             primary_row: None,
+            selection_anchor: None,
             sel_duration_cache: Cell::new((0, 0, 0)),
             metadata_rev: Cell::new(1),
             stale_autoplaylists: HashSet::new(),
@@ -471,7 +472,6 @@ impl RustbarApp {
             rename_playlist_dlg: RenamePlaylistDialog::default(),
             file_ops_dlg: FileOpsDialog::default(),
             converter_dlg: ConverterDialog::default(),
-            masstagger_dlg: MasstaggerDialog::default(),
             musicbrainz_dlg: MusicBrainzDialog::default(),
             open_location_dlg: OpenLocationDialog::default(),
             dr_report_dlg: DrReportDialog::default(),
@@ -531,6 +531,45 @@ impl RustbarApp {
         {
             self.add_pane_to_tree(kind);
         }
+    }
+
+    /// Focuses the Properties / Tag Editor pane, inserting it alongside Artwork if closed.
+    pub(crate) fn focus_or_open_properties(&mut self) {
+        if self.tree.make_active(
+            |_, tile| matches!(tile, egui_tiles::Tile::Pane(PaneKind::TrackProperties)),
+        ) {
+            return;
+        }
+        let new_id = self.tree.tiles.insert_pane(PaneKind::TrackProperties);
+        let artwork_tab_container = self.tree.tiles.iter().find_map(|(&tid, tile)| match tile {
+            egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))
+                if tabs.children.iter().any(|&c| {
+                    matches!(
+                        self.tree.tiles.get(c),
+                        Some(egui_tiles::Tile::Pane(PaneKind::Artwork))
+                    )
+                }) =>
+            {
+                Some(tid)
+            }
+            _ => None,
+        });
+        if let Some(tab_tid) = artwork_tab_container
+            && let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
+                self.tree.tiles.get_mut(tab_tid)
+        {
+            tabs.add_child(new_id);
+        } else if let Some(root_id) = self.tree.root {
+            if let Some(egui_tiles::Tile::Container(c)) = self.tree.tiles.get_mut(root_id) {
+                c.add_child(new_id);
+            } else {
+                let tabs = self.tree.tiles.insert_tab_tile(vec![root_id, new_id]);
+                self.tree.root = Some(tabs);
+            }
+        } else {
+            self.tree.root = Some(new_id);
+        }
+        self.tree.make_active(|tid, _| tid == new_id);
     }
 
     pub(crate) fn has_pane(&self, kind: PaneKind) -> bool {
@@ -845,12 +884,16 @@ impl eframe::App for RustbarApp {
 
         handle_modals_and_dialogs(self, &ctx, &tokens);
 
-        // Adaptive ~60 Hz FPS when visualizers/scrubbing are active; lightweight 10 Hz for time/lyrics otherwise.
+        self.audio
+            .metrics
+            .set_spectrum_active(!self.window_hidden && has_spectrum_pane(&self.tree));
+
+        // Adaptive 60 Hz FPS when visualizers/scrubbing are active; 30 Hz keeps dock meters & playhead smooth.
         if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
             if has_live_visualizer(&self.tree) || self.seeking_ms.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             } else {
-                ctx.request_repaint_after(Duration::from_millis(100));
+                ctx.request_repaint_after(Duration::from_millis(33));
             }
         } else if self.scanning || self.active_bg_jobs > 0 {
             ctx.request_repaint_after(Duration::from_millis(80));

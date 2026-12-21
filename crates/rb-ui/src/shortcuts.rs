@@ -23,10 +23,11 @@ pub enum ShortcutAction {
     Redo,
     ToggleMute,
     CommandPalette,
+    EditTags,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::PlayPause,
         Self::PlaySelected,
         Self::NextTrack,
@@ -43,6 +44,7 @@ impl ShortcutAction {
         Self::Undo,
         Self::Redo,
         Self::ToggleMute,
+        Self::EditTags,
     ];
 
     pub fn label(self) -> &'static str {
@@ -63,6 +65,7 @@ impl ShortcutAction {
             Self::Redo => "Redo Playlist Edit",
             Self::ToggleMute => "Mute / Unmute",
             Self::CommandPalette => "Open Command Palette",
+            Self::EditTags => "Edit Tags / Properties",
         }
     }
 
@@ -134,6 +137,7 @@ pub fn default_shortcuts() -> BTreeMap<ShortcutAction, ShortcutCombo> {
         (ShortcutAction::Redo, ShortcutCombo::new(true, false, false, Key::Y)),
         (ShortcutAction::ToggleMute, ShortcutCombo::new(false, false, false, Key::M)),
         (ShortcutAction::CommandPalette, ShortcutCombo::new(true, false, false, Key::K)),
+        (ShortcutAction::EditTags, ShortcutCombo::new(false, true, false, Key::Enter)),
     ])
 }
 
@@ -245,6 +249,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
     let any_focused = ctx.memory(|m| m.focused().is_some());
     let mut fired: Vec<ShortcutAction> = Vec::new();
     let mut move_delta: isize = 0;
+    let mut move_shift = false;
     let mut reorder_delta: isize = 0;
     let mut clear_filter_or_sel = false;
     let mut seek_delta_ms: i64 = 0;
@@ -277,15 +282,17 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
         if i.key_pressed(Key::ArrowDown) {
             if i.modifiers.alt {
                 reorder_delta = 1;
-            } else {
+            } else if !i.modifiers.ctrl {
                 move_delta = 1;
+                move_shift = i.modifiers.shift;
             }
         }
         if i.key_pressed(Key::ArrowUp) {
             if i.modifiers.alt {
                 reorder_delta = -1;
-            } else {
+            } else if !i.modifiers.ctrl {
                 move_delta = -1;
+                move_shift = i.modifiers.shift;
             }
         }
     });
@@ -308,13 +315,12 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
             ShortcutAction::PrevTrack => app.play_prev(),
             ShortcutAction::JumpToPlaying => {
                 if let Some(row) = app.playback.playing_row_idx {
-                    app.primary_row = Some(row);
-                    app.selected_rows.clear();
-                    app.selected_rows.insert(row);
+                    app.select_single_row(row);
                     app.scroll_to_row = Some(row);
                 }
             }
             ShortcutAction::SelectAll => {
+                app.selection_anchor = None;
                 app.selected_rows.replace((0..app.visible_track_ids.len()).collect());
             }
             ShortcutAction::PlayPause => app.toggle_play_pause(),
@@ -324,6 +330,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
                 }
             }
             ShortcutAction::RemoveSelected => app.remove_selected_from_playlist(),
+            ShortcutAction::EditTags => app.focus_or_open_properties(),
         }
     }
     if clear_filter_or_sel {
@@ -332,7 +339,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
             app.clear_library_browse_filters();
             app.rebuild_visible_rows();
         } else {
-            app.selected_rows.clear();
+            app.clear_playlist_selection();
         }
     }
     if vol_delta != 0.0 {
@@ -348,11 +355,17 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
     if reorder_delta != 0 {
         app.move_selected_rows(reorder_delta);
     } else if move_delta != 0 && !app.visible_track_ids.is_empty() {
-        let cur = app.primary_row.unwrap_or(0) as isize;
-        let next = (cur + move_delta).clamp(0, app.visible_track_ids.len() as isize - 1) as usize;
-        app.primary_row = Some(next);
-        app.selected_rows.clear();
-        app.selected_rows.insert(next);
+        let len = app.visible_track_ids.len();
+        let next = match app.primary_row {
+            Some(cur) => (cur as isize + move_delta).clamp(0, len as isize - 1) as usize,
+            None if move_delta > 0 => 0,
+            None => len - 1,
+        };
+        if move_shift {
+            app.extend_selection_to_row(next, true);
+        } else {
+            app.select_single_row(next);
+        }
         app.scroll_to_row = Some(next);
         if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
             app.tag_draft = None;

@@ -24,6 +24,46 @@ fn cached_status_text(app: &mut RustbarApp) -> Arc<str> {
     text
 }
 
+#[derive(Clone)]
+struct CachedTrackCountSummary {
+    sig: (usize, usize, u64),
+    text: String,
+}
+
+fn cached_count_summary(app: &RustbarApp, ui: &egui::Ui) -> String {
+    let vis_len = app.visible_track_ids.len();
+    let sel_count = app.selected_rows.len();
+    let sel_rev = app.selected_rows.rev();
+    let meta_rev = app.metadata_rev.get();
+    let sig = (vis_len, sel_count, sel_rev ^ meta_rev.rotate_left(17));
+    let cache_id = egui::Id::unique("status_count_summary");
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<CachedTrackCountSummary>(cache_id)
+            .filter(|c| c.sig == sig)
+            .map(|c| c.text)
+    }) {
+        return hit;
+    }
+    let text = if sel_count > 0 {
+        format!(
+            "{vis_len} tracks · {sel_count} selected ({})",
+            format_duration_ms(app.selected_total_duration_ms())
+        )
+    } else {
+        format!("{vis_len} tracks")
+    };
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedTrackCountSummary {
+                sig,
+                text: text.clone(),
+            },
+        );
+    });
+    text
+}
+
 pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let accent = tokens.accent;
 
@@ -36,17 +76,7 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
         )
         .show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let sel_count = app.selected_rows.len();
-                let count_summary = if sel_count > 0 {
-                    format!(
-                        "{} tracks · {} selected ({})",
-                        app.visible_track_ids.len(),
-                        sel_count,
-                        format_duration_ms(app.selected_total_duration_ms())
-                    )
-                } else {
-                    format!("{} tracks", app.visible_track_ids.len())
-                };
+                let count_summary = cached_count_summary(app, ui);
                 let sp = app.audio.metrics.signal_path();
                 let (sp_label, sp_color) = if sp.source_sample_rate == 0 {
                     (format!("Out: {} Hz", sp.output_sample_rate), tokens.text_muted)

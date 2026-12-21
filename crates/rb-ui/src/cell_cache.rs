@@ -9,6 +9,7 @@ pub(crate) struct CellCache {
     map: HashMap<TrackId, (u64, CachedRowCells)>,
     order: VecDeque<(TrackId, u64)>,
     tick: u64,
+    frame_scoped: bool,
     max_entries: usize,
 }
 
@@ -24,18 +25,28 @@ impl CellCache {
             map: HashMap::with_capacity(max_entries.min(512)),
             order: VecDeque::with_capacity(max_entries.min(512)),
             tick: 0,
+            frame_scoped: false,
             max_entries: max_entries.max(1),
         }
     }
 
+    pub(crate) fn begin_frame(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
+        self.frame_scoped = true;
+    }
+
     pub(crate) fn get(&mut self, tid: &TrackId) -> Option<CachedRowCells> {
         let entry = self.map.get_mut(tid)?;
-        self.tick = self.tick.wrapping_add(1);
-        entry.0 = self.tick;
         let cloned = Arc::clone(&entry.1);
-        self.order.push_back((*tid, self.tick));
-        if self.order.len() > self.max_entries.saturating_mul(2) {
-            self.compact_order();
+        if !self.frame_scoped {
+            self.tick = self.tick.wrapping_add(1);
+        }
+        if !self.frame_scoped || entry.0 != self.tick {
+            entry.0 = self.tick;
+            self.order.push_back((*tid, self.tick));
+            if self.order.len() > self.max_entries.saturating_mul(2) {
+                self.compact_order();
+            }
         }
         Some(cloned)
     }
@@ -44,7 +55,9 @@ impl CellCache {
         if !self.map.contains_key(&tid) && self.map.len() >= self.max_entries {
             self.evict_one();
         }
-        self.tick = self.tick.wrapping_add(1);
+        if !self.frame_scoped {
+            self.tick = self.tick.wrapping_add(1);
+        }
         self.map.insert(tid, (self.tick, val));
         self.order.push_back((tid, self.tick));
         if self.order.len() > self.max_entries.saturating_mul(2) {

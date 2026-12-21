@@ -7,6 +7,7 @@ use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Tra
 use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryDb, LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::warn;
 
 impl RustbarApp {
@@ -16,15 +17,17 @@ impl RustbarApp {
             if t.subsong_index.is_none() {
                 self.path_index.insert(t.path.clone(), tid);
             }
+            let arc_t = Arc::new(t);
             if let Some(&idx) = self.track_index.get(&tid) {
-                self.tracks[idx] = t;
+                self.tracks[idx] = arc_t;
             } else {
                 let idx = self.tracks.len();
-                self.tracks.push(t);
+                self.tracks.push(arc_t);
                 self.track_index.insert(tid, idx);
             }
             self.invalidate_cell_cache_for(tid);
         }
+        self.cached_lib_snapshot = None;
     }
 
     pub(crate) fn trigger_rescan(&mut self, extra_roots: Vec<PathBuf>) {
@@ -137,12 +140,13 @@ impl RustbarApp {
                     }
                     if let Some(&idx) = self.track_index.get(&tid) {
                         track.in_library = self.tracks[idx].in_library;
-                        self.tracks[idx] = track;
+                        self.tracks[idx] = Arc::new(track);
                     } else {
                         let idx = self.tracks.len();
-                        self.tracks.push(track);
+                        self.tracks.push(Arc::new(track));
                         self.track_index.insert(tid, idx);
                     }
+                    self.cached_lib_snapshot = None;
                     self.cell_cache.borrow_mut().remove(&tid);
                     Some(tid)
                 }

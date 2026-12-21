@@ -227,13 +227,13 @@ impl ArtworkCache {
         None
     }
 
-    pub(crate) fn get_or_request_full(
+    pub(crate) fn get_or_request_full_with_size(
         &mut self,
         track_id: TrackId,
         path: &Path,
-    ) -> Option<TextureId> {
+    ) -> Option<(TextureId, egui::Vec2)> {
         if let Some(entry) = self.full.get_mut(&track_id) {
-            let tex_id = entry.value.id();
+            let res = (entry.value.id(), entry.value.resolution_vec2());
             let updated = if entry.last_used != self.tick {
                 entry.last_used = self.tick;
                 true
@@ -246,7 +246,7 @@ impl ArtworkCache {
                     compact_order(&self.full, &mut self.full_order);
                 }
             }
-            return Some(tex_id);
+            return Some(res);
         }
         if !self.pending_full.contains(&track_id) && !self.failed_full.contains(&track_id) {
             if let Err(e) = self.req_tx.send(ArtworkRequest::Full {

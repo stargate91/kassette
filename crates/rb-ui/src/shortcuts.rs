@@ -334,7 +334,9 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
         }
     }
     if clear_filter_or_sel {
-        if app.properties_modal_open {
+        if app.artwork_fullscreen {
+            app.close_artwork_fullscreen(ctx);
+        } else if app.properties_modal_open {
             app.properties_modal_open = false;
             app.properties_modal_ids.clear();
         } else if !app.search_query.is_empty() || app.has_library_browse_filter() {

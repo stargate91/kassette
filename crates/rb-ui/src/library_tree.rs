@@ -1,6 +1,7 @@
 use rb_core::{TagMap, Track, TrackId};
 use rb_titlefmt::QueryExpr;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -232,7 +233,7 @@ fn make_track_leaf_nodes(
 pub(crate) fn filter_library_tree(
     nodes: &[LibraryTreeNode],
     raw_query: &str,
-    tracks: &[Track],
+    tracks: &[impl Borrow<Track>],
     track_index: &HashMap<TrackId, usize>,
 ) -> Vec<LibraryTreeNode> {
     let q_trim = raw_query.trim();
@@ -274,7 +275,7 @@ fn filter_nodes_recursive(
     nodes: &[LibraryTreeNode],
     expr: Option<&QueryExpr>,
     needle: &str,
-    tracks: &[Track],
+    tracks: &[impl Borrow<Track>],
     track_index: &HashMap<TrackId, usize>,
 ) -> Vec<LibraryTreeNode> {
     let mut out = Vec::new();
@@ -284,6 +285,7 @@ fn filter_nodes_recursive(
                 || track_index
                     .get(&tid)
                     .and_then(|&i| tracks.get(i))
+                    .map(Borrow::borrow)
                     .is_some_and(|t| track_matches_library_filter(t, expr, needle));
             if matches_leaf {
                 out.push(node.clone());
@@ -407,23 +409,29 @@ fn relative_folder_segments(track: &Track, roots: &[PathBuf]) -> Vec<String> {
 }
 
 pub(crate) fn build_library_tree(
-    tracks: &[Track],
+    tracks: &[impl Borrow<Track>],
     mode: LibraryViewMode,
     roots: &[PathBuf],
 ) -> Vec<LibraryTreeNode> {
     let track_map: HashMap<TrackId, &Track> = tracks
         .iter()
+        .map(Borrow::borrow)
         .filter(|t| t.in_library)
         .map(|t| (t.id, t))
         .collect();
-    let lib_tracks = tracks.iter().filter(|t| t.in_library);
+    let lib_tracks = tracks.iter().map(Borrow::borrow).filter(|t| t.in_library);
+    let mut alb_buf = String::with_capacity(64);
+    let mut art_buf = String::with_capacity(64);
     match mode {
         LibraryViewMode::ArtistAlbum => {
             let mut tree: BTreeMap<String, BTreeMap<String, Vec<TrackId>>> = BTreeMap::new();
             for t in lib_tracks {
-                let alb = {
-                    let a = rb_titlefmt::resolve_field("album", t).text;
-                    if a.is_empty() { "[Single Tracks]".into() } else { a }
+                alb_buf.clear();
+                rb_titlefmt::resolve_field_into("album", t, &mut alb_buf);
+                let alb = if alb_buf.is_empty() {
+                    "[Single Tracks]".to_string()
+                } else {
+                    alb_buf.clone()
                 };
                 for art in resolve_library_artists(t) {
                     tree.entry(art).or_default().entry(alb.clone()).or_default().push(t.id);
@@ -465,9 +473,12 @@ pub(crate) fn build_library_tree(
         LibraryViewMode::Album => {
             let mut map: BTreeMap<String, Vec<TrackId>> = BTreeMap::new();
             for t in lib_tracks {
-                let alb = {
-                    let a = rb_titlefmt::resolve_field("album", t).text;
-                    if a.is_empty() { "[Single Tracks]".into() } else { a }
+                alb_buf.clear();
+                rb_titlefmt::resolve_field_into("album", t, &mut alb_buf);
+                let alb = if alb_buf.is_empty() {
+                    "[Single Tracks]".to_string()
+                } else {
+                    alb_buf.clone()
                 };
                 map.entry(alb).or_default().push(t.id);
             }
@@ -530,10 +541,15 @@ pub(crate) fn build_library_tree(
                     };
                     vec![label]
                 };
-                let art = rb_titlefmt::resolve_field("album artist", t).text;
-                let alb = {
-                    let a = rb_titlefmt::resolve_field("album", t).text;
-                    if a.is_empty() { "[Single Tracks]".into() } else { a }
+                art_buf.clear();
+                rb_titlefmt::resolve_field_into("album artist", t, &mut art_buf);
+                alb_buf.clear();
+                rb_titlefmt::resolve_field_into("album", t, &mut alb_buf);
+                let art = art_buf.clone();
+                let alb = if alb_buf.is_empty() {
+                    "[Single Tracks]".to_string()
+                } else {
+                    alb_buf.clone()
                 };
                 let sub_label = if art.is_empty() {
                     alb.clone()

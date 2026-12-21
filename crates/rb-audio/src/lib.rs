@@ -122,6 +122,7 @@ pub struct SharedPlaybackMetrics {
     pub(crate) flush_req: AtomicU64,
     pub(crate) flush_ack: AtomicU64,
     pub(crate) spectrum_active: AtomicBool,
+    pub(crate) scope_active: AtomicBool,
     pub(crate) playing_uses_ffmpeg: AtomicBool,
     pub(crate) volume_bits: AtomicU32,
     pub(crate) peak_left_bits: AtomicU32,
@@ -169,6 +170,7 @@ impl Default for SharedPlaybackMetrics {
             flush_req: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
             spectrum_active: AtomicBool::new(true),
+            scope_active: AtomicBool::new(true),
             playing_uses_ffmpeg: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0_f32.to_bits()),
             peak_left_bits: AtomicU32::new(0.0_f32.to_bits()),
@@ -205,6 +207,10 @@ impl SharedPlaybackMetrics {
 
     pub fn set_spectrum_active(&self, active: bool) {
         self.spectrum_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn set_scope_active(&self, active: bool) {
+        self.scope_active.store(active, Ordering::Relaxed);
     }
 
     pub fn is_ffmpeg_active(&self) -> bool {
@@ -321,12 +327,14 @@ impl SharedPlaybackMetrics {
         self.rms_right_bits
             .store((sum_sq_r * inv_f).sqrt().to_bits(), Ordering::Relaxed);
 
-        for (i, slot) in self.scope.iter().enumerate() {
-            let f_idx = (i * frames) / SCOPE_SAMPLES;
-            let base = f_idx * ch;
-            let l = slice[base];
-            let r = if ch > 1 { slice[base + 1] } else { l };
-            slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
+        if self.scope_active.load(Ordering::Relaxed) {
+            for (i, slot) in self.scope.iter().enumerate() {
+                let f_idx = (i * frames) / SCOPE_SAMPLES;
+                let base = f_idx * ch;
+                let l = slice[base];
+                let r = if ch > 1 { slice[base + 1] } else { l };
+                slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
+            }
         }
     }
 

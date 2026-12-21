@@ -159,7 +159,7 @@ impl RustbarApp {
             match msg {
                 BgJobMsg::ScanDone { stats, tracks } => {
                     self.scanning = false;
-                    self.tracks = tracks;
+                    self.tracks = tracks.into_iter().map(Arc::new).collect();
                     self.rebuild_track_index();
                     if stats.tracks_updated > 0 || stats.cue_tracks_added > 0 {
                         self.artwork_cache.borrow_mut().invalidate_all();
@@ -228,7 +228,7 @@ impl RustbarApp {
                     tracks,
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.tracks = tracks;
+                    self.tracks = tracks.into_iter().map(Arc::new).collect();
                     self.rebuild_track_index();
                     self.rebuild_visible_rows();
                     self.log(format!(
@@ -427,7 +427,7 @@ impl RustbarApp {
                         if let Some(&idx) = self.track_index.get(&updated.id) {
                             self.invalidate_cell_cache_for(updated.id);
                             self.artwork_cache.borrow_mut().invalidate_track(&updated);
-                            self.tracks[idx] = updated;
+                            self.tracks[idx] = Arc::new(updated);
                         }
                     }
                     if saved > 0 {
@@ -484,14 +484,15 @@ impl RustbarApp {
                             self.path_index.insert(t.path.clone(), tid);
                         }
                         if let Some(&idx) = self.track_index.get(&tid) {
-                            self.tracks[idx] = t;
+                            self.tracks[idx] = Arc::new(t);
                         } else {
                             let idx = self.tracks.len();
-                            self.tracks.push(t);
+                            self.tracks.push(Arc::new(t));
                             self.track_index.insert(tid, idx);
                             added_new = true;
                         }
                     }
+                    self.cached_lib_snapshot = None;
                     if added_new {
                         let lib_ids: Vec<TrackId> = self
                             .tracks
@@ -535,7 +536,7 @@ impl RustbarApp {
             Ok(tid) => {
                 track.id = tid;
                 if let Some(&idx) = self.track_index.get(&tid) {
-                    self.tracks[idx] = track.clone();
+                    self.tracks[idx] = Arc::new(track.clone());
                 }
                 self.invalidate_cell_cache_for(tid);
                 self.log(format!(
@@ -557,7 +558,7 @@ impl RustbarApp {
         let mut updated_batch = Vec::with_capacity(count);
         for u in updates {
             if let Some(&idx) = self.track_index.get(&u.track_id) {
-                let mut t = self.tracks[idx].clone();
+                let mut t = (*self.tracks[idx]).clone();
                 apply_replay_gain_to_track(
                     &mut t,
                     u.track_gain_db,
@@ -575,7 +576,7 @@ impl RustbarApp {
         for t in updated_batch {
             if let Some(&idx) = self.track_index.get(&t.id) {
                 self.invalidate_cell_cache_for(t.id);
-                self.tracks[idx] = t;
+                self.tracks[idx] = Arc::new(t);
             }
         }
         self.log(format!("Album ReplayGain updated for {count} track(s)."));
@@ -646,9 +647,10 @@ impl RustbarApp {
             self.cell_cache.borrow_mut().remove(&t.id);
             self.artwork_cache.borrow_mut().invalidate_track(&t);
             if let Some(&idx) = self.track_index.get(&t.id) {
-                self.tracks[idx] = t;
+                self.tracks[idx] = Arc::new(t);
             }
         }
+        self.cached_lib_snapshot = None;
         self.rebuild_album_tree();
         self.rebuild_visible_rows();
         self.tag_draft = None;

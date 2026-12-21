@@ -2,6 +2,7 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
 use rb_titlefmt::QueryExpr;
+use std::borrow::Borrow;
 
 #[derive(Default)]
 pub struct AutoplaylistDialog {
@@ -39,7 +40,7 @@ const AUTOPLAYLIST_CHIPS: &[(&str, &str)] = &[
 pub fn show_autoplaylist_dialog(
     ctx: &egui::Context,
     dlg: &mut AutoplaylistDialog,
-    tracks: &[Track],
+    tracks: &[impl Borrow<Track>],
     tokens: &ThemeTokens,
 ) -> Option<(Option<usize>, String, String)> {
     if !dlg.open {
@@ -91,7 +92,11 @@ pub fn show_autoplaylist_dialog(
             let valid = QueryExpr::parse(&dlg.query);
             match &valid {
                 Ok(Some(expr)) => {
-                    let count = tracks.iter().filter(|t| t.in_library && expr.matches(t)).count();
+                    let count = tracks
+                        .iter()
+                        .map(Borrow::borrow)
+                        .filter(|t| t.in_library && expr.matches(t))
+                        .count();
                     ui.label(
                         egui::RichText::new(format!("Matches: {count} track(s)"))
                             .small()

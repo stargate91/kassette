@@ -2,6 +2,7 @@ use crate::RustbarApp;
 use crate::playback_order::{build_shuffle_order, mix_seed, next_index_for_order};
 use rb_audio::AudioCommand;
 use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 /// Owns playback transport state, queue, history, shuffle deck, volume, and ReplayGain settings.
@@ -118,7 +119,7 @@ impl PlaybackController {
         &mut self,
         visible_track_ids: &[TrackId],
         track_index: &HashMap<TrackId, usize>,
-        tracks: &[Track],
+        tracks: &[impl Borrow<Track>],
     ) {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

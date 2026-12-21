@@ -1,4 +1,5 @@
 use rb_core::{PlaybackOrder, Track, TrackId};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone)]
@@ -27,7 +28,7 @@ pub(crate) fn build_shuffle_order(
     order: PlaybackOrder,
     visible: &[TrackId],
     track_index: &HashMap<TrackId, usize>,
-    all_tracks: &[Track],
+    all_tracks: &[impl Borrow<Track>],
     seed: u64,
 ) -> Vec<usize> {
     let len = visible.len();
@@ -39,7 +40,7 @@ pub(crate) fn build_shuffle_order(
             let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
             for (row_idx, &tid) in visible.iter().enumerate() {
                 let key = if let Some(&ti) = track_index.get(&tid)
-                    && let Some(t) = all_tracks.get(ti)
+                    && let Some(t) = all_tracks.get(ti).map(Borrow::borrow)
                 {
                     if order == PlaybackOrder::ShuffleAlbums {
                         let art = rb_titlefmt::resolve_field("album artist", t).text;

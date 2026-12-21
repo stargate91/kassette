@@ -173,6 +173,7 @@ pub(crate) fn handle_modals_and_dialogs(
 
     crate::panes::properties::show_properties_window(app, ctx, tokens);
     show_queue_window(app, ctx, tokens);
+    crate::panes::artwork::show_artwork_fullscreen(app, ctx, tokens);
     show_command_palette(app, ctx, tokens);
 }
 

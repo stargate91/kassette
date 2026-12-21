@@ -295,19 +295,21 @@ pub(crate) fn close_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) -> b
     removed
 }
 
-pub(crate) fn has_live_visualizer(tree: &Tree<PaneKind>) -> bool {
-    tree.active_tiles().into_iter().any(|tid| {
-        matches!(
-            tree.tiles.get(tid),
-            Some(Tile::Pane(PaneKind::Spectrum | PaneKind::VuMeter))
-        )
-    })
-}
-
-pub(crate) fn has_spectrum_pane(tree: &Tree<PaneKind>) -> bool {
-    tree.active_tiles().into_iter().any(|tid| {
-        matches!(tree.tiles.get(tid), Some(Tile::Pane(PaneKind::Spectrum)))
-    })
+/// Returns `(has_spectrum, has_vu_meter)` among currently active (visible) tiles.
+pub(crate) fn active_visualizer_panes(tree: &Tree<PaneKind>) -> (bool, bool) {
+    let mut has_spec = false;
+    let mut has_vu = false;
+    for tid in tree.active_tiles() {
+        match tree.tiles.get(tid) {
+            Some(Tile::Pane(PaneKind::Spectrum)) => has_spec = true,
+            Some(Tile::Pane(PaneKind::VuMeter)) => has_vu = true,
+            _ => {}
+        }
+        if has_spec && has_vu {
+            break;
+        }
+    }
+    (has_spec, has_vu)
 }
 
 pub(crate) fn default_layout_tree() -> Tree<PaneKind> {

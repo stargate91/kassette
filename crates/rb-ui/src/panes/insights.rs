@@ -5,6 +5,7 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, TrackId, format_duration_ms};
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,15 +30,16 @@ pub(crate) struct ListeningInsights {
     pub(crate) recently_added: Vec<TrackId>,
 }
 
-pub(crate) fn compute_listening_insights(tracks: &[Track]) -> ListeningInsights {
+pub(crate) fn compute_listening_insights(tracks: &[impl Borrow<Track>]) -> ListeningInsights {
     let mut out = ListeningInsights::default();
 
     let mut album_map: HashMap<(String, String), (u64, usize, TrackId)> = HashMap::new();
     let mut artist_map: HashMap<String, (u64, usize)> = HashMap::new();
     let mut forgotten: Vec<(i64, u32, TrackId)> = Vec::new();
     let mut recent: Vec<(i64, TrackId)> = Vec::new();
+    let mut artist_buf = String::with_capacity(64);
 
-    for t in tracks.iter().filter(|t| t.in_library) {
+    for t in tracks.iter().map(Borrow::borrow).filter(|t| t.in_library) {
         out.total_tracks += 1;
         let plays = t.play_count as u64;
         out.total_plays += plays;
@@ -48,11 +50,12 @@ pub(crate) fn compute_listening_insights(tracks: &[Track]) -> ListeningInsights 
             out.rated_tracks += 1;
         }
 
-        let artist = rb_titlefmt::resolve_field("album artist", t).text;
-        let artist_key = if artist.trim().is_empty() {
+        artist_buf.clear();
+        rb_titlefmt::resolve_field_into("album artist", t, &mut artist_buf);
+        let artist_key = if artist_buf.trim().is_empty() {
             "Unknown Artist".to_string()
         } else {
-            artist
+            artist_buf.clone()
         };
         let a_entry = artist_map.entry(artist_key.clone()).or_insert((0, 0));
         a_entry.0 += plays;

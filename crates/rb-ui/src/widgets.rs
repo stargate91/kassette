@@ -187,8 +187,9 @@ pub(crate) fn draw_peak_meter(
     left: f32,
     right: f32,
     tokens: &ThemeTokens,
+    width: f32,
 ) {
-    let desired = Vec2::new(56.0, 16.0);
+    let desired = Vec2::new(width.max(32.0), 16.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, tokens.bg_canvas);

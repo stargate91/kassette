@@ -237,12 +237,31 @@ pub(crate) fn show_lyrics_pane(
     };
 
     let accent = tokens.accent;
+    let line_count = app.lyrics.lines.len();
+    let row_h = (ui.text_style_height(&egui::TextStyle::Body) * 1.45).max(26.0);
+    let need_scroll = active_idx.filter(|&a| app.lyrics.last_scrolled != Some(a));
 
     egui::ScrollArea::vertical()
+        .id_salt("lyrics_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add_space(12.0);
-            for (i, line) in app.lyrics.lines.iter().enumerate() {
+        .show_rows(ui, row_h, line_count, |ui, row_range| {
+            if let Some(target_idx) = need_scroll
+                && !row_range.contains(&target_idx)
+            {
+                let stride = row_h + ui.spacing().item_spacing.y;
+                let y = ui.min_rect().top() + target_idx as f32 * stride;
+                let target_rect = Rect::from_min_size(
+                    Pos2::new(ui.min_rect().left(), y),
+                    Vec2::new(10.0, row_h),
+                );
+                ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                app.lyrics.last_scrolled = Some(target_idx);
+            }
+            let row_w = ui.available_width().max(40.0);
+            for i in row_range {
+                let Some(line) = app.lyrics.lines.get(i) else {
+                    continue;
+                };
                 let is_cur = active_idx == Some(i);
                 let txt = if line.text.is_empty() { " " } else { line.text.as_str() };
                 let mut rt = RichText::new(txt);
@@ -259,22 +278,21 @@ pub(crate) fn show_lyrics_pane(
                 } else {
                     rt = rt.size(13.5).color(tokens.text_primary);
                 }
-                ui.vertical_centered(|ui| {
-                    let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
-                    if is_cur && app.lyrics.last_scrolled != Some(i) {
-                        app.lyrics.last_scrolled = Some(i);
-                        resp.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if resp.clicked()
-                        && is_active_playing
-                        && let Some(ts) = line.timestamp_ms
-                    {
-                        action.seek_ms = Some(ts);
-                    }
-                });
-                ui.add_space(4.0);
+                let resp = ui.add_sized(
+                    [row_w, row_h],
+                    egui::Label::new(rt).truncate().sense(Sense::click()),
+                );
+                if is_cur && app.lyrics.last_scrolled != Some(i) {
+                    app.lyrics.last_scrolled = Some(i);
+                    resp.scroll_to_me(Some(egui::Align::Center));
+                }
+                if resp.clicked()
+                    && is_active_playing
+                    && let Some(ts) = line.timestamp_ms
+                {
+                    action.seek_ms = Some(ts);
+                }
             }
-            ui.add_space(16.0);
         });
 }
 

@@ -105,8 +105,9 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                 };
                 if ok_db {
                     if let Some(&idx) = app.track_index.get(&tid) {
-                        app.tracks[idx].play_count += 1;
-                        app.tracks[idx].last_played_unix_secs = Some(now_unix);
+                        let trk = std::sync::Arc::make_mut(&mut app.tracks[idx]);
+                        trk.play_count += 1;
+                        trk.last_played_unix_secs = Some(now_unix);
                         app.cell_cache.borrow_mut().remove(&tid);
                     }
                     app.invalidate_insights();
@@ -135,21 +136,24 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
             }
             AudioEvent::StreamMetadata { track_id, title } => {
                 if let Some(&idx) = app.track_index.get(&track_id) {
-                    if let Some((artist, song)) = title.split_once(" - ") {
-                        let art = artist.trim();
-                        let t_str = song.trim();
-                        if !art.is_empty() && !t_str.is_empty() {
-                            app.tracks[idx].tags.set_single("ARTIST", art.to_string());
-                            app.tracks[idx].tags.set_single("TITLE", t_str.to_string());
+                    {
+                        let trk = std::sync::Arc::make_mut(&mut app.tracks[idx]);
+                        if let Some((artist, song)) = title.split_once(" - ") {
+                            let art = artist.trim();
+                            let t_str = song.trim();
+                            if !art.is_empty() && !t_str.is_empty() {
+                                trk.tags.set_single("ARTIST", art.to_string());
+                                trk.tags.set_single("TITLE", t_str.to_string());
+                            } else {
+                                trk.tags.set_single("TITLE", title.clone());
+                            }
                         } else {
-                            app.tracks[idx].tags.set_single("TITLE", title.clone());
+                            trk.tags.set_single("TITLE", title.clone());
                         }
-                    } else {
-                        app.tracks[idx].tags.set_single("TITLE", title.clone());
                     }
                     app.invalidate_cell_cache_for(track_id);
                     if app.playback.playing_track_id == Some(track_id) {
-                        let t = app.tracks[idx].clone();
+                        let t = std::sync::Arc::clone(&app.tracks[idx]);
                         let title_win = app.window_title_pattern.evaluate(&t);
                         app.current_window_title = title_win.clone();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));

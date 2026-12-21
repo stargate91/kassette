@@ -551,7 +551,7 @@ pub(crate) fn spawn_build_accent_icons(accent: [u8; 3], tx: Sender<BgJobMsg>) {
 
 pub(crate) fn spawn_rebuild_album_tree(
     gen_id: u64,
-    tracks: Vec<Track>,
+    tracks: Arc<Vec<Arc<Track>>>,
     mode: LibraryViewMode,
     roots: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
@@ -564,7 +564,7 @@ pub(crate) fn spawn_rebuild_album_tree(
 
 pub(crate) fn spawn_rebuild_album_cards(
     gen_id: u64,
-    tracks: Vec<Track>,
+    tracks: Arc<Vec<Arc<Track>>>,
     tx: Sender<BgJobMsg>,
 ) {
     std::thread::spawn(move || {
@@ -573,7 +573,11 @@ pub(crate) fn spawn_rebuild_album_cards(
     });
 }
 
-pub(crate) fn spawn_rebuild_insights(gen_id: u64, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_rebuild_insights(
+    gen_id: u64,
+    tracks: Arc<Vec<Arc<Track>>>,
+    tx: Sender<BgJobMsg>,
+) {
     std::thread::spawn(move || {
         let insights = Arc::new(compute_listening_insights(&tracks));
         let _ = tx.send(BgJobMsg::InsightsReady { gen_id, insights });

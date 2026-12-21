@@ -4,7 +4,60 @@ use crate::panes::{PaneKind, PendingAction};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Vec2};
-use rb_core::format_duration_ms;
+use rb_core::{TrackId, format_duration_ms};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct QueueLabelCache {
+    rev: u64,
+    entries: Arc<std::sync::Mutex<HashMap<TrackId, String>>>,
+}
+
+fn cached_queue_row_body(app: &RustbarApp, ui: &egui::Ui, tid: TrackId) -> Option<String> {
+    let rev = app.metadata_rev.get();
+    let cache_id = egui::Id::unique("queue_row_label_cache");
+    let map_arc = ui.ctx().data_mut(|d| {
+        let existing = d
+            .get_temp::<QueueLabelCache>(cache_id)
+            .filter(|c| c.rev == rev)
+            .map(|c| Arc::clone(&c.entries));
+        if let Some(m) = existing {
+            m
+        } else {
+            let fresh = Arc::new(std::sync::Mutex::new(HashMap::new()));
+            d.insert_temp(
+                cache_id,
+                QueueLabelCache {
+                    rev,
+                    entries: Arc::clone(&fresh),
+                },
+            );
+            fresh
+        }
+    });
+    if let Ok(guard) = map_arc.lock()
+        && let Some(hit) = guard.get(&tid)
+    {
+        return Some(hit.clone());
+    }
+    let t = app.get_track(tid)?;
+    let title = rb_titlefmt::resolve_field("title", t).text;
+    let artist = rb_titlefmt::resolve_field("artist", t).text;
+    let dur = format_duration_ms(t.effective_duration_ms());
+    let body = if artist.is_empty() {
+        format!("{title} ({dur})")
+    } else {
+        format!("{artist} - {title} ({dur})")
+    };
+    if let Ok(mut guard) = map_arc.lock() {
+        if guard.len() >= 1024 {
+            guard.clear();
+        }
+        guard.insert(tid, body.clone());
+    }
+    Some(body)
+}
 
 pub(crate) fn show_queue_pane(
     app: &RustbarApp,
@@ -97,17 +150,10 @@ fn draw_queue_contents(
                 let Some(&tid) = app.playback.queue.get(idx) else {
                     continue;
                 };
-                let Some(t) = app.get_track(tid) else {
+                let Some(body) = cached_queue_row_body(app, ui, tid) else {
                     continue;
                 };
-                let title = rb_titlefmt::resolve_field("title", t).text;
-                let artist = rb_titlefmt::resolve_field("artist", t).text;
-                let dur = format_duration_ms(t.effective_duration_ms());
-                let label = if artist.is_empty() {
-                    format!("{}. {} ({})", idx + 1, title, dur)
-                } else {
-                    format!("{}. {} - {} ({})", idx + 1, artist, title, dur)
-                };
+                let label = format!("{}. {body}", idx + 1);
 
                 ui.horizontal(|ui| {
                     if ui

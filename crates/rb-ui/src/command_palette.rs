@@ -65,6 +65,20 @@ pub(crate) struct PaletteItem {
     pub(crate) action: PaletteAction,
 }
 
+fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() && haystack.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(nb.len())
+            .any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 pub(crate) fn filter_palette_items(
     items: Vec<PaletteItem>,
     query: &str,
@@ -78,13 +92,15 @@ pub(crate) fn filter_palette_items(
     let mut scored: Vec<(i32, PaletteItem)> = items
         .into_iter()
         .filter_map(|item| {
-            let lbl = item.label.to_ascii_lowercase();
-            let cat = item.category.to_ascii_lowercase();
-            let hint = item.hint.to_ascii_lowercase();
-            let hay = format!("{cat} {lbl} {hint}");
-            if !terms.iter().all(|t| hay.contains(t)) {
+            let all_match = terms.iter().all(|t| {
+                contains_icase(&item.label, t)
+                    || contains_icase(item.category, t)
+                    || contains_icase(&item.hint, t)
+            });
+            if !all_match {
                 return None;
             }
+            let lbl = item.label.to_ascii_lowercase();
             let mut score = 0_i32;
             if lbl.starts_with(&q) {
                 score += 100;
@@ -299,9 +315,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
     if !q.is_empty() {
         let mut album_hits = 0usize;
         for card in app.cached_album_cards.iter() {
-            if card.album.to_ascii_lowercase().contains(&q)
-                || card.artist.to_ascii_lowercase().contains(&q)
-            {
+            if card.album_lower.contains(&q) || card.artist_lower.contains(&q) {
                 items.push(PaletteItem {
                     category: "Album",
                     label: format!("{} — {}", card.artist, card.album),
@@ -321,18 +335,20 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
 
     if q.len() >= 2 {
         let mut track_hits = 0usize;
+        let mut title_buf = String::with_capacity(64);
+        let mut artist_buf = String::with_capacity(64);
         for t in app.tracks.iter().filter(|t| t.in_library) {
-            let title = rb_titlefmt::resolve_field("title", t).text;
-            let artist = rb_titlefmt::resolve_field("artist", t).text;
-            if title.to_ascii_lowercase().contains(&q)
-                || artist.to_ascii_lowercase().contains(&q)
-            {
+            title_buf.clear();
+            rb_titlefmt::resolve_field_into("title", t, &mut title_buf);
+            artist_buf.clear();
+            rb_titlefmt::resolve_field_into("artist", t, &mut artist_buf);
+            if contains_icase(&title_buf, &q) || contains_icase(&artist_buf, &q) {
                 items.push(PaletteItem {
                     category: "Track",
-                    label: if artist.is_empty() {
-                        title
+                    label: if artist_buf.is_empty() {
+                        title_buf.clone()
                     } else {
-                        format!("{artist} — {title}")
+                        format!("{artist_buf} — {title_buf}")
                     },
                     hint: t.audio.codec.clone(),
                     action: PaletteAction::PlayTrack(t.id),

@@ -1,6 +1,7 @@
 use crate::library_tree::resolve_library_artists;
 use rb_core::{Track, TrackId};
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -48,26 +49,34 @@ pub(crate) struct AlbumCard {
     pub(crate) codec: String,
 }
 
-pub(crate) fn build_album_cards(tracks: &[Track]) -> Vec<AlbumCard> {
+pub(crate) fn build_album_cards(tracks: &[impl Borrow<Track>]) -> Vec<AlbumCard> {
     let mut map: BTreeMap<(String, String), AlbumCard> = BTreeMap::new();
-    for t in tracks.iter().filter(|t| t.in_library) {
-        let artist = rb_titlefmt::resolve_field("album artist", t).text;
-        let album_raw = rb_titlefmt::resolve_field("album", t).text;
-        let album = if album_raw.is_empty() {
-            "[Single Tracks]".to_string()
+    let mut artist_buf = String::with_capacity(64);
+    let mut album_buf = String::with_capacity(64);
+    for t_item in tracks {
+        let t = t_item.borrow();
+        if !t.in_library {
+            continue;
+        }
+        artist_buf.clear();
+        rb_titlefmt::resolve_field_into("album artist", t, &mut artist_buf);
+        album_buf.clear();
+        rb_titlefmt::resolve_field_into("album", t, &mut album_buf);
+        let album_str = if album_buf.is_empty() {
+            "[Single Tracks]"
         } else {
-            album_raw
+            album_buf.as_str()
         };
-        let artist_lower = artist.to_ascii_lowercase();
-        let album_lower = album.to_ascii_lowercase();
+        let artist_lower = artist_buf.to_ascii_lowercase();
+        let album_lower = album_str.to_ascii_lowercase();
         let key = (artist_lower.clone(), album_lower.clone());
-        let year = t.tags.get_first("DATE").unwrap_or("").to_string();
+        let year = t.tags.get_first("DATE").unwrap_or("");
         let entry = map.entry(key).or_insert_with(|| AlbumCard {
-            artist: artist.clone(),
-            album: album.clone(),
+            artist: artist_buf.clone(),
+            album: album_str.to_string(),
             artist_lower,
             album_lower,
-            year: year.clone(),
+            year: year.to_string(),
             sample_track_id: t.id,
             track_ids: Vec::new(),
             total_ms: 0,
@@ -76,7 +85,7 @@ pub(crate) fn build_album_cards(tracks: &[Track]) -> Vec<AlbumCard> {
             codec: t.audio.codec.clone(),
         });
         if entry.year.is_empty() && !year.is_empty() {
-            entry.year = year;
+            entry.year = year.to_string();
         }
         entry.track_ids.push(t.id);
         entry.total_ms = entry.total_ms.saturating_add(t.effective_duration_ms());
@@ -114,12 +123,13 @@ pub(crate) fn track_matches_album_filter(
 }
 
 pub(crate) fn tracks_matching_album(
-    tracks: &[Track],
+    tracks: &[impl Borrow<Track>],
     artist: &str,
     album: Option<&str>,
 ) -> Vec<TrackId> {
     tracks
         .iter()
+        .map(Borrow::borrow)
         .filter(|t| t.in_library && track_matches_album_filter(t, artist, album))
         .map(|t| t.id)
         .collect()

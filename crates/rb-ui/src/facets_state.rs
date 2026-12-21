@@ -45,15 +45,15 @@ impl FacetState {
     }
 
     pub(crate) fn matches_track(&self, track: &Track, up_to_col: usize) -> bool {
+        let mut vals = Vec::with_capacity(4);
+        let mut scratch = String::with_capacity(64);
         for col in 0..up_to_col.min(self.selected.len()) {
             if let Some(ref target) = self.selected[col]
                 && let Some(Some(tf)) = self.compiled.get(col)
             {
                 let pat = self.patterns.get(col).map(String::as_str).unwrap_or("");
-                if !eval_facet_values(pat, tf, track)
-                    .iter()
-                    .any(|val| val == target)
-                {
+                eval_facet_values_into(pat, tf, track, &mut vals, &mut scratch);
+                if !vals.iter().any(|val| val == target) {
                     return false;
                 }
             }
@@ -75,9 +75,9 @@ fn compile_facet_patterns(patterns: &[String]) -> Vec<Option<TitleFormat>> {
         .collect()
 }
 
-pub(crate) fn eval_facet_value(tf: &TitleFormat, track: &Track) -> String {
-    let raw = tf.evaluate(track);
-    let trimmed = raw.trim();
+fn eval_facet_value_into(tf: &TitleFormat, track: &Track, scratch: &mut String) -> String {
+    tf.evaluate_into(track, scratch);
+    let trimmed = scratch.trim();
     if trimmed.is_empty() {
         "[Unknown]".to_string()
     } else {
@@ -85,38 +85,47 @@ pub(crate) fn eval_facet_value(tf: &TitleFormat, track: &Track) -> String {
     }
 }
 
-pub(crate) fn eval_facet_values(pattern: &str, tf: &TitleFormat, track: &Track) -> Vec<String> {
-    let pat_norm = pattern.trim().to_ascii_lowercase();
-    match pat_norm.as_str() {
-        "%artist%" => {
-            let mut out = Vec::new();
-            for v in track.tags.get_all("ARTIST") {
-                for part in TagMap::split_multi_value(v) {
-                    push_unique_ci(&mut out, &part);
-                }
-            }
-            if out.is_empty() {
-                vec![eval_facet_value(tf, track)]
-            } else {
-                out
-            }
-        }
-        "%album artist%" | "%albumartist%" => resolve_library_artists(track),
-        "%genre%" => {
-            let mut out = Vec::new();
-            for v in track.tags.get_all("GENRE") {
-                for part in TagMap::split_multi_value(v) {
-                    push_unique_ci(&mut out, &part);
-                }
-            }
-            if out.is_empty() {
-                vec!["[Unknown]".to_string()]
-            } else {
-                out
+pub(crate) fn eval_facet_values_into(
+    pattern: &str,
+    tf: &TitleFormat,
+    track: &Track,
+    out: &mut Vec<String>,
+    scratch: &mut String,
+) {
+    out.clear();
+    let trimmed = pattern.trim();
+    if trimmed.eq_ignore_ascii_case("%artist%") {
+        for v in track.tags.get_all("ARTIST") {
+            for part in TagMap::split_multi_value(v) {
+                push_unique_ci(out, &part);
             }
         }
-        _ => vec![eval_facet_value(tf, track)],
+        if out.is_empty() {
+            out.push(eval_facet_value_into(tf, track, scratch));
+        }
+    } else if trimmed.eq_ignore_ascii_case("%album artist%")
+        || trimmed.eq_ignore_ascii_case("%albumartist%")
+    {
+        *out = resolve_library_artists(track);
+    } else if trimmed.eq_ignore_ascii_case("%genre%") {
+        for v in track.tags.get_all("GENRE") {
+            for part in TagMap::split_multi_value(v) {
+                push_unique_ci(out, &part);
+            }
+        }
+        if out.is_empty() {
+            out.push("[Unknown]".to_string());
+        }
+    } else {
+        out.push(eval_facet_value_into(tf, track, scratch));
     }
+}
+
+pub(crate) fn eval_facet_values(pattern: &str, tf: &TitleFormat, track: &Track) -> Vec<String> {
+    let mut out = Vec::with_capacity(4);
+    let mut scratch = String::with_capacity(64);
+    eval_facet_values_into(pattern, tf, track, &mut out, &mut scratch);
+    out
 }
 
 impl RustbarApp {
@@ -139,7 +148,14 @@ impl RustbarApp {
         {
             self.facets.recompile();
         }
-        let mut pool: Vec<&Track> = self.tracks.iter().filter(|t| t.in_library).collect();
+        let mut pool: Vec<&Track> = self
+            .tracks
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|t| t.in_library)
+            .collect();
+        let mut vals = Vec::with_capacity(4);
+        let mut scratch = String::with_capacity(64);
         for col in 0..col_count {
             let Some(Some(tf)) = self.facets.compiled.get(col) else {
                 self.facets.cached_cols[col].clear();
@@ -150,7 +166,8 @@ impl RustbarApp {
             if let Some(target) = self.facets.selected.get(col).and_then(|s| s.as_ref()) {
                 pool.retain(|&t| {
                     let mut matched = false;
-                    for val in eval_facet_values(pat, tf, t) {
+                    eval_facet_values_into(pat, tf, t, &mut vals, &mut scratch);
+                    for val in vals.drain(..) {
                         if &val == target {
                             matched = true;
                         }
@@ -160,7 +177,8 @@ impl RustbarApp {
                 });
             } else {
                 for &t in &pool {
-                    for val in eval_facet_values(pat, tf, t) {
+                    eval_facet_values_into(pat, tf, t, &mut vals, &mut scratch);
+                    for val in vals.drain(..) {
                         *counts.entry(val).or_insert(0) += 1;
                     }
                 }

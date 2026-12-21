@@ -21,6 +21,7 @@ pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) grouped: bool,
     pub(super) table_x_range: (f32, f32),
     pub(super) last_eval_row: Option<(TrackId, Arc<Vec<Vec<StyledSpan>>>)>,
+    pub(super) col0_buf: String,
 }
 
 impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
@@ -202,10 +203,10 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             draw_track_context_menu(self.app, self.action, ui, row_idx, track, self.can_reorder);
         });
 
-        let col0_text = if cell.col_nr == 0 {
-            format_col0_text(self.app, row_idx, tid, is_playing)
+        let col0_text: &str = if cell.col_nr == 0 {
+            format_col0_into(self.app, row_idx, tid, is_playing, &mut self.col0_buf)
         } else {
-            String::new()
+            ""
         };
         let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
             &[]
@@ -233,7 +234,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             is_playing,
             is_rating_stars_col,
             hover_star,
-            &col0_text,
+            col0_text,
             spans,
         );
     }
@@ -273,13 +274,22 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     }
 }
 
-fn format_col0_text(app: &RustbarApp, row_idx: usize, tid: TrackId, is_playing: bool) -> String {
+fn format_col0_into<'a>(
+    app: &'a RustbarApp,
+    row_idx: usize,
+    tid: TrackId,
+    is_playing: bool,
+    buf: &'a mut String,
+) -> &'a str {
     if let Some(q_lbl) = app.playback.queue_label(tid) {
-        q_lbl.to_string()
+        q_lbl
     } else if is_playing {
-        String::new()
+        ""
     } else {
-        format!("{}", row_idx + 1)
+        buf.clear();
+        use std::fmt::Write;
+        let _ = write!(buf, "{}", row_idx + 1);
+        buf.as_str()
     }
 }
 

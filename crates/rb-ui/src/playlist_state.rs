@@ -1,6 +1,7 @@
 use crate::RustbarApp;
 use crate::album_cards::track_matches_album_filter;
 use crate::playback_order::{PlaylistSnapshot, mix_seed, reorder_selected_indices};
+use rayon::prelude::*;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_titlefmt::QueryExpr;
 use std::collections::{BTreeSet, HashSet};
@@ -55,17 +56,20 @@ pub(crate) fn build_display_rows<'a>(
     let mut rows = Vec::new();
     let mut idx = 0;
     let len = visible_track_ids.len();
+    let mut n_art_buf = String::with_capacity(64);
+    let mut n_alb_buf = String::with_capacity(64);
     while idx < len {
         let Some(first) = lookup(visible_track_ids[idx]) else {
             idx += 1;
             continue;
         };
         let artist = rb_titlefmt::resolve_field("album artist", first).text;
-        let album_raw = rb_titlefmt::resolve_field("album", first).text;
-        let album = if album_raw.is_empty() {
+        n_alb_buf.clear();
+        rb_titlefmt::resolve_field_into("album", first, &mut n_alb_buf);
+        let album = if n_alb_buf.is_empty() {
             "[Single Tracks]".to_string()
         } else {
-            album_raw
+            n_alb_buf.clone()
         };
         let date = first.tags.get_first("DATE").unwrap_or("").to_string();
         let codec = first.audio.codec.clone();
@@ -76,14 +80,16 @@ pub(crate) fn build_display_rows<'a>(
             let Some(nxt) = lookup(visible_track_ids[end]) else {
                 break;
             };
-            let n_art = rb_titlefmt::resolve_field("album artist", nxt).text;
-            let n_alb_raw = rb_titlefmt::resolve_field("album", nxt).text;
-            let n_alb = if n_alb_raw.is_empty() {
-                "[Single Tracks]".to_string()
+            n_art_buf.clear();
+            rb_titlefmt::resolve_field_into("album artist", nxt, &mut n_art_buf);
+            n_alb_buf.clear();
+            rb_titlefmt::resolve_field_into("album", nxt, &mut n_alb_buf);
+            let n_alb = if n_alb_buf.is_empty() {
+                "[Single Tracks]"
             } else {
-                n_alb_raw
+                n_alb_buf.as_str()
             };
-            if !n_art.eq_ignore_ascii_case(&artist) || !n_alb.eq_ignore_ascii_case(&album) {
+            if !n_art_buf.eq_ignore_ascii_case(&artist) || !n_alb.eq_ignore_ascii_case(&album) {
                 break;
             }
             total_ms = total_ms.saturating_add(nxt.effective_duration_ms());
@@ -196,7 +202,7 @@ impl RustbarApp {
         self.display_rows = build_display_rows(
             &self.visible_track_ids,
             &self.collapsed_album_groups,
-            |tid| track_index.get(&tid).and_then(|&i| tracks.get(i)),
+            |tid| track_index.get(&tid).and_then(|&i| tracks.get(i)).map(std::sync::Arc::as_ref),
         );
         self.display_row_offsets =
             compute_display_row_offsets(&self.display_rows, self.theme.row_height);
@@ -497,19 +503,64 @@ impl RustbarApp {
         let Some(Some(tf)) = self.compiled_cols.get(col_nr) else {
             return;
         };
-        let mut keyed: Vec<(TrackId, String)> = self
-            .visible_track_ids
-            .iter()
-            .filter_map(|&tid| {
-                self.get_track(tid)
-                    .map(|t| (tid, tf.evaluate(t).to_lowercase()))
-            })
-            .collect();
-
-        keyed.sort_by(|a, b| {
-            let ord = a.1.cmp(&b.1);
-            if asc { ord } else { ord.reverse() }
-        });
+        let keyed: Vec<(TrackId, String)> = if self.visible_track_ids.len() >= 1500 {
+            let tracks = &self.tracks;
+            let track_index = &self.track_index;
+            let mut pairs: Vec<(TrackId, String)> = self
+                .visible_track_ids
+                .par_iter()
+                .filter_map(|&tid| {
+                    let &ti = track_index.get(&tid)?;
+                    let t = tracks.get(ti)?;
+                    let mut buf = String::with_capacity(48);
+                    tf.evaluate_into(t, &mut buf);
+                    let key = if buf.is_ascii() {
+                        buf.make_ascii_lowercase();
+                        buf
+                    } else {
+                        buf.to_lowercase()
+                    };
+                    Some((tid, key))
+                })
+                .collect();
+            pairs.par_sort_unstable_by(|a, b| {
+                let ord = a.1.cmp(&b.1);
+                if asc { ord } else { ord.reverse() }
+            });
+            pairs
+        } else {
+            let mut pairs: Vec<(TrackId, String)> = {
+                let mut cell_cache = self.cell_cache.borrow_mut();
+                let mut buf = String::with_capacity(48);
+                self.visible_track_ids
+                    .iter()
+                    .filter_map(|&tid| {
+                        let t = self.get_track(tid)?;
+                        if let Some(cached) = cell_cache.get(&tid)
+                            && let Some(col_spans) = cached.get(col_nr)
+                        {
+                            buf.clear();
+                            for s in col_spans {
+                                buf.push_str(&s.text);
+                            }
+                        } else {
+                            tf.evaluate_into(t, &mut buf);
+                        }
+                        let key = if buf.is_ascii() {
+                            buf.to_ascii_lowercase()
+                        } else {
+                            buf.to_lowercase()
+                        };
+                        Some((tid, key))
+                    })
+                    .collect()
+            };
+            pairs.sort_unstable_by(|a, b| {
+                let ord = a.1.cmp(&b.1);
+                if asc { ord } else { ord.reverse() }
+            });
+            pairs
+        };
         self.visible_track_ids = keyed.into_iter().map(|(id, _)| id).collect();
         self.rebuild_display_rows();
         self.sync_playing_row_idx();

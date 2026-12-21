@@ -21,14 +21,17 @@ pub(crate) fn show_playlist_view(
     ui: &mut egui::Ui,
 ) {
     let (os_hovered, os_dropped): (bool, Vec<std::path::PathBuf>) = ui.input(|i| {
-        (
-            !i.raw.hovered_files.is_empty(),
+        let hovered = !i.raw.hovered_files.is_empty();
+        let dropped = if i.raw.dropped_files.is_empty() {
+            Vec::new()
+        } else {
             i.raw
                 .dropped_files
                 .iter()
                 .map(|f| f.path().to_path_buf())
-                .collect(),
-        )
+                .collect()
+        };
+        (hovered, dropped)
     });
 
     tab_bar::draw_playlist_tab_bar(app, action, tokens, ui, os_hovered, &os_dropped);
@@ -142,6 +145,7 @@ pub(crate) fn show_playlist_view(
         grouped,
         table_x_range: (table_drop_rect.left(), table_drop_rect.right()),
         last_eval_row: None,
+        col0_buf: String::with_capacity(16),
     };
 
     let mut table = Table::new()
@@ -158,8 +162,9 @@ pub(crate) fn show_playlist_view(
     table.show(ui, &mut delegate);
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
-    // Sync user column resizing back into ColumnSpec so it persists in PersistedUiState.
-    if let Some(tstate) = TableState::load(ui.ctx(), table_id) {
+    // Sync user column resizing back into ColumnSpec only when pointer interaction occurred.
+    let pointer_interacted = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    if pointer_interacted && let Some(tstate) = TableState::load(ui.ctx(), table_id) {
         let mut updates = Vec::new();
         for (idx, cid) in col_ids.iter().enumerate() {
             if let Some(cs) = tstate.columns.get(cid)

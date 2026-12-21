@@ -23,6 +23,7 @@ use rb_audio::dsp::{
 use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tracing::{error, warn};
@@ -221,6 +222,7 @@ impl RustbarApp {
     pub(crate) fn rebuild_track_index(&mut self) {
         self.track_index.clear();
         self.path_index.clear();
+        self.cached_lib_snapshot = None;
         let mut lib_ids = Vec::new();
         for (i, t) in self.tracks.iter().enumerate() {
             self.track_index.insert(t.id, i);
@@ -240,13 +242,30 @@ impl RustbarApp {
         self.clear_cell_caches();
     }
 
+    pub(crate) fn library_snapshot(&mut self) -> Arc<Vec<Arc<Track>>> {
+        if let Some(ref snap) = self.cached_lib_snapshot {
+            return Arc::clone(snap);
+        }
+        let lib_tracks: Vec<Arc<Track>> = self
+            .tracks
+            .iter()
+            .filter(|t| t.in_library)
+            .map(Arc::clone)
+            .collect();
+        let snap = Arc::new(lib_tracks);
+        self.cached_lib_snapshot = Some(Arc::clone(&snap));
+        snap
+    }
+
     pub(crate) fn invalidate_album_tree(&mut self) {
+        self.cached_lib_snapshot = None;
         self.album_tree_gen = self.album_tree_gen.wrapping_add(1);
         self.album_tree_dirty = true;
         self.album_tree_building = false;
     }
 
     pub(crate) fn invalidate_album_cards(&mut self) {
+        self.cached_lib_snapshot = None;
         self.album_cards_gen = self.album_cards_gen.wrapping_add(1);
         self.album_cards_dirty = true;
         self.album_cards_building = false;
@@ -265,8 +284,7 @@ impl RustbarApp {
             self.album_tree_dirty = false;
         } else {
             self.album_tree_building = true;
-            let lib_tracks: Vec<Track> =
-                self.tracks.iter().filter(|t| t.in_library).cloned().collect();
+            let lib_tracks = self.library_snapshot();
             crate::jobs::spawn_rebuild_album_tree(
                 self.album_tree_gen,
                 lib_tracks,
@@ -286,8 +304,7 @@ impl RustbarApp {
             self.album_cards_dirty = false;
         } else {
             self.album_cards_building = true;
-            let lib_tracks: Vec<Track> =
-                self.tracks.iter().filter(|t| t.in_library).cloned().collect();
+            let lib_tracks = self.library_snapshot();
             crate::jobs::spawn_rebuild_album_cards(
                 self.album_cards_gen,
                 lib_tracks,
@@ -303,6 +320,7 @@ impl RustbarApp {
     }
 
     pub(crate) fn invalidate_insights(&mut self) {
+        self.cached_lib_snapshot = None;
         self.insights_gen = self.insights_gen.wrapping_add(1);
         self.insights_dirty = true;
         self.insights_building = false;
@@ -316,8 +334,7 @@ impl RustbarApp {
             self.rebuild_insights();
         } else {
             self.insights_building = true;
-            let lib_tracks: Vec<Track> =
-                self.tracks.iter().filter(|t| t.in_library).cloned().collect();
+            let lib_tracks = self.library_snapshot();
             crate::jobs::spawn_rebuild_insights(
                 self.insights_gen,
                 lib_tracks,
@@ -388,7 +405,7 @@ impl RustbarApp {
         }
         for tid in valid_ids {
             if let Some(&idx) = self.track_index.get(&tid) {
-                self.tracks[idx].rating = clamped;
+                Arc::make_mut(&mut self.tracks[idx]).rating = clamped;
             }
             self.invalidate_cell_cache_for(tid);
         }
@@ -416,7 +433,10 @@ impl RustbarApp {
     }
 
     pub(crate) fn get_track(&self, id: TrackId) -> Option<&Track> {
-        self.track_index.get(&id).and_then(|&idx| self.tracks.get(idx))
+        self.track_index
+            .get(&id)
+            .and_then(|&idx| self.tracks.get(idx))
+            .map(Borrow::borrow)
     }
 
     pub(crate) fn selected_track_ids(&self) -> Vec<TrackId> {

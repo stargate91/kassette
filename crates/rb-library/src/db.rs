@@ -34,6 +34,8 @@ impl LibraryDb {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 3000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16384;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS library_roots (
@@ -338,7 +340,7 @@ impl LibraryDb {
             params![id],
         )?;
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
             )?;
             for (pos, tid) in playlist.tracks.iter().enumerate() {

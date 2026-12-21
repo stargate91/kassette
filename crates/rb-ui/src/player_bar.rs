@@ -5,7 +5,7 @@ use crate::panes::PaneKind;
 use crate::theme::{PlayerDockPosition, ThemeTokens};
 use crate::widgets::{draw_peak_meter, draw_waveform_seekbar, mute_button};
 use eframe::egui;
-use egui::{Color32, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_audio::OutputMode;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, format_duration_ms};
 
@@ -36,52 +36,67 @@ pub(crate) fn draw_player_dock(
         .stroke(Stroke::new(1.0, stroke_col));
 
     let resp = panel.frame(frame).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let gap = ui.spacing().item_spacing.x;
-        let usable_w = (ui.available_width() - 2.0 * gap).max(240.0);
+        let total_w = ui.available_width().max(240.0);
+        let gap = 16.0_f32;
         let min_center = 180.0_f32;
-        let mut right_w = (usable_w * 0.25).clamp(215.0, 276.0);
-        let mut left_w = (usable_w * 0.27).clamp(170.0, 340.0);
-        let side_budget = (usable_w - min_center).max(160.0);
+        let mut left_w = (total_w * 0.24).clamp(170.0, 320.0);
+        let mut right_w = (total_w * 0.22).clamp(215.0, 300.0);
+        let side_budget = (total_w - 2.0 * gap - min_center).max(160.0);
         if left_w + right_w > side_budget {
             let scale = side_budget / (left_w + right_w);
             left_w *= scale;
             right_w *= scale;
         }
-        let center_w = (usable_w - left_w - right_w).max(120.0);
         let dock_h = (ui.text_style_height(&egui::TextStyle::Body) * 3.0).clamp(56.0, 78.0);
+        let (dock_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, dock_h), Sense::hover());
 
-        ui.horizontal(|ui| {
-            // 1. LEFT ZONE: Mini Cover Art + Now Playing Track + Signal Path Badge
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, dock_h),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    draw_dock_track_info(app, ui, tokens, dock_h);
-                },
-            );
+        // Pin left info to the left margin and right controls flush to the right margin
+        // so short track titles never drag the center or right controls away from the edges.
+        let left_rect = Rect::from_min_size(dock_rect.min, Vec2::new(left_w, dock_h));
+        let right_rect = Rect::from_min_size(
+            Pos2::new(dock_rect.right() - right_w, dock_rect.top()),
+            Vec2::new(right_w, dock_h),
+        );
 
-            // 2. CENTER ZONE: Transport Controls + Waveform Seekbar
-            ui.allocate_ui_with_layout(
-                Vec2::new(center_w, dock_h),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    draw_dock_transport_and_seek(app, ui, tokens, center_w);
-                },
-            );
+        let avail_center_left = left_rect.right() + gap;
+        let avail_center_right = right_rect.left() - gap;
+        let avail_center_w = (avail_center_right - avail_center_left).max(120.0);
+        let center_w = avail_center_w.min(760.0);
+        let ideal_center_left = dock_rect.center().x - center_w * 0.5;
+        let clamped_center_left = ideal_center_left
+            .max(avail_center_left)
+            .min((avail_center_right - center_w).max(avail_center_left));
+        let center_rect = Rect::from_min_size(
+            Pos2::new(clamped_center_left, dock_rect.top()),
+            Vec2::new(center_w, dock_h),
+        );
 
-            // 3. RIGHT ZONE: Queue + EQ + Volume + Peak Meter
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, dock_h),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    draw_dock_right_controls(app, ui, tokens, right_w);
-                },
-            );
-        });
+        // 1. LEFT ZONE: Mini Cover Art + Now Playing Track + Signal Path Badge
+        let mut left_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        left_ui.set_clip_rect(left_rect);
+        draw_dock_track_info(app, &mut left_ui, tokens, dock_h);
+
+        // 2. CENTER ZONE: Transport Controls + Waveform Seekbar
+        let mut center_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(center_rect)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        center_ui.set_clip_rect(center_rect);
+        draw_dock_transport_and_seek(app, &mut center_ui, tokens, center_w, dock_h);
+
+        // 3. RIGHT ZONE: Queue + EQ + Volume + Peak Meter
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        right_ui.set_clip_rect(right_rect);
+        draw_dock_right_controls(app, &mut right_ui, tokens, right_w);
     });
 
     if bass_glow > 0.005 {
@@ -125,7 +140,10 @@ pub(crate) struct DockTrackMeta {
     pub(crate) bit_depth: Option<u8>,
 }
 
-fn cached_dock_meta(app: &mut RustbarApp, tid: rb_core::TrackId) -> Option<std::sync::Arc<DockTrackMeta>> {
+pub(crate) fn cached_dock_meta(
+    app: &mut RustbarApp,
+    tid: rb_core::TrackId,
+) -> Option<std::sync::Arc<DockTrackMeta>> {
     let rev = app.metadata_rev.get();
     if let Some(ref hit) = app.dock_meta_cache
         && hit.track_id == tid
@@ -193,9 +211,10 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
         resp
     };
 
-    if art_resp
-        .on_hover_text("Click to jump to playing track")
-        .clicked()
+    let art_resp = art_resp.on_hover_text("Click to jump to playing track · Double-click for fullscreen");
+    if art_resp.double_clicked() {
+        app.artwork_fullscreen = true;
+    } else if art_resp.clicked()
         && let Some(row) = app.playback.playing_row_idx
     {
         app.select_single_row(row);
@@ -246,6 +265,68 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
     });
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct SignalChipSig {
+    codec: String,
+    src_bits: Option<u8>,
+    out_rate: u32,
+    out_mode: OutputMode,
+}
+
+#[derive(Clone)]
+struct CachedSignalChip {
+    sig: SignalChipSig,
+    label: String,
+}
+
+fn cached_signal_path_label(
+    ui: &egui::Ui,
+    codec: &str,
+    src_bits: Option<u8>,
+    out_rate: u32,
+    out_mode: OutputMode,
+) -> String {
+    let cache_id = egui::Id::unique("dock_signal_chip_label");
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<CachedSignalChip>(cache_id)
+            .filter(|c| {
+                c.sig.codec == codec
+                    && c.sig.src_bits == src_bits
+                    && c.sig.out_rate == out_rate
+                    && c.sig.out_mode == out_mode
+            })
+            .map(|c| c.label)
+    }) {
+        return hit;
+    }
+    let rate_khz = if out_rate.is_multiple_of(1000) {
+        format!("{}kHz", out_rate / 1000)
+    } else {
+        format!("{:.1}kHz", out_rate as f32 / 1000.0)
+    };
+    let bits_part = src_bits.map(|b| format!("{b}/")).unwrap_or_default();
+    let mode_tag = match out_mode {
+        OutputMode::WasapiExclusive => "WASAPI EXCL",
+        OutputMode::Shared => "SHARED",
+    };
+    let label = format!("{codec} {bits_part}{rate_khz} · {mode_tag}");
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedSignalChip {
+                sig: SignalChipSig {
+                    codec: codec.to_string(),
+                    src_bits,
+                    out_rate,
+                    out_mode,
+                },
+                label: label.clone(),
+            },
+        );
+    });
+    label
+}
+
 fn draw_signal_path_chips(
     app: &mut RustbarApp,
     ui: &mut egui::Ui,
@@ -257,20 +338,9 @@ fn draw_signal_path_chips(
     let out_rate = sp.output_sample_rate;
     let out_mode = sp.output_mode;
     let src_bits = sp.source_bit_depth.or(track_bit_depth);
-
-    let rate_khz = if out_rate.is_multiple_of(1000) {
-        format!("{}kHz", out_rate / 1000)
-    } else {
-        format!("{:.1}kHz", out_rate as f32 / 1000.0)
-    };
-    let bits_part = src_bits.map(|b| format!("{b}/")).unwrap_or_default();
-    let mode_tag = match out_mode {
-        OutputMode::WasapiExclusive => "WASAPI EXCL",
-        OutputMode::Shared => "SHARED",
-    };
     let bit_perfect = sp.is_bit_perfect;
 
-    let path_label = format!("{codec} {bits_part}{rate_khz} · {mode_tag}");
+    let path_label = cached_signal_path_label(ui, codec, src_bits, out_rate, out_mode);
     let badge_col = if bit_perfect {
         tokens.success
     } else {
@@ -344,7 +414,15 @@ fn draw_dock_transport_and_seek(
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     center_w: f32,
+    dock_h: f32,
 ) {
+    let spacing_y = ui.spacing().item_spacing.y;
+    let content_h = 30.0 + spacing_y + 20.0;
+    let top_pad = ((dock_h - content_h) * 0.5).max(0.0);
+    if top_pad > 0.0 {
+        ui.add_space(top_pad);
+    }
+
     let st = app.audio.metrics.state();
     let is_shuffle = matches!(
         app.playback.order,
@@ -475,16 +553,23 @@ fn draw_dock_transport_and_seek(
             let dur_ms = app.audio.metrics.duration_ms().max(1);
             let live_ms = app.audio.metrics.position_ms().min(dur_ms);
             let pos_ms = app.seeking_ms.unwrap_or(live_ms);
+            let ts_w = if dur_ms >= 3_600_000 { 50.0 } else { 36.0 };
 
-            ui.label(
-                RichText::new(format_duration_ms(pos_ms))
-                    .monospace()
-                    .size(11.0)
-                    .color(tokens.text_muted),
+            ui.allocate_ui_with_layout(
+                Vec2::new(ts_w, 20.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(format_duration_ms(pos_ms))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                },
             );
 
-            let ts_budget = (ui.text_style_height(&egui::TextStyle::Monospace) * 7.8).max(94.0);
-            let seek_w = (center_w - ts_budget).max(60.0);
+            let gap_x = ui.spacing().item_spacing.x;
+            let seek_w = (center_w - 2.0 * (ts_w + gap_x)).max(60.0);
             let peaks = app
                 .playback
                 .playing_track_id
@@ -496,11 +581,17 @@ fn draw_dock_transport_and_seek(
                 app.handle_seekbar_interaction(new_ms, committed);
             }
 
-            ui.label(
-                RichText::new(format_duration_ms(dur_ms))
-                    .monospace()
-                    .size(11.0)
-                    .color(tokens.text_muted),
+            ui.allocate_ui_with_layout(
+                Vec2::new(ts_w, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(format_duration_ms(dur_ms))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                },
             );
         },
     );
@@ -513,23 +604,28 @@ fn draw_dock_right_controls(
     right_w: f32,
 ) {
     ui.spacing_mut().item_spacing.x = 5.0;
+    let meter_w = if right_w >= 265.0 { 64.0 } else { 52.0 };
     let (pl, pr) = app.audio.metrics.peaks();
-    draw_peak_meter(ui, pl, pr, tokens);
+    draw_peak_meter(ui, pl, pr, tokens, meter_w);
 
     let vol_pct = if app.playback.muted {
         "Mute".to_string()
     } else {
         format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
     };
-    ui.label(
-        RichText::new(vol_pct)
-            .monospace()
-            .size(11.0)
-            .color(tokens.text_muted),
+    let vol_lbl_w = 34.0_f32;
+    ui.add_sized(
+        [vol_lbl_w, 18.0],
+        egui::Label::new(
+            RichText::new(vol_pct)
+                .monospace()
+                .size(11.0)
+                .color(tokens.text_muted),
+        ),
     );
 
-    let fixed_controls_w = 56.0 + 32.0 + 20.0 + 24.0 + 24.0 + 25.0;
-    let vol_w = (right_w - fixed_controls_w).clamp(36.0, 76.0);
+    let fixed_controls_w = meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0;
+    let vol_w = (right_w - fixed_controls_w).clamp(36.0, 108.0);
     let mut ui_vol = app.playback.volume;
     let vol_resp = ui.add_sized(
         [vol_w, 18.0],

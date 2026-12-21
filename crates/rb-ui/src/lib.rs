@@ -67,7 +67,7 @@ use panes::properties::PropertiesSummaryCache;
 use panes::radio::RadioState;
 use panes::spectrum::{SpectrumStyle, SpectrumVisualState};
 use panes::vumeter::{VuBallistics, VuMeterStyle};
-use panes::{RustbarTileBehavior, has_live_visualizer, has_spectrum_pane};
+use panes::{RustbarTileBehavior, active_visualizer_panes};
 use playback::PlaybackController;
 use playback_order::PlaylistSnapshot;
 use player_bar::DockTrackMeta;
@@ -106,7 +106,8 @@ pub struct RustbarApp {
     pub(crate) fs_full_rescan_needed: bool,
     pub(crate) suppress_fs_watcher_until: Option<std::time::Instant>,
 
-    pub(crate) tracks: Vec<Track>,
+    pub(crate) tracks: Vec<Arc<Track>>,
+    pub(crate) cached_lib_snapshot: Option<Arc<Vec<Arc<Track>>>>,
     pub(crate) track_index: HashMap<TrackId, usize>,
     pub(crate) path_index: HashMap<PathBuf, TrackId>,
     pub(crate) playlists: Vec<Playlist>,
@@ -197,6 +198,8 @@ pub struct RustbarApp {
     pub(crate) waveform_pending: BTreeSet<TrackId>,
     pub(crate) artwork_cache: RefCell<ArtworkCache>,
     pub(crate) artwork_follow_selection: bool,
+    pub(crate) artwork_fullscreen: bool,
+    pub(crate) artwork_fullscreen_os: bool,
     pub(crate) lyrics: LyricsState,
     pub(crate) spectrum_style: SpectrumStyle,
     pub(crate) spectrum_visual: SpectrumVisualState,
@@ -341,9 +344,12 @@ impl RustbarApp {
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
 
-        let tracks = db
+        let tracks: Vec<Arc<Track>> = db
             .load_all_tracks()
-            .expect("failed to load library tracks from SQLite database");
+            .expect("failed to load library tracks from SQLite database")
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         let mut playlists = db
             .load_playlists()
             .expect("failed to load playlists from SQLite database");
@@ -406,6 +412,7 @@ impl RustbarApp {
             fs_full_rescan_needed: false,
             suppress_fs_watcher_until: None,
             tracks,
+            cached_lib_snapshot: None,
             track_index: HashMap::new(),
             path_index: HashMap::new(),
             playlists,
@@ -497,6 +504,8 @@ impl RustbarApp {
             waveform_pending: BTreeSet::new(),
             artwork_cache,
             artwork_follow_selection: false,
+            artwork_fullscreen: false,
+            artwork_fullscreen_os: false,
             lyrics: LyricsState::new(p.lyrics_backdrop),
             spectrum_style: p.spectrum_style,
             spectrum_visual: SpectrumVisualState::default(),
@@ -631,6 +640,14 @@ impl RustbarApp {
         panes::close_pane_in_tree(&mut self.tree, kind)
     }
 
+    pub(crate) fn close_artwork_fullscreen(&mut self, ctx: &egui::Context) {
+        self.artwork_fullscreen = false;
+        if self.artwork_fullscreen_os {
+            self.artwork_fullscreen_os = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
+
     pub(crate) fn toggle_queue_view(&mut self) {
         if self.is_pane_visible(PaneKind::Queue) {
             self.close_pane_kind(PaneKind::Queue);
@@ -715,14 +732,17 @@ impl eframe::App for RustbarApp {
             }
         }
         self.artwork_cache.borrow_mut().begin_frame();
+        self.cell_cache.borrow_mut().begin_frame();
         events::poll_external_events(self, &ctx);
         self.poll_bg_jobs(&ctx);
         shortcuts::handle_shortcuts(self, &ctx);
 
-        let playing_track_ref = self
-            .playback
-            .playing_track_id
-            .and_then(|tid| self.track_index.get(&tid).and_then(|&idx| self.tracks.get(idx)));
+        let playing_track_ref = self.playback.playing_track_id.and_then(|tid| {
+            self.track_index
+                .get(&tid)
+                .and_then(|&idx| self.tracks.get(idx))
+                .map(Arc::as_ref)
+        });
         self.backdrop.sync(&self.theme, playing_track_ref, &self.bg_tx);
 
         let effective_accent = self.resolved_effective_accent();
@@ -742,10 +762,19 @@ impl eframe::App for RustbarApp {
         let reactive_active = self.theme.audio_reactive_glow
             || (self.theme.audio_reactive_backdrop
                 && self.theme.background_mode != theme::WorkspaceBackdropMode::None);
-        let needs_spectrum = !self.window_hidden
-            && (has_spectrum_pane(&self.tree) || (!self.mini_mode && reactive_active));
+        let (has_spec, has_vu) = if !self.window_hidden && !self.mini_mode {
+            active_visualizer_panes(&self.tree)
+        } else {
+            (false, false)
+        };
+        let needs_spectrum = !self.window_hidden && (has_spec || (!self.mini_mode && reactive_active));
+        let needs_scope = !self.window_hidden
+            && !self.mini_mode
+            && has_vu
+            && self.vu_meter_style == VuMeterStyle::DigitalAndScope;
         self.audio.metrics.set_spectrum_active(needs_spectrum);
-        if !self.mini_mode && !self.window_hidden && (has_spectrum_pane(&self.tree) || reactive_active) {
+        self.audio.metrics.set_scope_active(needs_scope);
+        if needs_spectrum && !self.mini_mode {
             let raw_spec = if is_playing {
                 self.audio
                     .metrics
@@ -971,7 +1000,7 @@ impl eframe::App for RustbarApp {
             self.library_roots.retain(|root| root != &r);
             for t in &mut self.tracks {
                 if t.in_library && !self.library_roots.iter().any(|root| t.path.starts_with(root)) {
-                    t.in_library = false;
+                    Arc::make_mut(t).in_library = false;
                 }
             }
             if let Some(ref tx) = self.db_writer_tx {
@@ -998,15 +1027,21 @@ impl eframe::App for RustbarApp {
 
         handle_modals_and_dialogs(self, &ctx, &tokens);
 
-        // VSync-paced 60+ FPS during playback or bass decay; low-rate polling only when idle with background jobs.
-        let _ = has_live_visualizer(&self.tree);
-        if !self.window_hidden
-            && (self.audio.metrics.state() == PlaybackState::Playing
-                || self.spectrum_visual.bass_energy > 0.002)
-        {
-            ctx.request_repaint();
-        } else if !self.window_hidden && (self.scanning || self.active_bg_jobs > 0) {
-            ctx.request_repaint_after(Duration::from_millis(80));
+        // VSync-paced 60+ FPS when visualizers/animations/scrubbing are active;
+        // throttled 20 FPS for static track time / seekbar updates during playback.
+        if !self.window_hidden {
+            let high_fps_active = has_spec
+                || has_vu
+                || reactive_active
+                || self.seeking_ms.is_some()
+                || self.spectrum_visual.bass_energy > 0.002;
+            if is_playing && high_fps_active || (!is_playing && self.spectrum_visual.bass_energy > 0.002) {
+                ctx.request_repaint();
+            } else if is_playing {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            } else if self.scanning || self.active_bg_jobs > 0 {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
         }
     }
 }

@@ -114,6 +114,14 @@ pub(crate) fn draw_brand_badge(ui: &mut egui::Ui, accent: Color32) {
     }
 }
 
+#[derive(Clone)]
+struct CachedTitleGalley {
+    title: String,
+    max_w_px: i32,
+    color: Color32,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
 /// Interactive center drag strip + double-click maximize toggle for the custom titlebar.
 pub(crate) fn draw_titlebar_drag_strip(ui: &mut egui::Ui, title: &str) {
     let avail = ui.available_size();
@@ -127,16 +135,40 @@ pub(crate) fn draw_titlebar_drag_strip(ui: &mut egui::Ui, title: &str) {
     if !title.is_empty() {
         let painter = ui.painter_at(rect);
         let text_color = ui.visuals().weak_text_color();
-        let font_id = egui::FontId::proportional(11.5);
-        let mut job = egui::text::LayoutJob::simple(
-            title.to_string(),
-            font_id,
-            text_color,
-            (rect.width() - 16.0).max(20.0),
-        );
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = painter.layout_job(job);
+        let max_w = (rect.width() - 16.0).max(20.0);
+        let max_w_px = max_w.round() as i32;
+        let cache_id = egui::Id::unique("titlebar_drag_galley");
+        let galley = ui
+            .ctx()
+            .data(|d| {
+                d.get_temp::<CachedTitleGalley>(cache_id)
+                    .filter(|c| c.title == title && c.max_w_px == max_w_px && c.color == text_color)
+                    .map(|c| std::sync::Arc::clone(&c.galley))
+            })
+            .unwrap_or_else(|| {
+                let font_id = egui::FontId::proportional(11.5);
+                let mut job = egui::text::LayoutJob::simple(
+                    title.to_string(),
+                    font_id,
+                    text_color,
+                    max_w,
+                );
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                let g = painter.layout_job(job);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        cache_id,
+                        CachedTitleGalley {
+                            title: title.to_string(),
+                            max_w_px,
+                            color: text_color,
+                            galley: std::sync::Arc::clone(&g),
+                        },
+                    );
+                });
+                g
+            });
         let text_pos = Pos2::new(
             (rect.center().x - galley.size().x * 0.5).max(rect.left() + 6.0),
             rect.center().y - galley.size().y * 0.5,

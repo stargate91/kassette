@@ -696,7 +696,16 @@ impl DecoderLoopState {
     }
 
     fn run(&mut self) {
+        let mut _timer_guard: Option<TimerPeriodGuard> = None;
         loop {
+            let actively_playing =
+                self.current.is_some() && self.metrics.state() == PlaybackState::Playing;
+            if actively_playing && _timer_guard.is_none() {
+                _timer_guard = Some(TimerPeriodGuard::acquire(1));
+            } else if !actively_playing && _timer_guard.is_some() {
+                _timer_guard = None;
+            }
+
             while let Ok((ogen, opened_rate, res)) = self.open_rx.try_recv() {
                 if ogen == self.open_gen {
                     self.open_in_flight = false;
@@ -729,12 +738,9 @@ impl DecoderLoopState {
                     }
                 }
             } else {
-                match self.cmd_rx.recv_timeout(Duration::from_millis(25)) {
+                match self.cmd_rx.recv() {
                     Ok(c) => Some(c),
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                        Some(AudioCommand::Shutdown)
-                    }
+                    Err(_) => Some(AudioCommand::Shutdown),
                 }
             };
 
@@ -770,7 +776,8 @@ impl DecoderLoopState {
             let buffered = RING_CAPACITY.saturating_sub(self.producer.slots());
             let headroom = ((target_buffered.saturating_sub(buffered).min(free)) / ch) * ch;
             if headroom < wake_min {
-                match self.cmd_rx.recv_timeout(Duration::from_millis(8)) {
+                let wait_ms = if is_scrubbing { 8 } else { 20 };
+                match self.cmd_rx.recv_timeout(Duration::from_millis(wait_ms)) {
                     Ok(c) => self.pending_cmd = Some(c),
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -1010,7 +1017,6 @@ pub(crate) fn decoder_loop(
     out_channels: usize,
 ) {
     boost_audio_thread_priority(false);
-    let _timer_guard = TimerPeriodGuard::acquire(1);
 
     let mut state = DecoderLoopState::new(
         cmd_rx,

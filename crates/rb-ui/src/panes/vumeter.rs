@@ -62,17 +62,14 @@ pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &
     app.vu_ballistics.step(rms_l, rms_r, dt);
 
     ui.horizontal(|ui| {
-        ui.strong("Meters");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for mode in [VuMeterStyle::AnalogNeedles, VuMeterStyle::DigitalAndScope] {
-                if ui
-                    .selectable_label(app.vu_meter_style == mode, mode.label())
-                    .clicked()
-                {
-                    app.vu_meter_style = mode;
-                }
+        for mode in [VuMeterStyle::DigitalAndScope, VuMeterStyle::AnalogNeedles] {
+            if ui
+                .selectable_label(app.vu_meter_style == mode, mode.label())
+                .clicked()
+            {
+                app.vu_meter_style = mode;
             }
-        });
+        }
     });
     ui.separator();
 

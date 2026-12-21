@@ -1,7 +1,6 @@
 use crate::RustbarApp;
 use crate::file_dialogs::{FileDialogTarget, spawn_export_playlist, spawn_pick_files};
 use crate::mini_deck::toggle_mini_mode;
-use crate::modals::PrefTab;
 use crate::panes::{LayoutPresetKind, PaneKind};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::ThemeTokens;
@@ -16,7 +15,7 @@ pub(crate) fn draw_custom_titlebar(
     tokens: &ThemeTokens,
 ) {
     let accent = tokens.accent;
-    let titlebar_bg = tokens.bg_header;
+    let titlebar_bg = tokens.header_fill(app.backdrop_rendered);
 
     egui::Panel::top("custom_titlebar")
         .frame(
@@ -45,14 +44,9 @@ pub(crate) fn draw_custom_titlebar(
                                 app.bg_tx.clone(),
                             );
                         }
-                        if ui.button("Open Location (Radio / URL)...").clicked() {
+                        if ui.button("Open URL...").clicked() {
                             ui.close();
                             app.open_location_dlg.open = true;
-                        }
-                        if ui.button("Media Library Settings...").clicked() {
-                            ui.close();
-                            app.prefs_state.tab = PrefTab::Library;
-                            app.prefs_state.open = true;
                         }
                         if ui.button("Rescan Library").clicked() {
                             ui.close();
@@ -102,9 +96,7 @@ pub(crate) fn draw_custom_titlebar(
                         if ui
                             .add_enabled(
                                 has_sel,
-                                egui::Button::new(format!(
-                                    "Properties / Edit Tags ({props_hint})..."
-                                )),
+                                egui::Button::new(format!("Properties ({props_hint})...")),
                             )
                             .clicked()
                         {
@@ -233,11 +225,6 @@ pub(crate) fn draw_custom_titlebar(
                             } else {
                                 app.abx_state.open = true;
                             }
-                            ui.close();
-                        }
-                        if ui.button("Equalizer / Preferences...").clicked() {
-                            app.prefs_state.tab = PrefTab::Equalizer;
-                            app.prefs_state.open = true;
                             ui.close();
                         }
                     });

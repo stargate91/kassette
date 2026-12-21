@@ -49,7 +49,11 @@ fn draw_queue_contents(
     show_close_button: bool,
 ) {
     ui.horizontal(|ui| {
-        ui.strong(format!("Playback Queue ({})", app.playback.queue.len()));
+        ui.label(
+            RichText::new(format!("{} queued", app.playback.queue.len()))
+                .small()
+                .color(tokens.text_muted),
+        );
         if ui
             .add_enabled(!app.playback.queue.is_empty(), egui::Button::new("Flush"))
             .clicked()

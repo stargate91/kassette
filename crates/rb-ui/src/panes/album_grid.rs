@@ -21,7 +21,6 @@ pub(crate) fn show_album_grid(
     let pane_rect = ui.available_rect_before_wrap();
     block_library_os_drop(ui, action, pane_rect, tokens.danger);
     ui.horizontal_wrapped(|ui| {
-        ui.strong("Albums");
         egui::ComboBox::from_id_salt("album_grid_sort")
             .selected_text(app.album_grid_sort.label())
             .width(130.0)

@@ -5,7 +5,7 @@ use crate::panes::PaneKind;
 use crate::theme::{PlayerDockPosition, ThemeTokens};
 use crate::widgets::{draw_peak_meter, draw_waveform_seekbar, mute_button};
 use eframe::egui;
-use egui::{RichText, Sense, Stroke, Vec2};
+use egui::{Color32, RichText, Sense, Stroke, Vec2};
 use rb_audio::OutputMode;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, format_duration_ms};
 
@@ -14,17 +14,28 @@ pub(crate) fn draw_player_dock(
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
 ) {
+    let bass_glow = if app.theme.audio_reactive_glow {
+        app.spectrum_visual.bass_energy
+    } else {
+        0.0
+    };
     let panel = match app.theme.dock_position {
         PlayerDockPosition::Top => egui::Panel::top("player_dock"),
         PlayerDockPosition::Bottom => egui::Panel::bottom("player_dock"),
     };
 
-    let frame = egui::Frame::new()
-        .fill(tokens.bg_header)
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .stroke(Stroke::new(1.0, tokens.border_subtle));
+    let stroke_col = if bass_glow > 0.005 {
+        mix_color(tokens.border_subtle, tokens.accent, bass_glow * 0.85)
+    } else {
+        tokens.border_subtle
+    };
 
-    panel.frame(frame).show(ui, |ui| {
+    let frame = egui::Frame::new()
+        .fill(tokens.header_fill(app.backdrop_rendered))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .stroke(Stroke::new(1.0, stroke_col));
+
+    let resp = panel.frame(frame).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let gap = ui.spacing().item_spacing.x;
         let usable_w = (ui.available_width() - 2.0 * gap).max(240.0);
@@ -72,6 +83,36 @@ pub(crate) fn draw_player_dock(
             );
         });
     });
+
+    if bass_glow > 0.005 {
+        let r = resp.response.rect;
+        let edge_y = match app.theme.dock_position {
+            PlayerDockPosition::Bottom => r.top(),
+            PlayerDockPosition::Top => r.bottom(),
+        };
+        let p = ui.painter();
+        p.hline(
+            r.left()..=r.right(),
+            edge_y,
+            Stroke::new(3.5, tokens.accent.gamma_multiply(0.08 + 0.22 * bass_glow)),
+        );
+        p.hline(
+            r.left()..=r.right(),
+            edge_y,
+            Stroke::new(1.2, tokens.accent.gamma_multiply(0.24 + 0.62 * bass_glow)),
+        );
+    }
+}
+
+fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
+        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
+        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
+        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
+    )
 }
 
 #[derive(Clone)]
@@ -202,9 +243,8 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
 
             draw_signal_path_chips(app, ui, tokens, &dock_meta.codec, dock_meta.bit_depth);
         } else {
-            ui.label(RichText::new("Kassette").strong().color(tokens.text_primary));
             ui.label(
-                RichText::new("Select a track to play")
+                RichText::new("Nothing playing")
                     .small()
                     .color(tokens.text_muted),
             );

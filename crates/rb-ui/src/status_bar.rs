@@ -1,5 +1,4 @@
 use crate::RustbarApp;
-use crate::icons::{IconKind, paint_icon};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
@@ -15,10 +14,10 @@ struct CachedStatusText {
 
 fn cached_status_text(app: &RustbarApp, ui: &egui::Ui) -> Arc<str> {
     let Some(tid) = app.playback.playing_track_id else {
-        return Arc::from("Ready.");
+        return Arc::from("Ready");
     };
     let Some(t) = app.get_track(tid) else {
-        return Arc::from("Ready.");
+        return Arc::from("Ready");
     };
     let cache_id = egui::Id::unique("status_bar_text_cache");
     let rev = app.metadata_rev.get();
@@ -49,21 +48,22 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
     egui::Panel::bottom("status_bar")
         .frame(
             egui::Frame::new()
-                .fill(tokens.bg_canvas)
+                .fill(tokens.header_fill(app.backdrop_rendered))
                 .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
                 .inner_margin(egui::Margin::symmetric(10, 3)),
         )
         .show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let sel_count = app.selected_rows.len();
-                let sel_summary = if sel_count > 0 {
+                let count_summary = if sel_count > 0 {
                     format!(
-                        "Selected: {} ({})",
+                        "{} tracks · {} selected ({})",
+                        app.visible_track_ids.len(),
                         sel_count,
                         format_duration_ms(app.selected_total_duration_ms())
                     )
                 } else {
-                    "Selected: 0".into()
+                    format!("{} tracks", app.visible_track_ids.len())
                 };
                 let sp = app.audio.metrics.signal_path();
                 let (sp_label, sp_color) = if sp.source_sample_rate == 0 {
@@ -78,23 +78,10 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
                 } else {
                     (format!("{} Hz (DSP)", sp.output_sample_rate), accent)
                 };
-                let sp_resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        let btn_resp = ui.add(
-                            egui::Button::new(RichText::new(sp_label).small().color(sp_color))
-                                .frame(false),
-                        );
-                        if sp.source_sample_rate > 0 {
-                            let (dot_r, _) = ui.allocate_exact_size(
-                                egui::vec2(8.0, 12.0),
-                                egui::Sense::hover(),
-                            );
-                            paint_icon(ui.painter(), dot_r, IconKind::Dot, sp_color);
-                        }
-                        btn_resp
-                    })
-                    .inner;
+                let sp_resp = ui.add(
+                    egui::Button::new(RichText::new(sp_label).small().color(sp_color))
+                        .frame(false),
+                );
                 if sp_resp
                     .on_hover_text("Inspect active audio signal path")
                     .clicked()
@@ -102,15 +89,7 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
                     app.signal_path_open = !app.signal_path_open;
                 }
                 ui.separator();
-                ui.label(
-                    RichText::new(format!(
-                        "Visible: {} | {}",
-                        app.visible_track_ids.len(),
-                        sel_summary,
-                    ))
-                    .small()
-                    .color(tokens.text_muted),
-                );
+                ui.label(RichText::new(count_summary).small().color(tokens.text_muted));
                 if app.active_bg_jobs > 0 {
                     ui.separator();
                     let job_label = if let Some((done, total)) = app.converter_progress {

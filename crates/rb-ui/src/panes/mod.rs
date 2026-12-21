@@ -202,11 +202,30 @@ pub(crate) struct RustbarTileBehavior<'a> {
     pub(crate) app: &'a mut RustbarApp,
     pub(crate) action: &'a mut PendingAction,
     pub(crate) tokens: ThemeTokens,
+    pub(crate) backdrop_rendered: bool,
 }
 
 impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
     fn tab_title_for_pane(&mut self, pane: &PaneKind) -> WidgetText {
         pane.label().into()
+    }
+
+    fn tab_bar_color(&self, _visuals: &egui::Visuals) -> egui::Color32 {
+        self.tokens.header_fill(self.backdrop_rendered)
+    }
+
+    fn tab_bg_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<PaneKind>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Color32 {
+        if state.active {
+            self.tokens.surface_fill(self.backdrop_rendered)
+        } else {
+            egui::Color32::TRANSPARENT
+        }
     }
 
     fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
@@ -232,9 +251,11 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
     }
 
     fn pane_ui(&mut self, ui: &mut egui::Ui, _tile_id: TileId, pane: &mut PaneKind) -> UiResponse {
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::same(6))
-            .show(ui, |ui| match pane {
+        let mut frame = egui::Frame::NONE.inner_margin(egui::Margin::same(6));
+        if self.backdrop_rendered {
+            frame = frame.fill(self.tokens.bg_glass_surface);
+        }
+        frame.show(ui, |ui| match pane {
                 PaneKind::AlbumList => {
                     album_list::show_album_list(self.app, self.action, self.tokens, ui)
                 }
@@ -245,7 +266,7 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
                     playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
                 }
                 PaneKind::TrackProperties => {}
-                PaneKind::Artwork => artwork::show_artwork(self.app, ui),
+                PaneKind::Artwork => artwork::show_artwork(self.app, self.tokens, ui),
                 PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.tokens, ui),
                 PaneKind::Console => console::show_console(self.app, ui),
                 PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),

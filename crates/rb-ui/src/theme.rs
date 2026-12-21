@@ -1,7 +1,7 @@
 use eframe::egui;
 use egui::{Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemePreset {
@@ -54,6 +54,42 @@ pub enum PlayerDockPosition {
     Bottom,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WorkspaceBackdropMode {
+    #[default]
+    None,
+    CustomImage,
+    AmbientAlbumArt,
+}
+
+impl WorkspaceBackdropMode {
+    pub const ALL: [Self; 3] = [Self::None, Self::CustomImage, Self::AmbientAlbumArt];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Off",
+            Self::CustomImage => "Custom Image",
+            Self::AmbientAlbumArt => "Ambient Album Art",
+        }
+    }
+}
+
+fn default_background_dim() -> f32 {
+    0.55
+}
+
+fn default_background_blur() -> f32 {
+    4.0
+}
+
+fn default_panel_opacity() -> f32 {
+    0.84
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeConfig {
     pub preset: ThemePreset,
@@ -64,6 +100,22 @@ pub struct ThemeConfig {
     pub adaptive_accent: bool,
     #[serde(default)]
     pub dock_position: PlayerDockPosition,
+    #[serde(default)]
+    pub background_mode: WorkspaceBackdropMode,
+    #[serde(default)]
+    pub background_image_path: Option<PathBuf>,
+    #[serde(default = "default_background_dim")]
+    pub background_dim: f32,
+    #[serde(default = "default_background_blur")]
+    pub background_blur: f32,
+    #[serde(default = "default_panel_opacity")]
+    pub panel_opacity: f32,
+    #[serde(default = "default_true")]
+    pub accent_from_background: bool,
+    #[serde(default)]
+    pub audio_reactive_glow: bool,
+    #[serde(default)]
+    pub audio_reactive_backdrop: bool,
 }
 
 impl Default for ThemeConfig {
@@ -75,6 +127,14 @@ impl Default for ThemeConfig {
             accent_rgb: ThemePreset::KassetteMidnight.default_accent(),
             adaptive_accent: true,
             dock_position: PlayerDockPosition::Bottom,
+            background_mode: WorkspaceBackdropMode::None,
+            background_image_path: None,
+            background_dim: default_background_dim(),
+            background_blur: default_background_blur(),
+            panel_opacity: default_panel_opacity(),
+            accent_from_background: true,
+            audio_reactive_glow: false,
+            audio_reactive_backdrop: false,
         }
     }
 }
@@ -86,6 +146,10 @@ pub struct ThemeTokens {
     pub bg_surface: Color32,
     pub bg_elevated: Color32,
     pub bg_header: Color32,
+    pub bg_glass_surface: Color32,
+    pub bg_glass_header: Color32,
+    pub backdrop_dim_overlay: Color32,
+    pub has_backdrop: bool,
     pub row_alt: Color32,
     pub border_subtle: Color32,
     pub text_primary: Color32,
@@ -98,19 +162,44 @@ pub struct ThemeTokens {
     pub rating_star: Color32,
 }
 
+fn with_alpha(col: Color32, alpha_norm: f32) -> Color32 {
+    let a = (alpha_norm.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a)
+}
+
 impl ThemeTokens {
+    pub fn surface_fill(&self, backdrop_rendered: bool) -> Color32 {
+        if backdrop_rendered {
+            self.bg_glass_surface
+        } else {
+            self.bg_surface
+        }
+    }
+
+    pub fn header_fill(&self, backdrop_rendered: bool) -> Color32 {
+        if backdrop_rendered {
+            self.bg_glass_header
+        } else {
+            self.bg_header
+        }
+    }
+
     pub fn from_config(cfg: &ThemeConfig, effective_accent: Option<[u8; 3]>) -> Self {
         let rgb = effective_accent.unwrap_or(cfg.accent_rgb);
         let accent = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
         let accent_soft = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 34);
 
-        match cfg.preset {
+        let mut tokens = match cfg.preset {
             ThemePreset::KassetteMidnight => Self {
                 is_dark: true,
                 bg_canvas: Color32::from_rgb(10, 12, 16),
                 bg_surface: Color32::from_rgb(16, 19, 25),
                 bg_elevated: Color32::from_rgb(24, 28, 37),
                 bg_header: Color32::from_rgb(13, 15, 21),
+                bg_glass_surface: Color32::TRANSPARENT,
+                bg_glass_header: Color32::TRANSPARENT,
+                backdrop_dim_overlay: Color32::TRANSPARENT,
+                has_backdrop: false,
                 row_alt: Color32::from_rgba_unmultiplied(255, 255, 255, 6),
                 border_subtle: Color32::from_rgb(36, 41, 52),
                 text_primary: Color32::from_rgb(232, 236, 244),
@@ -128,6 +217,10 @@ impl ThemeTokens {
                 bg_surface: Color32::from_rgb(27, 32, 42),
                 bg_elevated: Color32::from_rgb(36, 43, 56),
                 bg_header: Color32::from_rgb(23, 28, 37),
+                bg_glass_surface: Color32::TRANSPARENT,
+                bg_glass_header: Color32::TRANSPARENT,
+                backdrop_dim_overlay: Color32::TRANSPARENT,
+                has_backdrop: false,
                 row_alt: Color32::from_rgba_unmultiplied(255, 255, 255, 7),
                 border_subtle: Color32::from_rgb(48, 56, 72),
                 text_primary: Color32::from_rgb(228, 234, 243),
@@ -145,6 +238,10 @@ impl ThemeTokens {
                 bg_surface: Color32::from_rgb(26, 23, 21),
                 bg_elevated: Color32::from_rgb(38, 33, 30),
                 bg_header: Color32::from_rgb(21, 18, 17),
+                bg_glass_surface: Color32::TRANSPARENT,
+                bg_glass_header: Color32::TRANSPARENT,
+                backdrop_dim_overlay: Color32::TRANSPARENT,
+                has_backdrop: false,
                 row_alt: Color32::from_rgba_unmultiplied(255, 235, 210, 6),
                 border_subtle: Color32::from_rgb(54, 46, 42),
                 text_primary: Color32::from_rgb(240, 233, 224),
@@ -162,6 +259,10 @@ impl ThemeTokens {
                 bg_surface: Color32::from_rgb(30, 30, 46),
                 bg_elevated: Color32::from_rgb(49, 50, 68),
                 bg_header: Color32::from_rgb(17, 17, 27),
+                bg_glass_surface: Color32::TRANSPARENT,
+                bg_glass_header: Color32::TRANSPARENT,
+                backdrop_dim_overlay: Color32::TRANSPARENT,
+                has_backdrop: false,
                 row_alt: Color32::from_rgba_unmultiplied(205, 214, 244, 6),
                 border_subtle: Color32::from_rgb(69, 71, 90),
                 text_primary: Color32::from_rgb(205, 214, 244),
@@ -179,6 +280,10 @@ impl ThemeTokens {
                 bg_surface: Color32::from_rgb(250, 251, 253),
                 bg_elevated: Color32::from_rgb(232, 236, 242),
                 bg_header: Color32::from_rgb(228, 232, 239),
+                bg_glass_surface: Color32::TRANSPARENT,
+                bg_glass_header: Color32::TRANSPARENT,
+                backdrop_dim_overlay: Color32::TRANSPARENT,
+                has_backdrop: false,
                 row_alt: Color32::from_rgba_unmultiplied(0, 0, 0, 7),
                 border_subtle: Color32::from_rgb(210, 216, 226),
                 text_primary: Color32::from_rgb(26, 30, 38),
@@ -196,6 +301,10 @@ impl ThemeTokens {
                 bg_surface: Color32::from_rgb(244, 244, 244),
                 bg_elevated: Color32::from_rgb(220, 222, 226),
                 bg_header: Color32::from_rgb(234, 235, 238),
+                bg_glass_surface: Color32::TRANSPARENT,
+                bg_glass_header: Color32::TRANSPARENT,
+                backdrop_dim_overlay: Color32::TRANSPARENT,
+                has_backdrop: false,
                 row_alt: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
                 border_subtle: Color32::from_rgb(196, 198, 204),
                 text_primary: Color32::from_rgb(22, 22, 24),
@@ -207,7 +316,30 @@ impl ThemeTokens {
                 danger: Color32::from_rgb(200, 55, 55),
                 rating_star: Color32::from_rgb(205, 140, 14),
             },
+        };
+
+        let backdrop_enabled = match cfg.background_mode {
+            WorkspaceBackdropMode::None => false,
+            WorkspaceBackdropMode::CustomImage => cfg
+                .background_image_path
+                .as_ref()
+                .is_some_and(|p| !p.as_os_str().is_empty()),
+            WorkspaceBackdropMode::AmbientAlbumArt => true,
+        };
+        tokens.has_backdrop = backdrop_enabled;
+        if backdrop_enabled {
+            let panel_alpha = cfg.panel_opacity.clamp(0.45, 1.0);
+            let header_alpha = (panel_alpha + 0.06).clamp(0.55, 1.0);
+            tokens.bg_glass_surface = with_alpha(tokens.bg_surface, panel_alpha);
+            tokens.bg_glass_header = with_alpha(tokens.bg_header, header_alpha);
+            tokens.backdrop_dim_overlay =
+                with_alpha(tokens.bg_canvas, cfg.background_dim.clamp(0.0, 0.92));
+        } else {
+            tokens.bg_glass_surface = tokens.bg_surface;
+            tokens.bg_glass_header = tokens.bg_header;
+            tokens.backdrop_dim_overlay = Color32::TRANSPARENT;
         }
+        tokens
     }
 }
 
@@ -407,6 +539,19 @@ mod tests {
         let img = ColorImage::new([3, 1], pixels);
         let accent = extract_dominant_accent(&img).expect("expected vibrant accent");
         assert!(accent[2] > accent[0], "expected cyan-blue dominant channel: {accent:?}");
+    }
+
+    #[test]
+    fn theme_config_backward_compat_deserializes_without_backdrop_fields() {
+        let legacy_json = r#"{"preset":"KassetteMidnight","row_height":22.0,"font_scale":1.0,"accent_rgb":[82,214,145]}"#;
+        let parsed: ThemeConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.background_mode, WorkspaceBackdropMode::None);
+        assert_eq!(parsed.background_image_path, None);
+        assert!((parsed.panel_opacity - 0.84).abs() < 1e-4);
+        assert!((parsed.background_dim - 0.55).abs() < 1e-4);
+        assert!(parsed.accent_from_background);
+        assert!(!parsed.audio_reactive_glow);
+        assert!(!parsed.audio_reactive_backdrop);
     }
 }
 

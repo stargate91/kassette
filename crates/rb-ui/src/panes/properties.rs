@@ -1,6 +1,7 @@
 use crate::RustbarApp;
+use crate::artwork_cache::CoverSelectionState;
 use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
-use crate::icons::{IconKind, icon_button};
+use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
 use crate::state::TagEditDraft;
 use crate::theme::ThemeTokens;
@@ -45,7 +46,7 @@ pub(crate) fn show_properties_window(
         title,
         &mut is_open,
         tokens,
-        [520.0, 560.0],
+        [560.0, 560.0],
         true,
         Some("kassette_properties_modal"),
         |ui| {
@@ -146,21 +147,40 @@ fn draw_properties_contents(
     ui.separator();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        let content_w = ui.available_width();
         if let Some(ref mut draft) = app.tag_draft {
+            let body_font = egui::TextStyle::Body.resolve(ui.style());
+            let label_w = draft
+                .fields
+                .iter()
+                .filter(|e| !e.removed)
+                .map(|e| {
+                    ui.painter()
+                        .layout_no_wrap(e.label.clone(), body_font.clone(), tokens.text_primary)
+                        .size()
+                        .x
+                })
+                .fold(88.0_f32, f32::max)
+                .clamp(88.0, 155.0);
+            let field_w = (content_w - label_w - 48.0).max(180.0);
+
             egui::Grid::new("tag_edit_grid")
                 .num_columns(3)
                 .striped(true)
+                .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     for entry in &mut draft.fields {
                         if entry.removed {
                             continue;
                         }
-                        ui.strong(&entry.label);
+                        ui.add_sized(
+                            [label_w, 20.0],
+                            egui::Label::new(RichText::new(&entry.label).strong()).truncate(),
+                        );
                         let mut edit = egui::TextEdit::singleline(&mut entry.value);
                         if entry.mixed && !entry.changed {
                             edit = edit.hint_text("<multiple values>");
                         }
-                        let field_w = (ui.available_width() - 28.0).clamp(100.0, 260.0);
                         if ui.add_sized([field_w, 20.0], edit).changed() {
                             entry.changed = true;
                             entry.mixed = false;
@@ -186,19 +206,19 @@ fn draw_properties_contents(
                                 draft.dirty = true;
                             }
                         } else {
-                            ui.label("");
+                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                         }
                         ui.end_row();
                     }
                 });
 
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.add_sized(
-                    [95.0, 20.0],
+                    [label_w, 20.0],
                     egui::TextEdit::singleline(&mut draft.new_key).hint_text("CUSTOM_KEY"),
                 );
-                let val_w = (ui.available_width() - 70.0).clamp(90.0, 160.0);
+                let val_w = (ui.available_width() - 68.0).max(120.0);
                 ui.add_sized(
                     [val_w, 20.0],
                     egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
@@ -217,17 +237,78 @@ fn draw_properties_contents(
         };
 
         ui.separator();
+        let cover_state = {
+            let mut cache = app.artwork_cache.borrow_mut();
+            cache.inspect_selection_cover(target_ids.iter().filter_map(|&tid| app.get_track(tid)))
+        };
         ui.horizontal(|ui| {
-            let thumb = app
-                .artwork_cache
-                .borrow_mut()
-                .get_or_request_thumb_for_track(first_track)
-                .map(|(id, _)| id);
-            if let Some(tid) = thumb {
-                ui.add(egui::Image::new((tid, egui::Vec2::splat(42.0))).corner_radius(4.0));
+            let thumb_size = egui::Vec2::splat(42.0);
+            match cover_state {
+                CoverSelectionState::Single(Some(tid)) => {
+                    ui.add(egui::Image::new((tid, thumb_size)).corner_radius(4.0));
+                }
+                CoverSelectionState::Multiple => {
+                    let (rect, _) = ui.allocate_exact_size(thumb_size, egui::Sense::hover());
+                    let p = ui.painter_at(rect);
+                    let back = rect.shrink2(egui::vec2(5.0, 5.0)).translate(egui::vec2(3.0, -3.0));
+                    let front = rect.shrink2(egui::vec2(5.0, 5.0)).translate(egui::vec2(-2.0, 2.0));
+                    p.rect_filled(rect, 4.0, tokens.bg_elevated);
+                    p.rect_stroke(
+                        rect,
+                        4.0,
+                        egui::Stroke::new(1.0, tokens.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.rect_filled(back, 3.0, tokens.bg_surface);
+                    p.rect_stroke(
+                        back,
+                        3.0,
+                        egui::Stroke::new(1.0, tokens.text_muted),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.rect_filled(front, 3.0, tokens.bg_elevated);
+                    p.rect_stroke(
+                        front,
+                        3.0,
+                        egui::Stroke::new(1.0, tokens.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_icon(&p, front.shrink(6.0), IconKind::Disc, tokens.accent);
+                }
+                CoverSelectionState::Single(None) => {
+                    let (rect, _) = ui.allocate_exact_size(thumb_size, egui::Sense::hover());
+                    let p = ui.painter_at(rect);
+                    p.rect_filled(rect, 4.0, tokens.bg_elevated);
+                    p.rect_stroke(
+                        rect,
+                        4.0,
+                        egui::Stroke::new(1.0, tokens.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_icon(&p, rect.shrink(10.0), IconKind::Disc, tokens.text_muted);
+                }
             }
             ui.vertical(|ui| {
-                ui.strong("Cover Art");
+                ui.horizontal(|ui| {
+                    ui.strong("Cover Art");
+                    match cover_state {
+                        CoverSelectionState::Multiple => {
+                            ui.label(
+                                RichText::new("<multiple values>")
+                                    .small()
+                                    .color(tokens.warn),
+                            );
+                        }
+                        CoverSelectionState::Single(None) => {
+                            ui.label(
+                                RichText::new("(none)")
+                                    .small()
+                                    .color(tokens.text_muted),
+                            );
+                        }
+                        CoverSelectionState::Single(Some(_)) => {}
+                    }
+                });
                 ui.horizontal(|ui| {
                     if ui
                         .small_button("Embed Cover...")
@@ -240,9 +321,14 @@ fn draw_properties_contents(
                             .collect();
                         spawn_pick_cover_embed(tracks, app.bg_tx.clone());
                     }
-                    if ui
-                        .small_button("Export Cover...")
-                        .on_hover_text("Save embedded/companion cover art to an image file")
+                    let can_export = matches!(cover_state, CoverSelectionState::Single(Some(_)));
+                    let exp_resp = ui.add_enabled(can_export, egui::Button::new("Export Cover...").small());
+                    if exp_resp
+                        .on_hover_text(if can_export {
+                            "Save embedded/companion cover art to an image file"
+                        } else {
+                            "Select tracks sharing a single cover art to export"
+                        })
                         .clicked()
                     {
                         spawn_export_cover(first_track.path.clone(), app.bg_tx.clone());

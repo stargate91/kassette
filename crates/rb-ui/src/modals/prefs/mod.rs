@@ -36,6 +36,7 @@ pub struct PreferencesState {
     pub new_col_title: String,
     pub new_col_pattern: String,
     pub pending_scale_commit_at: Option<std::time::Instant>,
+    pub pending_blur_commit_at: Option<std::time::Instant>,
     pub capturing_shortcut: Option<ShortcutAction>,
     pub peq_import_error: Option<String>,
 }
@@ -56,6 +57,7 @@ pub(crate) struct PrefActions {
     pub(crate) theme_changed: bool,
     pub(crate) import_autoeq: bool,
     pub(crate) pick_add_root: bool,
+    pub(crate) pick_background_image: bool,
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
 }
@@ -83,7 +85,7 @@ pub(crate) fn show_preferences_window(
         "Preferences",
         &mut open,
         tokens,
-        [590.0, 440.0],
+        [590.0, 480.0],
         true,
         None,
         |ui| {

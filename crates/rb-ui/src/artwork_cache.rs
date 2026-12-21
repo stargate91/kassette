@@ -8,6 +8,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tracing::{debug, error, warn};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CoverSelectionState {
+    Single(Option<TextureId>),
+    Multiple,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ArtworkKey {
     Album { artist: String, album: String },
@@ -121,29 +127,57 @@ impl ArtworkCache {
         &mut self,
         track: &Track,
     ) -> Option<(TextureId, Option<[u8; 3]>)> {
+        let key = self.resolved_track_key(track);
+        self.get_or_request_thumb(&key, &track.path)
+    }
+
+    fn resolved_track_key(&mut self, track: &Track) -> ArtworkKey {
         if let Some(key) = self.track_keys.get(&track.id) {
-            if let Some(entry) = self.thumbs.get_mut(key) {
-                entry.last_used = self.tick;
-                return Some((entry.value.id(), entry.dominant_rgb));
-            }
-            if !self.pending_thumbs.contains(key) && !self.failed_thumbs.contains(key) {
-                if let Err(e) = self.req_tx.send(ArtworkRequest::Thumb {
-                    key: key.clone(),
-                    path: track.path.clone(),
-                }) {
-                    warn!("Artwork worker channel closed while queuing thumb: {e}");
-                } else {
-                    self.pending_thumbs.insert(key.clone());
-                }
-            }
-            return None;
+            return key.clone();
         }
         let key = ArtworkKey::for_track(track);
         if self.track_keys.len() >= 8192 {
             self.track_keys.clear();
         }
         self.track_keys.insert(track.id, key.clone());
-        self.get_or_request_thumb(&key, &track.path)
+        key
+    }
+
+    /// Evaluates whether `tracks` share one cover art or mix multiple distinct covers.
+    pub(crate) fn inspect_selection_cover<'a, I>(&mut self, tracks: I) -> CoverSelectionState
+    where
+        I: IntoIterator<Item = &'a Track>,
+    {
+        let mut distinct: Vec<(ArtworkKey, PathBuf)> = Vec::new();
+        for t in tracks {
+            let key = self.resolved_track_key(t);
+            if !distinct.iter().any(|(k, _)| k == &key) {
+                distinct.push((key, t.path.clone()));
+                if distinct.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        let Some((first_key, first_path)) = distinct.first() else {
+            return CoverSelectionState::Single(None);
+        };
+        if distinct.len() == 1 {
+            let tex = self.get_or_request_thumb(first_key, first_path).map(|(id, _)| id);
+            return CoverSelectionState::Single(tex);
+        }
+
+        let mut all_failed = true;
+        for (key, path) in &distinct {
+            let _ = self.get_or_request_thumb(key, path);
+            if !self.failed_thumbs.contains(key) {
+                all_failed = false;
+            }
+        }
+        if all_failed {
+            CoverSelectionState::Single(None)
+        } else {
+            CoverSelectionState::Multiple
+        }
     }
 
     pub(crate) fn get_or_request_thumb(
@@ -392,6 +426,33 @@ mod tests {
         evict_oldest(&mut map);
         assert!(!map.contains_key("b"));
         assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn inspect_selection_cover_detects_single_multiple_and_all_empty() {
+        let (tx, _rx) = unbounded();
+        let mut cache = ArtworkCache::new(tx);
+        let a1 = make_track(1, "Artist A", "Album 1");
+        let a2 = make_track(2, "Artist A", "Album 1");
+        let b1 = make_track(3, "Artist B", "Album 2");
+
+        // Same album -> Single
+        assert_eq!(
+            cache.inspect_selection_cover([&a1, &a2]),
+            CoverSelectionState::Single(None)
+        );
+        // Distinct albums -> Multiple
+        assert_eq!(
+            cache.inspect_selection_cover([&a1, &b1]),
+            CoverSelectionState::Multiple
+        );
+        // If all distinct keys failed to find cover art -> Single(None)
+        cache.failed_thumbs.insert(ArtworkKey::for_track(&a1));
+        cache.failed_thumbs.insert(ArtworkKey::for_track(&b1));
+        assert_eq!(
+            cache.inspect_selection_cover([&a1, &b1]),
+            CoverSelectionState::Single(None)
+        );
     }
 }
 

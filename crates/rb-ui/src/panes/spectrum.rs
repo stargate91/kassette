@@ -1,7 +1,7 @@
 use crate::RustbarApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rb_audio::SPECTRUM_BANDS;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -12,15 +12,31 @@ pub enum SpectrumStyle {
     SegmentedBars,
     SmoothCurve,
     MirroredBars,
+    GlowBars,
+    RadialRing,
 }
 
 impl SpectrumStyle {
+    pub const ALL: [Self; 5] = [
+        Self::SegmentedBars,
+        Self::SmoothCurve,
+        Self::MirroredBars,
+        Self::GlowBars,
+        Self::RadialRing,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::SegmentedBars => "Segmented Bars",
             Self::SmoothCurve => "Smooth Curve",
             Self::MirroredBars => "Mirrored Bars",
+            Self::GlowBars => "Glow Bars",
+            Self::RadialRing => "Radial Ring",
         }
+    }
+
+    fn is_radial(self) -> bool {
+        matches!(self, Self::RadialRing)
     }
 }
 
@@ -28,6 +44,7 @@ pub(crate) struct SpectrumVisualState {
     pub(crate) smoothed: [f32; SPECTRUM_BANDS],
     pub(crate) peaks: [f32; SPECTRUM_BANDS],
     pub(crate) hold_timers: [f32; SPECTRUM_BANDS],
+    pub(crate) bass_energy: f32,
     pub(crate) last_update: Option<Instant>,
 }
 
@@ -37,12 +54,22 @@ impl Default for SpectrumVisualState {
             smoothed: [0.0; SPECTRUM_BANDS],
             peaks: [0.0; SPECTRUM_BANDS],
             hold_timers: [0.0; SPECTRUM_BANDS],
+            bass_energy: 0.0,
             last_update: None,
         }
     }
 }
 
 impl SpectrumVisualState {
+    pub(crate) fn sync_frame(&mut self, raw: &[f32; SPECTRUM_BANDS], now: Instant) {
+        let dt = self
+            .last_update
+            .map(|prev| (now - prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0);
+        self.last_update = Some(now);
+        self.step(raw, dt);
+    }
+
     pub(crate) fn step(&mut self, raw: &[f32; SPECTRUM_BANDS], dt: f32) {
         let dt = dt.clamp(0.001, 0.1);
         let alpha_up = 1.0 - (-dt * 28.0).exp();
@@ -64,46 +91,42 @@ impl SpectrumVisualState {
                 self.peaks[i] = (self.peaks[i] - dt * 0.65).max(next);
             }
         }
+
+        // Low-frequency energy across the first 4 bands with soft noise-floor gating.
+        let weighted_low = 0.35 * self.smoothed[0]
+            + 0.30 * self.smoothed[1]
+            + 0.22 * self.smoothed[2]
+            + 0.13 * self.smoothed[3];
+        let target_bass = ((weighted_low - 0.06) / 0.72).clamp(0.0, 1.0);
+        let bass_alpha = if target_bass >= self.bass_energy {
+            1.0 - (-dt * 24.0).exp()
+        } else {
+            1.0 - (-dt * 7.5).exp()
+        };
+        self.bass_energy = (self.bass_energy + (target_bass - self.bass_energy) * bass_alpha)
+            .clamp(0.0, 1.0);
+        if self.bass_energy < 0.002 && target_bass == 0.0 {
+            self.bass_energy = 0.0;
+        }
     }
 }
 
 pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
-    let raw = app.audio.metrics.spectrum();
-    let now = Instant::now();
-    let dt = app
-        .spectrum_visual
-        .last_update
-        .map(|prev| (now - prev).as_secs_f32())
-        .unwrap_or(1.0 / 60.0);
-    app.spectrum_visual.last_update = Some(now);
-    app.spectrum_visual.step(&raw, dt);
-
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Spectrum").strong().small());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for mode in [
-                SpectrumStyle::MirroredBars,
-                SpectrumStyle::SmoothCurve,
-                SpectrumStyle::SegmentedBars,
-            ] {
-                if ui
-                    .selectable_label(app.spectrum_style == mode, mode.label())
-                    .clicked()
-                {
-                    app.spectrum_style = mode;
-                }
+    ui.horizontal_wrapped(|ui| {
+        for mode in SpectrumStyle::ALL {
+            if ui
+                .selectable_label(app.spectrum_style == mode, mode.label())
+                .clicked()
+            {
+                app.spectrum_style = mode;
             }
-        });
+        }
     });
 
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail.max(Vec2::new(80.0, 60.0)), Sense::click());
     resp.context_menu(|ui| {
-        for mode in [
-            SpectrumStyle::SegmentedBars,
-            SpectrumStyle::SmoothCurve,
-            SpectrumStyle::MirroredBars,
-        ] {
+        for mode in SpectrumStyle::ALL {
             if ui
                 .radio_value(&mut app.spectrum_style, mode, mode.label())
                 .clicked()
@@ -114,48 +137,60 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
     });
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, tokens.bg_canvas);
+    let bg_col = if app.backdrop_rendered {
+        Color32::from_rgba_unmultiplied(
+            tokens.bg_canvas.r(),
+            tokens.bg_canvas.g(),
+            tokens.bg_canvas.b(),
+            72,
+        )
+    } else {
+        tokens.bg_canvas
+    };
+    painter.rect_filled(rect, 4.0, bg_col);
 
     let plot_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
         Pos2::new(rect.right() - 4.0, rect.bottom() - 16.0),
     );
 
-    for frac in [0.25_f32, 0.5, 0.75] {
-        let y = plot_rect.bottom() - plot_rect.height() * frac;
-        painter.hline(
-            plot_rect.left()..=plot_rect.right(),
-            y,
-            Stroke::new(1.0, tokens.border_subtle.gamma_multiply(0.65)),
-        );
-    }
+    if !app.spectrum_style.is_radial() {
+        for frac in [0.25_f32, 0.5, 0.75] {
+            let y = plot_rect.bottom() - plot_rect.height() * frac;
+            painter.hline(
+                plot_rect.left()..=plot_rect.right(),
+                y,
+                Stroke::new(1.0, tokens.border_subtle.gamma_multiply(0.65)),
+            );
+        }
 
-    // Frequency scale markers
-    let font = egui::FontId::monospace(9.5);
-    let markers: &[(f32, &str)] = if plot_rect.width() >= 180.0 {
-        &[
-            (0.08, "60"),
-            (0.28, "250"),
-            (0.50, "1k"),
-            (0.72, "4k"),
-            (0.93, "16k"),
-        ]
-    } else if plot_rect.width() >= 95.0 {
-        &[(0.08, "60"), (0.50, "1k"), (0.92, "16k")]
-    } else {
-        &[]
-    };
-    let min_x = plot_rect.left() + 12.0;
-    let max_x = (plot_rect.right() - 12.0).max(min_x);
-    for &(frac, lbl) in markers {
-        let x = (plot_rect.left() + plot_rect.width() * frac).clamp(min_x, max_x);
-        painter.text(
-            Pos2::new(x, rect.bottom() - 8.0),
-            egui::Align2::CENTER_CENTER,
-            lbl,
-            font.clone(),
-            tokens.text_muted,
-        );
+        // Frequency scale markers
+        let font = egui::FontId::monospace(9.5);
+        let markers: &[(f32, &str)] = if plot_rect.width() >= 180.0 {
+            &[
+                (0.08, "60"),
+                (0.28, "250"),
+                (0.50, "1k"),
+                (0.72, "4k"),
+                (0.93, "16k"),
+            ]
+        } else if plot_rect.width() >= 95.0 {
+            &[(0.08, "60"), (0.50, "1k"), (0.92, "16k")]
+        } else {
+            &[]
+        };
+        let min_x = plot_rect.left() + 12.0;
+        let max_x = (plot_rect.right() - 12.0).max(min_x);
+        for &(frac, lbl) in markers {
+            let x = (plot_rect.left() + plot_rect.width() * frac).clamp(min_x, max_x);
+            painter.text(
+                Pos2::new(x, rect.bottom() - 8.0),
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                font.clone(),
+                tokens.text_muted,
+            );
+        }
     }
 
     let bands = &app.spectrum_visual.smoothed;
@@ -262,6 +297,93 @@ pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut 
             }
             painter.add(egui::Shape::mesh(mesh));
         }
+        SpectrumStyle::GlowBars => {
+            let mut glow_mesh = egui::Mesh::default();
+            let mut core_mesh = egui::Mesh::default();
+            for i in 0..n {
+                let val = bands[i];
+                let pk = peaks[i];
+                let x = plot_rect.left() + gap + i as f32 * (bar_w + gap);
+                let fill_h = (plot_rect.height() * val).max(1.5);
+                let color = band_color(val, tokens);
+                let bar = Rect::from_min_max(
+                    Pos2::new(x, plot_rect.bottom() - fill_h),
+                    Pos2::new(x + bar_w, plot_rect.bottom()),
+                );
+                if val > 0.02 {
+                    glow_mesh.add_colored_rect(
+                        bar.expand2(Vec2::new(2.5, 3.0)),
+                        color.gamma_multiply(0.14 + 0.14 * val),
+                    );
+                    glow_mesh.add_colored_rect(
+                        bar.expand2(Vec2::new(1.2, 1.5)),
+                        color.gamma_multiply(0.28 + 0.18 * val),
+                    );
+                }
+                core_mesh.add_colored_rect(bar, color);
+                if pk > 0.02 {
+                    let pk_y = (plot_rect.bottom() - plot_rect.height() * pk)
+                        .clamp(plot_rect.top(), plot_rect.bottom() - 2.0);
+                    let cap =
+                        Rect::from_min_max(Pos2::new(x, pk_y), Pos2::new(x + bar_w, pk_y + 2.0));
+                    glow_mesh.add_colored_rect(cap.expand(1.5), color.gamma_multiply(0.35));
+                    core_mesh.add_colored_rect(cap, tokens.text_primary);
+                }
+            }
+            painter.add(egui::Shape::mesh(glow_mesh));
+            painter.add(egui::Shape::mesh(core_mesh));
+        }
+        SpectrumStyle::RadialRing => {
+            let ring_rect = rect.shrink(8.0);
+            let center = ring_rect.center();
+            let max_r = (ring_rect.width().min(ring_rect.height()) * 0.46).max(20.0);
+            let bass = app.spectrum_visual.bass_energy;
+            let inner_r = max_r * 0.42 + bass * (max_r * 0.07);
+            let bar_span = (max_r - inner_r).max(8.0);
+
+            if bass > 0.02 {
+                painter.circle_stroke(
+                    center,
+                    inner_r,
+                    Stroke::new(5.0, tokens.accent.gamma_multiply(0.12 + 0.22 * bass)),
+                );
+            }
+            painter.circle_stroke(
+                center,
+                inner_r,
+                Stroke::new(1.5, tokens.border_subtle.gamma_multiply(0.9)),
+            );
+
+            let stroke_w = ((std::f32::consts::TAU * inner_r / n as f32) * 0.56).clamp(2.5, 7.5);
+            for i in 0..n {
+                let val = bands[i];
+                let pk = peaks[i];
+                let angle = -std::f32::consts::FRAC_PI_2
+                    + (i as f32 / n as f32) * std::f32::consts::TAU;
+                let dir = Vec2::new(angle.cos(), angle.sin());
+                let p0 = center + dir * (inner_r + 2.0);
+                let len = (bar_span * val).max(2.0);
+                let p1 = center + dir * (inner_r + 2.0 + len);
+                let col = band_color(val, tokens);
+
+                if val > 0.04 {
+                    painter.line_segment(
+                        [p0, p1],
+                        Stroke::new(stroke_w + 3.0, col.gamma_multiply(0.18 + 0.14 * val)),
+                    );
+                }
+                painter.line_segment([p0, p1], Stroke::new(stroke_w, col));
+
+                if pk > 0.03 {
+                    let pk_pos = center + dir * (inner_r + 2.0 + bar_span * pk);
+                    painter.circle_filled(
+                        pk_pos,
+                        (stroke_w * 0.42).max(1.3),
+                        tokens.text_primary.gamma_multiply(0.85),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -296,6 +418,25 @@ mod tests {
         // Peak stays held during 0.35s hold window even as smoothed bar falls
         assert_eq!(st.peaks[4], peak_after_burst);
         assert!(st.smoothed[4] < peak_after_burst);
+    }
+
+    #[test]
+    fn bass_energy_tracks_low_bands_and_decays_to_zero() {
+        let mut st = SpectrumVisualState::default();
+        let mut bass_hit = [0.0_f32; SPECTRUM_BANDS];
+        bass_hit[0] = 0.95;
+        bass_hit[1] = 0.85;
+        bass_hit[2] = 0.70;
+        for _ in 0..10 {
+            st.step(&bass_hit, 0.016);
+        }
+        assert!(st.bass_energy > 0.65, "expected high bass energy, got {}", st.bass_energy);
+
+        let silence = [0.0_f32; SPECTRUM_BANDS];
+        for _ in 0..120 {
+            st.step(&silence, 0.016);
+        }
+        assert!(st.bass_energy < 0.02, "expected bass energy decay, got {}", st.bass_energy);
     }
 }
 

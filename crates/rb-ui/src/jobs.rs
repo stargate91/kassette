@@ -50,6 +50,12 @@ pub(crate) enum BgJobMsg {
         track_id: TrackId,
         image: Option<ColorImage>,
     },
+    BackdropLoaded {
+        generation: u64,
+        image: Option<ColorImage>,
+        accent_rgb: Option<[u8; 3]>,
+        error: Option<String>,
+    },
     FileOpsDone {
         moved: usize,
         errors: usize,
@@ -891,7 +897,22 @@ impl RustbarApp {
                     self.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
                 }
                 BgJobMsg::FileDialogPaths { target, paths } => {
-                    self.handle_file_dialog_paths(target, paths);
+                    self.handle_file_dialog_paths(ctx, target, paths);
+                }
+                BgJobMsg::BackdropLoaded {
+                    generation,
+                    image,
+                    accent_rgb,
+                    error,
+                } => {
+                    self.backdrop.on_loaded(ctx, generation, image, accent_rgb);
+                    let eff = self.resolved_effective_accent();
+                    self.last_effective_accent = eff;
+                    self.active_tokens = crate::theme::apply_theme(ctx, &self.theme, Some(eff));
+                    if let Some(msg) = error {
+                        warn!("{msg}");
+                        self.log(msg);
+                    }
                 }
                 BgJobMsg::AutoEqImported(res) => match res {
                     Ok(parsed) => {
@@ -1152,7 +1173,12 @@ impl RustbarApp {
         }
     }
 
-    fn handle_file_dialog_paths(&mut self, target: FileDialogTarget, paths: Vec<PathBuf>) {
+    fn handle_file_dialog_paths(
+        &mut self,
+        ctx: &egui::Context,
+        target: FileDialogTarget,
+        paths: Vec<PathBuf>,
+    ) {
         match target {
             FileDialogTarget::ImportAudioFiles => self.import_files(paths),
             FileDialogTarget::AddLibraryRoot => {
@@ -1168,6 +1194,16 @@ impl RustbarApp {
             FileDialogTarget::ConverterOutputDir => {
                 if let Some(dir) = paths.into_iter().next() {
                     self.converter_dlg.output_dir = dir.to_string_lossy().into_owned();
+                }
+            }
+            FileDialogTarget::PickBackgroundImage => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.theme.background_image_path = Some(path);
+                    self.theme.background_mode = crate::theme::WorkspaceBackdropMode::CustomImage;
+                    self.backdrop.invalidate();
+                    let eff = self.resolved_effective_accent();
+                    self.last_effective_accent = eff;
+                    self.active_tokens = crate::theme::apply_theme(ctx, &self.theme, Some(eff));
                 }
             }
         }

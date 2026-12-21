@@ -136,7 +136,6 @@ pub(crate) fn show_lyrics_pane(
     };
 
     ui.horizontal(|ui| {
-        ui.strong("Lyrics");
         let follow_lbl = if app.lyrics.follow_selection {
             "Follow: Selection"
         } else {
@@ -154,7 +153,7 @@ pub(crate) fn show_lyrics_pane(
         }
         if let Some(tid) = target_tid {
             let fetching = app.lyrics.fetching == Some(tid);
-            let btn_lbl = if fetching { "Fetching..." } else { "Fetch LRCLIB" };
+            let btn_lbl = if fetching { "Fetching..." } else { "Fetch Lyrics" };
             if ui
                 .add_enabled(!fetching, egui::Button::new(btn_lbl).small())
                 .on_hover_text("Fetch synced (.lrc) or plain lyrics from LRCLIB.net")
@@ -171,7 +170,7 @@ pub(crate) fn show_lyrics_pane(
 
     let Some(tid) = target_tid else {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Play or select a track to view lyrics.").weak());
+            ui.label(RichText::new("No track selected.").weak());
         });
         return;
     };
@@ -217,7 +216,7 @@ pub(crate) fn show_lyrics_pane(
         let msg = if app.lyrics.loading == Some(tid) {
             "Loading lyrics..."
         } else {
-            "No local or embedded lyrics found. Click 'Fetch LRCLIB' to look up online."
+            "No lyrics found."
         };
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(msg).color(tokens.text_muted));

@@ -2,6 +2,7 @@ mod abx;
 mod actions;
 mod artwork_cache;
 mod audio_config;
+mod backdrop;
 mod command_palette;
 mod events;
 mod file_dialogs;
@@ -39,6 +40,7 @@ use abx::AbxState;
 use actions::PendingAction;
 use artwork_cache::ArtworkCache;
 use audio_config::AudioChainConfig;
+use backdrop::BackdropState;
 use command_palette::{CommandPaletteState, show_command_palette};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
@@ -169,6 +171,8 @@ pub struct RustbarApp {
     pub(crate) last_effective_accent: [u8; 3],
     pub(crate) window_icon_accent: Option<[u8; 3]>,
     pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
+    pub(crate) backdrop: BackdropState,
+    pub(crate) backdrop_rendered: bool,
     pub(crate) seeking_ms: Option<u64>,
     pub(crate) last_live_seek: Instant,
     pub(crate) last_live_seek_ms: u64,
@@ -440,7 +444,7 @@ impl RustbarApp {
             )
             .unwrap(),
             window_title_pattern: TitleFormat::compile(
-                "[%artist% - ]$if2(%title%,%filename%)  [Kassette]",
+                "[%artist% - ]$if2(%title%,%filename%)",
             )
             .unwrap(),
             current_window_title: String::new(),
@@ -452,6 +456,8 @@ impl RustbarApp {
             last_effective_accent,
             window_icon_accent: None,
             adaptive_accent_rgb: None,
+            backdrop: BackdropState::default(),
+            backdrop_rendered: false,
             seeking_ms: None,
             last_live_seek: now,
             last_live_seek_ms: 0,
@@ -537,6 +543,21 @@ impl RustbarApp {
         {
             self.add_pane_to_tree(kind);
         }
+    }
+
+    pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
+        if self.theme.adaptive_accent
+            && let Some(rgb) = self.adaptive_accent_rgb
+        {
+            return rgb;
+        }
+        if self.theme.accent_from_background
+            && self.theme.background_mode == theme::WorkspaceBackdropMode::CustomImage
+            && let Some(rgb) = self.backdrop.background_accent_rgb
+        {
+            return rgb;
+        }
+        self.theme.accent_rgb
     }
 
     /// Opens the standalone Properties / Tag Editor modal for the selected tracks
@@ -666,11 +687,13 @@ impl eframe::App for RustbarApp {
         self.poll_bg_jobs(&ctx);
         shortcuts::handle_shortcuts(self, &ctx);
 
-        let effective_accent = if self.theme.adaptive_accent {
-            self.adaptive_accent_rgb.unwrap_or(self.theme.accent_rgb)
-        } else {
-            self.theme.accent_rgb
-        };
+        let playing_track_ref = self
+            .playback
+            .playing_track_id
+            .and_then(|tid| self.track_index.get(&tid).and_then(|&idx| self.tracks.get(idx)));
+        self.backdrop.sync(&self.theme, playing_track_ref, &self.bg_tx);
+
+        let effective_accent = self.resolved_effective_accent();
         if effective_accent != self.last_effective_accent {
             self.last_effective_accent = effective_accent;
             self.active_tokens = apply_theme(&ctx, &self.theme, Some(effective_accent));
@@ -684,15 +707,57 @@ impl eframe::App for RustbarApp {
         }
         let tokens = self.active_tokens;
 
-        let border_col = egui::Color32::from_rgba_unmultiplied(
-            effective_accent[0],
-            effective_accent[1],
-            effective_accent[2],
-            75,
-        );
+        let is_playing = self.audio.metrics.state() == PlaybackState::Playing;
+        let reactive_active = self.theme.audio_reactive_glow
+            || (self.theme.audio_reactive_backdrop
+                && self.theme.background_mode != theme::WorkspaceBackdropMode::None);
+        let needs_spectrum = !self.window_hidden
+            && (has_spectrum_pane(&self.tree) || (!self.mini_mode && reactive_active));
+        self.audio.metrics.set_spectrum_active(needs_spectrum);
+        if !self.mini_mode && !self.window_hidden && (has_spectrum_pane(&self.tree) || reactive_active) {
+            let raw_spec = if is_playing {
+                self.audio.metrics.spectrum()
+            } else {
+                [0.0; rb_audio::SPECTRUM_BANDS]
+            };
+            self.spectrum_visual.sync_frame(&raw_spec, Instant::now());
+        } else if self.spectrum_visual.bass_energy > 0.0 {
+            self.spectrum_visual
+                .sync_frame(&[0.0; rb_audio::SPECTRUM_BANDS], Instant::now());
+        }
+        let bass_glow = if self.theme.audio_reactive_glow {
+            self.spectrum_visual.bass_energy
+        } else {
+            0.0
+        };
+        let bass_backdrop = if self.theme.audio_reactive_backdrop {
+            self.spectrum_visual.bass_energy
+        } else {
+            0.0
+        };
+
+        let border_col = if bass_glow > 0.005 {
+            let boost = bass_glow * 0.25;
+            let mix = |c: u8| ((c as f32) + (255.0 - c as f32) * boost).round().clamp(0.0, 255.0) as u8;
+            let alpha = (75.0 + bass_glow * 155.0).round().clamp(75.0, 230.0) as u8;
+            egui::Color32::from_rgba_unmultiplied(
+                mix(effective_accent[0]),
+                mix(effective_accent[1]),
+                mix(effective_accent[2]),
+                alpha,
+            )
+        } else {
+            egui::Color32::from_rgba_unmultiplied(
+                effective_accent[0],
+                effective_accent[1],
+                effective_accent[2],
+                75,
+            )
+        };
         handle_window_resize_edges(&ctx, border_col);
 
         if self.mini_mode {
+            self.backdrop_rendered = false;
             draw_mini_deck(self, &ctx, ui, &tokens);
             show_command_palette(self, &ctx, &tokens);
             if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
@@ -702,6 +767,9 @@ impl eframe::App for RustbarApp {
             }
             return;
         }
+
+        let backdrop_rendered = self.backdrop.paint(&ctx, &tokens, bass_backdrop);
+        self.backdrop_rendered = backdrop_rendered;
 
         // Custom borderless titlebar with integrated menus, centered track drag strip & window controls
         draw_custom_titlebar(self, ui, &ctx, &tokens);
@@ -713,8 +781,13 @@ impl eframe::App for RustbarApp {
         player_bar::draw_player_dock(self, ui, &tokens);
 
         // Main Dockable Workspace
+        let central_frame = if backdrop_rendered {
+            egui::Frame::NONE
+        } else {
+            egui::Frame::new().fill(tokens.bg_canvas)
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(tokens.bg_canvas))
+            .frame(central_frame)
             .show(ui, |ui| {
                 let mut tree = std::mem::replace(
                     &mut self.tree,
@@ -726,6 +799,7 @@ impl eframe::App for RustbarApp {
                         app: self,
                         action: &mut action,
                         tokens,
+                        backdrop_rendered,
                     };
                     tree.ui(&mut behavior, ui);
                 }
@@ -830,11 +904,7 @@ impl eframe::App for RustbarApp {
             }
         }
         if pref_actions.theme_changed {
-            let eff = if self.theme.adaptive_accent {
-                self.adaptive_accent_rgb.unwrap_or(self.theme.accent_rgb)
-            } else {
-                self.theme.accent_rgb
-            };
+            let eff = self.resolved_effective_accent();
             self.last_effective_accent = eff;
             self.active_tokens = apply_theme(&ctx, &self.theme, Some(eff));
             self.rebuild_display_rows();
@@ -844,6 +914,13 @@ impl eframe::App for RustbarApp {
         }
         if pref_actions.pick_add_root {
             spawn_pick_folder(FileDialogTarget::AddLibraryRoot, self.bg_tx.clone());
+        }
+        if pref_actions.pick_background_image {
+            file_dialogs::spawn_pick_files(
+                FileDialogTarget::PickBackgroundImage,
+                Some(("Images", &["png", "jpg", "jpeg", "webp"])),
+                self.bg_tx.clone(),
+            );
         }
         if let Some(r) = pref_actions.remove_root {
             if let Err(e) = self.db.remove_root(&r) {
@@ -872,17 +949,15 @@ impl eframe::App for RustbarApp {
 
         handle_modals_and_dialogs(self, &ctx, &tokens);
 
-        self.audio
-            .metrics
-            .set_spectrum_active(!self.window_hidden && has_spectrum_pane(&self.tree));
-
-        // Adaptive 60 Hz FPS when visualizers/scrubbing are active; 30 Hz keeps dock meters & playhead smooth.
+        // Adaptive 60 Hz FPS when visualizers, audio-reactive effects, or scrubbing are active; 30 Hz keeps dock meters & playhead smooth.
         if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {
-            if has_live_visualizer(&self.tree) || self.seeking_ms.is_some() {
+            if has_live_visualizer(&self.tree) || reactive_active || self.seeking_ms.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             } else {
                 ctx.request_repaint_after(Duration::from_millis(33));
             }
+        } else if !self.window_hidden && self.spectrum_visual.bass_energy > 0.002 {
+            ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.scanning || self.active_bg_jobs > 0 {
             ctx.request_repaint_after(Duration::from_millis(80));
         }

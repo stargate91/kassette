@@ -1,8 +1,9 @@
 use eframe::egui;
 use rb_audio::OutputMode;
 use rb_audio::dsp::{
-    CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, SkipSilenceConfig,
-    TrackCrossfadeConfig,
+    CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,
+    ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig, TrackCrossfadeConfig,
+    parse_autoeq_txt,
 };
 use rb_core::{PlaybackOrder, ReplayGainMode};
 use rb_titlefmt::TitleFormat;
@@ -33,12 +34,14 @@ pub struct PreferencesState {
     pub new_col_pattern: String,
     pub pending_scale_commit_at: Option<std::time::Instant>,
     pub capturing_shortcut: Option<ShortcutAction>,
+    pub peq_import_error: Option<String>,
 }
 
 #[derive(Default)]
 pub struct PrefActions {
     pub set_output_config: Option<(Option<String>, OutputMode)>,
     pub eq_changed: bool,
+    pub peq_changed: bool,
     pub crossfeed_changed: bool,
     pub skip_silence_changed: bool,
     pub downmix_changed: bool,
@@ -60,6 +63,7 @@ pub struct PrefWindowArgs<'a> {
     pub rg_prevent_clipping: &'a mut bool,
     pub playback_order: &'a mut PlaybackOrder,
     pub eq_config: &'a mut EqConfig,
+    pub peq_config: &'a mut ParametricEqConfig,
     pub crossfeed: &'a mut CrossfeedConfig,
     pub skip_silence: &'a mut SkipSilenceConfig,
     pub downmix_mode: &'a mut DownmixMode,
@@ -85,6 +89,7 @@ pub fn show_preferences_window(
         rg_prevent_clipping,
         playback_order,
         eq_config,
+        peq_config,
         crossfeed,
         skip_silence,
         downmix_mode,
@@ -297,6 +302,120 @@ pub fn show_preferences_window(
                             });
                         }
                     });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .checkbox(&mut peq_config.enabled, "Enable Parametric EQ (AutoEQ / Peace)")
+                            .changed()
+                        {
+                            actions.peq_changed = true;
+                        }
+                        if ui.button("Import AutoEQ (.txt)...").clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("AutoEQ / Peace Preset", &["txt"])
+                                .pick_file()
+                        {
+                            match std::fs::read_to_string(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|raw| parse_autoeq_txt(&raw))
+                            {
+                                Ok(parsed) => {
+                                    *peq_config = parsed;
+                                    state.peq_import_error = None;
+                                    actions.peq_changed = true;
+                                }
+                                Err(e) => {
+                                    state.peq_import_error = Some(e);
+                                }
+                            }
+                        }
+                        if ui.button("+ Band").clicked() {
+                            peq_config.bands.push(ParametricBand::default());
+                            actions.peq_changed = true;
+                        }
+                        if !peq_config.bands.is_empty() && ui.button("Clear").clicked() {
+                            peq_config.bands.clear();
+                            actions.peq_changed = true;
+                        }
+                    });
+                    if let Some(ref err) = state.peq_import_error {
+                        ui.colored_label(egui::Color32::from_rgb(235, 100, 95), err);
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut peq_config.preamp_db, -24.0..=24.0)
+                                .text("PEQ Preamp (dB)")
+                                .fixed_decimals(1),
+                        )
+                        .changed()
+                    {
+                        actions.peq_changed = true;
+                    }
+                    if !peq_config.bands.is_empty() {
+                        let mut remove_idx = None;
+                        egui::ScrollArea::vertical()
+                            .id_salt("peq_bands_scroll")
+                            .max_height(130.0)
+                            .show(ui, |ui| {
+                                for (idx, band) in peq_config.bands.iter_mut().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        if ui.checkbox(&mut band.enabled, "").changed() {
+                                            actions.peq_changed = true;
+                                        }
+                                        if ui.small_button(band.kind.label()).clicked() {
+                                            band.kind = match band.kind {
+                                                ParametricFilterKind::Peaking => ParametricFilterKind::LowShelf,
+                                                ParametricFilterKind::LowShelf => ParametricFilterKind::HighShelf,
+                                                ParametricFilterKind::HighShelf => ParametricFilterKind::Peaking,
+                                            };
+                                            actions.peq_changed = true;
+                                        }
+                                        ui.label("Fc");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut band.freq_hz)
+                                                    .range(10.0..=22000.0)
+                                                    .speed(10.0)
+                                                    .suffix(" Hz"),
+                                            )
+                                            .changed()
+                                        {
+                                            actions.peq_changed = true;
+                                        }
+                                        ui.label("Gain");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut band.gain_db)
+                                                    .range(-24.0..=24.0)
+                                                    .speed(0.1)
+                                                    .suffix(" dB"),
+                                            )
+                                            .changed()
+                                        {
+                                            actions.peq_changed = true;
+                                        }
+                                        ui.label("Q");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut band.q)
+                                                    .range(0.1..=20.0)
+                                                    .speed(0.05),
+                                            )
+                                            .changed()
+                                        {
+                                            actions.peq_changed = true;
+                                        }
+                                        if ui.small_button("x").clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                    });
+                                }
+                            });
+                        if let Some(rm) = remove_idx {
+                            peq_config.bands.remove(rm);
+                            actions.peq_changed = true;
+                        }
+                    }
                     ui.separator();
                     ui.strong("DSP Chain (Crossfeed & Peak Limiter)");
                     if ui

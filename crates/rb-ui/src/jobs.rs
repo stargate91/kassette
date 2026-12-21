@@ -59,6 +59,27 @@ pub(crate) enum BgJobMsg {
         track_id: TrackId,
         result: Result<Option<String>, String>,
     },
+    DrAnalysisDone {
+        title: String,
+        summary: rb_audio::AlbumDrSummary,
+    },
+    RadioSearchDone(Result<Vec<crate::radio::RadioStation>, String>),
+    CoverEmbedded {
+        track_ids: Vec<TrackId>,
+        errors: Vec<String>,
+    },
+    MbSearchDone(Result<Vec<crate::musicbrainz::MbReleaseCandidate>, String>),
+    MbDetailDone(Result<(crate::musicbrainz::MbReleaseCandidate, Option<Vec<u8>>), String>),
+    MbApplyDone {
+        updated_tracks: Vec<Track>,
+        errors: Vec<String>,
+    },
+    ImportPathsDone {
+        target_playlist_idx: Option<usize>,
+        tracks: Vec<Track>,
+        added_ids: Vec<TrackId>,
+        label: String,
+    },
     Warning(String),
     Error(String),
 }
@@ -179,12 +200,81 @@ impl RustbarApp {
     }
 
     pub(crate) fn import_files(&mut self, paths: Vec<PathBuf>) {
+        let target = if self.active_playlist_idx > 0
+            && self
+                .playlists
+                .get(self.active_playlist_idx)
+                .is_some_and(|pl| pl.auto_query.is_none())
+        {
+            Some(self.active_playlist_idx)
+        } else {
+            Some(0)
+        };
+        self.import_files_to_playlist(paths, target);
+    }
+
+    pub(crate) fn import_files_to_playlist(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target_playlist_idx: Option<usize>,
+    ) {
+        let has_dir_or_cue = paths.iter().any(|p| {
+            p.is_dir()
+                || p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+        });
+
+        if has_dir_or_cue {
+            let db_path = self.db_path.clone();
+            let tx = self.bg_tx.clone();
+            let label = paths
+                .first()
+                .and_then(|p| p.file_name().or_else(|| p.file_stem()))
+                .and_then(|s| s.to_str())
+                .unwrap_or("Imported Folder")
+                .to_string();
+            let scan_paths: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| !is_playlist_file(p))
+                .collect();
+            if scan_paths.is_empty() {
+                return;
+            }
+            self.active_bg_jobs += 1;
+            self.log(format!("Importing {} path(s) ('{label}')...", scan_paths.len()));
+            std::thread::spawn(move || match LibraryDb::open(&db_path) {
+                Ok(mut db) => match db.scan_paths_collecting_ids(&scan_paths) {
+                    Ok(added_ids) => match db.load_all_tracks() {
+                        Ok(tracks) => {
+                            let _ = tx.send(BgJobMsg::ImportPathsDone {
+                                target_playlist_idx,
+                                tracks,
+                                added_ids,
+                                label,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgJobMsg::Error(format!(
+                                "Failed to reload library after import: {e}"
+                            )));
+                        }
+                    },
+                    Err(e) => {
+                        let _ = tx.send(BgJobMsg::Error(format!("Folder import failed: {e}")));
+                    }
+                },
+                Err(e) => {
+                    let _ = tx.send(BgJobMsg::Error(format!(
+                        "Failed to open library DB for import: {e}"
+                    )));
+                }
+            });
+            return;
+        }
+
         let mut added_ids = Vec::new();
         for p in paths {
-            if p.is_dir() {
-                self.trigger_rescan(vec![p]);
-                continue;
-            }
             if is_playlist_file(&p) {
                 match load_playlist_file(&p) {
                     Ok(entries) => {
@@ -237,32 +327,70 @@ impl RustbarApp {
             }
         }
         if !added_ids.is_empty() {
-            self.rebuild_album_tree();
-            if self.active_playlist_idx > 0
-                && self
-                    .playlists
-                    .get(self.active_playlist_idx)
-                    .is_some_and(|pl| pl.auto_query.is_none())
-            {
-                self.push_undo_snapshot();
-                if let Some(pl) = self.playlists.get_mut(self.active_playlist_idx) {
-                    pl.tracks.extend(&added_ids);
-                }
-                self.save_playlist_persist(self.active_playlist_idx);
-            }
-            if let Some(all_pl) = self.playlists.get_mut(0)
-                && all_pl.name == "All Library"
-            {
-                for &tid in &added_ids {
-                    if !all_pl.tracks.contains(&tid) {
-                        all_pl.tracks.push(tid);
-                    }
-                }
-                self.save_playlist_persist(0);
-            }
-            self.refresh_autoplaylists();
-            self.rebuild_visible_rows();
+            self.apply_imported_track_ids(added_ids, target_playlist_idx, "Imported Files");
         }
+    }
+
+    pub(crate) fn apply_imported_track_ids(
+        &mut self,
+        added_ids: Vec<TrackId>,
+        target_playlist_idx: Option<usize>,
+        fallback_name: &str,
+    ) {
+        if added_ids.is_empty() {
+            return;
+        }
+        self.rebuild_album_tree();
+        if let Some(all_pl) = self.playlists.get_mut(0)
+            && all_pl.name == "All Library"
+        {
+            for &tid in &added_ids {
+                if !all_pl.tracks.contains(&tid) {
+                    all_pl.tracks.push(tid);
+                }
+            }
+            self.save_playlist_persist(0);
+        }
+
+        match target_playlist_idx {
+            Some(0) => {}
+            Some(idx)
+                if self
+                    .playlists
+                    .get(idx)
+                    .is_some_and(|pl| pl.auto_query.is_none()) =>
+            {
+                if idx == self.active_playlist_idx {
+                    self.push_undo_snapshot();
+                }
+                let pl_name = self.playlists[idx].name.clone();
+                let added_count = added_ids.len();
+                self.playlists[idx].tracks.extend(&added_ids);
+                self.save_playlist_persist(idx);
+                self.log(format!("Added {added_count} track(s) to playlist '{pl_name}'."));
+            }
+            None => {
+                let mut pl = Playlist {
+                    id: PlaylistId(0),
+                    name: fallback_name.to_string(),
+                    tracks: added_ids.clone(),
+                    active_index: None,
+                    auto_query: None,
+                };
+                if let Ok(pid) = self.db.save_playlist(&pl) {
+                    pl.id = pid;
+                }
+                self.playlists.push(pl);
+                self.active_playlist_idx = self.playlists.len() - 1;
+                self.log(format!(
+                    "Created playlist '{fallback_name}' with {} track(s).",
+                    added_ids.len()
+                ));
+            }
+            Some(_) => {}
+        }
+        self.refresh_autoplaylists();
+        self.rebuild_visible_rows();
     }
 
     pub(crate) fn ensure_waveform(&mut self, tid: TrackId) {
@@ -500,6 +628,7 @@ impl RustbarApp {
                     }
                 }
                 AudioEvent::OutputDeviceChanged(name) => {
+                    self.active_output_device = Some(name.clone());
                     self.log(format!("Audio output switched to: {name}"));
                 }
                 AudioEvent::Error(e) => {
@@ -707,6 +836,114 @@ impl RustbarApp {
                         }
                     }
                 }
+                BgJobMsg::DrAnalysisDone { title, summary } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.log(format!(
+                        "Dynamic Range analysis finished ({title}): DR{} ({:.2} dB across {} track(s)).",
+                        summary.album_dr,
+                        summary.album_dr_exact,
+                        summary.tracks.len()
+                    ));
+                    self.dr_report_dlg.title = title;
+                    self.dr_report_dlg.summary = Some(summary);
+                    self.dr_report_dlg.open = true;
+                }
+                BgJobMsg::RadioSearchDone(res) => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.radio_searching = false;
+                    match res {
+                        Ok(stations) => {
+                            self.radio_error = None;
+                            self.log(format!(
+                                "Radio Browser returned {} station(s).",
+                                stations.len()
+                            ));
+                            self.radio_stations = stations;
+                        }
+                        Err(e) => {
+                            warn!("Radio Browser search failed: {e}");
+                            self.radio_error = Some(e.clone());
+                            self.log(format!("Radio Browser search failed: {e}"));
+                        }
+                    }
+                }
+                BgJobMsg::CoverEmbedded { track_ids, errors } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    let count = track_ids.len();
+                    for tid in track_ids {
+                        if let Some(t) = self.get_track(tid) {
+                            self.artwork_cache.borrow_mut().invalidate_track(t);
+                        }
+                    }
+                    self.log(format!(
+                        "Embedded cover art into {count} file(s) ({} error(s)).",
+                        errors.len()
+                    ));
+                    for e in errors.into_iter().take(5) {
+                        self.log(format!("  [Cover] {e}"));
+                    }
+                }
+                BgJobMsg::MbSearchDone(res) => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.musicbrainz_dlg.searching = false;
+                    match res {
+                        Ok(candidates) => {
+                            self.musicbrainz_dlg.error = None;
+                            self.musicbrainz_dlg.candidates = candidates;
+                        }
+                        Err(e) => {
+                            self.musicbrainz_dlg.error = Some(e);
+                        }
+                    }
+                }
+                BgJobMsg::MbDetailDone(res) => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.musicbrainz_dlg.fetching_detail = false;
+                    match res {
+                        Ok(pair) => {
+                            self.musicbrainz_dlg.error = None;
+                            self.musicbrainz_dlg.detail = Some(pair);
+                        }
+                        Err(e) => {
+                            self.musicbrainz_dlg.error = Some(e);
+                        }
+                    }
+                }
+                BgJobMsg::MbApplyDone {
+                    updated_tracks,
+                    errors,
+                } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    let count = updated_tracks.len();
+                    for t in updated_tracks {
+                        self.cell_cache.borrow_mut().remove(&t.id);
+                        self.artwork_cache.borrow_mut().invalidate_track(&t);
+                        if let Some(&idx) = self.track_index.get(&t.id) {
+                            self.tracks[idx] = t;
+                        }
+                    }
+                    self.rebuild_album_tree();
+                    self.rebuild_visible_rows();
+                    self.tag_draft = None;
+                    self.log(format!(
+                        "MusicBrainz tagged {count} file(s) ({} error(s)).",
+                        errors.len()
+                    ));
+                    for e in errors.into_iter().take(5) {
+                        self.log(format!("  [MusicBrainz] {e}"));
+                    }
+                }
+                BgJobMsg::ImportPathsDone {
+                    target_playlist_idx,
+                    tracks,
+                    added_ids,
+                    label,
+                } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.tracks = tracks;
+                    self.rebuild_track_index();
+                    self.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
+                }
                 BgJobMsg::Warning(msg) => {
                     warn!("{msg}");
                     self.log(format!("Warning: {msg}"));
@@ -850,10 +1087,12 @@ impl RustbarApp {
         if clear_filter_or_sel {
             if !self.search_query.is_empty()
                 || self.album_filter.is_some()
+                || self.library_node_filter.is_some()
                 || self.facets.has_active_filter()
             {
                 self.search_query.clear();
                 self.album_filter = None;
+                self.library_node_filter = None;
                 self.facets.selected.fill(None);
                 self.rebuild_facets();
                 self.rebuild_visible_rows();

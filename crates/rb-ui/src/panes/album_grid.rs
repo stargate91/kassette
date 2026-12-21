@@ -1,7 +1,7 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, paint_icon};
-use crate::panes::{AlbumContextAction, PendingAction};
+use crate::panes::{AlbumContextAction, DragTracksPayload, PendingAction};
 use crate::state::{AlbumCard, AlbumSortMode};
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -145,7 +145,7 @@ fn draw_album_card(
             && alb.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&card.album))
     });
 
-    let (card_rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+    let (card_rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click_and_drag());
     let hovered = resp.hovered()
         || ui.rect_contains_pointer(card_rect);
 
@@ -295,6 +295,13 @@ fn draw_album_card(
                 action.album_filter = Some(Some((card.artist.clone(), Some(card.album.clone()))));
             }
         }
+        if resp.drag_started() {
+            resp.dnd_set_drag_payload(DragTracksPayload {
+                source_playlist_idx: None,
+                track_ids: card.track_ids.clone(),
+                label: format!("{} - {}", card.artist, card.album),
+            });
+        }
     }
 
     let resp = resp.on_hover_text(format!(
@@ -333,6 +340,28 @@ fn draw_album_card(
                 action.scan_album_rg_tracks = Some(tracks);
             } else if let Some(t) = tracks.into_iter().next() {
                 action.scan_rg_tracks.push(t);
+            }
+            ui.close();
+        }
+        if ui.button("Analyze Dynamic Range...").clicked() {
+            let tracks: Vec<_> = card
+                .track_ids
+                .iter()
+                .filter_map(|id| app.get_track(*id).cloned())
+                .collect();
+            if !tracks.is_empty() {
+                action.analyze_dr_tracks = Some((format!("{} - {}", card.artist, card.album), tracks));
+            }
+            ui.close();
+        }
+        if ui.button("Lookup on MusicBrainz...").clicked() {
+            let tracks: Vec<_> = card
+                .track_ids
+                .iter()
+                .filter_map(|id| app.get_track(*id).cloned())
+                .collect();
+            if !tracks.is_empty() {
+                action.open_musicbrainz = Some(tracks);
             }
             ui.close();
         }

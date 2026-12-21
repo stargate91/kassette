@@ -5,8 +5,9 @@ use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use rb_core::{Track, format_duration_ms};
+use rb_core::{Track, TrackId, format_duration_ms};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,6 +677,378 @@ pub(crate) fn show_queue_pane(
     });
 }
 
+pub(crate) fn show_radio_browser_pane(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    ui.horizontal(|ui| {
+        ui.strong("Internet Radio Browser");
+        if app.radio_searching {
+            ui.spinner();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Top Popular").clicked() {
+                app.radio_query.clear();
+                app.radio_tag.clear();
+                action.search_radio = Some((String::new(), String::new()));
+            }
+        });
+    });
+
+    let mut trigger_search = false;
+    ui.horizontal(|ui| {
+        let name_resp = ui.add_sized(
+            [170.0, 22.0],
+            egui::TextEdit::singleline(&mut app.radio_query).hint_text("Station name..."),
+        );
+        let tag_resp = ui.add_sized(
+            [120.0, 22.0],
+            egui::TextEdit::singleline(&mut app.radio_tag).hint_text("Genre / tag..."),
+        );
+        if (name_resp.lost_focus() || tag_resp.lost_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        {
+            trigger_search = true;
+        }
+        if ui.button("Search").clicked() {
+            trigger_search = true;
+        }
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        for (lbl, q, tag) in [
+            ("FLAC", "flac", ""),
+            ("Ambient", "", "ambient"),
+            ("Jazz", "", "jazz"),
+            ("Electronic", "", "electronic"),
+            ("Classical", "", "classical"),
+            ("Rock", "", "rock"),
+        ] {
+            if ui.small_button(lbl).clicked() {
+                app.radio_query = q.to_string();
+                app.radio_tag = tag.to_string();
+                trigger_search = true;
+            }
+        }
+    });
+
+    if trigger_search && !app.radio_searching {
+        action.search_radio = Some((app.radio_query.clone(), app.radio_tag.clone()));
+    }
+
+    if let Some(ref err) = app.radio_error {
+        ui.colored_label(tokens.danger, format!("Radio lookup error: {err}"));
+    }
+
+    ui.separator();
+
+    if app.radio_stations.is_empty() {
+        ui.label(
+            RichText::new("Search Radio Browser or click a genre chip to discover live streams (with live ICY track titles).")
+                .small()
+                .color(tokens.text_muted),
+        );
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("radio_browser_scroll")
+        .show(ui, |ui| {
+            for st in &app.radio_stations {
+                let Some(url) = st.stream_url() else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("▶ Play")
+                        .on_hover_text("Add and play stream immediately")
+                        .clicked()
+                    {
+                        action.play_or_add_stream =
+                            Some((url.to_string(), st.name.trim().to_string(), true));
+                    }
+                    if ui
+                        .small_button("+ List")
+                        .on_hover_text("Add station to active playlist")
+                        .clicked()
+                    {
+                        action.play_or_add_stream =
+                            Some((url.to_string(), st.name.trim().to_string(), false));
+                    }
+                    ui.strong(st.name.trim());
+                    let codec = if st.codec.trim().is_empty() {
+                        "STREAM"
+                    } else {
+                        st.codec.trim()
+                    };
+                    let meta = if st.bitrate > 0 {
+                        format!("{codec} {} kbps · {} · ♥ {}", st.bitrate, st.countrycode, st.votes)
+                    } else {
+                        format!("{codec} · {} · ♥ {}", st.countrycode, st.votes)
+                    };
+                    ui.label(RichText::new(meta).small().color(tokens.accent));
+                    if !st.tags.trim().is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(st.tags.trim())
+                                    .small()
+                                    .color(tokens.text_muted),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+            }
+        });
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct InsightAlbum {
+    pub(crate) artist: String,
+    pub(crate) album: String,
+    pub(crate) total_plays: u64,
+    pub(crate) track_count: usize,
+    pub(crate) sample_track_id: TrackId,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ListeningInsights {
+    pub(crate) total_tracks: usize,
+    pub(crate) total_plays: u64,
+    pub(crate) total_listened_ms: u64,
+    pub(crate) rated_tracks: usize,
+    pub(crate) top_albums: Vec<InsightAlbum>,
+    pub(crate) top_artists: Vec<(String, u64, usize)>,
+    pub(crate) forgotten_favorites: Vec<TrackId>,
+    pub(crate) recently_added: Vec<TrackId>,
+}
+
+pub(crate) fn compute_listening_insights(tracks: &[Track]) -> ListeningInsights {
+    let mut out = ListeningInsights {
+        total_tracks: tracks.len(),
+        ..Default::default()
+    };
+
+    let mut album_map: HashMap<(String, String), (u64, usize, TrackId)> = HashMap::new();
+    let mut artist_map: HashMap<String, (u64, usize)> = HashMap::new();
+    let mut forgotten: Vec<(i64, u32, TrackId)> = Vec::new();
+    let mut recent: Vec<(i64, TrackId)> = Vec::new();
+
+    for t in tracks {
+        let plays = t.play_count as u64;
+        out.total_plays += plays;
+        out.total_listened_ms = out
+            .total_listened_ms
+            .saturating_add(plays.saturating_mul(t.effective_duration_ms()));
+        if t.rating.is_some() {
+            out.rated_tracks += 1;
+        }
+
+        let artist = rb_titlefmt::resolve_field("album artist", t).text;
+        let artist_key = if artist.trim().is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            artist
+        };
+        let a_entry = artist_map.entry(artist_key.clone()).or_insert((0, 0));
+        a_entry.0 += plays;
+        a_entry.1 += 1;
+
+        if let Some(alb) = t.tags.get_first("ALBUM").map(str::trim).filter(|s| !s.is_empty()) {
+            let entry = album_map
+                .entry((artist_key, alb.to_string()))
+                .or_insert((0, 0, t.id));
+            entry.0 += plays;
+            entry.1 += 1;
+        }
+
+        if (t.rating.unwrap_or(0) >= 4 || t.play_count >= 3) && t.last_played_unix_secs.is_some() {
+            forgotten.push((t.last_played_unix_secs.unwrap_or(0), t.play_count, t.id));
+        }
+        if t.added_unix_secs > 0 {
+            recent.push((t.added_unix_secs, t.id));
+        }
+    }
+
+    let mut albums: Vec<InsightAlbum> = album_map
+        .into_iter()
+        .filter(|(_, (plays, _, _))| *plays > 0)
+        .map(|((artist, album), (total_plays, track_count, sample_track_id))| InsightAlbum {
+            artist,
+            album,
+            total_plays,
+            track_count,
+            sample_track_id,
+        })
+        .collect();
+    albums.sort_by(|a, b| b.total_plays.cmp(&a.total_plays).then_with(|| a.album.cmp(&b.album)));
+    albums.truncate(10);
+    out.top_albums = albums;
+
+    let mut artists: Vec<(String, u64, usize)> = artist_map
+        .into_iter()
+        .filter(|(_, (plays, _))| *plays > 0)
+        .map(|(name, (plays, cnt))| (name, plays, cnt))
+        .collect();
+    artists.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    artists.truncate(10);
+    out.top_artists = artists;
+
+    forgotten.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    out.forgotten_favorites = forgotten.into_iter().take(12).map(|x| x.2).collect();
+
+    recent.sort_by_key(|a| std::cmp::Reverse(a.0));
+    out.recently_added = recent.into_iter().take(12).map(|x| x.1).collect();
+
+    out
+}
+
+pub(crate) fn show_insights_pane(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    let insights = compute_listening_insights(&app.tracks);
+
+    ui.strong("Listening Insights & Library Stats");
+    ui.separator();
+
+    ui.horizontal_wrapped(|ui| {
+        for (lbl, val) in [
+            ("Tracks", format!("{}", insights.total_tracks)),
+            ("Total Plays", format!("{}", insights.total_plays)),
+            ("Listening Time", format_duration_ms(insights.total_listened_ms)),
+            ("Rated", format!("{}", insights.rated_tracks)),
+        ] {
+            egui::Frame::new()
+                .fill(tokens.bg_surface)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(lbl).small().color(tokens.text_muted));
+                        ui.label(RichText::new(val).strong().color(tokens.accent));
+                    });
+                });
+        }
+    });
+
+    ui.add_space(6.0);
+    egui::ScrollArea::vertical()
+        .id_salt("listening_insights_scroll")
+        .show(ui, |ui| {
+            ui.strong("Top Played Albums");
+            if insights.top_albums.is_empty() {
+                ui.label(
+                    RichText::new("Play tracks to build your album statistics.")
+                        .small()
+                        .color(tokens.text_muted),
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for alb in &insights.top_albums {
+                        egui::Frame::new()
+                            .fill(tokens.bg_surface)
+                            .stroke(Stroke::new(1.0, tokens.border_subtle))
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::same(6))
+                            .show(ui, |ui| {
+                                ui.set_width(156.0);
+                                let thumb = app.get_track(alb.sample_track_id).and_then(|t| {
+                                    let key = ArtworkKey::for_track(t);
+                                    app.artwork_cache
+                                        .borrow_mut()
+                                        .get_or_request_thumb(&key, &t.path)
+                                        .map(|(id, _)| id)
+                                });
+                                ui.horizontal(|ui| {
+                                    if let Some(tid) = thumb {
+                                        ui.add(
+                                            egui::Image::new((tid, Vec2::splat(38.0)))
+                                                .corner_radius(4.0),
+                                        );
+                                    }
+                                    ui.vertical(|ui| {
+                                        let resp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(&alb.album).strong().small(),
+                                            )
+                                            .frame(false),
+                                        );
+                                        if resp.clicked() {
+                                            action.album_filter = Some(Some((
+                                                alb.artist.clone(),
+                                                Some(alb.album.clone()),
+                                            )));
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{} · {} plays ({} tracks)",
+                                                    alb.artist, alb.total_plays, alb.track_count
+                                                ))
+                                                .small()
+                                                .color(tokens.text_muted),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                });
+                            });
+                    }
+                });
+            }
+
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                cols[0].strong("Top Artists");
+                if insights.top_artists.is_empty() {
+                    cols[0].label(RichText::new("No play history yet.").small().color(tokens.text_muted));
+                } else {
+                    for (idx, (art, plays, cnt)) in insights.top_artists.iter().enumerate() {
+                        if cols[0]
+                            .selectable_label(false, format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art))
+                            .clicked()
+                        {
+                            action.album_filter = Some(Some((art.clone(), None)));
+                        }
+                    }
+                }
+
+                cols[1].strong("Forgotten Favorites");
+                if insights.forgotten_favorites.is_empty() {
+                    cols[1].label(
+                        RichText::new("Rate tracks 4-5★ or play favorites to populate.")
+                            .small()
+                            .color(tokens.text_muted),
+                    );
+                } else {
+                    for &tid in &insights.forgotten_favorites {
+                        if let Some(t) = app.get_track(tid) {
+                            let artist = rb_titlefmt::resolve_field("artist", t).text;
+                            let title = rb_titlefmt::resolve_field("title", t).text;
+                            let lbl = if artist.is_empty() {
+                                title
+                            } else {
+                                format!("{artist} - {title}")
+                            };
+                            if cols[1]
+                                .selectable_label(false, format!("▶ {lbl} ({}x)", t.play_count))
+                                .double_clicked()
+                            {
+                                action.play_tracks_ids = Some((vec![tid], false));
+                            }
+                        }
+                    }
+                }
+            });
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,5 +1063,47 @@ mod tests {
         assert_eq!(lines[0].text, "Intro line");
         assert_eq!(lines[1].timestamp_ms, Some(12_500));
         assert_eq!(lines[2].timestamp_ms, Some(62_000));
+    }
+
+    #[test]
+    fn compute_listening_insights_ranks_albums_and_totals() {
+        let make_track = |id: i64, artist: &str, album: &str, plays: u32, rating: Option<u8>, last: Option<i64>| {
+            let mut tags = rb_core::TagMap::new();
+            tags.set_single("ARTIST", artist);
+            tags.set_single("ALBUM", album);
+            tags.set_single("TITLE", format!("Track {id}"));
+            Track {
+                id: TrackId(id),
+                path: std::path::PathBuf::from(format!("t{id}.flac")),
+                subsong_index: None,
+                start_ms: None,
+                end_ms: None,
+                tags,
+                audio: rb_core::AudioProperties {
+                    duration_ms: 60_000,
+                    ..Default::default()
+                },
+                replay_gain: rb_core::ReplayGainInfo::default(),
+                file_size: 1000,
+                modified_unix_secs: 0,
+                added_unix_secs: 100 + id,
+                last_played_unix_secs: last,
+                play_count: plays,
+                rating,
+            }
+        };
+        let tracks = vec![
+            make_track(1, "Artist A", "Album One", 5, Some(5), Some(50)),
+            make_track(2, "Artist A", "Album One", 4, None, Some(80)),
+            make_track(3, "Artist B", "Album Two", 3, Some(4), Some(10)),
+        ];
+        let ins = compute_listening_insights(&tracks);
+        assert_eq!(ins.total_tracks, 3);
+        assert_eq!(ins.total_plays, 12);
+        assert_eq!(ins.total_listened_ms, 12 * 60_000);
+        assert_eq!(ins.rated_tracks, 2);
+        assert_eq!(ins.top_albums[0].album, "Album One");
+        assert_eq!(ins.top_albums[0].total_plays, 9);
+        assert_eq!(ins.forgotten_favorites[0], TrackId(3));
     }
 }

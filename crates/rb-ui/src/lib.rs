@@ -8,8 +8,10 @@ mod lyrics_fetch;
 mod media_keys;
 mod mini_deck;
 mod modals;
+mod musicbrainz;
 mod panes;
 mod player_bar;
+mod radio;
 mod shortcuts;
 mod state;
 mod theme;
@@ -30,13 +32,13 @@ use egui_tiles::{TileId, Tiles, Tree};
 use extra_panes::{LyricLine, VuBallistics, VuMeterStyle};
 use jobs::BgJobMsg;
 use media_keys::OsMediaControls;
-use mini_deck::{draw_mini_deck, toggle_mini_mode};
+use mini_deck::{compute_restored_window_rect, draw_mini_deck, toggle_mini_mode};
 use modals::{
-    AutoplaylistDialog, ConverterDialog, FileOpsDialog, MasstaggerAction, MasstaggerDialog,
-    OpenLocationDialog, PrefWindowArgs, PreferencesState, RenamePlaylistDialog,
-    show_autoplaylist_dialog, show_converter_dialog, show_file_ops_dialog,
-    show_masstagger_dialog, show_open_location_dialog, show_preferences_window,
-    show_rename_playlist_dialog,
+    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerAction,
+    MasstaggerDialog, MbDialogAction, MusicBrainzDialog, OpenLocationDialog, PrefWindowArgs,
+    PreferencesState, RenamePlaylistDialog, show_autoplaylist_dialog, show_converter_dialog,
+    show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog, show_musicbrainz_dialog,
+    show_open_location_dialog, show_preferences_window, show_rename_playlist_dialog,
 };
 use panes::{
     PendingAction, RustbarTileBehavior, default_layout_tree, has_live_visualizer,
@@ -46,7 +48,8 @@ use panes::visuals::{SpectrumStyle, SpectrumVisualState};
 use theme::{ThemeTokens, apply_theme, install_fonts};
 use rayon::prelude::*;
 use rb_audio::dsp::{
-    CrossfeedConfig, DownmixMode, DspKind, EqConfig, SkipSilenceConfig, TrackCrossfadeConfig,
+    CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
+    TrackCrossfadeConfig,
 };
 use rb_audio::{AudioCommand, AudioEngine, OutputMode, list_output_devices};
 use rb_core::{
@@ -54,13 +57,16 @@ use rb_core::{
     format_duration_ms,
 };
 use rb_library::masstagger::apply_guessed_tags;
-use rb_library::ops::{convert_track_range, move_track_file, preview_target_path, write_track_tags};
+use rb_library::ops::{
+    convert_track_range, embed_album_art, move_track_file, preview_target_path, write_track_tags,
+};
 use rb_library::{LibraryDb, LibraryWatcher};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use state::{
-    AlbumCard, AlbumSortMode, ArtistAlbumNode, FacetState, PersistedUiState, PlaylistDisplayRow,
-    PlaylistSnapshot, TagEditDraft, compile_columns, default_dsp_order, default_facet_patterns,
+    AlbumCard, AlbumSortMode, FacetState, LibraryTreeNode, LibraryViewMode, PersistedUiState,
+    PlaylistDisplayRow, PlaylistSnapshot, TagEditDraft, compile_columns, default_dsp_order,
+    default_facet_patterns,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -71,7 +77,8 @@ use std::time::{Duration, Instant};
 use tracing::{error, warn};
 use tray::SystemTray;
 use widgets::{
-    draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls, handle_window_resize_edges,
+    draw_brand_badge, draw_signal_path_popover, draw_titlebar_drag_strip, draw_window_controls,
+    handle_window_resize_edges,
 };
 
 pub struct RustbarApp {
@@ -114,10 +121,13 @@ pub struct RustbarApp {
     pub(crate) search_query: String,
     pub(crate) focus_search_requested: bool,
     pub(crate) album_filter: Option<(String, Option<String>)>,
+    pub(crate) library_node_filter: Option<(String, Vec<TrackId>)>,
+    pub(crate) os_drop_consumed: bool,
     pub(crate) library_roots: Vec<PathBuf>,
-    pub(crate) cached_album_tree: Arc<Vec<ArtistAlbumNode>>,
+    pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
     pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
     pub(crate) album_grid_sort: AlbumSortMode,
+    pub(crate) library_view_mode: LibraryViewMode,
     pub(crate) facets: FacetState,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
@@ -142,6 +152,7 @@ pub struct RustbarApp {
     pub(crate) volume: f32,
     pub(crate) muted: bool,
     pub(crate) eq_config: EqConfig,
+    pub(crate) parametric_eq: ParametricEqConfig,
     pub(crate) crossfeed: CrossfeedConfig,
     pub(crate) skip_silence: SkipSilenceConfig,
     pub(crate) downmix_mode: DownmixMode,
@@ -149,7 +160,9 @@ pub struct RustbarApp {
     pub(crate) limiter_enabled: bool,
     pub(crate) track_crossfade: TrackCrossfadeConfig,
     pub(crate) output_device: Option<String>,
+    pub(crate) active_output_device: Option<String>,
     pub(crate) output_mode: OutputMode,
+    pub(crate) signal_path_open: bool,
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],
@@ -175,6 +188,8 @@ pub struct RustbarApp {
     pub(crate) vu_ballistics: VuBallistics,
     pub(crate) mini_mode: bool,
     pub(crate) normal_window_size: Option<egui::Vec2>,
+    pub(crate) normal_window_pos: Option<egui::Pos2>,
+    pub(crate) startup_window_clamped: bool,
     pub(crate) reel_angle: f32,
     pub(crate) mini_last_frame: Option<Instant>,
     pub(crate) tag_draft: Option<TagEditDraft>,
@@ -185,9 +200,17 @@ pub struct RustbarApp {
     pub(crate) file_ops_dlg: FileOpsDialog,
     pub(crate) converter_dlg: ConverterDialog,
     pub(crate) masstagger_dlg: MasstaggerDialog,
+    pub(crate) musicbrainz_dlg: MusicBrainzDialog,
     pub(crate) open_location_dlg: OpenLocationDialog,
+    pub(crate) dr_report_dlg: DrReportDialog,
     pub(crate) abx_state: AbxState,
     pub(crate) command_palette: CommandPaletteState,
+
+    pub(crate) radio_query: String,
+    pub(crate) radio_tag: String,
+    pub(crate) radio_stations: Vec<radio::RadioStation>,
+    pub(crate) radio_searching: bool,
+    pub(crate) radio_error: Option<String>,
 
     pub(crate) console_log: Vec<String>,
     pub(crate) bg_tx: Sender<BgJobMsg>,
@@ -298,10 +321,11 @@ impl RustbarApp {
             volume,
             muted,
             eq_config,
+            parametric_eq,
             crossfeed,
             skip_silence,
             downmix_mode,
-            dsp_order,
+            mut dsp_order,
             limiter_enabled,
             track_crossfade,
             output_device,
@@ -311,6 +335,7 @@ impl RustbarApp {
             group_by_album,
             collapsed_album_groups,
             album_grid_sort,
+            library_view_mode,
             spectrum_style,
             vu_meter_style,
             lyrics_backdrop,
@@ -327,6 +352,7 @@ impl RustbarApp {
                 p.volume,
                 p.muted,
                 p.eq_config,
+                p.parametric_eq,
                 p.crossfeed,
                 p.skip_silence,
                 p.downmix_mode,
@@ -340,6 +366,7 @@ impl RustbarApp {
                 p.group_by_album,
                 p.collapsed_album_groups,
                 p.album_grid_sort,
+                p.library_view_mode,
                 p.spectrum_style,
                 p.vu_meter_style,
                 p.lyrics_backdrop,
@@ -356,6 +383,7 @@ impl RustbarApp {
                 1.0,
                 false,
                 EqConfig::default(),
+                ParametricEqConfig::default(),
                 CrossfeedConfig::default(),
                 SkipSilenceConfig::default(),
                 DownmixMode::Off,
@@ -369,6 +397,7 @@ impl RustbarApp {
                 false,
                 BTreeSet::new(),
                 AlbumSortMode::Artist,
+                LibraryViewMode::default(),
                 SpectrumStyle::default(),
                 VuMeterStyle::default(),
                 true,
@@ -376,6 +405,8 @@ impl RustbarApp {
                 default_shortcuts(),
             ),
         };
+
+        DspKind::ensure_complete(&mut dsp_order);
 
         for (act, combo) in default_shortcuts() {
             shortcuts.entry(act).or_insert(combo);
@@ -386,6 +417,7 @@ impl RustbarApp {
         let last_effective_accent = theme.accent_rgb;
         audio.send(AudioCommand::SetVolume(if muted { 0.0 } else { volume }));
         audio.send(AudioCommand::SetEq(eq_config.clone()));
+        audio.send(AudioCommand::SetParametricEq(parametric_eq.clone()));
         audio.send(AudioCommand::SetCrossfeed(crossfeed.clone()));
         audio.send(AudioCommand::SetSkipSilence(skip_silence.clone()));
         audio.send(AudioCommand::SetDownmix(downmix_mode));
@@ -492,10 +524,13 @@ impl RustbarApp {
             search_query: String::new(),
             focus_search_requested: false,
             album_filter: None,
+            library_node_filter: None,
+            os_drop_consumed: false,
             library_roots: roots,
             cached_album_tree: Arc::new(Vec::new()),
             cached_album_cards: Arc::new(Vec::new()),
             album_grid_sort,
+            library_view_mode,
             facets: FacetState::new(facet_patterns),
             group_by_album,
             collapsed_album_groups,
@@ -524,6 +559,7 @@ impl RustbarApp {
             volume,
             muted,
             eq_config,
+            parametric_eq,
             crossfeed,
             skip_silence,
             downmix_mode,
@@ -531,7 +567,9 @@ impl RustbarApp {
             limiter_enabled,
             track_crossfade,
             output_device,
+            active_output_device: None,
             output_mode,
+            signal_path_open: false,
             theme,
             active_tokens,
             last_effective_accent,
@@ -556,6 +594,8 @@ impl RustbarApp {
             vu_ballistics: VuBallistics::default(),
             mini_mode: false,
             normal_window_size: None,
+            normal_window_pos: None,
+            startup_window_clamped: false,
             reel_angle: 0.0,
             mini_last_frame: None,
             tag_draft: None,
@@ -568,9 +608,16 @@ impl RustbarApp {
             file_ops_dlg: FileOpsDialog::default(),
             converter_dlg: ConverterDialog::default(),
             masstagger_dlg: MasstaggerDialog::default(),
+            musicbrainz_dlg: MusicBrainzDialog::default(),
             open_location_dlg: OpenLocationDialog::default(),
+            dr_report_dlg: DrReportDialog::default(),
             abx_state: AbxState::default(),
             command_palette: CommandPaletteState::default(),
+            radio_query: String::new(),
+            radio_tag: String::new(),
+            radio_stations: Vec::new(),
+            radio_searching: false,
+            radio_error: None,
             console_log: startup_logs,
             bg_tx,
             bg_rx,
@@ -639,6 +686,7 @@ impl eframe::App for RustbarApp {
             volume: self.volume,
             muted: self.muted,
             eq_config: self.eq_config.clone(),
+            parametric_eq: self.parametric_eq.clone(),
             crossfeed: self.crossfeed.clone(),
             skip_silence: self.skip_silence.clone(),
             downmix_mode: self.downmix_mode,
@@ -652,6 +700,7 @@ impl eframe::App for RustbarApp {
             group_by_album: self.group_by_album,
             collapsed_album_groups: self.collapsed_album_groups.clone(),
             album_grid_sort: self.album_grid_sort,
+            library_view_mode: self.library_view_mode,
             spectrum_style: self.spectrum_style,
             vu_meter_style: self.vu_meter_style,
             lyrics_backdrop: self.lyrics_backdrop,
@@ -663,21 +712,38 @@ impl eframe::App for RustbarApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.os_drop_consumed = false;
+        if !self.startup_window_clamped && !self.mini_mode {
+            let (outer, mon, is_max) = ctx.input(|i| {
+                (
+                    i.viewport().outer_rect,
+                    i.viewport().monitor_size,
+                    i.viewport().maximized.unwrap_or(false),
+                )
+            });
+            if let (Some(out), Some(mon)) = (outer, mon) {
+                self.startup_window_clamped = true;
+                if !is_max && (out.right() > mon.x || out.bottom() > mon.y) {
+                    let (clamped_size, clamped_pos) = compute_restored_window_rect(
+                        Some(out.size()),
+                        None,
+                        Some(out.min),
+                        Some(mon),
+                    );
+                    if clamped_size != out.size() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(clamped_size));
+                    }
+                    if let Some(pos) = clamped_pos
+                        && pos != out.min
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                    }
+                }
+            }
+        }
         self.artwork_cache.borrow_mut().begin_frame();
         self.poll_events(&ctx);
         self.handle_shortcuts(&ctx);
-
-        // Handle OS file drops onto the window
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .collect()
-        });
-        if !dropped.is_empty() {
-            self.import_files(dropped);
-        }
 
         let effective_accent = if self.theme.adaptive_accent {
             self.adaptive_accent_rgb.unwrap_or(self.theme.accent_rgb)
@@ -726,7 +792,11 @@ impl eframe::App for RustbarApp {
                     ui.strong("Kassette");
                     ui.add_space(4.0);
 
-                    egui::MenuBar::new().ui(ui, |ui| {
+                    // Draw menu buttons inside a compact horizontal scope without MenuBar::ui(),
+                    // which otherwise steals full remaining width in egui 0.38 and pushes
+                    // right-aligned window controls + drag strip off-screen.
+                    ui.horizontal(|ui| {
+                        ui.visuals_mut().button_frame = false;
                         ui.menu_button("File", |ui| {
                             if ui.button("Open Audio Files...").clicked() {
                                 ui.close();
@@ -872,6 +942,8 @@ impl eframe::App for RustbarApp {
                                     (PaneKind::Artwork, "Artwork"),
                                     (PaneKind::Spectrum, "Spectrum"),
                                     (PaneKind::Console, "Console"),
+                                    (PaneKind::RadioBrowser, "Radio Browser"),
+                                    (PaneKind::Insights, "Listening Insights"),
                                 ] {
                                     if ui.button(label).clicked() {
                                         self.add_pane_to_tree(kind);
@@ -1011,10 +1083,37 @@ impl eframe::App for RustbarApp {
                     } else {
                         "Selected: 0".into()
                     };
+                    let sp = self.audio.metrics.signal_path();
+                    let sp_label = if sp.source_sample_rate == 0 {
+                        format!("Out: {} Hz", sp.output_sample_rate)
+                    } else if sp.is_bit_perfect {
+                        format!("● Bit-Perfect {} Hz", sp.output_sample_rate)
+                    } else if sp.resampling_active {
+                        format!("● {} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate)
+                    } else {
+                        format!("● {} Hz (DSP)", sp.output_sample_rate)
+                    };
+                    let sp_color = if sp.is_bit_perfect {
+                        egui::Color32::from_rgb(76, 195, 118)
+                    } else if sp.source_sample_rate > 0 {
+                        accent
+                    } else {
+                        tokens.text_muted
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(sp_label).small().color(sp_color))
+                                .frame(false),
+                        )
+                        .on_hover_text("Inspect active audio signal path")
+                        .clicked()
+                    {
+                        self.signal_path_open = !self.signal_path_open;
+                    }
+                    ui.separator();
                     ui.label(
                         RichText::new(format!(
-                            "Out: {} Hz | Visible: {} | {}",
-                            self.audio.metrics.output_sample_rate(),
+                            "Visible: {} | {}",
                             self.visible_track_ids.len(),
                             sel_summary,
                         ))
@@ -1079,6 +1178,47 @@ impl eframe::App for RustbarApp {
                 action.apply(self, &ctx);
             });
 
+        if !self.os_drop_consumed {
+            let dropped: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .collect()
+            });
+            if !dropped.is_empty() {
+                self.import_files(dropped);
+            }
+        }
+
+        if let Some(payload) = egui::DragAndDrop::payload::<panes::DragTracksPayload>(&ctx)
+            && let Some(pos) = ctx.pointer_latest_pos()
+        {
+            egui::Area::new(egui::Id::unique("kassette_dnd_preview"))
+                .fixed_pos(pos + egui::vec2(12.0, 12.0))
+                .interactable(false)
+                .order(egui::Order::Tooltip)
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(tokens.bg_elevated)
+                        .stroke(egui::Stroke::new(1.2, tokens.accent))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "+ {} ({} track(s))",
+                                    payload.label,
+                                    payload.track_ids.len()
+                                ))
+                                .small()
+                                .strong()
+                                .color(tokens.accent),
+                            );
+                        });
+                });
+        }
+
         // Preferences & Tool Modals (read from cached `library_roots`, never hitting SQLite per frame)
         let pref_actions = show_preferences_window(
             &ctx,
@@ -1091,6 +1231,7 @@ impl eframe::App for RustbarApp {
                 rg_prevent_clipping: &mut self.rg_prevent_clipping,
                 playback_order: &mut self.playback_order,
                 eq_config: &mut self.eq_config,
+                peq_config: &mut self.parametric_eq,
                 crossfeed: &mut self.crossfeed,
                 skip_silence: &mut self.skip_silence,
                 downmix_mode: &mut self.downmix_mode,
@@ -1111,6 +1252,10 @@ impl eframe::App for RustbarApp {
         }
         if pref_actions.eq_changed {
             self.audio.send(AudioCommand::SetEq(self.eq_config.clone()));
+        }
+        if pref_actions.peq_changed {
+            self.audio
+                .send(AudioCommand::SetParametricEq(self.parametric_eq.clone()));
         }
         if pref_actions.crossfeed_changed {
             self.audio
@@ -1392,6 +1537,119 @@ impl eframe::App for RustbarApp {
             self.rebuild_album_tree();
             self.tag_draft = None;
             self.log(format!("Masstagger updated {saved} file(s), {errors} error(s)."));
+        }
+
+        if let Some(mb_act) = show_musicbrainz_dialog(&ctx, &mut self.musicbrainz_dlg) {
+            match mb_act {
+                MbDialogAction::Search { artist, album } => {
+                    self.musicbrainz_dlg.searching = true;
+                    self.musicbrainz_dlg.error = None;
+                    self.active_bg_jobs += 1;
+                    let tx = self.bg_tx.clone();
+                    std::thread::spawn(move || {
+                        let res = crate::musicbrainz::search_releases(&artist, &album);
+                        let _ = tx.send(BgJobMsg::MbSearchDone(res));
+                    });
+                }
+                MbDialogAction::FetchDetail { mbid, fetch_cover } => {
+                    self.musicbrainz_dlg.fetching_detail = true;
+                    self.musicbrainz_dlg.error = None;
+                    self.active_bg_jobs += 1;
+                    let tx = self.bg_tx.clone();
+                    std::thread::spawn(move || {
+                        let res = crate::musicbrainz::fetch_release_details_and_cover(&mbid, fetch_cover);
+                        let _ = tx.send(BgJobMsg::MbDetailDone(res));
+                    });
+                }
+                MbDialogAction::Apply {
+                    mut tracks,
+                    release,
+                    cover_bytes,
+                } => {
+                    let tx = self.bg_tx.clone();
+                    let db_path = self.db_path.clone();
+                    self.active_bg_jobs += 1;
+                    self.log(format!(
+                        "Applying MusicBrainz release '{}' to {} track(s)...",
+                        release.title,
+                        tracks.len()
+                    ));
+                    std::thread::spawn(move || {
+                        let mut updated_tracks = Vec::new();
+                        let mut errors = Vec::new();
+                        let mut db_opt = LibraryDb::open(&db_path).ok();
+                        for (idx, t) in tracks.iter_mut().enumerate() {
+                            if t.subsong_index.is_some() || t.is_stream() {
+                                continue;
+                            }
+                            if !release.artist.trim().is_empty() {
+                                t.tags.set_single("ARTIST", release.artist.trim());
+                                t.tags.set_single("ALBUM ARTIST", release.artist.trim());
+                            }
+                            if !release.title.trim().is_empty() {
+                                t.tags.set_single("ALBUM", release.title.trim());
+                            }
+                            if !release.date.trim().is_empty() {
+                                t.tags.set_single("DATE", release.date.trim());
+                            }
+                            if !release.label.trim().is_empty() {
+                                t.tags.set_single("PUBLISHER", release.label.trim());
+                            }
+                            if let Some(mb_trk) = release.tracks.get(idx) {
+                                if !mb_trk.title.trim().is_empty() {
+                                    t.tags.set_single("TITLE", mb_trk.title.trim());
+                                }
+                                if !mb_trk.number.trim().is_empty() {
+                                    t.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
+                                }
+                                t.tags.set_single("DISCNUMBER", mb_trk.disc.to_string());
+                            }
+                            if let Err(e) = write_track_tags(&t.path, &t.tags) {
+                                errors.push(format!("{}: {e}", t.path.display()));
+                                continue;
+                            }
+                            if let Some(ref cov) = cover_bytes
+                                && let Err(e) = embed_album_art(&t.path, cov)
+                            {
+                                errors.push(format!("cover {}: {e}", t.path.display()));
+                            }
+                            if let Some(ref mut db) = db_opt
+                                && let Err(e) = db.upsert_single_track(t)
+                            {
+                                errors.push(format!("DB {}: {e}", t.path.display()));
+                            }
+                            updated_tracks.push(t.clone());
+                        }
+                        let _ = tx.send(BgJobMsg::MbApplyDone {
+                            updated_tracks,
+                            errors,
+                        });
+                    });
+                }
+            }
+        }
+
+        show_dr_report_dialog(&ctx, &mut self.dr_report_dlg);
+
+        if self.signal_path_open {
+            let mut sp_open = self.signal_path_open;
+            let playing_track = self.playing_track_id.and_then(|id| self.get_track(id));
+            let sp = self.audio.metrics.signal_path();
+            let dev_label = self
+                .active_output_device
+                .as_deref()
+                .or(self.output_device.as_deref())
+                .unwrap_or("Default Output Device");
+            draw_signal_path_popover(
+                &ctx,
+                &mut sp_open,
+                playing_track,
+                &sp,
+                &self.dsp_order,
+                dev_label,
+                &tokens,
+            );
+            self.signal_path_open = sp_open;
         }
 
         if let Some((url, title)) = show_open_location_dialog(&ctx, &mut self.open_location_dlg)

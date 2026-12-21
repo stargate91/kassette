@@ -375,11 +375,11 @@ pub fn resolve_field(name: &str, track: &Track) -> EvalValue {
         "artist" => {
             if let Some(v) = track
                 .tags
-                .get_first("ARTIST")
-                .or_else(|| track.tags.get_first("ALBUM ARTIST"))
-                .or_else(|| track.tags.get_first("ALBUMARTIST"))
-                .or_else(|| track.tags.get_first("COMPOSER"))
-                .or_else(|| track.tags.get_first("PERFORMER"))
+                .joined("ARTIST", ", ")
+                .or_else(|| track.tags.joined("ALBUM ARTIST", ", "))
+                .or_else(|| track.tags.joined("ALBUMARTIST", ", "))
+                .or_else(|| track.tags.joined("COMPOSER", ", "))
+                .or_else(|| track.tags.joined("PERFORMER", ", "))
             {
                 EvalValue::present(v)
             } else {
@@ -389,9 +389,9 @@ pub fn resolve_field(name: &str, track: &Track) -> EvalValue {
         "album artist" | "albumartist" => {
             if let Some(v) = track
                 .tags
-                .get_first("ALBUM ARTIST")
-                .or_else(|| track.tags.get_first("ALBUMARTIST"))
-                .or_else(|| track.tags.get_first("ARTIST"))
+                .joined("ALBUM ARTIST", ", ")
+                .or_else(|| track.tags.joined("ALBUMARTIST", ", "))
+                .or_else(|| track.tags.joined("ARTIST", ", "))
             {
                 EvalValue::present(v)
             } else {
@@ -401,11 +401,11 @@ pub fn resolve_field(name: &str, track: &Track) -> EvalValue {
         "track artist" => {
             let album_artist = track
                 .tags
-                .get_first("ALBUM ARTIST")
-                .or_else(|| track.tags.get_first("ALBUMARTIST"));
-            let artist = track.tags.get_first("ARTIST");
+                .joined("ALBUM ARTIST", ", ")
+                .or_else(|| track.tags.joined("ALBUMARTIST", ", "));
+            let artist = track.tags.joined("ARTIST", ", ");
             match (album_artist, artist) {
-                (Some(aa), Some(a)) if !aa.eq_ignore_ascii_case(a) => EvalValue::present(a),
+                (Some(aa), Some(a)) if !aa.eq_ignore_ascii_case(&a) => EvalValue::present(a),
                 _ => EvalValue::empty(),
             }
         }
@@ -1054,5 +1054,20 @@ mod tests {
 
         let q3 = QueryExpr::parse("%rating% LESS 4").unwrap().unwrap();
         assert!(!q3.matches(&track));
+    }
+
+    #[test]
+    fn multi_artist_tags_join_and_query_cleanly() {
+        let mut track = sample_track();
+        track.tags.set_multi("ARTIST", "Artist1; Artist2");
+        assert_eq!(resolve_field("artist", &track).text, "Artist1, Artist2");
+        assert_eq!(
+            TitleFormat::compile("$meta(artist,1) | $meta_sep(artist, / )")
+                .unwrap()
+                .evaluate(&track),
+            "Artist2 | Artist1 / Artist2"
+        );
+        let q = QueryExpr::parse("%artist% HAS Artist2").unwrap().unwrap();
+        assert!(q.matches(&track));
     }
 }

@@ -282,6 +282,8 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         (PaneKind::Artwork, "Artwork"),
         (PaneKind::TrackProperties, "Properties"),
         (PaneKind::Console, "Console"),
+        (PaneKind::RadioBrowser, "Radio Browser"),
+        (PaneKind::Insights, "Listening Insights"),
     ] {
         items.push(PaletteItem {
             category: "Pane",

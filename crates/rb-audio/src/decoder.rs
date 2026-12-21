@@ -422,6 +422,10 @@ impl OpenedDecoder {
         }
     }
 
+    pub(crate) fn rg_linear(&self) -> f32 {
+        self.rg_linear
+    }
+
     pub(crate) fn current_relative_ms(&self) -> u64 {
         let abs_ms = (self.frames_decoded * 1000) / self.src_rate.max(1) as u64;
         abs_ms.saturating_sub(self.start_offset_ms)

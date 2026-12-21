@@ -71,6 +71,31 @@ impl TagMap {
         key.trim().to_ascii_uppercase()
     }
 
+    pub fn is_multi_value_key(key: &str) -> bool {
+        matches!(
+            Self::normalize_key(key).as_str(),
+            "ARTIST"
+                | "ALBUM ARTIST"
+                | "ALBUMARTIST"
+                | "GENRE"
+                | "COMPOSER"
+                | "PERFORMER"
+                | "CONDUCTOR"
+                | "PRODUCER"
+                | "REMIXER"
+                | "STYLE"
+                | "MOOD"
+        )
+    }
+
+    pub fn split_multi_value(raw: &str) -> Vec<String> {
+        raw.split([';', '\0'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     pub fn add(&mut self, key: impl AsRef<str>, value: impl Into<String>) {
         let val = value.into();
         if val.is_empty() {
@@ -80,6 +105,24 @@ impl TagMap {
         self.fields.entry(k).or_default().push(val);
     }
 
+    /// Adds tag value(s), splitting `;`/`\0` for multi-value keys (such as ARTIST/GENRE) without duplicates.
+    pub fn add_multi(&mut self, key: impl AsRef<str>, value: &str) {
+        let k = Self::normalize_key(key.as_ref());
+        if Self::is_multi_value_key(&k) {
+            let entry = self.fields.entry(k).or_default();
+            for part in Self::split_multi_value(value) {
+                if !entry.iter().any(|existing| existing == &part) {
+                    entry.push(part);
+                }
+            }
+            if entry.is_empty() {
+                self.fields.remove(&Self::normalize_key(key.as_ref()));
+            }
+        } else {
+            self.add(k, value);
+        }
+    }
+
     pub fn set_single(&mut self, key: impl AsRef<str>, value: impl Into<String>) {
         let k = Self::normalize_key(key.as_ref());
         let val = value.into();
@@ -87,6 +130,31 @@ impl TagMap {
             self.fields.remove(&k);
         } else {
             self.fields.insert(k, vec![val]);
+        }
+    }
+
+    /// Replaces tag key from an edited UI string, splitting `;`/`\0` for multi-value keys.
+    pub fn set_multi(&mut self, key: impl AsRef<str>, raw_value: &str) {
+        let k = Self::normalize_key(key.as_ref());
+        let trimmed = raw_value.trim();
+        if trimmed.is_empty() {
+            self.fields.remove(&k);
+            return;
+        }
+        if Self::is_multi_value_key(&k) {
+            let mut deduped = Vec::new();
+            for part in Self::split_multi_value(trimmed) {
+                if !deduped.contains(&part) {
+                    deduped.push(part);
+                }
+            }
+            if deduped.is_empty() {
+                self.fields.remove(&k);
+            } else {
+                self.fields.insert(k, deduped);
+            }
+        } else {
+            self.fields.insert(k, vec![trimmed.to_string()]);
         }
     }
 
@@ -101,6 +169,15 @@ impl TagMap {
     pub fn get_all(&self, key: &str) -> &[String] {
         let k = Self::normalize_key(key);
         self.fields.get(&k).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn joined(&self, key: &str, sep: &str) -> Option<String> {
+        let vals = self.get_all(key);
+        if vals.is_empty() {
+            None
+        } else {
+            Some(vals.join(sep))
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[String])> {

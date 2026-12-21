@@ -2,7 +2,7 @@ use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::modals::PrefTab;
-use crate::panes::PendingAction;
+use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::{PlaylistDisplayRow, PlaylistSortField};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
@@ -31,6 +31,17 @@ pub(crate) fn show_playlist_view(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    let (os_hovered, os_dropped): (bool, Vec<std::path::PathBuf>) = ui.input(|i| {
+        (
+            !i.raw.hovered_files.is_empty(),
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect(),
+        )
+    });
+
     ui.horizontal_wrapped(|ui| {
         let pl_count = app.playlists.len();
         for (idx, pl) in app.playlists.iter().enumerate() {
@@ -67,6 +78,40 @@ pub(crate) fn show_playlist_view(
                 );
                 if ui.input(|i| i.pointer.any_released()) {
                     action.reorder_playlist_tab = Some((src_tab, idx));
+                }
+            }
+
+            // Internal DragTracksPayload drop onto manual playlist tabs (or OS file drop onto any tab)
+            if !is_auto && idx > 0 {
+                if let Some(payload) = resp.dnd_hover_payload::<DragTracksPayload>()
+                    && payload.source_playlist_idx != Some(idx)
+                {
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        4.0,
+                        egui::Stroke::new(2.0, tokens.accent),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if let Some(payload) = resp.dnd_release_payload::<DragTracksPayload>()
+                    && payload.source_playlist_idx != Some(idx)
+                {
+                    action.drop_tracks_to_playlist =
+                        Some((Some(idx), payload.track_ids.clone()));
+                }
+            }
+            if ui.rect_contains_pointer(resp.rect) {
+                if os_hovered {
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        4.0,
+                        egui::Stroke::new(2.0, tokens.accent),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if !os_dropped.is_empty() {
+                    let target = (!is_auto).then_some(idx);
+                    action.drop_os_paths_to_playlist = Some((target, os_dropped.clone()));
                 }
             }
             resp.context_menu(|ui| {
@@ -112,17 +157,31 @@ pub(crate) fn show_playlist_view(
         {
             action.set_dragging_tab = Some(None);
         }
-        if icon_button(
+        let plus_resp = icon_button(
             ui,
             IconKind::Plus,
             Vec2::new(22.0, 22.0),
-            "New Playlist (Ctrl+N)",
+            "New Playlist (Ctrl+N) — or drop tracks/files here",
             false,
             tokens.accent,
-        )
-        .clicked()
-        {
+        );
+        if plus_resp.clicked() {
             action.new_playlist = true;
+        }
+        if plus_resp.dnd_hover_payload::<DragTracksPayload>().is_some()
+            || (os_hovered && ui.rect_contains_pointer(plus_resp.rect))
+        {
+            ui.painter().rect_stroke(
+                plus_resp.rect,
+                4.0,
+                egui::Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if let Some(payload) = plus_resp.dnd_release_payload::<DragTracksPayload>() {
+            action.drop_tracks_to_playlist = Some((None, payload.track_ids.clone()));
+        } else if !os_dropped.is_empty() && ui.rect_contains_pointer(plus_resp.rect) {
+            action.drop_os_paths_to_playlist = Some((None, os_dropped.clone()));
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -165,6 +224,75 @@ pub(crate) fn show_playlist_view(
         });
     });
     ui.separator();
+
+    if let Some((filter_artist, filter_album_opt)) = app.album_filter.clone()
+        && !app.visible_track_ids.is_empty()
+    {
+        draw_album_hero_banner(
+            app,
+            action,
+            tokens,
+            ui,
+            &filter_artist,
+            filter_album_opt.as_deref(),
+        );
+        ui.add_space(4.0);
+    } else if let Some((ref node_label, _)) = app.library_node_filter {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Library Filter: {node_label} ({} tracks)",
+                    app.visible_track_ids.len()
+                ))
+                .small()
+                .color(tokens.accent),
+            );
+            if ui.small_button("Show All").clicked() {
+                action.library_node_filter = Some(None);
+            }
+        });
+    }
+
+    let table_drop_rect = ui.available_rect_before_wrap();
+    let active_is_manual = app
+        .playlists
+        .get(app.active_playlist_idx)
+        .is_some_and(|p| p.auto_query.is_none());
+    let pointer_in_table = ui.rect_contains_pointer(table_drop_rect);
+
+    if pointer_in_table
+        && app.active_playlist_idx > 0
+        && active_is_manual
+        && let Some(payload) = egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
+        && payload.source_playlist_idx != Some(app.active_playlist_idx)
+    {
+        ui.painter().rect_stroke(
+            table_drop_rect.shrink(1.0),
+            4.0,
+            egui::Stroke::new(2.0, tokens.accent),
+            egui::StrokeKind::Inside,
+        );
+        if ui.input(|i| i.pointer.any_released())
+            && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
+        {
+            action.drop_tracks_to_playlist =
+                Some((Some(app.active_playlist_idx), taken.track_ids.clone()));
+        }
+    }
+    if pointer_in_table {
+        if os_hovered {
+            ui.painter().rect_stroke(
+                table_drop_rect.shrink(1.0),
+                4.0,
+                egui::Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if !os_dropped.is_empty() && action.drop_os_paths_to_playlist.is_none() {
+            let target = active_is_manual.then_some(app.active_playlist_idx);
+            action.drop_os_paths_to_playlist = Some((target, os_dropped));
+        }
+    }
 
     let col_ids: Vec<egui::Id> = (0..app.columns.len())
         .map(|i| egui::Id::unique(("pl_col", i)))
@@ -398,7 +526,15 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                             .filter_map(|id| self.app.get_track(*id).cloned())
                             .collect();
                         if album_tracks.len() >= 2 && ui.button("Scan ReplayGain (as Album)").clicked() {
-                            self.action.scan_album_rg_tracks = Some(album_tracks);
+                            self.action.scan_album_rg_tracks = Some(album_tracks.clone());
+                            ui.close();
+                        }
+                        if !album_tracks.is_empty() && ui.button("Analyze Dynamic Range...").clicked() {
+                            self.action.analyze_dr_tracks = Some((group_key.clone(), album_tracks.clone()));
+                            ui.close();
+                        }
+                        if !album_tracks.is_empty() && ui.button("Lookup on MusicBrainz...").clicked() {
+                            self.action.open_musicbrainz = Some(album_tracks);
                             ui.close();
                         }
                     });
@@ -620,8 +756,27 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         if resp.secondary_clicked() && !self.app.selected_rows.contains(&row_idx) {
             self.action.click_row = Some((row_idx, false, false));
         }
-        if self.can_reorder && resp.drag_started() {
-            self.action.set_dragging_row = Some(Some(row_idx));
+        if resp.drag_started() {
+            if self.can_reorder {
+                self.action.set_dragging_row = Some(Some(row_idx));
+            }
+            let drag_ids: Vec<TrackId> = if self.app.selected_rows.contains(&row_idx)
+                && self.app.selected_rows.len() > 1
+            {
+                self.app
+                    .selected_rows
+                    .iter()
+                    .filter_map(|&r| self.app.visible_track_ids.get(r).copied())
+                    .collect()
+            } else {
+                vec![tid]
+            };
+            let lbl = format!("{} track(s)", drag_ids.len());
+            resp.dnd_set_drag_payload(DragTracksPayload {
+                source_playlist_idx: Some(self.app.active_playlist_idx),
+                track_ids: drag_ids,
+                label: lbl,
+            });
         }
         if self.can_reorder
             && let Some(src_row) = self.app.dragging_row
@@ -676,8 +831,25 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                 self.action.scan_album_rg_tracks = Some(sel_tracks.clone());
                 ui.close();
             }
+            if ui.button("Analyze Dynamic Range...").clicked() {
+                let label = if sel_tracks.len() == 1 {
+                    sel_tracks[0]
+                        .tags
+                        .get_first("TITLE")
+                        .unwrap_or("Single Track")
+                        .to_string()
+                } else {
+                    format!("{} Selected Tracks", sel_tracks.len())
+                };
+                self.action.analyze_dr_tracks = Some((label, sel_tracks.clone()));
+                ui.close();
+            }
             if ui.button("Masstagger...").clicked() {
                 self.action.open_masstagger = Some(sel_tracks.clone());
+                ui.close();
+            }
+            if ui.button("Lookup on MusicBrainz...").clicked() {
+                self.action.open_musicbrainz = Some(sel_tracks.clone());
                 ui.close();
             }
             if sel_tracks.len() == 2 && ui.button("ABX Comparator...").clicked() {
@@ -865,5 +1037,120 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             self.app.selected_rows.contains(&nr)
         }
     }
+}
+
+fn draw_album_hero_banner(
+    app: &mut RustbarApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+    filter_artist: &str,
+    filter_album: Option<&str>,
+) {
+    let visible_ids = app.visible_track_ids.clone();
+    let tracks: Vec<_> = visible_ids
+        .iter()
+        .filter_map(|id| app.get_track(*id).cloned())
+        .collect();
+    if tracks.is_empty() {
+        return;
+    }
+
+    let total_ms: u64 = tracks.iter().map(|t| t.effective_duration_ms()).sum();
+    let track_count = tracks.len();
+    let first = &tracks[0];
+    let key = ArtworkKey::for_track(first);
+    let art_res = app
+        .artwork_cache
+        .borrow_mut()
+        .get_or_request_thumb(&key, &first.path);
+    let thumb_id = art_res.map(|(id, _)| id);
+    let hero_accent = art_res
+        .and_then(|(_, rgb)| rgb.map(|c| Color32::from_rgb(c[0], c[1], c[2])))
+        .unwrap_or(tokens.accent);
+
+    let title = filter_album
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(filter_artist);
+    let year = first.tags.get_first("DATE").unwrap_or("").trim().to_string();
+    let genre = first.tags.get_first("GENRE").unwrap_or("").trim().to_string();
+    let sample_rate = first.audio.sample_rate;
+    let codec = if first.audio.codec.trim().is_empty() {
+        "PCM".to_string()
+    } else {
+        first.audio.codec.to_ascii_uppercase()
+    };
+
+    let bg = Color32::from_rgba_unmultiplied(
+        hero_accent.r(),
+        hero_accent.g(),
+        hero_accent.b(),
+        22,
+    );
+    egui::Frame::new()
+        .fill(tokens.bg_surface)
+        .stroke(egui::Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(hero_accent.r(), hero_accent.g(), hero_accent.b(), 110),
+        ))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.painter().rect_filled(ui.max_rect(), 6.0, bg);
+            ui.horizontal(|ui| {
+                if let Some(tid) = thumb_id {
+                    ui.add(egui::Image::new((tid, Vec2::splat(62.0))).corner_radius(5.0));
+                } else {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
+                    ui.painter().rect_filled(r, 5.0, tokens.bg_elevated);
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(16.0)
+                            .strong()
+                            .color(tokens.text_primary),
+                    );
+                    let mut meta_parts = Vec::new();
+                    if filter_album.is_some() && !filter_artist.trim().is_empty() {
+                        meta_parts.push(filter_artist.to_string());
+                    }
+                    if !year.is_empty() {
+                        meta_parts.push(year);
+                    }
+                    if !genre.is_empty() {
+                        meta_parts.push(genre);
+                    }
+                    meta_parts.push(format!("{codec} {sample_rate} Hz"));
+                    meta_parts.push(format!(
+                        "{track_count} tracks · {}",
+                        format_duration_ms(total_ms)
+                    ));
+                    ui.label(
+                        RichText::new(meta_parts.join(" · "))
+                            .small()
+                            .color(tokens.text_muted),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("▶ Play").clicked() {
+                            action.play_tracks_ids = Some((visible_ids.clone(), false));
+                        }
+                        if ui.small_button("Shuffle").clicked() {
+                            action.play_tracks_ids = Some((visible_ids.clone(), true));
+                        }
+                        if ui.small_button("+ Queue").clicked() {
+                            action.queue_add = Some((visible_ids.clone(), false));
+                        }
+                        if ui.small_button("DR").on_hover_text("Analyze Dynamic Range").clicked() {
+                            action.analyze_dr_tracks = Some((title.to_string(), tracks));
+                        }
+                        if ui.small_button("Show All").clicked() {
+                            action.album_filter = Some(None);
+                        }
+                    });
+                });
+            });
+        });
 }
 

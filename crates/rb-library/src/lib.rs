@@ -159,6 +159,16 @@ impl LibraryDb {
             self.conn
                 .execute("ALTER TABLE tracks ADD COLUMN last_played_unix INTEGER", [])?;
         }
+
+        // One-time migration for DBs created before multi-value tag preservation (ARTIST/GENRE/etc.):
+        // resets modified_unix to force a lossless metadata re-read on next scan without losing ratings/plays.
+        let user_ver: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if user_ver < 2 {
+            self.conn.execute("UPDATE tracks SET modified_unix = -1", [])?;
+            self.conn.execute("PRAGMA user_version = 2", [])?;
+        }
         Ok(())
     }
 
@@ -319,6 +329,56 @@ impl LibraryDb {
         Ok(stats)
     }
 
+    /// Scans the given files/folders/CUE sheets and returns the matching DB TrackIds in playback order.
+    pub fn scan_paths_collecting_ids(
+        &mut self,
+        paths: &[PathBuf],
+    ) -> Result<Vec<TrackId>, LibraryError> {
+        self.scan_directories(paths)?;
+
+        let mut audio_files = Vec::new();
+        let mut cue_files = Vec::new();
+        for p in paths {
+            collect_files(p, &mut audio_files, &mut cue_files);
+        }
+
+        let mut target_paths: HashSet<String> = audio_files
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        for cue_path in &cue_files {
+            if let Ok(cue_tracks) = cue::parse_cue_file(cue_path) {
+                for ct in cue_tracks {
+                    target_paths.insert(ct.path.to_string_lossy().into_owned());
+                }
+            }
+        }
+
+        if target_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut matched: Vec<(String, i64, TrackId)> = Vec::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, path, subsong_index FROM tracks")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for r in rows {
+            let (id, p, sub) = r?;
+            if target_paths.contains(&p) {
+                matched.push((p, sub, TrackId(id)));
+            }
+        }
+        matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(matched.into_iter().map(|m| m.2).collect())
+    }
+
     /// Loads all tracks and their tags into memory for instant UI filtering and sorting.
     pub fn load_all_tracks(&self) -> Result<Vec<Track>, LibraryError> {
         let mut tracks_map: HashMap<i64, Track> = HashMap::new();
@@ -385,7 +445,7 @@ impl LibraryDb {
             for r in rows {
                 let (tid, key, val) = r?;
                 if let Some(track) = tracks_map.get_mut(&tid) {
-                    track.tags.add(key, val);
+                    track.tags.add_multi(key, &val);
                 }
             }
         }
@@ -644,6 +704,18 @@ fn upsert_track_tx(tx: &rusqlite::Transaction<'_>, track: &Track) -> Result<Trac
 }
 
 fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) {
+    if dir.is_file() {
+        if dir
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+        {
+            cues.push(dir.to_path_buf());
+        } else if is_audio_file(dir) {
+            audio.push(dir.to_path_buf());
+        }
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -678,35 +750,18 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     let mut rg = ReplayGainInfo::default();
 
     if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
-        if let Some(v) = tag.title() {
-            tags.add("TITLE", v.as_ref());
-        }
-        if let Some(v) = tag.artist() {
-            tags.add("ARTIST", v.as_ref());
-        }
-        if let Some(v) = tag.album() {
-            tags.add("ALBUM", v.as_ref());
-        }
-        if let Some(v) = tag.genre() {
-            tags.add("GENRE", v.as_ref());
-        }
-        if let Some(y) = tag.date() {
-            tags.add("DATE", y.year.to_string());
-        }
-        if let Some(t) = tag.track() {
-            tags.add("TRACKNUMBER", t.to_string());
-        }
-        if let Some(d) = tag.disk() {
-            tags.add("DISCNUMBER", d.to_string());
-        }
-        if let Some(aa) = tag.get_string(ItemKey::AlbumArtist) {
-            tags.add("ALBUM ARTIST", aa);
-        }
-
         for item in tag.items() {
             if let Some(val) = item.value().text() {
                 let key_owned: String;
                 let key_str = match item.key() {
+                    ItemKey::TrackTitle => "TITLE",
+                    ItemKey::TrackArtist => "ARTIST",
+                    ItemKey::AlbumTitle => "ALBUM",
+                    ItemKey::AlbumArtist => "ALBUM ARTIST",
+                    ItemKey::Genre => "GENRE",
+                    ItemKey::RecordingDate | ItemKey::Year => "DATE",
+                    ItemKey::TrackNumber => "TRACKNUMBER",
+                    ItemKey::DiscNumber => "DISCNUMBER",
                     ItemKey::ReplayGainTrackGain => {
                         rg.track_gain_db = parse_rg_db(val);
                         "REPLAYGAIN_TRACK_GAIN"
@@ -728,15 +783,6 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
                     ItemKey::Label => "PUBLISHER",
                     ItemKey::Conductor => "CONDUCTOR",
                     ItemKey::Lyrics | ItemKey::UnsyncLyrics => "LYRICS",
-                    ItemKey::TrackTitle
-                    | ItemKey::TrackArtist
-                    | ItemKey::AlbumTitle
-                    | ItemKey::AlbumArtist
-                    | ItemKey::Genre
-                    | ItemKey::RecordingDate
-                    | ItemKey::Year
-                    | ItemKey::TrackNumber
-                    | ItemKey::DiscNumber => continue,
                     other => {
                         if let Some(mapped) = other.map_key(lofty::tag::TagType::VorbisComments) {
                             key_owned = mapped.to_ascii_uppercase();
@@ -746,8 +792,49 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
                         key_owned.as_str()
                     }
                 };
-                tags.add(key_str, val);
+                tags.add_multi(key_str, val);
             }
+        }
+
+        if tags.get_all("TITLE").is_empty()
+            && let Some(v) = tag.title()
+        {
+            tags.add("TITLE", v.as_ref());
+        }
+        if tags.get_all("ARTIST").is_empty()
+            && let Some(v) = tag.artist()
+        {
+            tags.add_multi("ARTIST", v.as_ref());
+        }
+        if tags.get_all("ALBUM").is_empty()
+            && let Some(v) = tag.album()
+        {
+            tags.add("ALBUM", v.as_ref());
+        }
+        if tags.get_all("GENRE").is_empty()
+            && let Some(v) = tag.genre()
+        {
+            tags.add_multi("GENRE", v.as_ref());
+        }
+        if tags.get_all("DATE").is_empty()
+            && let Some(y) = tag.date()
+        {
+            tags.add("DATE", y.year.to_string());
+        }
+        if tags.get_all("TRACKNUMBER").is_empty()
+            && let Some(t) = tag.track()
+        {
+            tags.add("TRACKNUMBER", t.to_string());
+        }
+        if tags.get_all("DISCNUMBER").is_empty()
+            && let Some(d) = tag.disk()
+        {
+            tags.add("DISCNUMBER", d.to_string());
+        }
+        if tags.get_all("ALBUM ARTIST").is_empty()
+            && let Some(aa) = tag.get_string(ItemKey::AlbumArtist)
+        {
+            tags.add_multi("ALBUM ARTIST", aa);
         }
     }
 

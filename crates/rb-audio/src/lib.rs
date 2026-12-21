@@ -6,12 +6,14 @@ pub mod opus_codec;
 pub mod wasapi_out;
 
 pub use analysis::{
-    TrackReplayGainUpdate, compute_waveform_peaks, compute_waveform_peaks_range,
-    scan_album_replay_gain, scan_replay_gain, stream_as_wav,
+    AlbumDrSummary, TrackDrResult, TrackReplayGainUpdate, analyze_album_dr, compute_track_dr_range,
+    compute_waveform_peaks, compute_waveform_peaks_range, scan_album_replay_gain,
+    scan_replay_gain, stream_as_wav,
 };
 pub use dsp::{
-    CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, SPECTRUM_BANDS,
-    SkipSilenceConfig, TrackCrossfadeConfig, equal_power_gains,
+    CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,
+    ParametricEqConfig, ParametricFilterKind, SPECTRUM_BANDS, SkipSilenceConfig,
+    TrackCrossfadeConfig, equal_power_gains, parse_autoeq_txt,
 };
 
 pub const SCOPE_SAMPLES: usize = 128;
@@ -62,6 +64,7 @@ pub enum AudioCommand {
     SeekMs(u64),
     SetVolume(f32),
     SetEq(EqConfig),
+    SetParametricEq(ParametricEqConfig),
     SetCrossfeed(CrossfeedConfig),
     SetSkipSilence(SkipSilenceConfig),
     SetDownmix(DownmixMode),
@@ -117,8 +120,25 @@ pub struct SharedPlaybackMetrics {
     effective_output_mode: AtomicU8,
     source_sample_rate: AtomicU32,
     source_bit_depth: AtomicU8,
+    resampler_active: AtomicBool,
+    active_rg_linear_bits: AtomicU32,
+    active_dsp_mask: AtomicU32,
     spectrum: [AtomicU32; SPECTRUM_BANDS],
     scope: [AtomicU32; SCOPE_SAMPLES],
+}
+
+#[derive(Debug, Clone)]
+pub struct SignalPathSnapshot {
+    pub source_sample_rate: u32,
+    pub source_bit_depth: Option<u8>,
+    pub output_sample_rate: u32,
+    pub output_channels: u32,
+    pub output_mode: OutputMode,
+    pub resampling_active: bool,
+    pub replay_gain_linear: f32,
+    pub volume: f32,
+    pub active_dsp_mask: u32,
+    pub is_bit_perfect: bool,
 }
 
 impl Default for SharedPlaybackMetrics {
@@ -140,6 +160,9 @@ impl Default for SharedPlaybackMetrics {
             effective_output_mode: AtomicU8::new(0),
             source_sample_rate: AtomicU32::new(0),
             source_bit_depth: AtomicU8::new(0),
+            resampler_active: AtomicBool::new(false),
+            active_rg_linear_bits: AtomicU32::new(1.0_f32.to_bits()),
+            active_dsp_mask: AtomicU32::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
         }
@@ -211,6 +234,37 @@ impl SharedPlaybackMetrics {
     pub fn source_bit_depth(&self) -> Option<u8> {
         let b = self.source_bit_depth.load(Ordering::Relaxed);
         (b > 0).then_some(b)
+    }
+
+    pub fn signal_path(&self) -> SignalPathSnapshot {
+        let source_sample_rate = self.source_sample_rate();
+        let source_bit_depth = self.source_bit_depth();
+        let output_sample_rate = self.output_sample_rate();
+        let output_channels = self.output_channels();
+        let output_mode = self.effective_output_mode();
+        let resampling_active = self.resampler_active.load(Ordering::Relaxed);
+        let replay_gain_linear =
+            f32::from_bits(self.active_rg_linear_bits.load(Ordering::Relaxed));
+        let volume = self.volume();
+        let active_dsp_mask = self.active_dsp_mask.load(Ordering::Relaxed);
+        let is_bit_perfect = source_sample_rate > 0
+            && output_mode == OutputMode::WasapiExclusive
+            && !resampling_active
+            && active_dsp_mask == 0
+            && (replay_gain_linear - 1.0).abs() < 1e-4
+            && (volume - 1.0).abs() < 1e-4;
+        SignalPathSnapshot {
+            source_sample_rate,
+            source_bit_depth,
+            output_sample_rate,
+            output_channels,
+            output_mode,
+            resampling_active,
+            replay_gain_linear,
+            volume,
+            active_dsp_mask,
+            is_bit_perfect,
+        }
     }
 
     fn set_effective_output_mode(&self, mode: OutputMode) {
@@ -943,6 +997,12 @@ fn activate_next_track(
             cur.track.audio.bit_depth.unwrap_or(0),
             Ordering::Relaxed,
         );
+        metrics
+            .resampler_active
+            .store(cur.src_rate != out_rate, Ordering::Relaxed);
+        metrics
+            .active_rg_linear_bits
+            .store(cur.rg_linear().to_bits(), Ordering::Relaxed);
     }
     metrics.duration_ms.store(dur, Ordering::Relaxed);
     metrics.position_ms.store(pos_ms, Ordering::Relaxed);
@@ -1021,6 +1081,11 @@ fn decoder_loop(
                         {
                             warn!("Failed to reconfigure current resampler to {out_rate} Hz: {e}");
                         }
+                        if let Some(ref cur) = current {
+                            metrics
+                                .resampler_active
+                                .store(cur.src_rate != out_rate, Ordering::Relaxed);
+                        }
                         if let Some(ref mut nxt) = preloaded_next
                             && let Err(e) = nxt.reconfigure_output_rate(out_rate)
                         {
@@ -1043,6 +1108,12 @@ fn decoder_loop(
                             xf.next_dsp.eq.recompute(cfg.clone());
                         }
                         dsp.eq.recompute(cfg);
+                    }
+                    AudioCommand::SetParametricEq(cfg) => {
+                        if let Some(ref mut xf) = active_xfade {
+                            xf.next_dsp.parametric_eq.recompute(cfg.clone());
+                        }
+                        dsp.parametric_eq.recompute(cfg);
                     }
                     AudioCommand::SetCrossfeed(cfg) => {
                         if let Some(ref mut xf) = active_xfade {
@@ -1102,6 +1173,10 @@ fn decoder_loop(
                         metrics.position_ms.store(0, Ordering::Relaxed);
                         metrics.source_sample_rate.store(0, Ordering::Relaxed);
                         metrics.source_bit_depth.store(0, Ordering::Relaxed);
+                        metrics.resampler_active.store(false, Ordering::Relaxed);
+                        metrics
+                            .active_rg_linear_bits
+                            .store(1.0_f32.to_bits(), Ordering::Relaxed);
                         metrics.clear_meters();
                         trigger_flush(&metrics);
                     }
@@ -1152,6 +1227,12 @@ fn decoder_loop(
                                         cur.track.audio.bit_depth.unwrap_or(0),
                                         Ordering::Relaxed,
                                     );
+                                    metrics
+                                        .resampler_active
+                                        .store(cur.src_rate != out_rate, Ordering::Relaxed);
+                                    metrics
+                                        .active_rg_linear_bits
+                                        .store(cur.rg_linear().to_bits(), Ordering::Relaxed);
                                 }
                                 metrics.duration_ms.store(dur, Ordering::Relaxed);
                                 metrics.position_ms.store(0, Ordering::Relaxed);
@@ -1169,6 +1250,9 @@ fn decoder_loop(
                     }
                 }
             }
+            metrics
+                .active_dsp_mask
+                .store(dsp.active_mask(), Ordering::Relaxed);
             if should_exit {
                 break;
             }
@@ -1495,5 +1579,11 @@ mod tests {
         assert_eq!(m.output_sample_rate(), 96_000);
         assert_eq!(m.source_sample_rate(), 96_000);
         assert_eq!(m.source_bit_depth(), Some(24));
+
+        let snap = m.signal_path();
+        assert!(snap.is_bit_perfect);
+
+        m.active_dsp_mask.store(1 << 2, Ordering::Relaxed);
+        assert!(!m.signal_path().is_bit_perfect);
     }
 }

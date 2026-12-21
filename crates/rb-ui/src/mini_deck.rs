@@ -9,9 +9,43 @@ use rb_audio::AudioCommand;
 use rb_core::{PlaybackState, format_duration_ms};
 use std::time::{Duration, Instant};
 
+pub(crate) fn compute_restored_window_rect(
+    saved_size: Option<Vec2>,
+    saved_pos: Option<Pos2>,
+    cur_outer_pos: Option<Pos2>,
+    monitor_size: Option<Vec2>,
+) -> (Vec2, Option<Pos2>) {
+    let mut size = saved_size.unwrap_or(Vec2::new(1200.0, 760.0));
+    if let Some(mon) = monitor_size {
+        size.x = size.x.clamp(640.0, (mon.x - 16.0).max(640.0));
+        size.y = size.y.clamp(420.0, (mon.y - 48.0).max(420.0));
+    } else {
+        size.x = size.x.max(640.0);
+        size.y = size.y.max(420.0);
+    }
+
+    let mut target_pos = saved_pos.or(cur_outer_pos);
+    if let (Some(pos), Some(mon)) = (target_pos.as_mut(), monitor_size) {
+        if pos.x >= 0.0 {
+            pos.x = pos.x.clamp(0.0, (mon.x - size.x).max(0.0));
+        }
+        if pos.y >= 0.0 {
+            pos.y = pos.y.clamp(0.0, (mon.y - size.y - 40.0).max(0.0));
+        }
+    }
+    (size, target_pos)
+}
+
 pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
     if !app.mini_mode {
-        app.normal_window_size = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+        let (inner_size, outer_pos) = ctx.input(|i| {
+            (
+                i.viewport().inner_rect.map(|r| r.size()),
+                i.viewport().outer_rect.map(|r| r.min),
+            )
+        });
+        app.normal_window_size = inner_size;
+        app.normal_window_pos = outer_pos;
         app.mini_mode = true;
         ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(340.0, 128.0)));
@@ -19,10 +53,20 @@ pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
     } else {
         app.mini_mode = false;
-        let restore = app.normal_window_size.unwrap_or(Vec2::new(1200.0, 760.0));
+        let (cur_outer, mon_size) =
+            ctx.input(|i| (i.viewport().outer_rect.map(|r| r.min), i.viewport().monitor_size));
+        let (restore_size, restore_pos) = compute_restored_window_rect(
+            app.normal_window_size,
+            app.normal_window_pos,
+            cur_outer,
+            mon_size,
+        );
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(640.0, 420.0)));
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(restore));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(restore_size));
+        if let Some(pos) = restore_pos {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+        }
     }
 }
 
@@ -328,5 +372,36 @@ fn draw_cassette_deck_graphic(app: &RustbarApp, ui: &mut egui::Ui, tokens: &Them
     fg_painter.circle_filled(Pos2::new(bridge.left() + 10.0, bridge.center().y), 2.2, tokens.text_muted);
     fg_painter.circle_filled(Pos2::new(bridge.right() - 10.0, bridge.center().y), 2.2, tokens.text_muted);
     let _ = contrast_ink(tokens.accent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_window_rect_clamps_bottom_right_overflow_onto_monitor() {
+        let (size, pos) = compute_restored_window_rect(
+            Some(Vec2::new(1200.0, 760.0)),
+            None,
+            Some(Pos2::new(1450.0, 880.0)),
+            Some(Vec2::new(1920.0, 1080.0)),
+        );
+        assert_eq!(size, Vec2::new(1200.0, 760.0));
+        let p = pos.unwrap();
+        assert!(p.x <= 720.0 && p.x >= 0.0);
+        assert!(p.y <= 280.0 && p.y >= 0.0);
+    }
+
+    #[test]
+    fn restored_window_rect_prefers_saved_position_and_shrinks_oversized_window() {
+        let (size, pos) = compute_restored_window_rect(
+            Some(Vec2::new(1400.0, 1100.0)),
+            Some(Pos2::new(120.0, 80.0)),
+            Some(Pos2::new(1450.0, 880.0)),
+            Some(Vec2::new(1280.0, 720.0)),
+        );
+        assert_eq!(size, Vec2::new(1264.0, 672.0));
+        assert_eq!(pos, Some(Pos2::new(16.0, 8.0)));
+    }
 }
 

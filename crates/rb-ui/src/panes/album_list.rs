@@ -1,32 +1,108 @@
 use crate::RustbarApp;
-use crate::panes::{AlbumContextAction, PendingAction};
+use crate::panes::{AlbumContextAction, DragTracksPayload, PendingAction};
+use crate::state::{LibraryTreeNode, LibraryViewMode};
 use crate::widgets::clear_icon_button;
 use eframe::egui;
+use egui::Sense;
 use std::sync::Arc;
 
-fn album_node_context_menu(
+fn node_context_menu(
     action: &mut PendingAction,
     resp: &egui::Response,
-    artist: &str,
-    album: Option<&str>,
+    label: &str,
+    node: &LibraryTreeNode,
 ) {
     resp.context_menu(|ui| {
-        for (kind, label) in [
+        for (kind, txt) in [
             (AlbumContextAction::Play, "Play"),
             (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
             (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
             (AlbumContextAction::SendToNew, "Send to New Playlist"),
         ] {
-            if ui.button(label).clicked() {
-                action.album_context = Some((
-                    kind,
-                    artist.to_string(),
-                    album.map(str::to_string),
-                ));
+            if ui.button(txt).clicked() {
+                if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
+                    action.album_context = Some((kind, art.clone(), alb_opt.clone()));
+                } else {
+                    action.library_node_context =
+                        Some((kind, label.to_string(), node.track_ids.clone()));
+                }
                 ui.close();
             }
         }
     });
+}
+
+fn draw_library_node(
+    app: &RustbarApp,
+    action: &mut PendingAction,
+    ui: &mut egui::Ui,
+    node: &LibraryTreeNode,
+) {
+    let is_selected = if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
+        app.album_filter.as_ref().is_some_and(|(a, b)| {
+            a.eq_ignore_ascii_case(art) && b.as_deref() == alb_opt.as_deref()
+        })
+    } else {
+        app.library_node_filter
+            .as_ref()
+            .is_some_and(|(lbl, ids)| lbl == &node.label && ids.len() == node.track_ids.len())
+    };
+
+    let row_label = format!("{} ({})", node.label, node.track_ids.len());
+    if node.children.is_empty() {
+        let resp = ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.add(egui::Button::selectable(is_selected, &row_label).sense(Sense::click_and_drag()))
+        }).inner;
+        if resp.clicked() {
+            if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
+                action.album_filter = Some(Some((art.clone(), alb_opt.clone())));
+            } else {
+                action.library_node_filter =
+                    Some(Some((node.label.clone(), node.track_ids.clone())));
+            }
+        }
+        if resp.drag_started() {
+            resp.dnd_set_drag_payload(DragTracksPayload {
+                source_playlist_idx: None,
+                track_ids: node.track_ids.clone(),
+                label: node.label.clone(),
+            });
+        }
+        node_context_menu(action, &resp, &node.label, node);
+    } else {
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id(&node.key),
+            false,
+        );
+        let header_res = state.show_header(ui, |ui| {
+            let resp = ui.add(
+                egui::Button::selectable(is_selected, &row_label).sense(Sense::click_and_drag()),
+            );
+            if resp.clicked() {
+                if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
+                    action.album_filter = Some(Some((art.clone(), alb_opt.clone())));
+                } else {
+                    action.library_node_filter =
+                        Some(Some((node.label.clone(), node.track_ids.clone())));
+                }
+            }
+            if resp.drag_started() {
+                resp.dnd_set_drag_payload(DragTracksPayload {
+                    source_playlist_idx: None,
+                    track_ids: node.track_ids.clone(),
+                    label: node.label.clone(),
+                });
+            }
+            node_context_menu(action, &resp, &node.label, node);
+        });
+        header_res.body(|ui| {
+            for child in &node.children {
+                draw_library_node(app, action, ui, child);
+            }
+        });
+    }
 }
 
 pub(crate) fn show_album_list(
@@ -35,9 +111,27 @@ pub(crate) fn show_album_list(
     ui: &mut egui::Ui,
 ) {
     ui.horizontal(|ui| {
+        ui.label("View:");
+        let mut selected_mode = app.library_view_mode;
+        egui::ComboBox::from_id_salt("library_view_mode")
+            .selected_text(selected_mode.label())
+            .width((ui.available_width() - 8.0).clamp(110.0, 200.0))
+            .show_ui(ui, |ui| {
+                for mode in LibraryViewMode::ALL {
+                    if ui
+                        .selectable_value(&mut selected_mode, mode, mode.label())
+                        .changed()
+                    {
+                        action.library_view_mode = Some(mode);
+                    }
+                }
+            });
+    });
+
+    ui.horizontal(|ui| {
         ui.label("Filter:");
         let resp = ui.add_sized(
-            [ui.available_width() - 32.0, 22.0],
+            [(ui.available_width() - 32.0).max(60.0), 22.0],
             egui::TextEdit::singleline(&mut app.search_query)
                 .hint_text("Query (%artist% HAS ... or text)"),
         );
@@ -51,48 +145,33 @@ pub(crate) fn show_album_list(
         if clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
             app.search_query.clear();
             action.album_filter = Some(None);
+            action.library_node_filter = Some(None);
         }
     });
     ui.separator();
 
     let tree = Arc::clone(&app.cached_album_tree);
     egui::ScrollArea::vertical().show(ui, |ui| {
-        let all_selected = app.album_filter.is_none();
-        if ui
-            .selectable_label(all_selected, format!("All Music ({})", app.tracks.len()))
-            .clicked()
-        {
+        let all_selected = app.album_filter.is_none() && app.library_node_filter.is_none();
+        let all_resp = ui.add(
+            egui::Button::selectable(all_selected, format!("All Music ({})", app.tracks.len()))
+                .sense(Sense::click_and_drag()),
+        );
+        if all_resp.clicked() {
             action.album_filter = Some(None);
+            action.library_node_filter = Some(None);
+        }
+        if all_resp.drag_started() {
+            let ids: Vec<_> = app.tracks.iter().map(|t| t.id).collect();
+            all_resp.dnd_set_drag_payload(DragTracksPayload {
+                source_playlist_idx: None,
+                track_ids: ids,
+                label: "All Music".into(),
+            });
         }
 
-        for (artist, albums) in tree.iter() {
-            let art_total: usize = albums.iter().map(|(_, c)| *c).sum();
-            let is_art_sel = app
-                .album_filter
-                .as_ref()
-                .is_some_and(|(a, alb)| a == artist && alb.is_none());
-
-            let header_res = egui::CollapsingHeader::new(format!("{artist} ({art_total})"))
-                .id_salt(("art", artist))
-                .show(ui, |ui| {
-                    let art_resp = ui.selectable_label(is_art_sel, "All by Artist");
-                    if art_resp.clicked() {
-                        action.album_filter = Some(Some((artist.clone(), None)));
-                    }
-                    album_node_context_menu(action, &art_resp, artist, None);
-                    for (album, count) in albums {
-                        let is_alb_sel = app.album_filter.as_ref().is_some_and(
-                            |(a, alb)| a == artist && alb.as_deref() == Some(album.as_str()),
-                        );
-                        let alb_resp = ui.selectable_label(is_alb_sel, format!("{album} ({count})"));
-                        if alb_resp.clicked() {
-                            action.album_filter =
-                                Some(Some((artist.clone(), Some(album.clone()))));
-                        }
-                        album_node_context_menu(action, &alb_resp, artist, Some(album.as_str()));
-                    }
-                });
-            album_node_context_menu(action, &header_res.header_response, artist, None);
+        for node in tree.iter() {
+            draw_library_node(app, action, ui, node);
         }
     });
 }

@@ -3709,6 +3709,7 @@ dependencies = [
  "crossbeam-channel",
  "ebur128",
  "opus-decoder",
+ "rayon",
  "rb-core",
  "realfft",
  "rtrb",

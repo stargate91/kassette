@@ -1,10 +1,12 @@
 use crate::RustbarApp;
+use crate::artwork_cache::ArtworkKey;
 use crate::panes::PendingAction;
 use crate::state::TagEditDraft;
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
 use egui::{Color32, RichText};
 use rb_core::{Track, TrackId, format_duration_ms};
+use rb_library::ops::export_album_art;
 
 pub(crate) fn show_properties(
     app: &mut RustbarApp,
@@ -139,6 +141,44 @@ pub(crate) fn show_properties(
                 }
             });
         }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            let thumb = app
+                .artwork_cache
+                .borrow_mut()
+                .get_or_request_thumb(&ArtworkKey::for_track(first_track), &first_track.path)
+                .map(|(id, _)| id);
+            if let Some(tid) = thumb {
+                ui.add(egui::Image::new((tid, egui::Vec2::splat(42.0))).corner_radius(4.0));
+            }
+            ui.vertical(|ui| {
+                ui.strong("Cover Art");
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("Embed Cover...")
+                        .on_hover_text("Embed JPEG/PNG/WebP cover image into selected file(s)")
+                        .clicked()
+                        && let Some(img_path) = rfd::FileDialog::new()
+                            .add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"])
+                            .pick_file()
+                        && let Ok(bytes) = std::fs::read(img_path)
+                    {
+                        action.embed_cover = Some((target_tracks.clone(), bytes));
+                    }
+                    if ui
+                        .small_button("Export Cover...")
+                        .on_hover_text("Save embedded/companion cover art to an image file")
+                        .clicked()
+                        && let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name("cover.jpg")
+                            .save_file()
+                    {
+                        let _ = export_album_art(&first_track.path, &dest);
+                    }
+                });
+            });
+        });
 
         ui.separator();
         let total_ms: u64 = target_tracks.iter().map(Track::effective_duration_ms).sum();

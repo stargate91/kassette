@@ -5,12 +5,15 @@ pub mod properties;
 pub mod visuals;
 
 use crate::RustbarApp;
-use crate::extra_panes::{show_facets_pane, show_lyrics_pane, show_queue_pane, show_vumeter_pane};
+use crate::extra_panes::{
+    show_facets_pane, show_insights_pane, show_lyrics_pane, show_queue_pane,
+    show_radio_browser_pane, show_vumeter_pane,
+};
 use crate::jobs::BgJobMsg;
 use crate::modals::PrefTab;
 use crate::state::{
-    ColumnSpec, PlaylistSortField, TagEditDraft, compile_columns, eval_facet_value,
-    reorder_manual_track,
+    ColumnSpec, LibraryViewMode, PlaylistSortField, TagEditDraft, compile_columns,
+    eval_facet_value, reorder_manual_track,
 };
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -18,8 +21,9 @@ use egui::WidgetText;
 use egui_tiles::{Behavior, Tile, TileId, Tiles, Tree, UiResponse};
 use rb_audio::{scan_album_replay_gain, scan_replay_gain};
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
-use rb_library::ops::write_track_tags;
+use rb_library::ops::{embed_album_art, write_track_tags};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tracing::{error, warn};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +39,8 @@ pub enum PaneKind {
     Facets,
     Lyrics,
     VuMeter,
+    RadioBrowser,
+    Insights,
 }
 
 #[derive(Clone, Copy)]
@@ -45,12 +51,85 @@ pub(crate) enum AlbumContextAction {
     SendToNew,
 }
 
+#[derive(Clone)]
+pub(crate) struct DragTracksPayload {
+    pub(crate) source_playlist_idx: Option<usize>,
+    pub(crate) track_ids: Vec<TrackId>,
+    pub(crate) label: String,
+}
+
+fn apply_track_batch_context(
+    app: &mut RustbarApp,
+    kind: AlbumContextAction,
+    label: String,
+    ids: Vec<TrackId>,
+) {
+    if ids.is_empty() {
+        return;
+    }
+    match kind {
+        AlbumContextAction::SendToNew | AlbumContextAction::Play => {
+            let mut pl = Playlist {
+                id: PlaylistId(0),
+                name: label,
+                tracks: ids,
+                active_index: None,
+                auto_query: None,
+            };
+            if let Ok(pid) = app.db.save_playlist(&pl) {
+                pl.id = pid;
+            }
+            app.playlists.push(pl);
+            app.active_playlist_idx = app.playlists.len() - 1;
+            app.selected_rows.clear();
+            app.primary_row = None;
+            app.rebuild_visible_rows();
+            if matches!(kind, AlbumContextAction::Play) {
+                app.play_visible_row(0);
+            }
+        }
+        AlbumContextAction::SendToCurrent | AlbumContextAction::AddToCurrent => {
+            if let Some(pl) = app.playlists.get_mut(app.active_playlist_idx)
+                && pl.auto_query.is_none()
+                && app.active_playlist_idx > 0
+            {
+                if matches!(kind, AlbumContextAction::SendToCurrent) {
+                    pl.tracks = ids;
+                } else {
+                    pl.tracks.extend(ids);
+                }
+                app.save_playlist_persist(app.active_playlist_idx);
+                app.rebuild_visible_rows();
+            } else {
+                let mut pl = Playlist {
+                    id: PlaylistId(0),
+                    name: label,
+                    tracks: ids,
+                    active_index: None,
+                    auto_query: None,
+                };
+                if let Ok(pid) = app.db.save_playlist(&pl) {
+                    pl.id = pid;
+                }
+                app.playlists.push(pl);
+                app.active_playlist_idx = app.playlists.len() - 1;
+                app.rebuild_visible_rows();
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PendingAction {
     pub(crate) play_row: Option<usize>,
     pub(crate) click_row: Option<(usize, bool, bool)>,
     pub(crate) album_filter: Option<Option<(String, Option<String>)>>,
     pub(crate) album_context: Option<(AlbumContextAction, String, Option<String>)>,
+    pub(crate) library_node_filter: Option<Option<(String, Vec<TrackId>)>>,
+    pub(crate) library_node_context: Option<(AlbumContextAction, String, Vec<TrackId>)>,
+    pub(crate) library_view_mode: Option<LibraryViewMode>,
+    pub(crate) drop_tracks_to_playlist: Option<(Option<usize>, Vec<TrackId>)>,
+    pub(crate) drop_os_paths_to_playlist: Option<(Option<usize>, Vec<PathBuf>)>,
     pub(crate) rebuild_filter: bool,
     pub(crate) switch_playlist: Option<usize>,
     pub(crate) delete_playlist: Option<usize>,
@@ -60,12 +139,15 @@ pub(crate) struct PendingAction {
     pub(crate) toggle_sort_col: Option<usize>,
     pub(crate) scan_rg_tracks: Vec<Track>,
     pub(crate) scan_album_rg_tracks: Option<Vec<Track>>,
+    pub(crate) analyze_dr_tracks: Option<(String, Vec<Track>)>,
     pub(crate) save_tags: Option<TagEditDraft>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) open_file_ops: Option<Vec<Track>>,
     pub(crate) open_converter: Option<Vec<Track>>,
     pub(crate) open_masstagger: Option<Vec<Track>>,
+    pub(crate) open_musicbrainz: Option<Vec<Track>>,
+    pub(crate) embed_cover: Option<(Vec<Track>, Vec<u8>)>,
     pub(crate) open_abx: Option<(Track, Track)>,
     pub(crate) move_row_delta: isize,
     pub(crate) set_dragging_row: Option<Option<usize>>,
@@ -97,6 +179,9 @@ pub(crate) struct PendingAction {
     pub(crate) open_prefs_tab: Option<PrefTab>,
     pub(crate) save_filter_as_autoplaylist: Option<String>,
     pub(crate) fetch_lyrics: Option<TrackId>,
+    pub(crate) search_radio: Option<(String, String)>,
+    pub(crate) play_or_add_stream: Option<(String, String, bool)>,
+    pub(crate) play_tracks_ids: Option<(Vec<TrackId>, bool)>,
 }
 
 impl PendingAction {
@@ -228,8 +313,26 @@ impl PendingAction {
             app.apply_sort(col_nr, next_asc);
             app.rebuild_shuffle_deck();
         }
+        if let Some(mode) = self.library_view_mode
+            && mode != app.library_view_mode
+        {
+            app.library_view_mode = mode;
+            app.library_node_filter = None;
+            app.album_filter = None;
+            app.rebuild_album_tree();
+            app.rebuild_visible_rows();
+        }
         if let Some(filter) = self.album_filter {
             app.album_filter = filter;
+            if app.album_filter.is_some() {
+                app.library_node_filter = None;
+            }
+            app.rebuild_visible_rows();
+        } else if let Some(node_filter) = self.library_node_filter {
+            app.library_node_filter = node_filter;
+            if app.library_node_filter.is_some() {
+                app.album_filter = None;
+            }
             app.rebuild_visible_rows();
         } else if self.rebuild_filter {
             app.rebuild_visible_rows();
@@ -275,62 +378,63 @@ impl PendingAction {
         }
         if let Some((kind, artist, album)) = self.album_context {
             let ids = app.tracks_for_album_filter(&artist, album.as_deref());
-            if !ids.is_empty() {
-                let label = match &album {
-                    Some(alb) => format!("{artist} - {alb}"),
-                    None => artist,
-                };
-                match kind {
-                    AlbumContextAction::SendToNew | AlbumContextAction::Play => {
-                        let mut pl = Playlist {
-                            id: PlaylistId(0),
-                            name: label,
-                            tracks: ids,
-                            active_index: None,
-                            auto_query: None,
-                        };
-                        if let Ok(pid) = app.db.save_playlist(&pl) {
-                            pl.id = pid;
-                        }
-                        app.playlists.push(pl);
-                        app.active_playlist_idx = app.playlists.len() - 1;
-                        app.selected_rows.clear();
-                        app.primary_row = None;
+            let label = match &album {
+                Some(alb) => format!("{artist} - {alb}"),
+                None => artist,
+            };
+            apply_track_batch_context(app, kind, label, ids);
+        }
+        if let Some((kind, label, ids)) = self.library_node_context {
+            apply_track_batch_context(app, kind, label, ids);
+        }
+        if let Some((target_pl, ids)) = self.drop_tracks_to_playlist
+            && !ids.is_empty()
+        {
+            let count = ids.len();
+            match target_pl {
+                Some(pl_idx)
+                    if pl_idx > 0
+                        && app
+                            .playlists
+                            .get(pl_idx)
+                            .is_some_and(|p| p.auto_query.is_none()) =>
+                {
+                    if pl_idx == app.active_playlist_idx {
+                        app.push_undo_snapshot();
+                    }
+                    let pl_name = app.playlists[pl_idx].name.clone();
+                    app.playlists[pl_idx].tracks.extend(ids);
+                    app.save_playlist_persist(pl_idx);
+                    if pl_idx == app.active_playlist_idx {
                         app.rebuild_visible_rows();
-                        if matches!(kind, AlbumContextAction::Play) {
-                            app.play_visible_row(0);
-                        }
+                        app.queue_next_track();
                     }
-                    AlbumContextAction::SendToCurrent | AlbumContextAction::AddToCurrent => {
-                        if let Some(pl) = app.playlists.get_mut(app.active_playlist_idx)
-                            && pl.auto_query.is_none()
-                            && app.active_playlist_idx > 0
-                        {
-                            if matches!(kind, AlbumContextAction::SendToCurrent) {
-                                pl.tracks = ids;
-                            } else {
-                                pl.tracks.extend(ids);
-                            }
-                            app.save_playlist_persist(app.active_playlist_idx);
-                            app.rebuild_visible_rows();
-                        } else {
-                            let mut pl = Playlist {
-                                id: PlaylistId(0),
-                                name: label,
-                                tracks: ids,
-                                active_index: None,
-                                auto_query: None,
-                            };
-                            if let Ok(pid) = app.db.save_playlist(&pl) {
-                                pl.id = pid;
-                            }
-                            app.playlists.push(pl);
-                            app.active_playlist_idx = app.playlists.len() - 1;
-                            app.rebuild_visible_rows();
-                        }
+                    app.log(format!("Added {count} track(s) to playlist '{pl_name}'."));
+                }
+                _ => {
+                    let name = format!("Playlist {}", app.playlists.len());
+                    let mut pl = Playlist {
+                        id: PlaylistId(0),
+                        name: name.clone(),
+                        tracks: ids,
+                        active_index: None,
+                        auto_query: None,
+                    };
+                    if let Ok(pid) = app.db.save_playlist(&pl) {
+                        pl.id = pid;
                     }
+                    app.playlists.push(pl);
+                    app.active_playlist_idx = app.playlists.len() - 1;
+                    app.rebuild_visible_rows();
+                    app.log(format!("Created playlist '{name}' with {count} track(s)."));
                 }
             }
+        }
+        if let Some((target_pl, paths)) = self.drop_os_paths_to_playlist
+            && !paths.is_empty()
+        {
+            app.os_drop_consumed = true;
+            app.import_files_to_playlist(paths, target_pl);
         }
         if let Some(dragging) = self.set_dragging_row {
             app.dragging_row = dragging;
@@ -445,6 +549,25 @@ impl PendingAction {
                 }
             });
         }
+        if let Some((dr_title, dr_tracks)) = self.analyze_dr_tracks {
+            let tx = app.bg_tx.clone();
+            app.active_bg_jobs += 1;
+            app.log(format!(
+                "Analyzing Dynamic Range for {} track(s)...",
+                dr_tracks.len()
+            ));
+            std::thread::spawn(move || match rb_audio::analyze_album_dr(&dr_tracks) {
+                Ok(summary) => {
+                    let _ = tx.send(BgJobMsg::DrAnalysisDone {
+                        title: dr_title,
+                        summary,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(BgJobMsg::Error(format!("DR analysis failed: {e}")));
+                }
+            });
+        }
         if self.discard_tags {
             app.tag_draft = None;
         }
@@ -512,6 +635,49 @@ impl PendingAction {
         if let Some(tracks) = self.open_masstagger {
             app.masstagger_dlg.tracks = tracks;
             app.masstagger_dlg.open = true;
+        }
+        if let Some(tracks) = self.open_musicbrainz
+            && !tracks.is_empty()
+        {
+            let first = &tracks[0];
+            app.musicbrainz_dlg.artist_query = first
+                .tags
+                .get_first("ALBUM ARTIST")
+                .or_else(|| first.tags.get_first("ARTIST"))
+                .unwrap_or("")
+                .to_string();
+            app.musicbrainz_dlg.album_query =
+                first.tags.get_first("ALBUM").unwrap_or("").to_string();
+            app.musicbrainz_dlg.tracks = tracks;
+            app.musicbrainz_dlg.candidates.clear();
+            app.musicbrainz_dlg.selected_mbid = None;
+            app.musicbrainz_dlg.detail = None;
+            app.musicbrainz_dlg.error = None;
+            app.musicbrainz_dlg.open = true;
+        }
+        if let Some((tracks, img_bytes)) = self.embed_cover
+            && !tracks.is_empty()
+        {
+            let tx = app.bg_tx.clone();
+            app.active_bg_jobs += 1;
+            app.log(format!("Embedding cover art into {} file(s)...", tracks.len()));
+            std::thread::spawn(move || {
+                let mut embedded_ids = Vec::new();
+                let mut errors = Vec::new();
+                for t in &tracks {
+                    if t.subsong_index.is_some() || t.is_stream() {
+                        continue;
+                    }
+                    match embed_album_art(&t.path, &img_bytes) {
+                        Ok(()) => embedded_ids.push(t.id),
+                        Err(e) => errors.push(format!("{}: {e}", t.path.display())),
+                    }
+                }
+                let _ = tx.send(BgJobMsg::CoverEmbedded {
+                    track_ids: embedded_ids,
+                    errors,
+                });
+            });
         }
         if self.queue_flush {
             app.flush_queue();
@@ -643,6 +809,57 @@ impl PendingAction {
                 });
             });
         }
+        if let Some((query, tag)) = self.search_radio
+            && !app.radio_searching
+        {
+            app.radio_searching = true;
+            app.radio_error = None;
+            app.active_bg_jobs += 1;
+            let tx = app.bg_tx.clone();
+            std::thread::spawn(move || {
+                let res = crate::radio::search_radio_stations(&query, &tag);
+                let _ = tx.send(BgJobMsg::RadioSearchDone(res));
+            });
+        }
+        if let Some((url, name, play_now)) = self.play_or_add_stream
+            && let Some(tid) =
+                app.upsert_imported_track(std::path::Path::new(&url), Some(&name))
+        {
+            if let Some(pl) = app.playlists.get_mut(app.active_playlist_idx)
+                && pl.auto_query.is_none()
+            {
+                if !pl.tracks.contains(&tid) {
+                    pl.tracks.push(tid);
+                    app.save_playlist_persist(app.active_playlist_idx);
+                }
+            } else if let Some(all_pl) = app.playlists.get_mut(0)
+                && !all_pl.tracks.contains(&tid)
+            {
+                all_pl.tracks.push(tid);
+                app.save_playlist_persist(0);
+            }
+            app.rebuild_visible_rows();
+            if play_now {
+                app.play_track_id(tid, None, true);
+            } else {
+                app.log(format!("Added radio station '{name}' to playlist."));
+            }
+        }
+        if let Some((mut ids, shuffle)) = self.play_tracks_ids
+            && !ids.is_empty()
+        {
+            if shuffle && ids.len() > 1 {
+                for i in (1..ids.len()).rev() {
+                    app.random_seed = crate::state::mix_seed(app.random_seed ^ (i as u64));
+                    let j = (app.random_seed as usize) % (i + 1);
+                    ids.swap(i, j);
+                }
+            }
+            let first = ids[0];
+            app.playback_queue.clear();
+            app.playback_queue.extend_from_slice(&ids[1..]);
+            app.play_track_id(first, None, true);
+        }
     }
 }
 
@@ -666,6 +883,8 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
             PaneKind::Facets => "Facets".into(),
             PaneKind::Lyrics => "Lyrics".into(),
             PaneKind::VuMeter => "Meters & Scope".into(),
+            PaneKind::RadioBrowser => "Radio Browser".into(),
+            PaneKind::Insights => "Listening Insights".into(),
         }
     }
 
@@ -697,6 +916,10 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
                 PaneKind::Facets => show_facets_pane(self.app, self.action, ui),
                 PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::VuMeter => show_vumeter_pane(self.app, self.tokens, ui),
+                PaneKind::RadioBrowser => {
+                    show_radio_browser_pane(self.app, self.action, self.tokens, ui)
+                }
+                PaneKind::Insights => show_insights_pane(self.app, self.action, self.tokens, ui),
             });
         UiResponse::None
     }

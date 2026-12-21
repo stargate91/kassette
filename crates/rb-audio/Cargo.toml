@@ -16,6 +16,7 @@ ebur128 = { workspace = true }
 realfft = { workspace = true }
 serde = { workspace = true }
 crossbeam-channel = { workspace = true }
+rayon = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

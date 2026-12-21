@@ -129,6 +129,7 @@ struct DecoderLoopState {
     spectrum: SpectrumAnalyzer,
     output_mode: OutputMode,
     last_negotiated_rate: Option<u32>,
+    scrub_active_until: Option<Instant>,
     last_seek_at: Option<Instant>,
     pending_cmd: Option<AudioCommand>,
 }
@@ -201,6 +202,7 @@ impl DecoderLoopState {
             spectrum: SpectrumAnalyzer::new(),
             output_mode: OutputMode::Shared,
             last_negotiated_rate: None,
+            scrub_active_until: None,
             last_seek_at: None,
             pending_cmd: None,
         }
@@ -245,21 +247,21 @@ impl DecoderLoopState {
         let Some(mut cur) = self.current.take() else {
             return;
         };
-        let cap = ((self.out_rate as usize * self.out_channels.max(1) * target_ms) / 1000)
-            .min(self.producer.slots());
+        let ch = self.out_channels.max(1);
+        let target_frames = (self.out_rate as usize * target_ms) / 1000;
+        let avail_frames = self.producer.slots() / ch;
+        let cap = target_frames.min(avail_frames) * ch;
         let mut prefilled = 0_usize;
-        while prefilled < cap && self.cmd_rx.is_empty() {
+        while prefilled < cap {
             if cur.out_pending_pos >= cur.out_pending.len() {
-                match cur.decode_more(self.out_channels, &mut self.dsp) {
+                match cur.decode_more(ch, &mut self.dsp) {
                     Ok(true) => {}
                     _ => break,
                 }
             }
             let rem = &cur.out_pending[cur.out_pending_pos..];
-            let n = rem
-                .len()
-                .min(cap - prefilled)
-                .min(self.producer.slots());
+            let slots_aligned = (self.producer.slots() / ch) * ch;
+            let n = ((rem.len().min(cap - prefilled).min(slots_aligned)) / ch) * ch;
             if n == 0 {
                 break;
             }
@@ -582,13 +584,21 @@ impl DecoderLoopState {
                 AudioCommand::SeekMs(ms) => {
                     if let Some(ref mut cur) = self.current {
                         self.active_xfade = None;
+                        self.metrics.set_output_muted_gate(true);
                         trigger_flush(&self.metrics);
                         self.metrics.reset_clock(ms);
                         self.dsp.reset();
                         self.spectrum.reset();
                         cur.seek_relative_ms(ms);
-                        self.last_seek_at = Some(Instant::now());
-                        self.prefill_current(45);
+                        let now = Instant::now();
+                        let rapid_scrub = self
+                            .last_seek_at
+                            .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(350));
+                        self.last_seek_at = Some(now);
+                        self.scrub_active_until =
+                            rapid_scrub.then(|| now + Duration::from_millis(240));
+                        self.prefill_current(60);
+                        self.metrics.set_output_muted_gate(false);
                     } else if self.open_in_flight {
                         self.pending_open_seek_ms = Some(ms);
                         self.metrics.reset_clock(ms);
@@ -604,6 +614,7 @@ impl DecoderLoopState {
                     track,
                     replay_gain_linear,
                 } => {
+                    self.metrics.set_output_muted_gate(true);
                     trigger_flush(&self.metrics);
                     self.metrics.reset_clock(0);
                     self.current = None;
@@ -611,6 +622,7 @@ impl DecoderLoopState {
                     self.spectrum.reset();
                     self.preloaded_next = None;
                     self.active_xfade = None;
+                    self.scrub_active_until = None;
                     self.last_seek_at = None;
                     self.bump_preload_gen();
                     self.open_gen = self.open_gen.wrapping_add(1);
@@ -749,21 +761,22 @@ impl DecoderLoopState {
                 continue;
             }
 
-            // Use a tight ~140 ms buffer while actively scrubbing for instant responsiveness,
-            // ramping smoothly back to ~800 ms steady-state for dropout immunity.
+            // Use a tight ~220 ms buffer only while actively scrubbing for instant responsiveness,
+            // maintaining ~800 ms steady-state for dropout immunity.
             let is_scrubbing = self
-                .last_seek_at
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(220));
-            let target_ms = if is_scrubbing { 140 } else { 800 };
-            let wake_min = if is_scrubbing { 512 } else { 2048 };
-            let free = self.producer.slots();
+                .scrub_active_until
+                .is_some_and(|until| Instant::now() < until);
+            let target_ms = if is_scrubbing { 220 } else { 800 };
+            let wake_min = if is_scrubbing { 1024 } else { 2048 };
+            let ch = self.out_channels.max(1);
+            let free = (self.producer.slots() / ch) * ch;
             let target_buffered =
-                ((self.out_rate as usize * self.out_channels.max(1) * target_ms) / 1000)
+                ((self.out_rate as usize * ch * target_ms) / 1000)
                     .clamp(4096, RING_CAPACITY.saturating_sub(2048));
-            let buffered = RING_CAPACITY.saturating_sub(free);
-            let headroom = target_buffered.saturating_sub(buffered).min(free);
+            let buffered = RING_CAPACITY.saturating_sub(self.producer.slots());
+            let headroom = ((target_buffered.saturating_sub(buffered).min(free)) / ch) * ch;
             if headroom < wake_min {
-                match self.cmd_rx.recv_timeout(Duration::from_millis(12)) {
+                match self.cmd_rx.recv_timeout(Duration::from_millis(8)) {
                     Ok(c) => self.pending_cmd = Some(c),
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -952,8 +965,9 @@ impl DecoderLoopState {
 
             if let Some(cur) = self.current.as_mut() {
                 let remaining = &cur.out_pending[cur.out_pending_pos..];
-                let max_step = 1024 * self.out_channels.max(1);
-                let to_write = remaining.len().min(headroom).min(max_step);
+                let ch = self.out_channels.max(1);
+                let max_step = 4096 * ch;
+                let to_write = ((remaining.len().min(headroom).min(max_step)) / ch) * ch;
                 if to_write > 0
                     && let Ok(mut chunk) = self.producer.write_chunk(to_write)
                 {

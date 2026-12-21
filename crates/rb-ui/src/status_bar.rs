@@ -159,10 +159,8 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
                     if status_resp.double_clicked()
                         && let Some(row) = app.playback.playing_row_idx
                     {
-                        app.primary_row = Some(row);
-                        app.selected_rows.clear();
-                        app.selected_rows.insert(row);
-                        app.scroll_to_row = Some(row);
+                        app.select_single_row(row);
+                        app.scroll_to_row = Some((row, Some(egui::Align::Center)));
                     }
                 });
             });

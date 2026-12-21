@@ -1,13 +1,8 @@
 use crate::RustbarApp;
-use crate::panes::PendingAction;
 use eframe::egui;
 use egui::{RichText, Vec2};
 
-pub(crate) fn show_artwork(
-    app: &mut RustbarApp,
-    action: &mut PendingAction,
-    ui: &mut egui::Ui,
-) {
+pub(crate) fn show_artwork(app: &mut RustbarApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let lbl = if app.artwork_follow_selection {
             "Follow: Selection"
@@ -21,15 +16,6 @@ pub(crate) fn show_artwork(
         {
             app.artwork_follow_selection = !app.artwork_follow_selection;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .small_button("Tags")
-                .on_hover_text("Edit tags for the current selection (Alt+Enter)")
-                .clicked()
-            {
-                action.open_properties = Some(None);
-            }
-        });
     });
 
     let selected_tid = app

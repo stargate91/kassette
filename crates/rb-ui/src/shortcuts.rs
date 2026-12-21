@@ -316,7 +316,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
             ShortcutAction::JumpToPlaying => {
                 if let Some(row) = app.playback.playing_row_idx {
                     app.select_single_row(row);
-                    app.scroll_to_row = Some(row);
+                    app.scroll_to_row = Some((row, Some(egui::Align::Center)));
                 }
             }
             ShortcutAction::SelectAll => {
@@ -330,11 +330,14 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
                 }
             }
             ShortcutAction::RemoveSelected => app.remove_selected_from_playlist(),
-            ShortcutAction::EditTags => app.focus_or_open_properties(),
+            ShortcutAction::EditTags => app.open_properties_modal(None),
         }
     }
     if clear_filter_or_sel {
-        if !app.search_query.is_empty() || app.has_library_browse_filter() {
+        if app.properties_modal_open {
+            app.properties_modal_open = false;
+            app.properties_modal_ids.clear();
+        } else if !app.search_query.is_empty() || app.has_library_browse_filter() {
             app.search_query.clear();
             app.clear_library_browse_filters();
             app.rebuild_visible_rows();
@@ -366,7 +369,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
         } else {
             app.select_single_row(next);
         }
-        app.scroll_to_row = Some(next);
+        app.scroll_to_row = Some((next, None));
         if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
             app.tag_draft = None;
         }

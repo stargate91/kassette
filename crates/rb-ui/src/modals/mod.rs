@@ -67,6 +67,7 @@ pub(crate) fn show_themed_window(
         .title_bar(false)
         .collapsible(false)
         .resizable(resizable)
+        .constrain(true)
         .default_size(default_size)
         .frame(themed_window_frame(ctx, tokens));
     if let Some(salt) = id_salt {
@@ -93,36 +94,40 @@ pub(crate) fn show_themed_window(
                 bottom: 5,
             })
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(
-                        ui,
-                        IconKind::Close,
-                        egui::Vec2::splat(20.0),
-                        "Close",
-                        false,
-                        tokens.danger,
-                    )
-                    .clicked()
-                    {
-                        close_clicked = true;
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let (pill, _) =
-                            ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
-                        ui.painter().rect_filled(pill, 1.5, tokens.accent);
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&title_str)
-                                    .size(12.5)
-                                    .strong()
-                                    .color(tokens.text_primary),
-                            )
-                            .truncate()
-                            .selectable(false),
-                        );
-                    });
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 22.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if icon_button(
+                            ui,
+                            IconKind::Close,
+                            egui::Vec2::splat(20.0),
+                            "Close",
+                            false,
+                            tokens.danger,
+                        )
+                        .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let (pill, _) =
+                                ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
+                            ui.painter().rect_filled(pill, 1.5, tokens.accent);
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&title_str)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(tokens.text_primary),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        });
+                    },
+                );
             });
 
         let (sep_rect, _) =

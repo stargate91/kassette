@@ -48,6 +48,7 @@ pub(crate) enum PaletteAction {
     ToggleCrossfeed,
     ToggleLimiter,
     ToggleSkipSilence,
+    EditTags,
     ApplyLayoutPreset(LayoutPresetKind),
     FocusPane(PaneKind),
     OpenPrefs(PrefTab),
@@ -171,6 +172,12 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
             label: "New Manual Playlist".into(),
             hint: hint_for(ShortcutAction::NewPlaylist, "Ctrl+N"),
             action: PaletteAction::NewPlaylist,
+        },
+        PaletteItem {
+            category: "Action",
+            label: "Properties / Edit Tags".into(),
+            hint: hint_for(ShortcutAction::EditTags, "Alt+Enter"),
+            action: PaletteAction::EditTags,
         },
         PaletteItem {
             category: "Action",
@@ -551,6 +558,7 @@ fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
         PaletteAction::ToggleSkipSilence => {
             app.audio_cfg.toggle_skip_silence(&app.audio);
         }
+        PaletteAction::EditTags => app.open_properties_modal(None),
         PaletteAction::ApplyLayoutPreset(kind) => {
             app.tree = kind.build_tree();
         }

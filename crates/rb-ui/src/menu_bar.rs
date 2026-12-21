@@ -7,7 +7,6 @@ use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::ThemeTokens;
 use crate::window_chrome::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
 use eframe::egui;
-use egui::RichText;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track};
 
 pub(crate) fn draw_custom_titlebar(
@@ -94,6 +93,24 @@ pub(crate) fn draw_custom_titlebar(
                             spawn_export_playlist(raw_name, visible, app.bg_tx.clone());
                         }
                         ui.separator();
+                        let has_sel = !app.selected_track_ids().is_empty();
+                        let props_hint = app
+                            .shortcuts
+                            .get(&ShortcutAction::EditTags)
+                            .map(ShortcutCombo::display)
+                            .unwrap_or_else(|| "Alt+Enter".into());
+                        if ui
+                            .add_enabled(
+                                has_sel,
+                                egui::Button::new(format!(
+                                    "Properties / Edit Tags ({props_hint})..."
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            app.open_properties_modal(None);
+                        }
                         if ui.button("Preferences...").clicked() {
                             ui.close();
                             app.prefs_state.open = true;
@@ -175,10 +192,8 @@ pub(crate) fn draw_custom_titlebar(
                         };
                         if ui.button(jump_lbl).clicked() {
                             if let Some(row) = app.playback.playing_row_idx {
-                                app.primary_row = Some(row);
-                                app.selected_rows.clear();
-                                app.selected_rows.insert(row);
-                                app.scroll_to_row = Some(row);
+                                app.select_single_row(row);
+                                app.scroll_to_row = Some((row, Some(egui::Align::Center)));
                             }
                             ui.close();
                         }
@@ -237,16 +252,10 @@ pub(crate) fn draw_custom_titlebar(
                     {
                         toggle_mini_mode(app, ctx);
                     }
-                    ui.separator();
                     if app.scanning {
+                        ui.separator();
                         ui.label("Scanning...");
                         ui.spinner();
-                    } else {
-                        ui.label(
-                            RichText::new(format!("{} tracks", app.cached_library_count))
-                                .small()
-                                .weak(),
-                        );
                     }
                     let title_str = if app.audio.metrics.state() == PlaybackState::Stopped {
                         ""

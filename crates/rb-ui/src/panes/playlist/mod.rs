@@ -7,7 +7,6 @@ use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::PlaylistDisplayRow;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::Align;
 use egui_table::{Column, HeaderRow, Table, TableState};
 use table::PlaylistTableDelegate;
 
@@ -115,8 +114,8 @@ pub(crate) fn show_playlist_view(
     } else {
         app.visible_track_ids.len() as u64
     };
-    let scroll_target = app.scroll_to_row.take().and_then(|tr| {
-        if grouped {
+    let scroll_target = app.scroll_to_row.take().and_then(|(tr, align)| {
+        let disp = if grouped {
             app.display_rows
                 .iter()
                 .position(|d| matches!(d, PlaylistDisplayRow::TrackRow(r) if *r == tr))
@@ -127,7 +126,8 @@ pub(crate) fn show_playlist_view(
                 })
         } else {
             Some(tr)
-        }
+        };
+        disp.map(|r| (r, align))
     });
     let can_reorder = app.manual_reorder_allowed();
     let mut delegate = PlaylistTableDelegate {
@@ -146,8 +146,8 @@ pub(crate) fn show_playlist_view(
         .columns(cols)
         .headers([HeaderRow::new(24.0)])
         .highlight_hovered_row(true);
-    if let Some(row) = scroll_target {
-        table = table.scroll_to_row(row as u64, Some(Align::Center));
+    if let Some((row, align)) = scroll_target {
+        table = table.scroll_to_row(row as u64, align);
     }
     let prev_selectable = ui.style().interaction.selectable_labels;
     ui.style_mut().interaction.selectable_labels = false;

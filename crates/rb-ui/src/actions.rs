@@ -438,17 +438,7 @@ impl PendingAction {
             app.converter_dlg.open = true;
         }
         if let Some(rows_opt) = self.open_properties {
-            if let Some(rows) = rows_opt
-                && !rows.is_empty()
-            {
-                app.primary_row = rows.first().copied();
-                app.selection_anchor = app.primary_row;
-                app.selected_rows.replace(rows.into_iter().collect());
-                if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
-                    app.tag_draft = None;
-                }
-            }
-            app.focus_or_open_properties();
+            app.open_properties_modal(rows_opt);
         }
         if let Some(tracks) = self.open_musicbrainz
             && !tracks.is_empty()

@@ -7,18 +7,72 @@ use crate::theme::ThemeTokens;
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
 use egui::RichText;
-use rb_core::{Track, format_duration_ms};
+use rb_core::{Track, TrackId, format_duration_ms};
 
-pub(crate) fn show_properties(
+pub(crate) fn show_properties_window(
+    app: &mut RustbarApp,
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+) {
+    if !app.properties_modal_open {
+        return;
+    }
+    let target_ids: Vec<TrackId> = app
+        .properties_modal_ids
+        .iter()
+        .copied()
+        .filter(|tid| app.track_index.contains_key(tid))
+        .collect();
+    if target_ids.is_empty() {
+        app.properties_modal_open = false;
+        return;
+    }
+    let title = if target_ids.len() == 1 {
+        let name = app
+            .get_track(target_ids[0])
+            .and_then(|t| t.tags.get_first("TITLE"))
+            .unwrap_or("Track");
+        format!("Properties — {name}")
+    } else {
+        format!("Properties — {} tracks", target_ids.len())
+    };
+
+    let mut is_open = app.properties_modal_open;
+    let mut action = PendingAction::default();
+    let mut close_after = false;
+    crate::modals::show_themed_window(
+        ctx,
+        title,
+        &mut is_open,
+        tokens,
+        [520.0, 560.0],
+        true,
+        Some("kassette_properties_modal"),
+        |ui| {
+            close_after = draw_properties_contents(app, &mut action, *tokens, ui, &target_ids);
+        },
+    );
+    if close_after {
+        is_open = false;
+    }
+    app.properties_modal_open = is_open;
+    if !is_open {
+        app.properties_modal_ids.clear();
+    }
+    action.apply(app, ctx);
+}
+
+fn draw_properties_contents(
     app: &mut RustbarApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
-) {
-    let target_ids = app.selected_track_ids();
+    target_ids: &[TrackId],
+) -> bool {
+    let mut close_modal = false;
     if target_ids.is_empty() {
         ui.label("Select or play a track to inspect & edit properties.");
-        return;
+        return false;
     }
 
     let is_dirty = app.tag_draft.as_ref().is_some_and(|d| d.dirty);
@@ -43,21 +97,23 @@ pub(crate) fn show_properties(
 
     let track_count = target_ids.len();
     let Some(first_track_id) = target_ids.first().copied() else {
-        return;
+        return false;
     };
 
     ui.horizontal_wrapped(|ui| {
-        let hdr = if track_count == 1 {
-            "Properties & Tag Editor".to_string()
-        } else {
-            format!("Properties ({track_count} tracks)")
-        };
-        ui.strong(hdr);
         if is_dirty {
             ui.colored_label(tokens.warn, "* Unsaved");
         }
         if ui
-            .add_enabled(is_dirty, egui::Button::new("Save Tags"))
+            .add_enabled(is_dirty, egui::Button::new("Save & Close"))
+            .clicked()
+            && let Some(ref draft) = app.tag_draft
+        {
+            action.save_tags = Some(draft.clone());
+            close_modal = true;
+        }
+        if ui
+            .add_enabled(is_dirty, egui::Button::new("Apply"))
             .clicked()
             && let Some(ref draft) = app.tag_draft
         {
@@ -76,6 +132,9 @@ pub(crate) fn show_properties(
             } else if let Some(first) = tracks.into_iter().next() {
                 action.scan_rg_tracks.push(first);
             }
+        }
+        if ui.button("Close").clicked() {
+            close_modal = true;
         }
     });
     if editing_other {
@@ -214,7 +273,7 @@ pub(crate) fn show_properties(
             .show(ui, |ui| {
                 ui.strong("Rating");
                 if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
-                    action.set_rating = Some((target_ids.clone(), new_rating));
+                    action.set_rating = Some((target_ids.to_vec(), new_rating));
                 }
                 ui.end_row();
 
@@ -279,5 +338,6 @@ pub(crate) fn show_properties(
                 }
             });
     });
+    close_modal
 }
 

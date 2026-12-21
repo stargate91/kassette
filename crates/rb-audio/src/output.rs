@@ -231,8 +231,7 @@ fn build_cpal_stream(
         SampleFormat::F32 => device.build_output_stream(
             *config,
             move |data: &mut [f32], _| {
-                state.render_into(data.len());
-                data.copy_from_slice(&state.scratch[..data.len()]);
+                state.render_slice(data);
             },
             err_fn,
             None,
@@ -310,7 +309,7 @@ impl CpalRenderState {
             smooth_gain: SmoothGain::new(initial_vol),
             local_gen,
             out_ch: out_ch.max(1),
-            scratch: Vec::with_capacity(4096),
+            scratch: Vec::with_capacity(32_768),
             last_frame: [0.0; 8],
         }
     }
@@ -319,8 +318,14 @@ impl CpalRenderState {
         if self.scratch.len() < len {
             self.scratch.resize(len, 0.0);
         }
-        let buf = &mut self.scratch[..len];
-        let ch = self.out_ch;
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.render_slice(&mut scratch[..len]);
+        self.scratch = scratch;
+    }
+
+    fn render_slice(&mut self, buf: &mut [f32]) {
+        let len = buf.len();
+        let ch = self.out_ch.max(1);
         let req = self.metrics.flush_req.load(Ordering::Acquire);
         if req != self.local_gen {
             let drop_n = self.consumer.slots();
@@ -338,9 +343,9 @@ impl CpalRenderState {
             return;
         }
 
-        if self.metrics.paused_gate.load(Ordering::Relaxed) {
+        if self.metrics.paused_gate.load(Ordering::Acquire) {
             if self.smooth_gain.current > 1e-4 {
-                let avail = self.consumer.slots().min(len);
+                let avail = (self.consumer.slots().min(len) / ch) * ch;
                 if avail > 0
                     && let Ok(chunk) = self.consumer.read_chunk(avail)
                 {
@@ -367,7 +372,7 @@ impl CpalRenderState {
             return;
         }
 
-        let avail = self.consumer.slots().min(len);
+        let avail = (self.consumer.slots().min(len) / ch) * ch;
         if avail > 0
             && let Ok(chunk) = self.consumer.read_chunk(avail)
         {

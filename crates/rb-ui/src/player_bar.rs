@@ -162,10 +162,8 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
         .clicked()
         && let Some(row) = app.playback.playing_row_idx
     {
-        app.primary_row = Some(row);
-        app.selected_rows.clear();
-        app.selected_rows.insert(row);
-        app.scroll_to_row = Some(row);
+        app.select_single_row(row);
+        app.scroll_to_row = Some((row, Some(egui::Align::Center)));
     }
 
     ui.add_space(4.0);
@@ -189,10 +187,8 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
             if title_resp.clicked()
                 && let Some(row) = app.playback.playing_row_idx
             {
-                app.primary_row = Some(row);
-                app.selected_rows.clear();
-                app.selected_rows.insert(row);
-                app.scroll_to_row = Some(row);
+                app.select_single_row(row);
+                app.scroll_to_row = Some((row, Some(egui::Align::Center)));
             }
 
             ui.add(

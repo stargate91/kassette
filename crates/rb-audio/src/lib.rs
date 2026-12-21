@@ -329,7 +329,12 @@ impl SharedPlaybackMetrics {
         };
         self.state.store(code, Ordering::Relaxed);
         self.paused_gate
-            .store(st != PlaybackState::Playing, Ordering::Relaxed);
+            .store(st != PlaybackState::Playing, Ordering::Release);
+    }
+
+    pub(crate) fn set_output_muted_gate(&self, muted: bool) {
+        let effective_mute = muted || self.state() != PlaybackState::Playing;
+        self.paused_gate.store(effective_mute, Ordering::Release);
     }
 
     pub(crate) fn clear_meters(&self) {

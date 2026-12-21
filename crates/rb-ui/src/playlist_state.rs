@@ -694,7 +694,7 @@ impl RustbarApp {
         self.selection_anchor = None;
         self.selected_rows.replace(new_sel);
         if let Some(p) = new_primary {
-            self.scroll_to_row = Some(p);
+            self.scroll_to_row = Some((p, None));
         }
         self.rebuild_visible_rows();
         self.queue_next_track();

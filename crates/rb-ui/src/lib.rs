@@ -115,7 +115,7 @@ pub struct RustbarApp {
     pub(crate) portable_mode: bool,
 
     pub(crate) sort_col: Option<(usize, bool)>,
-    pub(crate) scroll_to_row: Option<usize>,
+    pub(crate) scroll_to_row: Option<(usize, Option<egui::Align>)>,
     pub(crate) dragging_row: Option<usize>,
     pub(crate) dragging_tab: Option<usize>,
     pub(crate) dragging_col: Option<usize>,
@@ -200,6 +200,8 @@ pub struct RustbarApp {
     pub(crate) dr_report_dlg: DrReportDialog,
     pub(crate) abx_state: AbxState,
     pub(crate) command_palette: CommandPaletteState,
+    pub(crate) properties_modal_open: bool,
+    pub(crate) properties_modal_ids: Vec<TrackId>,
 
     pub(crate) radio: RadioState,
 
@@ -276,6 +278,8 @@ impl RustbarApp {
                 loaded
             })
             .unwrap_or_default();
+
+        panes::close_pane_in_tree(&mut p.tree, PaneKind::TrackProperties);
 
         for (act, combo) in default_shortcuts() {
             p.shortcuts.entry(act).or_insert(combo);
@@ -432,7 +436,7 @@ impl RustbarApp {
             columns: p.columns,
             compiled_cols,
             status_pattern: TitleFormat::compile(
-                "[%codec% | ][%bitrate% kbps | ][%samplerate% Hz | ][%channels% | ]%artist% - %title%",
+                "[%codec%][ | %bitrate% kbps][ | %samplerate% Hz][ | %channels%]",
             )
             .unwrap(),
             window_title_pattern: TitleFormat::compile(
@@ -477,6 +481,8 @@ impl RustbarApp {
             dr_report_dlg: DrReportDialog::default(),
             abx_state: AbxState::default(),
             command_palette: CommandPaletteState::default(),
+            properties_modal_open: false,
+            properties_modal_ids: Vec::new(),
             radio: RadioState::default(),
             console_log: startup_logs,
             bg_tx,
@@ -533,43 +539,25 @@ impl RustbarApp {
         }
     }
 
-    /// Focuses the Properties / Tag Editor pane, inserting it alongside Artwork if closed.
-    pub(crate) fn focus_or_open_properties(&mut self) {
-        if self.tree.make_active(
-            |_, tile| matches!(tile, egui_tiles::Tile::Pane(PaneKind::TrackProperties)),
-        ) {
+    /// Opens the standalone Properties / Tag Editor modal for the selected tracks
+    /// (without switching tabs in the docked workspace).
+    pub(crate) fn open_properties_modal(&mut self, rows_opt: Option<Vec<usize>>) {
+        if let Some(rows) = rows_opt
+            && !rows.is_empty()
+        {
+            self.primary_row = rows.first().copied();
+            self.selection_anchor = self.primary_row;
+            self.selected_rows.replace(rows.into_iter().collect());
+            if !self.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+                self.tag_draft = None;
+            }
+        }
+        let ids = self.selected_track_ids();
+        if ids.is_empty() {
             return;
         }
-        let new_id = self.tree.tiles.insert_pane(PaneKind::TrackProperties);
-        let artwork_tab_container = self.tree.tiles.iter().find_map(|(&tid, tile)| match tile {
-            egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))
-                if tabs.children.iter().any(|&c| {
-                    matches!(
-                        self.tree.tiles.get(c),
-                        Some(egui_tiles::Tile::Pane(PaneKind::Artwork))
-                    )
-                }) =>
-            {
-                Some(tid)
-            }
-            _ => None,
-        });
-        if let Some(tab_tid) = artwork_tab_container
-            && let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) =
-                self.tree.tiles.get_mut(tab_tid)
-        {
-            tabs.add_child(new_id);
-        } else if let Some(root_id) = self.tree.root {
-            if let Some(egui_tiles::Tile::Container(c)) = self.tree.tiles.get_mut(root_id) {
-                c.add_child(new_id);
-            } else {
-                let tabs = self.tree.tiles.insert_tab_tile(vec![root_id, new_id]);
-                self.tree.root = Some(tabs);
-            }
-        } else {
-            self.tree.root = Some(new_id);
-        }
-        self.tree.make_active(|tid, _| tid == new_id);
+        self.properties_modal_ids = ids;
+        self.properties_modal_open = true;
     }
 
     pub(crate) fn has_pane(&self, kind: PaneKind) -> bool {

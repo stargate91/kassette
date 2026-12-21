@@ -316,9 +316,10 @@ fn run_wasapi_thread(
             continue;
         }
 
-        if metrics.paused_gate.load(Ordering::Relaxed) {
+        let ch = out_channels.max(1);
+        if metrics.paused_gate.load(Ordering::Acquire) {
             if smooth_gain.current > 1e-4 {
-                let avail = consumer.slots().min(samples_needed);
+                let avail = (consumer.slots().min(samples_needed) / ch) * ch;
                 if avail > 0
                     && let Ok(chunk) = consumer.read_chunk(avail)
                 {
@@ -327,17 +328,17 @@ fn run_wasapi_thread(
                     float_buf[..n1].copy_from_slice(s1);
                     float_buf[n1..avail].copy_from_slice(s2);
                     chunk.commit_all();
-                    smooth_gain.apply_interleaved(&mut float_buf[..avail], out_channels, 0.0);
+                    smooth_gain.apply_interleaved(&mut float_buf[..avail], ch, 0.0);
                     metrics
                         .played_frames
-                        .fetch_add((avail / out_channels.max(1)) as u64, Ordering::Relaxed);
+                        .fetch_add((avail / ch) as u64, Ordering::Relaxed);
                 } else {
                     smooth_gain.current = 0.0;
                 }
                 if avail < samples_needed {
                     float_buf[avail..].fill(0.0);
                 }
-                record_last_frame(&float_buf, out_channels, &mut last_frame);
+                record_last_frame(&float_buf, ch, &mut last_frame);
                 encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
             } else {
                 smooth_gain.current = 0.0;
@@ -345,7 +346,7 @@ fn run_wasapi_thread(
                 byte_buf.fill(0);
             }
         } else {
-            let avail = consumer.slots().min(samples_needed);
+            let avail = (consumer.slots().min(samples_needed) / ch) * ch;
             if avail > 0
                 && let Ok(chunk) = consumer.read_chunk(avail)
             {
@@ -356,16 +357,16 @@ fn run_wasapi_thread(
                 chunk.commit_all();
                 metrics
                     .played_frames
-                    .fetch_add((avail / out_channels.max(1)) as u64, Ordering::Relaxed);
+                    .fetch_add((avail / ch) as u64, Ordering::Relaxed);
             }
             if avail < samples_needed {
                 metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
                 float_buf[avail..].fill(0.0);
             }
             if avail > 0 {
-                smooth_gain.apply_interleaved(&mut float_buf[..avail], out_channels, metrics.volume());
+                smooth_gain.apply_interleaved(&mut float_buf[..avail], ch, metrics.volume());
             }
-            record_last_frame(&float_buf, out_channels, &mut last_frame);
+            record_last_frame(&float_buf, ch, &mut last_frame);
             encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
         }
 

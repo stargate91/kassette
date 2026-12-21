@@ -272,6 +272,39 @@ impl LibraryDb {
         Ok(())
     }
 
+    pub fn set_tracks_rating_batch(
+        &mut self,
+        ids: &[TrackId],
+        rating: Option<u8>,
+    ) -> Result<(), LibraryError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE tracks SET rating = ?2 WHERE id = ?1")?;
+            let val = rating.map(|r| r as i64);
+            for &tid in ids {
+                stmt.execute(params![tid.0, val])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn upsert_tracks_batch(&mut self, tracks: &[Track]) -> Result<Vec<TrackId>, LibraryError> {
+        if tracks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self.conn.transaction()?;
+        let mut ids = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            ids.push(upsert_track_tx(&tx, track)?);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
     pub fn load_playlists(&self) -> Result<Vec<Playlist>, LibraryError> {
         let mut stmt = self
             .conn
@@ -450,7 +483,7 @@ pub(crate) fn upsert_track_tx(
     } else {
         now_unix_secs()
     };
-    tx.execute(
+    let mut upsert_stmt = tx.prepare_cached(
         "INSERT INTO tracks (
             path, subsong_index, start_ms, end_ms, file_size, modified_unix,
             sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
@@ -475,7 +508,10 @@ pub(crate) fn upsert_track_tx(
             rating = COALESCE(excluded.rating, tracks.rating),
             added_unix = CASE WHEN tracks.added_unix > 0 THEN tracks.added_unix ELSE excluded.added_unix END,
             last_played_unix = COALESCE(tracks.last_played_unix, excluded.last_played_unix),
-            in_library = CASE WHEN tracks.in_library = 1 OR excluded.in_library = 1 THEN 1 ELSE 0 END",
+            in_library = CASE WHEN tracks.in_library = 1 OR excluded.in_library = 1 THEN 1 ELSE 0 END
+        RETURNING id",
+    )?;
+    let id: i64 = upsert_stmt.query_row(
         params![
             path_str.as_ref(),
             subsong,
@@ -499,21 +535,17 @@ pub(crate) fn upsert_track_tx(
             track.last_played_unix_secs,
             if track.in_library { 1_i64 } else { 0_i64 },
         ],
-    )?;
-
-    let id: i64 = tx.query_row(
-        "SELECT id FROM tracks WHERE path = ?1 AND subsong_index = ?2",
-        params![path_str.as_ref(), subsong],
         |r| r.get(0),
     )?;
 
-    tx.execute("DELETE FROM track_tags WHERE track_id = ?1", params![id])?;
+    let mut del_stmt = tx.prepare_cached("DELETE FROM track_tags WHERE track_id = ?1")?;
+    del_stmt.execute(params![id])?;
     {
-        let mut stmt =
-            tx.prepare("INSERT INTO track_tags (track_id, key, value) VALUES (?1, ?2, ?3)")?;
+        let mut ins_stmt =
+            tx.prepare_cached("INSERT INTO track_tags (track_id, key, value) VALUES (?1, ?2, ?3)")?;
         for (k, vals) in track.tags.iter() {
             for v in vals {
-                stmt.execute(params![id, k, v])?;
+                ins_stmt.execute(params![id, k, v])?;
             }
         }
     }

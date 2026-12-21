@@ -11,6 +11,7 @@ pub(crate) struct PlaybackController {
     pub(crate) abx_playback_active: bool,
     pub(crate) play_history: Vec<TrackId>,
     pub(crate) queue: Vec<TrackId>,
+    pub(crate) queue_labels: HashMap<TrackId, String>,
     pub(crate) queued_next_from_queue: Option<TrackId>,
     pub(crate) stop_after_current: bool,
     pub(crate) follows_cursor: bool,
@@ -42,6 +43,7 @@ impl PlaybackController {
             abx_playback_active: false,
             play_history: Vec::new(),
             queue: Vec::new(),
+            queue_labels: HashMap::new(),
             queued_next_from_queue: None,
             stop_after_current: false,
             follows_cursor,
@@ -171,6 +173,33 @@ impl PlaybackController {
         None
     }
 
+    pub(crate) fn rebuild_queue_labels(&mut self) {
+        self.queue_labels.clear();
+        if self.queue.is_empty() {
+            return;
+        }
+        let mut grouped: HashMap<TrackId, Vec<usize>> = HashMap::new();
+        for (qi, &tid) in self.queue.iter().enumerate() {
+            grouped.entry(tid).or_default().push(qi + 1);
+        }
+        for (tid, positions) in grouped {
+            let mut s = String::from("[");
+            for (idx, pos) in positions.iter().enumerate() {
+                if idx > 0 {
+                    s.push(',');
+                }
+                use std::fmt::Write;
+                let _ = write!(s, "{pos}");
+            }
+            s.push(']');
+            self.queue_labels.insert(tid, s);
+        }
+    }
+
+    pub(crate) fn queue_label(&self, tid: TrackId) -> Option<&str> {
+        self.queue_labels.get(&tid).map(String::as_str)
+    }
+
     pub(crate) fn resolve_next_play_target(
         &mut self,
         visible_track_ids: &[TrackId],
@@ -178,6 +207,7 @@ impl PlaybackController {
     ) -> Option<(TrackId, Option<usize>)> {
         if !self.queue.is_empty() {
             let tid = self.queue.remove(0);
+            self.rebuild_queue_labels();
             return Some((tid, None));
         }
         if self.follows_cursor
@@ -256,6 +286,7 @@ impl PlaybackController {
         } else {
             self.queue.extend_from_slice(tids);
         }
+        self.rebuild_queue_labels();
     }
 
     pub(crate) fn remove_from_queue(&mut self, tids: &[TrackId]) -> bool {
@@ -264,15 +295,30 @@ impl PlaybackController {
         }
         let prev_len = self.queue.len();
         self.queue.retain(|id| !tids.contains(id));
-        self.queue.len() != prev_len
+        let changed = self.queue.len() != prev_len;
+        if changed {
+            self.rebuild_queue_labels();
+        }
+        changed
     }
 
     pub(crate) fn remove_queue_index(&mut self, idx: usize) -> bool {
         if idx < self.queue.len() {
             self.queue.remove(idx);
+            self.rebuild_queue_labels();
             true
         } else {
             false
+        }
+    }
+
+    pub(crate) fn take_queue_index(&mut self, idx: usize) -> Option<TrackId> {
+        if idx < self.queue.len() {
+            let tid = self.queue.remove(idx);
+            self.rebuild_queue_labels();
+            Some(tid)
+        } else {
+            None
         }
     }
 
@@ -280,9 +326,17 @@ impl PlaybackController {
         let target = idx as isize + delta;
         if target >= 0 && (target as usize) < self.queue.len() && idx < self.queue.len() {
             self.queue.swap(idx, target as usize);
+            self.rebuild_queue_labels();
             true
         } else {
             false
+        }
+    }
+
+    pub(crate) fn clear_queue(&mut self) {
+        if !self.queue.is_empty() {
+            self.queue.clear();
+            self.queue_labels.clear();
         }
     }
 
@@ -300,6 +354,7 @@ impl PlaybackController {
     pub(crate) fn on_track_started(&mut self, tid: TrackId, visible_track_ids: &[TrackId]) {
         if self.queued_next_from_queue == Some(tid) && self.queue.first().copied() == Some(tid) {
             self.queue.remove(0);
+            self.rebuild_queue_labels();
         }
         self.queued_next_from_queue = None;
         self.random_seed = mix_seed(self.random_seed ^ (tid.0 as u64));
@@ -463,7 +518,7 @@ impl RustbarApp {
     }
 
     pub(crate) fn flush_queue(&mut self) {
-        self.playback.queue.clear();
+        self.playback.clear_queue();
         self.queue_next_track();
     }
 
@@ -518,6 +573,9 @@ mod tests {
 
         pc.enqueue(&[TrackId(3)], false);
         pc.enqueue(&[TrackId(2)], true);
+        assert_eq!(pc.queue_label(TrackId(2)), Some("[1]"));
+        assert_eq!(pc.queue_label(TrackId(3)), Some("[2]"));
+        assert_eq!(pc.queue_label(TrackId(1)), None);
         assert_eq!(pc.queue, vec![TrackId(2), TrackId(3)]);
 
         assert_eq!(

@@ -217,6 +217,21 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
         }
     }
 
+    fn is_tab_closable(&self, tiles: &Tiles<PaneKind>, tile_id: TileId) -> bool {
+        let pane_count = tiles
+            .iter()
+            .filter(|(_, t)| matches!(t, Tile::Pane(_)))
+            .count();
+        if pane_count <= 1 {
+            return false;
+        }
+        match tiles.get(tile_id) {
+            Some(Tile::Pane(PaneKind::Queue)) => true,
+            Some(Tile::Pane(_)) => self.app.layout_editing_mode,
+            _ => false,
+        }
+    }
+
     fn pane_ui(&mut self, ui: &mut egui::Ui, _tile_id: TileId, pane: &mut PaneKind) -> UiResponse {
         egui::Frame::NONE
             .inner_margin(egui::Margin::same(6))
@@ -247,6 +262,19 @@ impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
             });
         UiResponse::None
     }
+}
+
+pub(crate) fn close_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) -> bool {
+    let ids: Vec<TileId> = tree
+        .tiles
+        .iter()
+        .filter_map(|(&tid, tile)| matches!(tile, Tile::Pane(k) if *k == kind).then_some(tid))
+        .collect();
+    let removed = !ids.is_empty();
+    for tid in ids {
+        tree.remove_recursively(tid);
+    }
+    removed
 }
 
 pub(crate) fn has_live_visualizer(tree: &Tree<PaneKind>) -> bool {
@@ -316,4 +344,18 @@ pub(crate) fn preset_cover_grid_tree() -> Tree<PaneKind> {
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("rustbar_layout"), root, tiles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_pane_in_tree_removes_queue_pane() {
+        let mut tree = preset_compact_tree();
+        assert!(tree.tiles.iter().any(|(_, t)| matches!(t, Tile::Pane(PaneKind::Queue))));
+        assert!(close_pane_in_tree(&mut tree, PaneKind::Queue));
+        assert!(!tree.tiles.iter().any(|(_, t)| matches!(t, Tile::Pane(PaneKind::Queue))));
+        assert!(!close_pane_in_tree(&mut tree, PaneKind::Queue));
+    }
 }

@@ -81,18 +81,22 @@ fn draw_album_hero_banner(
     filter_artist: &str,
     filter_album: Option<&str>,
 ) {
-    let visible_ids = app.visible_track_ids.clone();
-    let tracks: Vec<_> = visible_ids
-        .iter()
-        .filter_map(|id| app.get_track(*id).cloned())
-        .collect();
-    if tracks.is_empty() {
-        return;
+    let mut track_count = 0_usize;
+    let mut total_ms = 0_u64;
+    let mut first_opt = None;
+    for &id in &app.visible_track_ids {
+        if let Some(t) = app.get_track(id) {
+            if first_opt.is_none() {
+                first_opt = Some(t);
+            }
+            track_count += 1;
+            total_ms = total_ms.saturating_add(t.effective_duration_ms());
+        }
     }
+    let Some(first) = first_opt else {
+        return;
+    };
 
-    let total_ms: u64 = tracks.iter().map(|t| t.effective_duration_ms()).sum();
-    let track_count = tracks.len();
-    let first = &tracks[0];
     let key = ArtworkKey::for_track(first);
     let art_res = app
         .artwork_cache
@@ -177,19 +181,24 @@ fn draw_album_hero_banner(
                         )
                         .clicked()
                         {
-                            action.play_tracks_ids = Some((visible_ids.clone(), false));
+                            action.play_tracks_ids = Some((app.visible_track_ids.clone(), false));
                         }
                         if ui.small_button("Shuffle").clicked() {
-                            action.play_tracks_ids = Some((visible_ids.clone(), true));
+                            action.play_tracks_ids = Some((app.visible_track_ids.clone(), true));
                         }
                         if ui.small_button("+ Queue").clicked() {
-                            action.queue_add = Some((visible_ids.clone(), false));
+                            action.queue_add = Some((app.visible_track_ids.clone(), false));
                         }
                         if ui
                             .small_button("DR")
                             .on_hover_text("Analyze Dynamic Range")
                             .clicked()
                         {
+                            let tracks: Vec<_> = app
+                                .visible_track_ids
+                                .iter()
+                                .filter_map(|id| app.get_track(*id).cloned())
+                                .collect();
                             action.analyze_dr_tracks = Some((title.to_string(), tracks));
                         }
                         if ui.small_button("Show All").clicked() {

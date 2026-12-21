@@ -34,6 +34,14 @@ pub(crate) struct AlbumGridCache {
     pub(crate) indices: Arc<Vec<usize>>,
 }
 
+#[derive(Default)]
+pub(crate) struct LibraryTreeCache {
+    pub(crate) tree_ptr: usize,
+    pub(crate) tree_len: usize,
+    pub(crate) query: String,
+    pub(crate) nodes: Arc<Vec<LibraryTreeNode>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnSpec {
     pub title: String,
@@ -303,9 +311,15 @@ pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {
 impl RustbarApp {
     pub(crate) fn rebuild_track_index(&mut self) {
         self.track_index.clear();
+        let mut lib_ids = Vec::new();
         for (i, t) in self.tracks.iter().enumerate() {
             self.track_index.insert(t.id, i);
+            if t.in_library {
+                lib_ids.push(t.id);
+            }
         }
+        self.cached_library_count = lib_ids.len();
+        self.cached_all_library_ids = Arc::new(lib_ids);
         self.rebuild_album_tree();
         self.rebuild_facets();
         self.cell_cache.borrow_mut().clear();
@@ -373,12 +387,17 @@ impl RustbarApp {
 
     pub(crate) fn set_tracks_rating(&mut self, ids: &[TrackId], rating: Option<u8>) {
         let clamped = rating.map(|r| r.clamp(1, 5));
-        for &tid in ids {
-            if let Err(e) = self.db.set_track_rating(tid, clamped) {
-                error!("Failed to update rating for track {}: {e}", tid.0);
-                self.log(format!("DB error updating rating for track {}: {e}", tid.0));
-                continue;
-            }
+        let valid_ids: Vec<TrackId> = ids
+            .iter()
+            .copied()
+            .filter(|tid| self.track_index.contains_key(tid))
+            .collect();
+        if let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
+            error!("Failed to update rating for {} track(s): {e}", valid_ids.len());
+            self.log(format!("DB error updating rating: {e}"));
+            return;
+        }
+        for tid in valid_ids {
             if let Some(&idx) = self.track_index.get(&tid) {
                 self.tracks[idx].rating = clamped;
             }
@@ -400,6 +419,28 @@ impl RustbarApp {
 
     pub(crate) fn get_track(&self, id: TrackId) -> Option<&Track> {
         self.track_index.get(&id).and_then(|&idx| self.tracks.get(idx))
+    }
+
+    pub(crate) fn selected_track_ids(&self) -> Vec<TrackId> {
+        let mut out: Vec<TrackId> = self
+            .selected_rows
+            .iter()
+            .filter_map(|&r| self.visible_track_ids.get(r).copied())
+            .filter(|tid| self.track_index.contains_key(tid))
+            .collect();
+        if out.is_empty()
+            && let Some(tid) = self.selected_library_track_id
+            && self.track_index.contains_key(&tid)
+        {
+            out.push(tid);
+        }
+        if out.is_empty()
+            && let Some(tid) = self.playback.playing_track_id
+            && self.track_index.contains_key(&tid)
+        {
+            out.push(tid);
+        }
+        out
     }
 
     pub(crate) fn selected_tracks(&self) -> Vec<Track> {

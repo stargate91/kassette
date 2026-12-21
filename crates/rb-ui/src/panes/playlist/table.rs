@@ -165,14 +165,16 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             draw_track_context_menu(self.app, self.action, ui, row_idx, track, self.can_reorder);
         });
 
-        let col0_text;
+        let col0_text = if cell.col_nr == 0 {
+            format_col0_text(self.app, row_idx, tid, is_playing)
+        } else {
+            String::new()
+        };
         let cached_row;
         let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
-            col0_text = format_col0_text(self.app, row_idx, tid, is_playing);
             &[]
         } else {
             cached_row = self.app.eval_track_cells(track);
-            col0_text = String::new();
             cached_row
                 .get(cell.col_nr)
                 .map(Vec::as_slice)
@@ -229,29 +231,12 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
 }
 
 fn format_col0_text(app: &RustbarApp, row_idx: usize, tid: TrackId, is_playing: bool) -> String {
-    if app.playback.queue.is_empty() {
-        return if is_playing {
-            String::new()
-        } else {
-            format!("{}", row_idx + 1)
-        };
-    }
-    let q_pos: Vec<String> = app
-        .playback
-        .queue
-        .iter()
-        .enumerate()
-        .filter(|&(_, &q_id)| q_id == tid)
-        .map(|(qi, _)| format!("{}", qi + 1))
-        .collect();
-    if q_pos.is_empty() {
-        if is_playing {
-            String::new()
-        } else {
-            format!("{}", row_idx + 1)
-        }
+    if let Some(q_lbl) = app.playback.queue_label(tid) {
+        q_lbl.to_string()
+    } else if is_playing {
+        String::new()
     } else {
-        format!("[{}]", q_pos.join(","))
+        format!("{}", row_idx + 1)
     }
 }
 
@@ -586,7 +571,9 @@ fn draw_track_context_menu(
         action.queue_add = Some((sel_ids.clone(), true));
         ui.close();
     }
-    let any_queued = sel_ids.iter().any(|id| app.playback.queue.contains(id));
+    let any_queued = sel_ids
+        .iter()
+        .any(|id| app.playback.queue_labels.contains_key(id));
     if any_queued && ui.button("Remove from Playback Queue").clicked() {
         action.queue_remove_ids.extend(sel_ids.iter().copied());
         ui.close();

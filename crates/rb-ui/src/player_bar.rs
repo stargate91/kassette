@@ -39,7 +39,7 @@ pub(crate) fn draw_player_dock(
             right_w *= scale;
         }
         let center_w = (usable_w - left_w - right_w).max(120.0);
-        let dock_h = (ui.text_style_height(&egui::TextStyle::Body) * 3.0).clamp(50.0, 78.0);
+        let dock_h = (ui.text_style_height(&egui::TextStyle::Body) * 3.0).clamp(56.0, 78.0);
 
         ui.horizontal(|ui| {
             // 1. LEFT ZONE: Mini Cover Art + Now Playing Track + Signal Path Badge
@@ -282,149 +282,156 @@ fn draw_dock_transport_and_seek(
             | PlaybackOrder::ShuffleFolders
     );
 
-    // Top row: Transport buttons centered
-    ui.horizontal(|ui| {
-        let spacing_x = ui.spacing().item_spacing.x;
-        let btns_w = 24.0 + 26.0 + 34.0 + 26.0 + 24.0 + 24.0 + spacing_x * 5.0;
-        let lead = ((center_w - btns_w) * 0.5).max(0.0);
-        ui.add_space(lead);
-
-        let shuf_resp = icon_button(
-            ui,
-            IconKind::Shuffle,
-            Vec2::new(24.0, 24.0),
-            &format!("Shuffle ({})", app.playback.order.label()),
-            is_shuffle,
-            tokens.accent,
-        );
-        if shuf_resp.clicked() {
-            app.playback.order = if is_shuffle {
-                PlaybackOrder::Default
-            } else {
-                PlaybackOrder::ShuffleTracks
-            };
-            app.rebuild_shuffle_deck();
-            app.queue_next_track();
-        }
-        shuf_resp.context_menu(|ui| {
-            for ord in PlaybackOrder::ALL {
-                if ui
-                    .radio_value(&mut app.playback.order, ord, ord.label())
-                    .clicked()
-                {
-                    app.rebuild_shuffle_deck();
-                    app.queue_next_track();
-                    ui.close();
-                }
+    // Top row: Transport buttons horizontally and vertically centered within the 30px row
+    let spacing_x = ui.spacing().item_spacing.x;
+    let btns_w = 24.0 + 26.0 + 34.0 + 26.0 + 24.0 + 24.0 + spacing_x * 5.0;
+    ui.allocate_ui_with_layout(
+        Vec2::new(btns_w.min(center_w), 30.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let shuf_resp = icon_button(
+                ui,
+                IconKind::Shuffle,
+                Vec2::new(24.0, 24.0),
+                &format!("Shuffle ({})", app.playback.order.label()),
+                is_shuffle,
+                tokens.accent,
+            );
+            if shuf_resp.clicked() {
+                app.playback.order = if is_shuffle {
+                    PlaybackOrder::Default
+                } else {
+                    PlaybackOrder::ShuffleTracks
+                };
+                app.rebuild_shuffle_deck();
+                app.queue_next_track();
             }
-        });
+            shuf_resp.context_menu(|ui| {
+                for ord in PlaybackOrder::ALL {
+                    if ui
+                        .radio_value(&mut app.playback.order, ord, ord.label())
+                        .clicked()
+                    {
+                        app.rebuild_shuffle_deck();
+                        app.queue_next_track();
+                        ui.close();
+                    }
+                }
+            });
 
-        if icon_button(
-            ui,
-            IconKind::Prev,
-            Vec2::new(26.0, 26.0),
-            "Previous Track",
-            false,
-            tokens.accent,
-        )
-        .clicked()
-        {
-            app.play_prev();
-        }
+            if icon_button(
+                ui,
+                IconKind::Prev,
+                Vec2::new(26.0, 26.0),
+                "Previous Track",
+                false,
+                tokens.accent,
+            )
+            .clicked()
+            {
+                app.play_prev();
+            }
 
-        let play_tip = if st == PlaybackState::Playing {
-            "Pause (Space)"
-        } else {
-            "Play (Space)"
-        };
-        if primary_play_button(ui, st == PlaybackState::Playing, tokens.accent, play_tip).clicked() {
-            app.toggle_play_pause();
-        }
-
-        if icon_button(
-            ui,
-            IconKind::Next,
-            Vec2::new(26.0, 26.0),
-            "Next Track",
-            false,
-            tokens.accent,
-        )
-        .clicked()
-        {
-            app.play_next();
-        }
-
-        if icon_button(
-            ui,
-            IconKind::Stop,
-            Vec2::new(24.0, 24.0),
-            "Stop Playback",
-            false,
-            tokens.accent,
-        )
-        .clicked()
-        {
-            app.stop_playback();
-        }
-
-        let (rep_icon, rep_active) = match app.playback.order {
-            PlaybackOrder::RepeatTrack => (IconKind::RepeatOne, true),
-            PlaybackOrder::RepeatPlaylist => (IconKind::Repeat, true),
-            _ => (IconKind::Repeat, false),
-        };
-        if icon_button(
-            ui,
-            rep_icon,
-            Vec2::new(24.0, 24.0),
-            &format!("Repeat Mode ({})", app.playback.order.label()),
-            rep_active,
-            tokens.accent,
-        )
-        .clicked()
-        {
-            app.playback.order = match app.playback.order {
-                PlaybackOrder::RepeatPlaylist => PlaybackOrder::RepeatTrack,
-                PlaybackOrder::RepeatTrack => PlaybackOrder::Default,
-                _ => PlaybackOrder::RepeatPlaylist,
+            let play_tip = if st == PlaybackState::Playing {
+                "Pause (Space)"
+            } else {
+                "Play (Space)"
             };
-            app.rebuild_shuffle_deck();
-            app.queue_next_track();
-        }
-    });
+            if primary_play_button(ui, st == PlaybackState::Playing, tokens.accent, play_tip)
+                .clicked()
+            {
+                app.toggle_play_pause();
+            }
+
+            if icon_button(
+                ui,
+                IconKind::Next,
+                Vec2::new(26.0, 26.0),
+                "Next Track",
+                false,
+                tokens.accent,
+            )
+            .clicked()
+            {
+                app.play_next();
+            }
+
+            if icon_button(
+                ui,
+                IconKind::Stop,
+                Vec2::new(24.0, 24.0),
+                "Stop Playback",
+                false,
+                tokens.accent,
+            )
+            .clicked()
+            {
+                app.stop_playback();
+            }
+
+            let (rep_icon, rep_active) = match app.playback.order {
+                PlaybackOrder::RepeatTrack => (IconKind::RepeatOne, true),
+                PlaybackOrder::RepeatPlaylist => (IconKind::Repeat, true),
+                _ => (IconKind::Repeat, false),
+            };
+            if icon_button(
+                ui,
+                rep_icon,
+                Vec2::new(24.0, 24.0),
+                &format!("Repeat Mode ({})", app.playback.order.label()),
+                rep_active,
+                tokens.accent,
+            )
+            .clicked()
+            {
+                app.playback.order = match app.playback.order {
+                    PlaybackOrder::RepeatPlaylist => PlaybackOrder::RepeatTrack,
+                    PlaybackOrder::RepeatTrack => PlaybackOrder::Default,
+                    _ => PlaybackOrder::RepeatPlaylist,
+                };
+                app.rebuild_shuffle_deck();
+                app.queue_next_track();
+            }
+        },
+    );
 
     // Bottom row: [0:00] [==== Waveform Seekbar ====] [3:45]
-    ui.horizontal(|ui| {
-        let dur_ms = app.audio.metrics.duration_ms().max(1);
-        let live_ms = app.audio.metrics.position_ms().min(dur_ms);
-        let pos_ms = app.seeking_ms.unwrap_or(live_ms);
+    ui.allocate_ui_with_layout(
+        Vec2::new(center_w, 20.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let dur_ms = app.audio.metrics.duration_ms().max(1);
+            let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+            let pos_ms = app.seeking_ms.unwrap_or(live_ms);
 
-        ui.label(
-            RichText::new(format_duration_ms(pos_ms))
-                .monospace()
-                .size(11.0)
-                .color(tokens.text_muted),
-        );
+            ui.label(
+                RichText::new(format_duration_ms(pos_ms))
+                    .monospace()
+                    .size(11.0)
+                    .color(tokens.text_muted),
+            );
 
-        let ts_budget = (ui.text_style_height(&egui::TextStyle::Monospace) * 7.8).max(94.0);
-        let seek_w = (center_w - ts_budget).max(60.0);
-        let peaks = app
-            .playback
-            .playing_track_id
-            .and_then(|tid| app.waveform_cache.get(&tid))
-            .map(Vec::as_slice);
-        if let Some((new_ms, committed)) =
-            draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens)
-        {
-            app.handle_seekbar_interaction(new_ms, committed);
-        }
+            let ts_budget = (ui.text_style_height(&egui::TextStyle::Monospace) * 7.8).max(94.0);
+            let seek_w = (center_w - ts_budget).max(60.0);
+            let peaks = app
+                .playback
+                .playing_track_id
+                .and_then(|tid| app.waveform_cache.get(&tid))
+                .map(Vec::as_slice);
+            if let Some((new_ms, committed)) =
+                draw_waveform_seekbar(ui, seek_w, pos_ms, dur_ms, peaks, tokens)
+            {
+                app.handle_seekbar_interaction(new_ms, committed);
+            }
 
-        ui.label(
-            RichText::new(format_duration_ms(dur_ms))
-                .monospace()
-                .size(11.0)
-                .color(tokens.text_muted),
-        );
-    });
+            ui.label(
+                RichText::new(format_duration_ms(dur_ms))
+                    .monospace()
+                    .size(11.0)
+                    .color(tokens.text_muted),
+            );
+        },
+    );
 }
 
 fn draw_dock_right_controls(
@@ -479,12 +486,13 @@ fn draw_dock_right_controls(
     }
 
     let q_len = app.playback.queue.len();
+    let q_active = q_len > 0 || app.queue_popover_open || app.is_pane_visible(PaneKind::Queue);
     let q_resp = icon_button(
         ui,
         IconKind::Queue,
         Vec2::new(24.0, 24.0),
-        &format!("Playback Queue ({q_len})"),
-        q_len > 0,
+        &format!("Playback Queue ({q_len}) — Click to toggle"),
+        q_active,
         tokens.accent,
     );
     if q_len > 0 {
@@ -492,7 +500,7 @@ fn draw_dock_right_controls(
         ui.painter().circle_filled(pill_pos, 4.0, tokens.accent);
     }
     if q_resp.clicked() {
-        app.focus_or_open_pane(PaneKind::Queue);
+        app.toggle_queue_view();
     }
 }
 

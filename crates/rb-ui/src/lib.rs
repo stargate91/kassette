@@ -122,7 +122,10 @@ pub struct RustbarApp {
     pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
     pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
     pub(crate) cached_insights: Arc<ListeningInsights>,
+    pub(crate) cached_all_library_ids: Arc<Vec<TrackId>>,
+    pub(crate) cached_library_count: usize,
     pub(crate) album_grid_cache: state::AlbumGridCache,
+    pub(crate) library_tree_cache: state::LibraryTreeCache,
     pub(crate) album_grid_sort: AlbumSortMode,
     pub(crate) library_view_mode: LibraryViewMode,
     pub(crate) facets: FacetState,
@@ -144,6 +147,7 @@ pub struct RustbarApp {
 
     pub(crate) audio_cfg: AudioChainConfig,
     pub(crate) signal_path_open: bool,
+    pub(crate) queue_popover_open: bool,
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],
@@ -391,7 +395,10 @@ impl RustbarApp {
             cached_album_tree: Arc::new(Vec::new()),
             cached_album_cards: Arc::new(Vec::new()),
             cached_insights: Arc::new(ListeningInsights::default()),
+            cached_all_library_ids: Arc::new(Vec::new()),
+            cached_library_count: 0,
             album_grid_cache: state::AlbumGridCache::default(),
+            library_tree_cache: state::LibraryTreeCache::default(),
             album_grid_sort: p.album_grid_sort,
             library_view_mode: p.library_view_mode,
             facets: FacetState::new(p.facet_patterns),
@@ -417,6 +424,7 @@ impl RustbarApp {
             current_window_title: String::new(),
             audio_cfg,
             signal_path_open: false,
+            queue_popover_open: false,
             theme: p.theme,
             active_tokens,
             last_effective_accent,
@@ -507,6 +515,35 @@ impl RustbarApp {
             .make_active(|_, tile| matches!(tile, egui_tiles::Tile::Pane(k) if *k == kind))
         {
             self.add_pane_to_tree(kind);
+        }
+    }
+
+    pub(crate) fn has_pane(&self, kind: PaneKind) -> bool {
+        self.tree
+            .tiles
+            .iter()
+            .any(|(_, tile)| matches!(tile, egui_tiles::Tile::Pane(k) if *k == kind))
+    }
+
+    pub(crate) fn is_pane_visible(&self, kind: PaneKind) -> bool {
+        self.tree
+            .active_tiles()
+            .into_iter()
+            .any(|tid| matches!(self.tree.tiles.get(tid), Some(egui_tiles::Tile::Pane(k)) if *k == kind))
+    }
+
+    pub(crate) fn close_pane_kind(&mut self, kind: PaneKind) -> bool {
+        panes::close_pane_in_tree(&mut self.tree, kind)
+    }
+
+    pub(crate) fn toggle_queue_view(&mut self) {
+        if self.is_pane_visible(PaneKind::Queue) {
+            self.close_pane_kind(PaneKind::Queue);
+            self.queue_popover_open = false;
+        } else if self.has_pane(PaneKind::Queue) {
+            self.focus_or_open_pane(PaneKind::Queue);
+        } else {
+            self.queue_popover_open = !self.queue_popover_open;
         }
     }
 }

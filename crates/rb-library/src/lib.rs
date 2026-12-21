@@ -167,5 +167,13 @@ mod tests {
         assert!(!after_demote[0].in_library);
         assert_eq!(after_demote[0].play_count, 2);
         assert_eq!(after_demote[0].rating, Some(5));
+
+        // Batch rating and upsert work atomically
+        let mut extra = ext.clone();
+        extra.path = PathBuf::from("/external/album/02.flac");
+        let tid2 = db.upsert_single_track(&extra).unwrap();
+        db.set_tracks_rating_batch(&[tid, tid2], Some(3)).unwrap();
+        let all = db.load_all_tracks().unwrap();
+        assert!(all.iter().all(|t| t.rating == Some(3)));
     }
 }

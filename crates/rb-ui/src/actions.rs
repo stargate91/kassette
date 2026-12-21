@@ -4,6 +4,7 @@ use crate::jobs::{
     spawn_radio_search, spawn_track_rg_scan,
 };
 use crate::modals::PrefTab;
+use crate::panes::PaneKind;
 use crate::state::{
     ColumnSpec, LibraryViewMode, PlaylistSortField, TagEditDraft, compile_columns,
     eval_facet_values, reorder_manual_track,
@@ -112,6 +113,7 @@ pub(crate) struct PendingAction {
     pub(crate) search_radio: Option<(String, String)>,
     pub(crate) play_or_add_stream: Option<(String, String, bool)>,
     pub(crate) play_tracks_ids: Option<(Vec<TrackId>, bool)>,
+    pub(crate) close_pane: Option<PaneKind>,
     pub(crate) reject_library_os_drop: bool,
 }
 
@@ -463,9 +465,8 @@ impl PendingAction {
             app.enqueue_tracks(&tids, front);
         }
         if let Some(idx) = self.queue_play_idx
-            && idx < app.playback.queue.len()
+            && let Some(tid) = app.playback.take_queue_index(idx)
         {
-            let tid = app.playback.queue.remove(idx);
             app.play_track_id(tid, None, true);
         }
         if self.toggle_group_albums {
@@ -579,6 +580,9 @@ impl PendingAction {
                 app.playback.shuffle_slice(&mut ids);
             }
             app.play_library_tracks(&ids, None);
+        }
+        if let Some(kind) = self.close_pane {
+            app.close_pane_kind(kind);
         }
     }
 }

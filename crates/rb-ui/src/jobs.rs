@@ -689,6 +689,7 @@ impl RustbarApp {
     fn handle_album_replay_gain_done(&mut self, updates: Vec<TrackReplayGainUpdate>) {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
         let count = updates.len();
+        let mut updated_batch = Vec::with_capacity(count);
         for u in updates {
             if let Some(&idx) = self.track_index.get(&u.track_id) {
                 let mut t = self.tracks[idx].clone();
@@ -699,13 +700,15 @@ impl RustbarApp {
                     u.album_gain_db,
                     u.album_peak,
                 );
-                if let Err(e) = self.db.upsert_single_track(&t) {
-                    error!(
-                        "Failed to persist Album ReplayGain for track {}: {e}",
-                        t.id.0
-                    );
-                    self.log(format!("DB error saving ReplayGain: {e}"));
-                }
+                updated_batch.push(t);
+            }
+        }
+        if let Err(e) = self.db.upsert_tracks_batch(&updated_batch) {
+            error!("Failed to persist Album ReplayGain batch: {e}");
+            self.log(format!("DB error saving ReplayGain: {e}"));
+        }
+        for t in updated_batch {
+            if let Some(&idx) = self.track_index.get(&t.id) {
                 self.cell_cache.borrow_mut().remove(&t.id);
                 self.tracks[idx] = t;
             }

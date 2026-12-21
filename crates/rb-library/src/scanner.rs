@@ -64,7 +64,24 @@ impl LibraryDb {
         // When scanning library roots (`in_library == true`), only skip entries already marked `in_library = 1`
         // so previously ad-hoc playlist tracks under a newly added root get promoted cleanly.
         let mut existing: HashMap<String, (u64, i64)> = HashMap::new();
-        {
+        if audio_files.len() <= 64 {
+            let sql = if in_library {
+                "SELECT file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0 AND in_library = 1"
+            } else {
+                "SELECT file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0"
+            };
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            for p in &audio_files {
+                let key = p.to_string_lossy();
+                let mut rows = stmt.query_map(params![key.as_ref()], |row| {
+                    Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)?))
+                })?;
+                if let Some(res) = rows.next() {
+                    let (sz, mtime) = res?;
+                    existing.insert(key.into_owned(), (sz, mtime));
+                }
+            }
+        } else {
             let sql = if in_library {
                 "SELECT path, file_size, modified_unix FROM tracks WHERE subsong_index = 0 AND in_library = 1"
             } else {
@@ -198,20 +215,35 @@ impl LibraryDb {
         }
 
         let mut matched: Vec<(String, i64, TrackId)> = Vec::new();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, path, subsong_index FROM tracks")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        for r in rows {
-            let (id, p, sub) = r?;
-            if target_paths.contains(&p) {
-                matched.push((p, sub, TrackId(id)));
+        if target_paths.len() <= 64 {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT id, subsong_index FROM tracks WHERE path = ?1")?;
+            for p in &target_paths {
+                let rows = stmt.query_map(params![p.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                for r in rows {
+                    let (id, sub) = r?;
+                    matched.push((p.clone(), sub, TrackId(id)));
+                }
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, path, subsong_index FROM tracks")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, p, sub) = r?;
+                if target_paths.contains(&p) {
+                    matched.push((p, sub, TrackId(id)));
+                }
             }
         }
         matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));

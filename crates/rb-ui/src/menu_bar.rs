@@ -242,9 +242,8 @@ pub(crate) fn draw_custom_titlebar(
                         ui.label("Scanning...");
                         ui.spinner();
                     } else {
-                        let lib_count = app.tracks.iter().filter(|t| t.in_library).count();
                         ui.label(
-                            RichText::new(format!("{lib_count} tracks"))
+                            RichText::new(format!("{} tracks", app.cached_library_count))
                                 .small()
                                 .weak(),
                         );

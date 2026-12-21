@@ -42,83 +42,115 @@ fn to_dbfs(amp: f32) -> f32 {
     20.0 * amp.max(1e-7).log10()
 }
 
+struct DrAccumulator {
+    channels: usize,
+    sample_rate: u32,
+    block_frames: usize,
+    ch_rms_blocks: Vec<Vec<f32>>,
+    ch_peak_blocks: Vec<Vec<f32>>,
+    cur_sum_sq: Vec<f64>,
+    cur_peak: Vec<f32>,
+    cur_frames: usize,
+}
+
+impl DrAccumulator {
+    fn new(channels: usize, sample_rate: u32) -> Self {
+        let ch = channels.max(1);
+        let sr = sample_rate.max(8000);
+        Self {
+            channels: ch,
+            sample_rate: sr,
+            block_frames: (sr as usize * 3).max(1),
+            ch_rms_blocks: vec![Vec::new(); ch],
+            ch_peak_blocks: vec![Vec::new(); ch],
+            cur_sum_sq: vec![0.0; ch],
+            cur_peak: vec![0.0; ch],
+            cur_frames: 0,
+        }
+    }
+
+    fn flush_block(&mut self) {
+        if self.cur_frames == 0 {
+            return;
+        }
+        let n = self.cur_frames as f64;
+        for c in 0..self.channels {
+            // AES17 sine-referenced RMS (+3.01 dB so a 0 dBFS sine wave yields DR = 0).
+            let rms = ((2.0 * self.cur_sum_sq[c]) / n).sqrt() as f32;
+            self.ch_rms_blocks[c].push(rms);
+            self.ch_peak_blocks[c].push(self.cur_peak[c]);
+            self.cur_sum_sq[c] = 0.0;
+            self.cur_peak[c] = 0.0;
+        }
+        self.cur_frames = 0;
+    }
+
+    fn push_interleaved(&mut self, samples: &[f32]) {
+        for frame in samples.chunks_exact(self.channels) {
+            for (c, &s) in frame.iter().enumerate() {
+                let abs = s.abs();
+                if abs > self.cur_peak[c] {
+                    self.cur_peak[c] = abs;
+                }
+                self.cur_sum_sq[c] += (s as f64) * (s as f64);
+            }
+            self.cur_frames += 1;
+            if self.cur_frames == self.block_frames {
+                self.flush_block();
+            }
+        }
+    }
+
+    fn finish(mut self) -> Option<(u8, f32, f32, f32)> {
+        let min_trailing = (self.sample_rate as usize / 2).max(1);
+        if self.cur_frames > 0 && (self.ch_rms_blocks[0].is_empty() || self.cur_frames >= min_trailing)
+        {
+            self.flush_block();
+        }
+        if self.ch_rms_blocks[0].is_empty() {
+            return None;
+        }
+
+        let mut dr_sum = 0.0_f32;
+        let mut rms_db_sum = 0.0_f32;
+        let mut peak_db_max = f32::NEG_INFINITY;
+
+        for c in 0..self.channels {
+            let rms_list = &mut self.ch_rms_blocks[c];
+            let peak_list = &mut self.ch_peak_blocks[c];
+            rms_list.sort_by(|a, b| b.total_cmp(a));
+            peak_list.sort_by(|a, b| b.total_cmp(a));
+
+            let top_n = ((rms_list.len() as f32 * 0.2).ceil() as usize).clamp(1, rms_list.len());
+            let mean_top_rms = rms_list[..top_n].iter().sum::<f32>() / top_n as f32;
+            let ref_peak = if peak_list.len() >= 2 {
+                peak_list[1]
+            } else {
+                peak_list[0]
+            };
+
+            let rms_db = to_dbfs(mean_top_rms);
+            let peak_db = to_dbfs(ref_peak);
+            dr_sum += (peak_db - rms_db).max(0.0);
+            rms_db_sum += rms_db;
+            peak_db_max = peak_db_max.max(peak_db);
+        }
+
+        let dr_exact = dr_sum / self.channels as f32;
+        let dr_score = dr_exact.round().clamp(0.0, 40.0) as u8;
+        Some((dr_score, dr_exact, rms_db_sum / self.channels as f32, peak_db_max))
+    }
+}
+
 /// Computes Dynamic Range (TT-DR style: top-20% 3-second block RMS vs 2nd peak) for interleaved f32 PCM.
 pub fn compute_dr_from_samples(
     samples: &[f32],
     channels: usize,
     sample_rate: u32,
 ) -> Option<(u8, f32, f32, f32)> {
-    let ch = channels.max(1);
-    let block_frames = (sample_rate.max(8000) as usize * 3).max(1);
-    let total_frames = samples.len() / ch;
-    if total_frames == 0 {
-        return None;
-    }
-
-    let mut ch_rms_blocks: Vec<Vec<f32>> = vec![Vec::new(); ch];
-    let mut ch_peak_blocks: Vec<Vec<f32>> = vec![Vec::new(); ch];
-
-    let mut frame_start = 0;
-    while frame_start < total_frames {
-        let frame_end = (frame_start + block_frames).min(total_frames);
-        let frames_in_block = frame_end - frame_start;
-        // Skip very short trailing fragments if at least one full block already exists.
-        if !ch_rms_blocks[0].is_empty() && frames_in_block < (sample_rate as usize / 2).max(1) {
-            break;
-        }
-        let mut sum_sq = vec![0.0_f64; ch];
-        let mut peak = vec![0.0_f32; ch];
-        for f in frame_start..frame_end {
-            let base = f * ch;
-            for c in 0..ch {
-                let s = samples[base + c];
-                let abs = s.abs();
-                if abs > peak[c] {
-                    peak[c] = abs;
-                }
-                sum_sq[c] += (s as f64) * (s as f64);
-            }
-        }
-        for c in 0..ch {
-            // AES17 sine-referenced RMS (+3.01 dB so a 0 dBFS sine wave yields DR = 0).
-            let rms = ((2.0 * sum_sq[c]) / frames_in_block as f64).sqrt() as f32;
-            ch_rms_blocks[c].push(rms);
-            ch_peak_blocks[c].push(peak[c]);
-        }
-        frame_start = frame_end;
-    }
-
-    let mut dr_sum = 0.0_f32;
-    let mut rms_db_sum = 0.0_f32;
-    let mut peak_db_max = f32::NEG_INFINITY;
-
-    for c in 0..ch {
-        let rms_list = &mut ch_rms_blocks[c];
-        let peak_list = &mut ch_peak_blocks[c];
-        if rms_list.is_empty() {
-            return None;
-        }
-        rms_list.sort_by(|a, b| b.total_cmp(a));
-        peak_list.sort_by(|a, b| b.total_cmp(a));
-
-        let top_n = ((rms_list.len() as f32 * 0.2).ceil() as usize).clamp(1, rms_list.len());
-        let mean_top_rms = rms_list[..top_n].iter().sum::<f32>() / top_n as f32;
-        let ref_peak = if peak_list.len() >= 2 {
-            peak_list[1]
-        } else {
-            peak_list[0]
-        };
-
-        let rms_db = to_dbfs(mean_top_rms);
-        let peak_db = to_dbfs(ref_peak);
-        dr_sum += (peak_db - rms_db).max(0.0);
-        rms_db_sum += rms_db;
-        peak_db_max = peak_db_max.max(peak_db);
-    }
-
-    let dr_exact = dr_sum / ch as f32;
-    let dr_score = dr_exact.round().clamp(0.0, 40.0) as u8;
-    Some((dr_score, dr_exact, rms_db_sum / ch as f32, peak_db_max))
+    let mut acc = DrAccumulator::new(channels, sample_rate);
+    acc.push_interleaved(samples);
+    acc.finish()
 }
 
 /// Computes Dynamic Range metrics for a single track (supporting optional CUE time bounds).
@@ -126,7 +158,7 @@ pub fn compute_track_dr_range(
     track: &Track,
 ) -> Result<TrackDrResult, AudioError> {
     let mut opened = open_symphonia_track(&track.path, track.start_ms)?;
-    let mut all_pcm: Vec<f32> = Vec::new();
+    let mut acc = DrAccumulator::new(opened.channels, opened.rate);
     let mut pcm: Vec<f32> = Vec::new();
     let start_offset = track.start_ms.unwrap_or(0);
     let mut frames_seen = (start_offset * opened.rate as u64) / 1000;
@@ -144,13 +176,13 @@ pub fn compute_track_dr_range(
             frames_seen += decoded.frames() as u64;
             pcm.clear();
             decoded.copy_to_vec_interleaved(&mut pcm);
-            all_pcm.extend_from_slice(&pcm);
+            acc.push_interleaved(&pcm);
         }
     }
 
-    let (dr_score, dr_exact, rms_top20_dbfs, peak_dbfs) =
-        compute_dr_from_samples(&all_pcm, opened.channels, opened.rate)
-            .ok_or_else(|| AudioError::Decode("no decoded audio frames for DR analysis".into()))?;
+    let (dr_score, dr_exact, rms_top20_dbfs, peak_dbfs) = acc
+        .finish()
+        .ok_or_else(|| AudioError::Decode("no decoded audio frames for DR analysis".into()))?;
 
     let title = track
         .tags
@@ -306,17 +338,28 @@ pub fn scan_replay_gain(path: &Path) -> Result<(f32, f32), AudioError> {
     Ok((gain, peak))
 }
 
-/// Scans a collection of tracks as one album (computing both per-track and shared album ReplayGain).
+/// Scans a collection of tracks as one album in parallel (computing per-track and shared album ReplayGain).
 pub fn scan_album_replay_gain(tracks: &[Track]) -> Result<Vec<TrackReplayGainUpdate>, AudioError> {
+    if tracks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let per_track: Vec<Result<(TrackId, EbuR128, f32, f32), AudioError>> = tracks
+        .par_iter()
+        .map(|t| {
+            let (ebu, gain, peak) = analyze_track_ebu(&t.path, t.start_ms, t.end_ms)?;
+            Ok((t.id, ebu, gain, peak))
+        })
+        .collect();
+
     let mut analyzers = Vec::with_capacity(tracks.len());
     let mut track_results = Vec::with_capacity(tracks.len());
     let mut album_peak = 0.0_f32;
 
-    for t in tracks {
-        let (ebu, gain, peak) = analyze_track_ebu(&t.path, t.start_ms, t.end_ms)?;
+    for item in per_track {
+        let (tid, ebu, gain, peak) = item?;
         album_peak = album_peak.max(peak);
         analyzers.push(ebu);
-        track_results.push((t.id, gain, peak));
+        track_results.push((tid, gain, peak));
     }
 
     let album_lufs = EbuR128::loudness_global_multiple(analyzers.iter())
@@ -335,6 +378,63 @@ pub fn scan_album_replay_gain(tracks: &[Track]) -> Result<Vec<TrackReplayGainUpd
         .collect())
 }
 
+struct BoundedPeakCollector {
+    coarse: Vec<f32>,
+    group_size: usize,
+    cur_max: f32,
+    cur_count: usize,
+}
+
+impl BoundedPeakCollector {
+    const MAX_COARSE_PEAKS: usize = 16_384;
+
+    fn new() -> Self {
+        Self {
+            coarse: Vec::with_capacity(1024),
+            group_size: 1,
+            cur_max: 0.0,
+            cur_count: 0,
+        }
+    }
+
+    fn push(&mut self, amp: f32) {
+        if amp > self.cur_max {
+            self.cur_max = amp;
+        }
+        self.cur_count += 1;
+        if self.cur_count == self.group_size {
+            self.coarse.push(self.cur_max);
+            self.cur_max = 0.0;
+            self.cur_count = 0;
+            if self.coarse.len() >= Self::MAX_COARSE_PEAKS {
+                let pairs = self.coarse.len() / 2;
+                for i in 0..pairs {
+                    self.coarse[i] = self.coarse[i * 2].max(self.coarse[i * 2 + 1]);
+                }
+                self.coarse.truncate(pairs);
+                self.group_size *= 2;
+            }
+        }
+    }
+
+    fn finish_into(mut self, out: &mut [f32]) {
+        if self.cur_count > 0 {
+            self.coarse.push(self.cur_max);
+        }
+        if self.coarse.is_empty() || out.is_empty() {
+            return;
+        }
+        let buckets = out.len();
+        let total = self.coarse.len();
+        for (i, &amp) in self.coarse.iter().enumerate() {
+            let b = (i * buckets) / total;
+            if b < buckets && amp > out[b] {
+                out[b] = amp;
+            }
+        }
+    }
+}
+
 /// Computes `buckets` normalized amplitude peak values (`0.0..=1.0`) across an audio file.
 pub fn compute_waveform_peaks(path: &Path, buckets: usize) -> Result<Vec<f32>, AudioError> {
     compute_waveform_peaks_range(path, None, None, buckets)
@@ -351,7 +451,6 @@ pub fn compute_waveform_peaks_range(
     let mut opened = open_symphonia_track(path, start_ms)?;
 
     let mut pcm: Vec<f32> = Vec::new();
-    let mut frame_peaks = Vec::new();
     let mut out = vec![0.0_f32; buckets];
     let start_offset = start_ms.unwrap_or(0);
 
@@ -376,6 +475,7 @@ pub fn compute_waveform_peaks_range(
             }
         }
     } else {
+        let mut collector = BoundedPeakCollector::new();
         let mut frames_seen = (start_offset * opened.rate as u64) / 1000;
         while let Ok(Some(pkt)) = opened.reader.next_packet() {
             if pkt.track_id != opened.track_idx {
@@ -391,19 +491,11 @@ pub fn compute_waveform_peaks_range(
                 pcm.clear();
                 decoded.copy_to_vec_interleaved(&mut pcm);
                 for frame in pcm.chunks_exact(opened.channels) {
-                    frame_peaks.push(frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
+                    collector.push(frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
                 }
             }
         }
-        if !frame_peaks.is_empty() {
-            let total = frame_peaks.len();
-            for (i, &amp) in frame_peaks.iter().enumerate() {
-                let b = (i * buckets) / total;
-                if b < buckets && amp > out[b] {
-                    out[b] = amp;
-                }
-            }
-        }
+        collector.finish_into(&mut out);
     }
 
     Ok(out)
@@ -438,6 +530,47 @@ mod tests {
         }
         let (dr_dyn, _, _, _) = compute_dr_from_samples(&dynamic, 2, sr).unwrap();
         assert!(dr_dyn >= 10, "expected high DR, got {dr_dyn}");
+    }
+
+    #[test]
+    fn dr_accumulator_streaming_matches_one_shot_across_chunk_boundaries() {
+        let sr = 48_000_u32;
+        let frames = sr as usize * 7 + 1234;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let amp = if (i / 12_000) % 2 == 0 { 0.85 } else { 0.08 };
+                let s = amp * (2.0 * std::f32::consts::PI * 330.0 * i as f32 / sr as f32).sin();
+                [s, s * 0.7]
+            })
+            .collect();
+
+        let one_shot = compute_dr_from_samples(&samples, 2, sr).unwrap();
+        let mut acc = DrAccumulator::new(2, sr);
+        for chunk in samples.chunks(1022) {
+            acc.push_interleaved(chunk);
+        }
+        let streamed = acc.finish().unwrap();
+        assert_eq!(one_shot.0, streamed.0);
+        assert!((one_shot.1 - streamed.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bounded_peak_collector_preserves_global_peak_under_cap() {
+        let mut collector = BoundedPeakCollector::new();
+        let total = BoundedPeakCollector::MAX_COARSE_PEAKS * 3 + 77;
+        for i in 0..total {
+            let amp = if i == total / 2 { 0.99 } else { 0.1 };
+            collector.push(amp);
+        }
+        assert!(collector.coarse.len() < BoundedPeakCollector::MAX_COARSE_PEAKS);
+        let mut out = vec![0.0_f32; 64];
+        collector.finish_into(&mut out);
+        assert!(
+            (out[31] - 0.99).abs() < 1e-5 || (out[32] - 0.99).abs() < 1e-5,
+            "expected peak near center bucket, got out[31]={}, out[32]={}",
+            out[31],
+            out[32]
+        );
     }
 }
 

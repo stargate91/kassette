@@ -249,26 +249,28 @@ pub(crate) fn show_album_list(
     ui.separator();
 
     let tree = Arc::clone(&app.cached_album_tree);
-    let filtering = !app.library_search_query.trim().is_empty();
-    let filtered_storage;
-    let nodes: &[LibraryTreeNode] = if filtering {
-        filtered_storage = filter_library_tree(
-            &tree,
-            &app.library_search_query,
-            &app.tracks,
-            &app.track_index,
-        );
-        &filtered_storage
+    let q_trim = app.library_search_query.trim();
+    let filtering = !q_trim.is_empty();
+    let nodes_arc: Arc<Vec<LibraryTreeNode>> = if filtering {
+        let tree_ptr = Arc::as_ptr(&tree) as usize;
+        let tree_len = tree.len();
+        if app.library_tree_cache.tree_ptr != tree_ptr
+            || app.library_tree_cache.tree_len != tree_len
+            || app.library_tree_cache.query != q_trim
+        {
+            let filtered = filter_library_tree(&tree, q_trim, &app.tracks, &app.track_index);
+            app.library_tree_cache.tree_ptr = tree_ptr;
+            app.library_tree_cache.tree_len = tree_len;
+            app.library_tree_cache.query = q_trim.to_string();
+            app.library_tree_cache.nodes = Arc::new(filtered);
+        }
+        Arc::clone(&app.library_tree_cache.nodes)
     } else {
-        &tree
+        tree
     };
+    let nodes: &[LibraryTreeNode] = &nodes_arc;
 
-    let all_ids: Vec<TrackId> = app
-        .tracks
-        .iter()
-        .filter(|t| t.in_library)
-        .map(|t| t.id)
-        .collect();
+    let all_ids = Arc::clone(&app.cached_all_library_ids);
     egui::ScrollArea::vertical().show(ui, |ui| {
         let all_selected = app.selected_library_key.is_none();
         let all_resp = ui.add(
@@ -279,12 +281,12 @@ pub(crate) fn show_album_list(
             action.select_library_node = Some((None, None));
         }
         if all_resp.double_clicked() && !all_ids.is_empty() {
-            action.play_library_tracks = Some((all_ids.clone(), None));
+            action.play_library_tracks = Some((all_ids.as_ref().clone(), None));
         }
         if all_resp.drag_started() {
             all_resp.dnd_set_drag_payload(DragTracksPayload {
                 source_playlist_idx: None,
-                track_ids: all_ids.clone(),
+                track_ids: all_ids.as_ref().clone(),
                 label: "All Music".into(),
             });
         }
@@ -295,7 +297,7 @@ pub(crate) fn show_album_list(
                 &app.playlists,
                 app.active_playlist_idx,
                 "All Music",
-                all_ids.clone(),
+                all_ids.as_ref().clone(),
                 None,
             );
         });

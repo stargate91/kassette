@@ -1,14 +1,14 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::icons::{IconKind, icon_button};
 use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
+use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
 use crate::state::TagEditDraft;
 use crate::theme::ThemeTokens;
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
 use egui::RichText;
-use rb_core::{Track, TrackId, format_duration_ms};
+use rb_core::{Track, format_duration_ms};
 
 pub(crate) fn show_properties(
     app: &mut RustbarApp,
@@ -16,20 +16,12 @@ pub(crate) fn show_properties(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let mut target_tracks = app.selected_tracks();
-    if target_tracks.is_empty()
-        && let Some(tid) = app.playback.playing_track_id
-        && let Some(t) = app.get_track(tid)
-    {
-        target_tracks.push(t.clone());
-    }
-
-    if target_tracks.is_empty() {
+    let target_ids = app.selected_track_ids();
+    if target_ids.is_empty() {
         ui.label("Select or play a track to inspect & edit properties.");
         return;
     }
 
-    let target_ids: Vec<TrackId> = target_tracks.iter().map(|t| t.id).collect();
     let is_dirty = app.tag_draft.as_ref().is_some_and(|d| d.dirty);
     if app.tag_draft.is_none()
         || (!is_dirty
@@ -38,6 +30,10 @@ pub(crate) fn show_properties(
                 .as_ref()
                 .is_some_and(|d| d.track_ids != target_ids))
     {
+        let target_tracks: Vec<Track> = target_ids
+            .iter()
+            .filter_map(|&tid| app.get_track(tid).cloned())
+            .collect();
         app.tag_draft = Some(TagEditDraft::from_tracks(&target_tracks));
     }
 
@@ -46,8 +42,10 @@ pub(crate) fn show_properties(
         .as_ref()
         .is_some_and(|d| d.dirty && d.track_ids != target_ids);
 
-    let track_count = target_tracks.len();
-    let first_track = &target_tracks[0];
+    let track_count = target_ids.len();
+    let Some(first_track_id) = target_ids.first().copied() else {
+        return;
+    };
 
     ui.horizontal_wrapped(|ui| {
         let hdr = if track_count == 1 {
@@ -70,10 +68,14 @@ pub(crate) fn show_properties(
             action.discard_tags = true;
         }
         if ui.button("Scan RG").clicked() {
-            if track_count >= 2 {
-                action.scan_album_rg_tracks = Some(target_tracks.clone());
-            } else {
-                action.scan_rg_tracks.push(first_track.clone());
+            let tracks: Vec<Track> = target_ids
+                .iter()
+                .filter_map(|&tid| app.get_track(tid).cloned())
+                .collect();
+            if tracks.len() >= 2 {
+                action.scan_album_rg_tracks = Some(tracks);
+            } else if let Some(first) = tracks.into_iter().next() {
+                action.scan_rg_tracks.push(first);
             }
         }
     });
@@ -152,6 +154,10 @@ pub(crate) fn show_properties(
             });
         }
 
+        let Some(first_track) = app.get_track(first_track_id) else {
+            return;
+        };
+
         ui.separator();
         ui.horizontal(|ui| {
             let thumb = app
@@ -170,7 +176,11 @@ pub(crate) fn show_properties(
                         .on_hover_text("Embed JPEG/PNG/WebP cover image into selected file(s)")
                         .clicked()
                     {
-                        spawn_pick_cover_embed(target_tracks.clone(), app.bg_tx.clone());
+                        let tracks: Vec<Track> = target_ids
+                            .iter()
+                            .filter_map(|&tid| app.get_track(tid).cloned())
+                            .collect();
+                        spawn_pick_cover_embed(tracks, app.bg_tx.clone());
                     }
                     if ui
                         .small_button("Export Cover...")
@@ -184,16 +194,26 @@ pub(crate) fn show_properties(
         });
 
         ui.separator();
-        let total_ms: u64 = target_tracks.iter().map(Track::effective_duration_ms).sum();
+        let total_ms: u64 = target_ids
+            .iter()
+            .filter_map(|&tid| app.get_track(tid))
+            .map(Track::effective_duration_ms)
+            .sum();
+        let first_rating = first_track.rating;
+        let common_rating = if target_ids
+            .iter()
+            .filter_map(|&tid| app.get_track(tid))
+            .all(|t| t.rating == first_rating)
+        {
+            first_rating
+        } else {
+            None
+        };
         egui::Grid::new("tech_props_grid")
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
                 ui.strong("Rating");
-                let common_rating = target_tracks
-                    .first()
-                    .and_then(|t| target_tracks.iter().all(|o| o.rating == t.rating).then_some(t.rating))
-                    .flatten();
                 if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
                     action.set_rating = Some((target_ids.clone(), new_rating));
                 }
@@ -246,7 +266,11 @@ pub(crate) fn show_properties(
                         ui.end_row();
                     }
                 } else {
-                    let total_bytes: u64 = target_tracks.iter().map(|t| t.file_size).sum();
+                    let total_bytes: u64 = target_ids
+                        .iter()
+                        .filter_map(|&tid| app.get_track(tid))
+                        .map(|t| t.file_size)
+                        .sum();
                     ui.strong("Selected Files");
                     ui.label(RichText::new(format!(
                         "{track_count} tracks ({:.2} MB)",

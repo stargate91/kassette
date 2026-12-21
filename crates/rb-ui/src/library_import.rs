@@ -366,41 +366,24 @@ impl RustbarApp {
         updated_tracks: Vec<Track>,
         context_label: &str,
     ) {
-        let mut saved = 0_usize;
+        let mut ready_for_db = Vec::with_capacity(updated_tracks.len());
         let mut errors = 0_usize;
         for updated in updated_tracks {
-            let Some(&idx) = self.track_index.get(&updated.id) else {
+            if !self.track_index.contains_key(&updated.id) {
                 continue;
-            };
+            }
             if updated.subsong_index.is_some() {
-                if let Err(e) = self.db.upsert_single_track(&updated) {
-                    errors += 1;
-                    error!("{context_label} DB update failed for {}: {e}", updated.path.display());
-                    self.log(format!("DB error ({}): {e}", updated.path.display()));
-                } else {
-                    saved += 1;
-                }
-                self.cell_cache.borrow_mut().remove(&updated.id);
-                self.artwork_cache.borrow_mut().invalidate_track(&updated);
-                self.tracks[idx] = updated;
+                ready_for_db.push(updated);
                 continue;
             }
             match write_track_tags(&updated.path, &updated.tags) {
-                Ok(()) => {
-                    if let Err(e) = self.db.upsert_single_track(&updated) {
-                        errors += 1;
-                        error!("{context_label} DB save failed for {}: {e}", updated.path.display());
-                        self.log(format!("Tags written to file, but DB save failed: {e}"));
-                    } else {
-                        saved += 1;
-                    }
-                    self.cell_cache.borrow_mut().remove(&updated.id);
-                    self.artwork_cache.borrow_mut().invalidate_track(&updated);
-                    self.tracks[idx] = updated;
-                }
+                Ok(()) => ready_for_db.push(updated),
                 Err(e) => {
                     errors += 1;
-                    warn!("{context_label} tag write failed for {}: {e}", updated.path.display());
+                    warn!(
+                        "{context_label} tag write failed for {}: {e}",
+                        updated.path.display()
+                    );
                     self.log(format!(
                         "Failed to write tags ({}): {e}",
                         updated.path.display()
@@ -408,6 +391,25 @@ impl RustbarApp {
                 }
             }
         }
+        let batch_len = ready_for_db.len();
+        let saved = match self.db.upsert_tracks_batch(&ready_for_db) {
+            Ok(_) => {
+                for updated in ready_for_db {
+                    if let Some(&idx) = self.track_index.get(&updated.id) {
+                        self.cell_cache.borrow_mut().remove(&updated.id);
+                        self.artwork_cache.borrow_mut().invalidate_track(&updated);
+                        self.tracks[idx] = updated;
+                    }
+                }
+                batch_len
+            }
+            Err(e) => {
+                errors += batch_len;
+                error!("{context_label} DB batch save failed: {e}");
+                self.log(format!("Tags written to file(s), but DB save failed: {e}"));
+                0
+            }
+        };
         self.rebuild_album_tree();
         self.rebuild_facets();
         self.lyrics.track_id = None;

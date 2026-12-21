@@ -9,6 +9,7 @@ use crate::modals::{
     show_converter_dialog, show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog,
     show_musicbrainz_dialog, show_open_location_dialog, show_rename_playlist_dialog,
 };
+use crate::panes::queue::show_queue_window;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_audio::AudioCommand;
@@ -179,6 +180,7 @@ pub(crate) fn handle_modals_and_dialogs(
         }
     }
 
+    show_queue_window(app, ctx, tokens);
     show_command_palette(app, ctx, tokens);
 }
 

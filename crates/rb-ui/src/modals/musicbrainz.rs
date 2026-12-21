@@ -1,0 +1,186 @@
+use crate::musicbrainz::MbReleaseCandidate;
+use eframe::egui;
+use rb_core::Track;
+
+pub(crate) struct MusicBrainzDialog {
+    pub(crate) open: bool,
+    pub(crate) artist_query: String,
+    pub(crate) album_query: String,
+    pub(crate) tracks: Vec<Track>,
+    pub(crate) searching: bool,
+    pub(crate) fetching_detail: bool,
+    pub(crate) fetch_cover: bool,
+    pub(crate) candidates: Vec<MbReleaseCandidate>,
+    pub(crate) selected_mbid: Option<String>,
+    pub(crate) detail: Option<(MbReleaseCandidate, Option<Vec<u8>>)>,
+    pub(crate) error: Option<String>,
+}
+
+impl Default for MusicBrainzDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            artist_query: String::new(),
+            album_query: String::new(),
+            tracks: Vec::new(),
+            searching: false,
+            fetching_detail: false,
+            fetch_cover: true,
+            candidates: Vec::new(),
+            selected_mbid: None,
+            detail: None,
+            error: None,
+        }
+    }
+}
+
+pub(crate) enum MbDialogAction {
+    Search { artist: String, album: String },
+    FetchDetail { mbid: String, fetch_cover: bool },
+    Apply {
+        tracks: Vec<Track>,
+        release: MbReleaseCandidate,
+        cover_bytes: Option<Vec<u8>>,
+    },
+}
+
+pub(crate) fn show_musicbrainz_dialog(
+    ctx: &egui::Context,
+    dlg: &mut MusicBrainzDialog,
+) -> Option<MbDialogAction> {
+    if !dlg.open {
+        return None;
+    }
+    let mut action = None;
+    let mut open = dlg.open;
+
+    egui::Window::new("MusicBrainz & Cover Art Archive Lookup")
+        .open(&mut open)
+        .default_size([660.0, 440.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Artist:");
+                ui.add_sized([180.0, 20.0], egui::TextEdit::singleline(&mut dlg.artist_query));
+                ui.label("Album:");
+                ui.add_sized([200.0, 20.0], egui::TextEdit::singleline(&mut dlg.album_query));
+                if ui
+                    .add_enabled(!dlg.searching, egui::Button::new("Search"))
+                    .clicked()
+                {
+                    action = Some(MbDialogAction::Search {
+                        artist: dlg.artist_query.clone(),
+                        album: dlg.album_query.clone(),
+                    });
+                }
+                if dlg.searching || dlg.fetching_detail {
+                    ui.spinner();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut dlg.fetch_cover,
+                    "Also download & embed front cover from Cover Art Archive",
+                );
+                ui.label(
+                    egui::RichText::new(format!("({} local track(s))", dlg.tracks.len()))
+                        .small()
+                        .weak(),
+                );
+            });
+
+            if let Some(ref err) = dlg.error {
+                ui.colored_label(egui::Color32::from_rgb(235, 100, 95), err);
+            }
+            ui.separator();
+
+            ui.columns(2, |cols| {
+                cols[0].strong("Release Candidates");
+                egui::ScrollArea::vertical()
+                    .id_salt("mb_candidates_scroll")
+                    .max_height(260.0)
+                    .show(&mut cols[0], |ui| {
+                        for c in &dlg.candidates {
+                            let selected = dlg.selected_mbid.as_deref() == Some(c.mbid.as_str());
+                            let lbl = format!(
+                                "{} — {} [{} · {} · {} trk]",
+                                c.artist, c.title, c.date, c.country, c.track_count
+                            );
+                            if ui.selectable_label(selected, lbl).clicked() {
+                                dlg.selected_mbid = Some(c.mbid.clone());
+                                action = Some(MbDialogAction::FetchDetail {
+                                    mbid: c.mbid.clone(),
+                                    fetch_cover: dlg.fetch_cover,
+                                });
+                            }
+                        }
+                    });
+
+                cols[1].strong("Matched Track Preview");
+                egui::ScrollArea::vertical()
+                    .id_salt("mb_detail_scroll")
+                    .max_height(260.0)
+                    .show(&mut cols[1], |ui| {
+                        if let Some((ref rel, ref cov)) = dlg.detail {
+                            let cov_note = cov
+                                .as_ref()
+                                .map(|b| format!("Cover: {:.0} KB", b.len() as f32 / 1024.0))
+                                .unwrap_or_else(|| "No cover downloaded".into());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} · {} · {}",
+                                    rel.label, rel.date, cov_note
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                            ui.separator();
+                            for (idx, t) in rel.tracks.iter().enumerate() {
+                                let local_title = dlg
+                                    .tracks
+                                    .get(idx)
+                                    .and_then(|lt| lt.tags.get_first("TITLE"))
+                                    .unwrap_or("-");
+                                let len_str = t
+                                    .length_ms
+                                    .map(|ms| format!(" ({})", rb_core::format_duration_ms(ms)))
+                                    .unwrap_or_default();
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}. {}{}  <-  {}",
+                                        t.number, t.title, len_str, local_title
+                                    ))
+                                    .small(),
+                                );
+                            }
+                        } else {
+                            ui.colored_label(
+                                egui::Color32::GRAY,
+                                "Select a release on the left to inspect tracks.",
+                            );
+                        }
+                    });
+            });
+
+            ui.separator();
+            let can_apply = dlg.detail.is_some() && !dlg.tracks.is_empty() && !dlg.fetching_detail;
+            if ui
+                .add_enabled(can_apply, egui::Button::new("Apply Tags & Cover"))
+                .clicked()
+                && let Some((ref release, ref cover_bytes)) = dlg.detail
+            {
+                action = Some(MbDialogAction::Apply {
+                    tracks: dlg.tracks.clone(),
+                    release: release.clone(),
+                    cover_bytes: cover_bytes.clone(),
+                });
+            }
+        });
+
+    if matches!(action, Some(MbDialogAction::Apply { .. })) {
+        dlg.open = false;
+    } else {
+        dlg.open = open;
+    }
+    action
+}
+

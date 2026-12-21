@@ -1,12 +1,16 @@
-pub mod dialogs;
+pub mod dr_report;
+pub mod file_ops;
+pub mod masstagger;
+pub mod musicbrainz;
+pub mod playlist_dialogs;
 pub mod preferences;
 
-pub(crate) use dialogs::{
-    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerAction,
-    MasstaggerDialog, MbDialogAction, MusicBrainzDialog, OpenLocationDialog, RenamePlaylistDialog,
-    show_autoplaylist_dialog, show_converter_dialog, show_dr_report_dialog, show_file_ops_dialog,
-    show_masstagger_dialog, show_musicbrainz_dialog, show_open_location_dialog,
-    show_rename_playlist_dialog,
+pub use dr_report::{DrReportDialog, show_dr_report_dialog};
+pub use file_ops::{ConverterDialog, FileOpsDialog, show_converter_dialog, show_file_ops_dialog};
+pub use masstagger::{MasstaggerAction, MasstaggerDialog, show_masstagger_dialog};
+pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
+pub use playlist_dialogs::{
+    AutoplaylistDialog, OpenLocationDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
+    show_open_location_dialog, show_rename_playlist_dialog,
 };
 pub use preferences::{PrefTab, PrefWindowArgs, PreferencesState, show_preferences_window};
-

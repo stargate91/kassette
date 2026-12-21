@@ -1,16 +1,24 @@
 use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::shortcuts::ShortcutAction;
-use crate::tray::TrayAction;
+use crate::musicbrainz::MbReleaseCandidate;
+use crossbeam_channel::Sender;
 use eframe::egui;
-use egui::{ColorImage, Key};
-use rb_audio::{AudioCommand, AudioEvent, TrackReplayGainUpdate, compute_waveform_peaks_range};
-use rb_core::{AudioProperties, PlaybackState, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
+use egui::ColorImage;
+use rayon::prelude::*;
+use rb_audio::{
+    TrackReplayGainUpdate, compute_waveform_peaks_range, scan_album_replay_gain, scan_replay_gain,
+};
+use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
 use rb_library::m3u::{is_playlist_file, load_playlist_file};
+use rb_library::ops::{
+    ConverterFormat, convert_track_range, embed_album_art, move_track_file, preview_target_path,
+    write_track_tags,
+};
 use rb_library::{LibraryDb, LibraryWatcher, ScanStats, read_track_metadata};
-use souvlaki::{MediaControlEvent, SeekDirection};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use rb_titlefmt::TitleFormat;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{debug, error, warn};
 
 pub(crate) enum BgJobMsg {
@@ -68,8 +76,8 @@ pub(crate) enum BgJobMsg {
         track_ids: Vec<TrackId>,
         errors: Vec<String>,
     },
-    MbSearchDone(Result<Vec<crate::musicbrainz::MbReleaseCandidate>, String>),
-    MbDetailDone(Result<(crate::musicbrainz::MbReleaseCandidate, Option<Vec<u8>>), String>),
+    MbSearchDone(Result<Vec<MbReleaseCandidate>, String>),
+    MbDetailDone(Result<(MbReleaseCandidate, Option<Vec<u8>>), String>),
     MbApplyDone {
         updated_tracks: Vec<Track>,
         errors: Vec<String>,
@@ -82,6 +90,355 @@ pub(crate) enum BgJobMsg {
     },
     Warning(String),
     Error(String),
+}
+
+pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || match scan_album_replay_gain(&album_tracks) {
+        Ok(updates) => {
+            for u in &updates {
+                if let Some(orig) = album_tracks.iter().find(|t| t.id == u.track_id)
+                    && orig.subsong_index.is_none()
+                {
+                    let mut tags = orig.tags.clone();
+                    tags.set_single(
+                        "REPLAYGAIN_TRACK_GAIN",
+                        format!("{:+.2} dB", u.track_gain_db),
+                    );
+                    tags.set_single(
+                        "REPLAYGAIN_TRACK_PEAK",
+                        format!("{:.6}", u.track_peak),
+                    );
+                    if let Some(ag) = u.album_gain_db {
+                        tags.set_single("REPLAYGAIN_ALBUM_GAIN", format!("{ag:+.2} dB"));
+                    }
+                    if let Some(ap) = u.album_peak {
+                        tags.set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
+                    }
+                    if let Err(e) = write_track_tags(&orig.path, &tags) {
+                        warn!(
+                            "Failed to write ReplayGain tags to {}: {e}",
+                            orig.path.display()
+                        );
+                        let _ = tx.send(BgJobMsg::Warning(format!(
+                            "ReplayGain tag write failed for {}: {e}",
+                            orig.path.display()
+                        )));
+                    }
+                }
+            }
+            let _ = tx.send(BgJobMsg::AlbumReplayGainDone { updates });
+        }
+        Err(e) => {
+            let _ = tx.send(BgJobMsg::Error(e.to_string()));
+        }
+    });
+}
+
+pub(crate) fn spawn_track_rg_scan(mut track: Track, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || match scan_replay_gain(&track.path) {
+        Ok((gain_db, peak)) => {
+            track.replay_gain.track_gain_db = Some(gain_db);
+            track.replay_gain.track_peak = Some(peak);
+            track
+                .tags
+                .set_single("REPLAYGAIN_TRACK_GAIN", format!("{gain_db:+.2} dB"));
+            track
+                .tags
+                .set_single("REPLAYGAIN_TRACK_PEAK", format!("{peak:.6}"));
+            if track.subsong_index.is_none()
+                && let Err(e) = write_track_tags(&track.path, &track.tags)
+            {
+                warn!(
+                    "Failed to write ReplayGain tag to {}: {e}",
+                    track.path.display()
+                );
+                let _ = tx.send(BgJobMsg::Warning(format!(
+                    "ReplayGain tag write failed for {}: {e}",
+                    track.path.display()
+                )));
+            }
+            let _ = tx.send(BgJobMsg::ReplayGainDone { track });
+        }
+        Err(e) => {
+            let _ = tx.send(BgJobMsg::Error(e.to_string()));
+        }
+    });
+}
+
+pub(crate) fn spawn_dr_analysis(title: String, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || match rb_audio::analyze_album_dr(&tracks) {
+        Ok(summary) => {
+            let _ = tx.send(BgJobMsg::DrAnalysisDone { title, summary });
+        }
+        Err(e) => {
+            let _ = tx.send(BgJobMsg::Error(format!("DR analysis failed: {e}")));
+        }
+    });
+}
+
+pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let mut embedded_ids = Vec::new();
+        let mut errors = Vec::new();
+        for t in &tracks {
+            if t.subsong_index.is_some() || t.is_stream() {
+                continue;
+            }
+            match embed_album_art(&t.path, &img_bytes) {
+                Ok(()) => embedded_ids.push(t.id),
+                Err(e) => errors.push(format!("{}: {e}", t.path.display())),
+            }
+        }
+        let _ = tx.send(BgJobMsg::CoverEmbedded {
+            track_ids: embedded_ids,
+            errors,
+        });
+    });
+}
+
+pub(crate) fn spawn_lyrics_fetch(tid: TrackId, track: Track, tx: Sender<BgJobMsg>) {
+    let artist = rb_titlefmt::resolve_field("artist", &track).text;
+    let title = rb_titlefmt::resolve_field("title", &track).text;
+    let album = rb_titlefmt::resolve_field("album", &track).text;
+    let dur_secs = track.effective_duration_ms() / 1000;
+    std::thread::spawn(move || {
+        let result = crate::lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
+        let _ = tx.send(BgJobMsg::LyricsFetched {
+            track_id: tid,
+            result,
+        });
+    });
+}
+
+pub(crate) fn spawn_radio_search(query: String, tag: String, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let res = crate::radio::search_radio_stations(&query, &tag);
+        let _ = tx.send(BgJobMsg::RadioSearchDone(res));
+    });
+}
+
+pub(crate) fn spawn_file_ops(
+    db_path: PathBuf,
+    base_dir: PathBuf,
+    pattern: TitleFormat,
+    tracks: Vec<Track>,
+    tx: Sender<BgJobMsg>,
+) {
+    std::thread::spawn(move || {
+        let mut moved = 0;
+        let mut errors = 0;
+        let mut error_samples = Vec::new();
+        match LibraryDb::open(&db_path) {
+            Ok(db) => {
+                for t in tracks {
+                    let dest = preview_target_path(&t, &base_dir, &pattern);
+                    match move_track_file(&t.path, &dest) {
+                        Ok(()) => match db.update_track_path(t.id, &dest) {
+                            Ok(()) => moved += 1,
+                            Err(e) => {
+                                errors += 1;
+                                warn!("DB path update failed for {}: {e}", dest.display());
+                                if error_samples.len() < 5 {
+                                    error_samples.push(format!("{}: {e}", dest.display()));
+                                }
+                            }
+                        },
+                        Err(e) => {
+                            errors += 1;
+                            warn!(
+                                "Move failed {} -> {}: {e}",
+                                t.path.display(),
+                                dest.display()
+                            );
+                            if error_samples.len() < 5 {
+                                error_samples.push(format!("{}: {e}", t.path.display()));
+                            }
+                        }
+                    }
+                }
+                let all = match db.load_all_tracks() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        let _ = tx.send(BgJobMsg::Error(format!(
+                            "FileOps reload tracks failed: {e}"
+                        )));
+                        return;
+                    }
+                };
+                let _ = tx.send(BgJobMsg::FileOpsDone {
+                    moved,
+                    errors,
+                    error_samples,
+                    tracks: all,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(BgJobMsg::Error(format!("FileOps failed to open DB: {e}")));
+            }
+        }
+    });
+}
+
+pub(crate) fn spawn_converter(
+    out_dir: PathBuf,
+    fmt: ConverterFormat,
+    tracks: Vec<Track>,
+    tx: Sender<BgJobMsg>,
+) {
+    let total = tracks.len();
+    let jobs: Vec<(Track, PathBuf)> = {
+        let mut used_names: HashMap<String, usize> = HashMap::new();
+        tracks
+            .into_iter()
+            .map(|t| {
+                let base_stem = if let Some(sub) = t.subsong_index {
+                    let raw_title = t
+                        .tags
+                        .get_first("TITLE")
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("track");
+                    let safe_title: String = raw_title
+                        .chars()
+                        .map(|c| match c {
+                            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                            c if c.is_control() => '_',
+                            c => c,
+                        })
+                        .collect();
+                    format!("{sub:02} - {}", safe_title.trim())
+                } else {
+                    t.path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("track")
+                        .to_string()
+                };
+                let key = base_stem.to_lowercase();
+                let count = used_names.entry(key).or_insert(0);
+                *count += 1;
+                let unique_stem = if *count == 1 {
+                    base_stem
+                } else {
+                    format!("{base_stem} ({})", *count)
+                };
+                let dest = out_dir.join(format!("{unique_stem}.{}", fmt.extension()));
+                (t, dest)
+            })
+            .collect()
+    };
+    std::thread::spawn(move || {
+        let done_counter = AtomicUsize::new(0);
+        let results: Vec<(String, Result<(), String>)> = jobs
+            .par_iter()
+            .map(|(t, dest)| {
+                let res = convert_track_range(&t.path, t.start_ms, t.end_ms, dest, fmt)
+                    .map_err(|e| e.to_string());
+                let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = tx.send(BgJobMsg::ConverterProgress { done, total });
+                let display_name = t
+                    .tags
+                    .get_first("TITLE")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| t.path.display().to_string());
+                (display_name, res)
+            })
+            .collect();
+        let mut converted = 0;
+        let mut errors = 0;
+        let mut error_samples = Vec::new();
+        for (src_name, res) in results {
+            match res {
+                Ok(()) => converted += 1,
+                Err(e) => {
+                    errors += 1;
+                    warn!("Convert failed for {src_name}: {e}");
+                    if error_samples.len() < 5 {
+                        error_samples.push(format!("{src_name}: {e}"));
+                    }
+                }
+            }
+        }
+        let _ = tx.send(BgJobMsg::ConverterDone {
+            converted,
+            errors,
+            error_samples,
+        });
+    });
+}
+
+pub(crate) fn spawn_mb_search(artist: String, album: String, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let res = crate::musicbrainz::search_releases(&artist, &album);
+        let _ = tx.send(BgJobMsg::MbSearchDone(res));
+    });
+}
+
+pub(crate) fn spawn_mb_detail(mbid: String, fetch_cover: bool, tx: Sender<BgJobMsg>) {
+    std::thread::spawn(move || {
+        let res = crate::musicbrainz::fetch_release_details_and_cover(&mbid, fetch_cover);
+        let _ = tx.send(BgJobMsg::MbDetailDone(res));
+    });
+}
+
+pub(crate) fn spawn_mb_apply(
+    db_path: PathBuf,
+    mut tracks: Vec<Track>,
+    release: MbReleaseCandidate,
+    cover_bytes: Option<Vec<u8>>,
+    tx: Sender<BgJobMsg>,
+) {
+    std::thread::spawn(move || {
+        let mut updated_tracks = Vec::new();
+        let mut errors = Vec::new();
+        let mut db_opt = LibraryDb::open(&db_path).ok();
+        for (idx, t) in tracks.iter_mut().enumerate() {
+            if t.subsong_index.is_some() || t.is_stream() {
+                continue;
+            }
+            if !release.artist.trim().is_empty() {
+                t.tags.set_single("ARTIST", release.artist.trim());
+                t.tags.set_single("ALBUM ARTIST", release.artist.trim());
+            }
+            if !release.title.trim().is_empty() {
+                t.tags.set_single("ALBUM", release.title.trim());
+            }
+            if !release.date.trim().is_empty() {
+                t.tags.set_single("DATE", release.date.trim());
+            }
+            if !release.label.trim().is_empty() {
+                t.tags.set_single("PUBLISHER", release.label.trim());
+            }
+            if let Some(mb_trk) = release.tracks.get(idx) {
+                if !mb_trk.title.trim().is_empty() {
+                    t.tags.set_single("TITLE", mb_trk.title.trim());
+                }
+                if !mb_trk.number.trim().is_empty() {
+                    t.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
+                }
+                t.tags.set_single("DISCNUMBER", mb_trk.disc.to_string());
+            }
+            if let Err(e) = write_track_tags(&t.path, &t.tags) {
+                errors.push(format!("{}: {e}", t.path.display()));
+                continue;
+            }
+            if let Some(ref cov) = cover_bytes
+                && let Err(e) = embed_album_art(&t.path, cov)
+            {
+                errors.push(format!("cover {}: {e}", t.path.display()));
+            }
+            if let Some(ref mut db) = db_opt
+                && let Err(e) = db.upsert_single_track(t)
+            {
+                errors.push(format!("DB {}: {e}", t.path.display()));
+            }
+            updated_tracks.push(t.clone());
+        }
+        let _ = tx.send(BgJobMsg::MbApplyDone {
+            updated_tracks,
+            errors,
+        });
+    });
 }
 
 impl RustbarApp {
@@ -142,7 +499,11 @@ impl RustbarApp {
         });
     }
 
-    pub(crate) fn upsert_imported_track(&mut self, path: &std::path::Path, stream_title: Option<&str>) -> Option<TrackId> {
+    pub(crate) fn upsert_imported_track(
+        &mut self,
+        path: &Path,
+        stream_title: Option<&str>,
+    ) -> Option<TrackId> {
         if let Some(existing) = self.tracks.iter().find(|t| t.path == path) {
             return Some(existing.id);
         }
@@ -200,15 +561,14 @@ impl RustbarApp {
     }
 
     pub(crate) fn import_files(&mut self, paths: Vec<PathBuf>) {
-        let target = if self.active_playlist_idx > 0
-            && self
-                .playlists
-                .get(self.active_playlist_idx)
-                .is_some_and(|pl| pl.auto_query.is_none())
+        let target = if self
+            .playlists
+            .get(self.active_playlist_idx)
+            .is_some_and(|pl| pl.auto_query.is_none())
         {
             Some(self.active_playlist_idx)
         } else {
-            Some(0)
+            None
         };
         self.import_files_to_playlist(paths, target);
     }
@@ -280,7 +640,9 @@ impl RustbarApp {
                     Ok(entries) => {
                         let mut pl_ids = Vec::new();
                         for entry in entries {
-                            if let Some(tid) = self.upsert_imported_track(&entry.path, entry.title.as_deref()) {
+                            if let Some(tid) =
+                                self.upsert_imported_track(&entry.path, entry.title.as_deref())
+                            {
                                 pl_ids.push(tid);
                             }
                         }
@@ -302,16 +664,7 @@ impl RustbarApp {
                             }
                             self.playlists.push(pl);
                             self.active_playlist_idx = self.playlists.len() - 1;
-                            if let Some(all_pl) = self.playlists.get_mut(0)
-                                && all_pl.name == "All Library"
-                            {
-                                for tid in pl_ids {
-                                    if !all_pl.tracks.contains(&tid) {
-                                        all_pl.tracks.push(tid);
-                                    }
-                                }
-                                self.save_playlist_persist(0);
-                            }
+                            let _ = pl_ids;
                             self.rebuild_album_tree();
                             self.refresh_autoplaylists();
                             self.rebuild_visible_rows();
@@ -341,19 +694,8 @@ impl RustbarApp {
             return;
         }
         self.rebuild_album_tree();
-        if let Some(all_pl) = self.playlists.get_mut(0)
-            && all_pl.name == "All Library"
-        {
-            for &tid in &added_ids {
-                if !all_pl.tracks.contains(&tid) {
-                    all_pl.tracks.push(tid);
-                }
-            }
-            self.save_playlist_persist(0);
-        }
 
         match target_playlist_idx {
-            Some(0) => {}
             Some(idx)
                 if self
                     .playlists
@@ -367,7 +709,9 @@ impl RustbarApp {
                 let added_count = added_ids.len();
                 self.playlists[idx].tracks.extend(&added_ids);
                 self.save_playlist_persist(idx);
-                self.log(format!("Added {added_count} track(s) to playlist '{pl_name}'."));
+                self.log(format!(
+                    "Added {added_count} track(s) to playlist '{pl_name}'."
+                ));
             }
             None => {
                 let mut pl = Playlist {
@@ -445,218 +789,7 @@ impl RustbarApp {
         }
     }
 
-    pub(crate) fn poll_events(&mut self, ctx: &egui::Context) {
-        // Poll Single-Instance IPC channel
-        let mut incoming_batches: Vec<Vec<PathBuf>> = Vec::new();
-        if let Some(ref rx) = self.ipc_rx {
-            while let Ok(paths) = rx.try_recv() {
-                incoming_batches.push(paths);
-            }
-        }
-        for paths in incoming_batches {
-            if self.window_hidden {
-                self.window_hidden = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if !paths.is_empty() {
-                let had_count = self.tracks.len();
-                let prev_pl = self.active_playlist_idx;
-                self.import_files(paths);
-                if (self.tracks.len() > had_count || self.active_playlist_idx != prev_pl)
-                    && !self.visible_track_ids.is_empty()
-                {
-                    self.play_visible_row(0);
-                }
-            }
-        }
-
-        // Poll System Tray actions
-        for ta in self.tray.poll_actions() {
-            match ta {
-                TrayAction::PlayPause => match self.audio.metrics.state() {
-                    PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
-                    PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
-                    PlaybackState::Stopped => {
-                        let row = self.primary_row.unwrap_or(0);
-                        self.play_visible_row(row);
-                    }
-                },
-                TrayAction::Next => self.play_next(),
-                TrayAction::Prev => self.play_prev(),
-                TrayAction::ToggleVisible => {
-                    self.window_hidden = !self.window_hidden;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!self.window_hidden));
-                    if !self.window_hidden {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                }
-                TrayAction::Quit => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-        }
-
-        // Poll OS media key events (souvlaki)
-        let media_events: Vec<MediaControlEvent> = self.os_media.events.try_iter().collect();
-        for ev in media_events {
-            match ev {
-                MediaControlEvent::Play => match self.audio.metrics.state() {
-                    PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
-                    PlaybackState::Stopped => {
-                        let row = self.primary_row.unwrap_or(0);
-                        self.play_visible_row(row);
-                    }
-                    PlaybackState::Playing => {}
-                },
-                MediaControlEvent::Pause => self.audio.send(AudioCommand::Pause),
-                MediaControlEvent::Toggle => match self.audio.metrics.state() {
-                    PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
-                    PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
-                    PlaybackState::Stopped => {
-                        let row = self.primary_row.unwrap_or(0);
-                        self.play_visible_row(row);
-                    }
-                },
-                MediaControlEvent::Stop => self.audio.send(AudioCommand::Stop),
-                MediaControlEvent::Next => self.play_next(),
-                MediaControlEvent::Previous => self.play_prev(),
-                MediaControlEvent::SeekBy(dir, dur) => {
-                    let cur = self.audio.metrics.position_ms();
-                    let delta = dur.as_millis() as u64;
-                    let target = match dir {
-                        SeekDirection::Forward => cur.saturating_add(delta),
-                        SeekDirection::Backward => cur.saturating_sub(delta),
-                    };
-                    self.audio.send(AudioCommand::SeekMs(target));
-                }
-                _ => {}
-            }
-        }
-
-        // Poll AudioEngine events
-        while let Ok(evt) = self.audio.events.try_recv() {
-            match evt {
-                AudioEvent::TrackStarted(tid) => {
-                    if self.abx_playback_active {
-                        continue;
-                    }
-                    if self.queued_next_from_queue == Some(tid)
-                        && self.playback_queue.first().copied() == Some(tid)
-                    {
-                        self.playback_queue.remove(0);
-                    }
-                    self.queued_next_from_queue = None;
-                    self.lyrics_last_scrolled = None;
-                    self.random_seed = crate::state::mix_seed(self.random_seed ^ (tid.0 as u64));
-                    self.playing_track_id = Some(tid);
-                    self.playing_row_idx = self.visible_track_ids.iter().position(|&id| id == tid);
-                    match self.db.increment_play_count(tid) {
-                        Ok(played_ts) => {
-                            if let Some(&idx) = self.track_index.get(&tid) {
-                                self.tracks[idx].play_count += 1;
-                                self.tracks[idx].last_played_unix_secs = Some(played_ts);
-                                self.cell_cache.borrow_mut().remove(&tid);
-                            }
-                        }
-                        Err(e) => {
-                            warn!("Failed to increment play_count for track {}: {e}", tid.0);
-                        }
-                    }
-                    self.ensure_waveform(tid);
-                    self.ensure_dock_artwork(tid);
-                    if let Some(t) = self.get_track(tid).cloned() {
-                        let title_win = self.window_title_pattern.evaluate(&t);
-                        self.current_window_title = title_win.clone();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
-                        let title = rb_titlefmt::resolve_field("title", &t).text;
-                        let artist = rb_titlefmt::resolve_field("artist", &t).text;
-                        let album = rb_titlefmt::resolve_field("album", &t).text;
-                        self.os_media.set_metadata(
-                            Some(&title),
-                            Some(&artist),
-                            (!album.is_empty()).then_some(album.as_str()),
-                            t.effective_duration_ms(),
-                        );
-                        self.os_media.set_playing(true, 0);
-                        self.last_os_media_state = Some(PlaybackState::Playing);
-                        self.last_os_media_pos_ms = 0;
-                        self.last_os_media_sync = Instant::now();
-                    }
-                    self.queue_next_track();
-                }
-                AudioEvent::StreamMetadata { track_id, title } => {
-                    if let Some(&idx) = self.track_index.get(&track_id) {
-                        if let Some((artist, song)) = title.split_once(" - ") {
-                            let art = artist.trim();
-                            let t_str = song.trim();
-                            if !art.is_empty() && !t_str.is_empty() {
-                                self.tracks[idx].tags.set_single("ARTIST", art.to_string());
-                                self.tracks[idx].tags.set_single("TITLE", t_str.to_string());
-                            } else {
-                                self.tracks[idx].tags.set_single("TITLE", title.clone());
-                            }
-                        } else {
-                            self.tracks[idx].tags.set_single("TITLE", title.clone());
-                        }
-                        self.cell_cache.borrow_mut().remove(&track_id);
-                        if self.playing_track_id == Some(track_id) {
-                            let t = self.tracks[idx].clone();
-                            let title_win = self.window_title_pattern.evaluate(&t);
-                            self.current_window_title = title_win.clone();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
-                            let md_title = rb_titlefmt::resolve_field("title", &t).text;
-                            let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
-                            let md_album = rb_titlefmt::resolve_field("album", &t).text;
-                            self.os_media.set_metadata(
-                                Some(&md_title),
-                                Some(&md_artist),
-                                (!md_album.is_empty()).then_some(md_album.as_str()),
-                                t.effective_duration_ms(),
-                            );
-                        }
-                    }
-                    self.log(format!("Stream now playing: {title}"));
-                }
-                AudioEvent::TrackFinished(_tid) => {
-                    if self.stop_after_current {
-                        self.stop_after_current = false;
-                        self.playing_track_id = None;
-                        self.playing_row_idx = None;
-                        self.log("Stopped playback (Stop After Current).");
-                    }
-                }
-                AudioEvent::OutputDeviceChanged(name) => {
-                    self.active_output_device = Some(name.clone());
-                    self.log(format!("Audio output switched to: {name}"));
-                }
-                AudioEvent::Error(e) => {
-                    error!("Audio error: {e}");
-                    self.log(format!("Audio error: {e}"));
-                }
-            }
-        }
-
-        // Sync OS playback state only on transitions, seeks, or 1 Hz intervals (never every 120Hz frame).
-        let cur_state = self.audio.metrics.state();
-        let cur_pos = self.audio.metrics.position_ms();
-        let state_changed = self.last_os_media_state != Some(cur_state);
-        let pos_jumped = cur_pos.abs_diff(self.last_os_media_pos_ms) >= 1500;
-        let tick_due = cur_state == PlaybackState::Playing
-            && self.last_os_media_sync.elapsed() >= Duration::from_secs(1);
-        if state_changed || pos_jumped || tick_due {
-            match cur_state {
-                PlaybackState::Playing => self.os_media.set_playing(true, cur_pos),
-                PlaybackState::Paused => self.os_media.set_playing(false, cur_pos),
-                PlaybackState::Stopped => self.os_media.set_stopped(),
-            }
-            self.last_os_media_state = Some(cur_state);
-            self.last_os_media_pos_ms = cur_pos;
-            self.last_os_media_sync = Instant::now();
-        }
-
-        // Poll background jobs
+    pub(crate) fn poll_bg_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgJobMsg::ScanDone { stats, tracks } => {
@@ -664,12 +797,6 @@ impl RustbarApp {
                     self.tracks = tracks;
                     self.rebuild_track_index();
                     self.artwork_cache.borrow_mut().invalidate_all();
-                    if let Some(pl) = self.playlists.get_mut(0)
-                        && pl.name == "All Library"
-                    {
-                        pl.tracks = self.tracks.iter().map(|t| t.id).collect();
-                        self.save_playlist_persist(0);
-                    }
                     self.refresh_autoplaylists();
                     self.rebuild_visible_rows();
                     self.log(format!(
@@ -720,13 +847,18 @@ impl RustbarApp {
                                 format!("{:.6}", u.track_peak),
                             );
                             if let Some(ag) = u.album_gain_db {
-                                t.tags.set_single("REPLAYGAIN_ALBUM_GAIN", format!("{ag:+.2} dB"));
+                                t.tags
+                                    .set_single("REPLAYGAIN_ALBUM_GAIN", format!("{ag:+.2} dB"));
                             }
                             if let Some(ap) = u.album_peak {
-                                t.tags.set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
+                                t.tags
+                                    .set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
                             }
                             if let Err(e) = self.db.upsert_single_track(&t) {
-                                error!("Failed to persist Album ReplayGain for track {}: {e}", t.id.0);
+                                error!(
+                                    "Failed to persist Album ReplayGain for track {}: {e}",
+                                    t.id.0
+                                );
                                 self.log(format!("DB error saving ReplayGain: {e}"));
                             }
                             self.cell_cache.borrow_mut().remove(&t.id);
@@ -738,7 +870,10 @@ impl RustbarApp {
                 BgJobMsg::WaveformDone { track_id, peaks } => {
                     self.waveform_pending.remove(&track_id);
                     if let Err(e) = self.db.save_waveform(track_id, &peaks) {
-                        warn!("Failed to cache waveform peaks for track {}: {e}", track_id.0);
+                        warn!(
+                            "Failed to cache waveform peaks for track {}: {e}",
+                            track_id.0
+                        );
                     }
                     self.waveform_cache.insert(track_id, peaks);
                 }
@@ -753,7 +888,7 @@ impl RustbarApp {
                     self.artwork_cache
                         .borrow_mut()
                         .on_thumb_loaded(ctx, key.clone(), image, dominant_rgb);
-                    if let Some(tid) = self.playing_track_id
+                    if let Some(tid) = self.playback.playing_track_id
                         && let Some(t) = self.get_track(tid)
                         && ArtworkKey::for_track(t) == key
                     {
@@ -820,7 +955,7 @@ impl RustbarApp {
                                 }
                             }
                             if self.lyrics_track_id == Some(track_id) {
-                                let (lines, synced) = crate::extra_panes::parse_lyrics(&raw);
+                                let (lines, synced) = crate::panes::lyrics::parse_lyrics(&raw);
                                 self.lyrics_lines = lines;
                                 self.lyrics_is_synced = synced;
                                 self.lyrics_last_scrolled = None;
@@ -960,172 +1095,5 @@ impl RustbarApp {
                 }
             }
         }
-
-        // Poll filesystem watcher with 1.5s debounce
-        if let Some(ref watcher) = self.watcher {
-            while watcher.events.try_recv().is_ok() {
-                self.last_fs_event = Some(Instant::now());
-            }
-        }
-        if let Some(t0) = self.last_fs_event
-            && t0.elapsed() >= Duration::from_millis(1500)
-        {
-            self.last_fs_event = None;
-            self.trigger_rescan(Vec::new());
-        }
-    }
-
-    pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.prefs_state.capturing_shortcut.is_some() {
-            return;
-        }
-        if let Some(cp_combo) = self.shortcuts.get(&ShortcutAction::CommandPalette)
-            && ctx.input(|i| cp_combo.matches(i))
-        {
-            self.command_palette.toggle();
-            return;
-        }
-        if self.command_palette.open || ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let any_focused = ctx.memory(|m| m.focused().is_some());
-        let mut fired: Vec<ShortcutAction> = Vec::new();
-        let mut move_delta: isize = 0;
-        let mut reorder_delta: isize = 0;
-        let mut clear_filter_or_sel = false;
-        let mut seek_delta_ms: i64 = 0;
-        let mut vol_delta: f32 = 0.0;
-
-        ctx.input(|i| {
-            for (&act, combo) in &self.shortcuts {
-                if act.requires_unfocused() && any_focused {
-                    continue;
-                }
-                if combo.matches(i) {
-                    fired.push(act);
-                }
-            }
-            if i.key_pressed(Key::Escape) {
-                clear_filter_or_sel = true;
-            }
-            if !i.modifiers.ctrl && !i.modifiers.alt {
-                if i.key_pressed(Key::ArrowLeft) {
-                    seek_delta_ms = -5_000;
-                } else if i.key_pressed(Key::ArrowRight) {
-                    seek_delta_ms = 5_000;
-                }
-                if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
-                    vol_delta = 0.05;
-                } else if i.key_pressed(Key::Minus) {
-                    vol_delta = -0.05;
-                }
-            }
-            if i.key_pressed(Key::ArrowDown) {
-                if i.modifiers.alt {
-                    reorder_delta = 1;
-                } else {
-                    move_delta = 1;
-                }
-            }
-            if i.key_pressed(Key::ArrowUp) {
-                if i.modifiers.alt {
-                    reorder_delta = -1;
-                } else {
-                    move_delta = -1;
-                }
-            }
-        });
-
-        for act in fired {
-            match act {
-                ShortcutAction::FocusSearch => self.focus_search_requested = true,
-                ShortcutAction::CommandPalette => self.command_palette.toggle(),
-                ShortcutAction::NewPlaylist => self.create_manual_playlist(),
-                ShortcutAction::Undo => self.undo_playlist_edit(),
-                ShortcutAction::Redo => self.redo_playlist_edit(),
-                ShortcutAction::OpenPrefs => self.prefs_state.open = true,
-                ShortcutAction::ToggleMute => self.toggle_mute(),
-                ShortcutAction::StopPlayback => {
-                    self.stop_after_current = false;
-                    self.playing_track_id = None;
-                    self.playing_row_idx = None;
-                    self.audio.send(AudioCommand::Stop);
-                }
-                ShortcutAction::StopAfterCurrent => {
-                    self.stop_after_current = !self.stop_after_current;
-                    self.queue_next_track();
-                }
-                ShortcutAction::NextTrack => self.play_next(),
-                ShortcutAction::PrevTrack => self.play_prev(),
-                ShortcutAction::JumpToPlaying => {
-                    if let Some(row) = self.playing_row_idx {
-                        self.primary_row = Some(row);
-                        self.selected_rows.clear();
-                        self.selected_rows.insert(row);
-                        self.scroll_to_row = Some(row);
-                    }
-                }
-                ShortcutAction::SelectAll => {
-                    self.selected_rows = (0..self.visible_track_ids.len()).collect();
-                }
-                ShortcutAction::PlayPause => match self.audio.metrics.state() {
-                    PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
-                    PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
-                    PlaybackState::Stopped => {
-                        let row = self.primary_row.unwrap_or(0);
-                        self.play_visible_row(row);
-                    }
-                },
-                ShortcutAction::PlaySelected => {
-                    if let Some(row) = self.primary_row {
-                        self.play_visible_row(row);
-                    }
-                }
-                ShortcutAction::RemoveSelected => self.remove_selected_from_playlist(),
-            }
-        }
-        if clear_filter_or_sel {
-            if !self.search_query.is_empty()
-                || self.album_filter.is_some()
-                || self.library_node_filter.is_some()
-                || self.facets.has_active_filter()
-            {
-                self.search_query.clear();
-                self.album_filter = None;
-                self.library_node_filter = None;
-                self.facets.selected.fill(None);
-                self.rebuild_facets();
-                self.rebuild_visible_rows();
-            } else {
-                self.selected_rows.clear();
-            }
-        }
-        if vol_delta != 0.0 {
-            let next_v = self.volume + vol_delta;
-            self.apply_volume_change(next_v);
-        }
-        if seek_delta_ms != 0 && self.audio.metrics.state() != PlaybackState::Stopped {
-            let dur = self.audio.metrics.duration_ms();
-            let cur = self.audio.metrics.position_ms() as i64;
-            let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
-            self.audio.send(AudioCommand::SeekMs(target));
-        }
-        if reorder_delta != 0 {
-            self.move_selected_rows(reorder_delta);
-        } else if move_delta != 0 && !self.visible_track_ids.is_empty() {
-            let cur = self.primary_row.unwrap_or(0) as isize;
-            let next = (cur + move_delta).clamp(0, self.visible_track_ids.len() as isize - 1) as usize;
-            self.primary_row = Some(next);
-            self.selected_rows.clear();
-            self.selected_rows.insert(next);
-            self.scroll_to_row = Some(next);
-            if !self.tag_draft.as_ref().is_some_and(|d| d.dirty) {
-                self.tag_draft = None;
-            }
-            if self.playback_follows_cursor {
-                self.queue_next_track();
-            }
-        }
     }
 }
-

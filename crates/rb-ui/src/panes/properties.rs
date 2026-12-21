@@ -15,7 +15,7 @@ pub(crate) fn show_properties(
 ) {
     let mut target_tracks = app.selected_tracks();
     if target_tracks.is_empty()
-        && let Some(tid) = app.playing_track_id
+        && let Some(tid) = app.playback.playing_track_id
         && let Some(t) = app.get_track(tid)
     {
         target_tracks.push(t.clone());

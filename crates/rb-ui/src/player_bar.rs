@@ -69,7 +69,7 @@ pub(crate) fn draw_player_dock(
 
 fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let art_size = Vec2::splat(46.0);
-    let playing_tid = app.playing_track_id;
+    let playing_tid = app.playback.playing_track_id;
 
     let thumb_tex = playing_tid.and_then(|tid| {
         app.get_track(tid).and_then(|t| {
@@ -104,7 +104,7 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
     if art_resp
         .on_hover_text("Click to jump to playing track")
         .clicked()
-        && let Some(row) = app.playing_row_idx
+        && let Some(row) = app.playback.playing_row_idx
     {
         app.primary_row = Some(row);
         app.selected_rows.clear();
@@ -142,7 +142,7 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
                     .sense(Sense::click()),
             );
             if title_resp.clicked()
-                && let Some(row) = app.playing_row_idx
+                && let Some(row) = app.playback.playing_row_idx
             {
                 app.primary_row = Some(row);
                 app.selected_rows.clear();
@@ -237,7 +237,7 @@ fn draw_signal_path_chips(
         for (active, tag) in [
             (app.eq_config.enabled, "EQ"),
             (app.crossfeed.enabled, "BS2B"),
-            (app.replay_gain_mode != ReplayGainMode::Off, "RG"),
+            (app.playback.replay_gain_mode != ReplayGainMode::Off, "RG"),
         ] {
             if active
                 && ui
@@ -271,7 +271,7 @@ fn draw_dock_transport_and_seek(
 ) {
     let st = app.audio.metrics.state();
     let is_shuffle = matches!(
-        app.playback_order,
+        app.playback.order,
         PlaybackOrder::Random
             | PlaybackOrder::ShuffleTracks
             | PlaybackOrder::ShuffleAlbums
@@ -288,12 +288,12 @@ fn draw_dock_transport_and_seek(
             ui,
             IconKind::Shuffle,
             Vec2::new(24.0, 24.0),
-            &format!("Shuffle ({})", app.playback_order.label()),
+            &format!("Shuffle ({})", app.playback.order.label()),
             is_shuffle,
             tokens.accent,
         );
         if shuf_resp.clicked() {
-            app.playback_order = if is_shuffle {
+            app.playback.order = if is_shuffle {
                 PlaybackOrder::Default
             } else {
                 PlaybackOrder::ShuffleTracks
@@ -304,7 +304,7 @@ fn draw_dock_transport_and_seek(
         shuf_resp.context_menu(|ui| {
             for ord in PlaybackOrder::ALL {
                 if ui
-                    .radio_value(&mut app.playback_order, ord, ord.label())
+                    .radio_value(&mut app.playback.order, ord, ord.label())
                     .clicked()
                 {
                     app.rebuild_shuffle_deck();
@@ -366,13 +366,10 @@ fn draw_dock_transport_and_seek(
         )
         .clicked()
         {
-            app.stop_after_current = false;
-            app.playing_track_id = None;
-            app.playing_row_idx = None;
-            app.audio.send(AudioCommand::Stop);
+            app.stop_playback();
         }
 
-        let (rep_icon, rep_active) = match app.playback_order {
+        let (rep_icon, rep_active) = match app.playback.order {
             PlaybackOrder::RepeatTrack => (IconKind::RepeatOne, true),
             PlaybackOrder::RepeatPlaylist => (IconKind::Repeat, true),
             _ => (IconKind::Repeat, false),
@@ -381,13 +378,13 @@ fn draw_dock_transport_and_seek(
             ui,
             rep_icon,
             Vec2::new(24.0, 24.0),
-            &format!("Repeat Mode ({})", app.playback_order.label()),
+            &format!("Repeat Mode ({})", app.playback.order.label()),
             rep_active,
             tokens.accent,
         )
         .clicked()
         {
-            app.playback_order = match app.playback_order {
+            app.playback.order = match app.playback.order {
                 PlaybackOrder::RepeatPlaylist => PlaybackOrder::RepeatTrack,
                 PlaybackOrder::RepeatTrack => PlaybackOrder::Default,
                 _ => PlaybackOrder::RepeatPlaylist,
@@ -412,6 +409,7 @@ fn draw_dock_transport_and_seek(
 
         let seek_w = (center_w - 94.0).max(80.0);
         let peaks = app
+            .playback
             .playing_track_id
             .and_then(|tid| app.waveform_cache.get(&tid))
             .map(Vec::as_slice);
@@ -448,10 +446,10 @@ fn draw_dock_right_controls(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &Th
     let (pl, pr) = app.audio.metrics.peaks();
     draw_peak_meter(ui, pl, pr, tokens);
 
-    let vol_pct = if app.muted {
+    let vol_pct = if app.playback.muted {
         "Mute".to_string()
     } else {
-        format!("{:3}%", (app.volume * 100.0).round() as u32)
+        format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
     };
     ui.label(
         RichText::new(vol_pct)
@@ -460,7 +458,7 @@ fn draw_dock_right_controls(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &Th
             .color(tokens.text_muted),
     );
 
-    let mut ui_vol = app.volume;
+    let mut ui_vol = app.playback.volume;
     let vol_resp = ui.add_sized(
         [76.0, 18.0],
         egui::Slider::new(&mut ui_vol, 0.0..=1.0).show_value(false),
@@ -469,7 +467,7 @@ fn draw_dock_right_controls(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &Th
         app.apply_volume_change(ui_vol);
     }
 
-    if mute_button(ui, app.muted, app.volume).clicked() {
+    if mute_button(ui, app.playback.muted, app.playback.volume).clicked() {
         app.toggle_mute();
     }
 
@@ -487,7 +485,7 @@ fn draw_dock_right_controls(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &Th
         app.prefs_state.open = true;
     }
 
-    let q_len = app.playback_queue.len();
+    let q_len = app.playback.queue.len();
     let q_resp = icon_button(
         ui,
         IconKind::Queue,

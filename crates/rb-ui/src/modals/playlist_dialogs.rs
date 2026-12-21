@@ -1,0 +1,211 @@
+use eframe::egui;
+use rb_core::Track;
+use rb_titlefmt::QueryExpr;
+
+#[derive(Default)]
+pub struct AutoplaylistDialog {
+    pub open: bool,
+    pub editing_playlist_idx: Option<usize>,
+    pub name: String,
+    pub query: String,
+}
+
+#[derive(Default)]
+pub struct RenamePlaylistDialog {
+    pub open: bool,
+    pub playlist_idx: Option<usize>,
+    pub name: String,
+}
+
+#[derive(Default)]
+pub struct OpenLocationDialog {
+    pub open: bool,
+    pub url: String,
+    pub name: String,
+}
+
+const AUTOPLAYLIST_CHIPS: &[(&str, &str)] = &[
+    ("Genre", "%genre% HAS Rock"),
+    ("Rating >= 4", "%rating% GREATER 3"),
+    ("Unplayed", "%play_count% EQUAL 0"),
+    ("Top Played", "%play_count% GREATER 5"),
+    ("Lossless FLAC", "%codec% IS FLAC"),
+    ("AND", "AND"),
+    ("OR", "OR"),
+    ("NOT", "NOT"),
+];
+
+pub fn show_autoplaylist_dialog(
+    ctx: &egui::Context,
+    dlg: &mut AutoplaylistDialog,
+    tracks: &[Track],
+) -> Option<(Option<usize>, String, String)> {
+    if !dlg.open {
+        return None;
+    }
+    let mut submitted = None;
+    let mut open = dlg.open;
+    let is_edit = dlg.editing_playlist_idx.is_some();
+    let title = if is_edit {
+        "Edit Autoplaylist"
+    } else {
+        "New Autoplaylist"
+    };
+    egui::Window::new(title)
+        .open(&mut open)
+        .default_size([480.0, 230.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.add_sized([390.0, 22.0], egui::TextEdit::singleline(&mut dlg.name));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Query:");
+                ui.add_sized(
+                    [390.0, 22.0],
+                    egui::TextEdit::singleline(&mut dlg.query)
+                        .hint_text("%genre% HAS Rock AND %rating% GREATER 3"),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Insert:").small().weak());
+                for &(label, snippet) in AUTOPLAYLIST_CHIPS {
+                    if ui.small_button(label).clicked() {
+                        if !dlg.query.is_empty() && !dlg.query.ends_with(' ') {
+                            dlg.query.push(' ');
+                        }
+                        dlg.query.push_str(snippet);
+                    }
+                }
+            });
+            let valid = QueryExpr::parse(&dlg.query);
+            match &valid {
+                Ok(Some(expr)) => {
+                    let count = tracks.iter().filter(|t| expr.matches(t)).count();
+                    ui.label(
+                        egui::RichText::new(format!("Matches: {count} track(s)"))
+                            .small()
+                            .color(egui::Color32::from_rgb(100, 210, 140)),
+                    );
+                }
+                Ok(None) => {
+                    ui.label(egui::RichText::new("Enter a filter query.").small().weak());
+                }
+                Err(err) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Syntax error: {err}"));
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let can_submit = !dlg.name.trim().is_empty() && matches!(valid, Ok(Some(_)));
+                let btn_lbl = if is_edit { "Save" } else { "Create" };
+                if ui.add_enabled(can_submit, egui::Button::new(btn_lbl)).clicked() {
+                    submitted = Some((
+                        dlg.editing_playlist_idx,
+                        dlg.name.trim().to_string(),
+                        dlg.query.trim().to_string(),
+                    ));
+                }
+            });
+        });
+    if submitted.is_some() || !open {
+        dlg.open = false;
+        dlg.editing_playlist_idx = None;
+    } else {
+        dlg.open = open;
+    }
+    submitted
+}
+
+pub fn show_rename_playlist_dialog(
+    ctx: &egui::Context,
+    dlg: &mut RenamePlaylistDialog,
+) -> Option<(usize, String)> {
+    if !dlg.open {
+        return None;
+    }
+    let Some(idx) = dlg.playlist_idx else {
+        dlg.open = false;
+        return None;
+    };
+    let mut result = None;
+    let mut open = dlg.open;
+    egui::Window::new("Rename Playlist")
+        .open(&mut open)
+        .default_size([320.0, 110.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                let resp = ui.text_edit_singleline(&mut dlg.name);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter && !dlg.name.trim().is_empty() {
+                    result = Some((idx, dlg.name.trim().to_string()));
+                }
+            });
+            ui.separator();
+            let valid = !dlg.name.trim().is_empty();
+            if ui.add_enabled(valid, egui::Button::new("Rename")).clicked() {
+                result = Some((idx, dlg.name.trim().to_string()));
+            }
+        });
+    if result.is_some() || !open {
+        dlg.open = false;
+        dlg.playlist_idx = None;
+    } else {
+        dlg.open = open;
+    }
+    result
+}
+
+pub fn show_open_location_dialog(
+    ctx: &egui::Context,
+    dlg: &mut OpenLocationDialog,
+) -> Option<(String, Option<String>)> {
+    if !dlg.open {
+        return None;
+    }
+    let mut submitted = None;
+    let mut open = dlg.open;
+    egui::Window::new("Open Location (HTTP Radio / Stream)")
+        .open(&mut open)
+        .default_size([440.0, 140.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("URL:");
+                ui.add_sized(
+                    [360.0, 20.0],
+                    egui::TextEdit::singleline(&mut dlg.url)
+                        .hint_text("https://stream.example.com/radio.mp3"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Title (opt):");
+                ui.add_sized(
+                    [360.0, 20.0],
+                    egui::TextEdit::singleline(&mut dlg.name).hint_text("Optional Station Name"),
+                );
+            });
+            ui.separator();
+            let valid =
+                dlg.url.trim().starts_with("http://") || dlg.url.trim().starts_with("https://");
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(valid, egui::Button::new("Add & Play"))
+                    .clicked()
+                {
+                    let name = dlg.name.trim();
+                    submitted = Some((
+                        dlg.url.trim().to_string(),
+                        (!name.is_empty()).then(|| name.to_string()),
+                    ));
+                }
+            });
+        });
+    if submitted.is_some() || !open {
+        dlg.open = false;
+    } else {
+        dlg.open = open;
+    }
+    submitted
+}
+

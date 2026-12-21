@@ -1,11 +1,19 @@
 use crate::RustbarApp;
-use crate::extra_panes::VuMeterStyle;
+pub(crate) use crate::library_tree::{
+    AlbumCard, AlbumSortMode, LibraryTreeNode, LibraryViewMode, build_album_cards,
+    build_library_tree, filter_library_tree, push_unique_ci, resolve_library_artists,
+    track_matches_album_filter, tracks_matching_album,
+};
 use crate::panes::PaneKind;
 use crate::panes::visuals::SpectrumStyle;
+use crate::panes::vumeter::VuMeterStyle;
+pub(crate) use crate::playback_order::{
+    PlaylistSnapshot, mix_seed, reorder_manual_track, reorder_selected_indices,
+};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
+pub(crate) use crate::tag_draft::TagEditDraft;
 use crate::theme::ThemeConfig;
 use egui_tiles::Tree;
-use rb_audio::AudioCommand;
 use rb_audio::OutputMode;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
@@ -15,7 +23,6 @@ use rb_core::{PlaybackOrder, Playlist, PlaylistId, ReplayGainMode, TagMap, Track
 use rb_titlefmt::{QueryExpr, StyledSpan, TitleFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, warn};
 
@@ -123,49 +130,6 @@ pub(crate) struct PersistedUiState {
     pub(crate) facet_patterns: Vec<String>,
     #[serde(default = "default_shortcuts")]
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum AlbumSortMode {
-    #[default]
-    Artist,
-    Album,
-    YearDesc,
-    RecentlyAdded,
-    MostPlayed,
-}
-
-impl AlbumSortMode {
-    pub const ALL: [Self; 5] = [
-        Self::Artist,
-        Self::Album,
-        Self::YearDesc,
-        Self::RecentlyAdded,
-        Self::MostPlayed,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Artist => "Artist (A–Z)",
-            Self::Album => "Album (A–Z)",
-            Self::YearDesc => "Year (Newest)",
-            Self::RecentlyAdded => "Recently Added",
-            Self::MostPlayed => "Most Played",
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct AlbumCard {
-    pub(crate) artist: String,
-    pub(crate) album: String,
-    pub(crate) year: String,
-    pub(crate) sample_track_id: TrackId,
-    pub(crate) track_ids: Vec<TrackId>,
-    pub(crate) total_ms: u64,
-    pub(crate) added_max: i64,
-    pub(crate) play_count_sum: u32,
-    pub(crate) codec: String,
 }
 
 pub(crate) const GROUP_HEADER_HEIGHT: f32 = 54.0;
@@ -288,49 +252,6 @@ pub(crate) fn eval_facet_value(tf: &TitleFormat, track: &Track) -> String {
     }
 }
 
-fn push_unique_ci(out: &mut Vec<String>, val: &str) {
-    let trimmed = val.trim();
-    if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
-        out.push(trimmed.to_string());
-    }
-}
-
-pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
-    let mut out = Vec::new();
-    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
-        for v in track.tags.get_all(key) {
-            for part in TagMap::split_multi_value(v) {
-                push_unique_ci(&mut out, &part);
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    for v in track.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value(v) {
-            push_unique_ci(&mut out, &part);
-        }
-    }
-    if out.is_empty() {
-        out.push(rb_titlefmt::resolve_field("album artist", track).text);
-    }
-    out
-}
-
-pub(crate) fn resolve_track_genres(track: &Track) -> Vec<String> {
-    let mut out = Vec::new();
-    for v in track.tags.get_all("GENRE") {
-        for part in TagMap::split_multi_value(v) {
-            push_unique_ci(&mut out, &part);
-        }
-    }
-    if out.is_empty() {
-        out.push("[Unknown Genre]".to_string());
-    }
-    out
-}
-
 pub(crate) fn eval_facet_values(pattern: &str, tf: &TitleFormat, track: &Track) -> Vec<String> {
     let pat_norm = pattern.trim().to_ascii_lowercase();
     match pat_norm.as_str() {
@@ -365,137 +286,6 @@ pub(crate) fn eval_facet_values(pattern: &str, tf: &TitleFormat, track: &Track) 
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct TagFieldEntry {
-    pub(crate) key: String,
-    pub(crate) label: String,
-    pub(crate) value: String,
-    pub(crate) mixed: bool,
-    pub(crate) changed: bool,
-    pub(crate) is_custom: bool,
-    pub(crate) removed: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct TagEditDraft {
-    pub(crate) track_ids: Vec<TrackId>,
-    pub(crate) fields: Vec<TagFieldEntry>,
-    pub(crate) new_key: String,
-    pub(crate) new_value: String,
-    pub(crate) dirty: bool,
-}
-
-impl TagEditDraft {
-    pub(crate) fn from_tracks(tracks: &[Track]) -> Self {
-        const STANDARD: &[(&str, &str)] = &[
-            ("TITLE", "Title"),
-            ("ARTIST", "Artist"),
-            ("ALBUM", "Album"),
-            ("ALBUM ARTIST", "Album Artist"),
-            ("DATE", "Date"),
-            ("TRACKNUMBER", "Track #"),
-            ("DISCNUMBER", "Disc #"),
-            ("GENRE", "Genre"),
-            ("COMMENT", "Comment"),
-            ("COMPOSER", "Composer"),
-            ("PUBLISHER", "Publisher"),
-            ("LYRICS", "Lyrics"),
-        ];
-
-        let mut fields = Vec::new();
-        let mut seen = BTreeSet::new();
-
-        for &(key, label) in STANDARD {
-            seen.insert(key.to_string());
-            fields.push(Self::build_entry(key, label, false, tracks));
-        }
-
-        let mut extra_keys = BTreeSet::new();
-        for t in tracks {
-            for (k, _) in t.tags.iter() {
-                if !seen.contains(k) && !k.starts_with("REPLAYGAIN_") {
-                    extra_keys.insert(k.to_string());
-                }
-            }
-        }
-        for key in extra_keys {
-            fields.push(Self::build_entry(&key, &key, true, tracks));
-        }
-
-        Self {
-            track_ids: tracks.iter().map(|t| t.id).collect(),
-            fields,
-            new_key: String::new(),
-            new_value: String::new(),
-            dirty: false,
-        }
-    }
-
-    fn build_entry(key: &str, label: &str, is_custom: bool, tracks: &[Track]) -> TagFieldEntry {
-        let mut first_val: Option<String> = None;
-        let mut mixed = false;
-        for (i, t) in tracks.iter().enumerate() {
-            let sep = if TagMap::is_multi_value_key(key) { "; " } else { ", " };
-            let v = t.tags.joined(key, sep).unwrap_or_default();
-            if i == 0 {
-                first_val = Some(v);
-            } else if first_val.as_deref() != Some(v.as_str()) {
-                mixed = true;
-                break;
-            }
-        }
-        TagFieldEntry {
-            key: key.to_string(),
-            label: label.to_string(),
-            value: if mixed {
-                String::new()
-            } else {
-                first_val.unwrap_or_default()
-            },
-            mixed,
-            changed: false,
-            is_custom,
-            removed: false,
-        }
-    }
-
-    pub(crate) fn add_custom_field(&mut self) {
-        let key = TagMap::normalize_key(&self.new_key);
-        if key.is_empty() {
-            return;
-        }
-        if let Some(existing) = self.fields.iter_mut().find(|f| f.key == key) {
-            existing.value = self.new_value.clone();
-            existing.mixed = false;
-            existing.changed = true;
-            existing.removed = false;
-        } else {
-            self.fields.push(TagFieldEntry {
-                label: key.clone(),
-                key,
-                value: self.new_value.clone(),
-                mixed: false,
-                changed: true,
-                is_custom: true,
-                removed: false,
-            });
-        }
-        self.new_key.clear();
-        self.new_value.clear();
-        self.dirty = true;
-    }
-
-    pub(crate) fn apply_to_tag_map(&self, tags: &mut TagMap) {
-        for f in &self.fields {
-            if f.removed {
-                tags.set_multi(&f.key, "");
-            } else if f.changed {
-                tags.set_multi(&f.key, f.value.trim());
-            }
-        }
-    }
-}
-
 pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {
     cols.iter()
         .map(|c| {
@@ -512,515 +302,6 @@ pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {
             }
         })
         .collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum LibraryViewMode {
-    #[default]
-    ArtistAlbum,
-    Album,
-    Artist,
-    Genre,
-    Year,
-    FolderStructure,
-}
-
-impl LibraryViewMode {
-    pub const ALL: [Self; 6] = [
-        Self::ArtistAlbum,
-        Self::Album,
-        Self::Artist,
-        Self::Genre,
-        Self::Year,
-        Self::FolderStructure,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::ArtistAlbum => "Artist / Album",
-            Self::Album => "Album",
-            Self::Artist => "Artist",
-            Self::Genre => "Genre",
-            Self::Year => "Year",
-            Self::FolderStructure => "Folder Structure",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct LibraryTreeNode {
-    pub(crate) label: String,
-    pub(crate) key: String,
-    pub(crate) filter_artist_album: Option<(String, Option<String>)>,
-    pub(crate) track_ids: Vec<TrackId>,
-    pub(crate) children: Vec<LibraryTreeNode>,
-}
-
-#[derive(Default)]
-struct FolderBuildNode {
-    track_ids: Vec<TrackId>,
-    children: BTreeMap<String, FolderBuildNode>,
-}
-
-impl FolderBuildNode {
-    fn into_tree(self, prefix: &str) -> Vec<LibraryTreeNode> {
-        self.children
-            .into_iter()
-            .map(|(name, child)| {
-                let key = if prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                let mut all_ids = child.track_ids.clone();
-                let children = child.into_tree(&key);
-                for c in &children {
-                    all_ids.extend_from_slice(&c.track_ids);
-                }
-                LibraryTreeNode {
-                    label: name,
-                    key,
-                    filter_artist_album: None,
-                    track_ids: all_ids,
-                    children,
-                }
-            })
-            .collect()
-    }
-}
-
-fn relative_folder_segments(track: &Track, roots: &[PathBuf]) -> Vec<String> {
-    if track.is_stream() {
-        return vec!["[Radio / Streams]".to_string()];
-    }
-    let Some(parent) = track.path.parent() else {
-        return vec!["[Root]".to_string()];
-    };
-    let best_root = roots
-        .iter()
-        .filter(|r| parent.starts_with(r))
-        .max_by_key(|r| r.as_os_str().len());
-    let mut segs: Vec<String> = Vec::new();
-    if let Some(root) = best_root {
-        let root_name = root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        segs.push(root_name);
-        if let Ok(rel) = parent.strip_prefix(root) {
-            for comp in rel.components() {
-                if let std::path::Component::Normal(s) = comp {
-                    segs.push(s.to_string_lossy().into_owned());
-                }
-            }
-        }
-    } else {
-        for comp in parent.components() {
-            match comp {
-                std::path::Component::Prefix(p) => {
-                    segs.push(p.as_os_str().to_string_lossy().into_owned());
-                }
-                std::path::Component::Normal(s) => {
-                    segs.push(s.to_string_lossy().into_owned());
-                }
-                _ => {}
-            }
-        }
-    }
-    if segs.is_empty() {
-        segs.push("[Root]".to_string());
-    }
-    segs
-}
-
-pub(crate) fn build_library_tree(
-    tracks: &[Track],
-    mode: LibraryViewMode,
-    roots: &[PathBuf],
-) -> Vec<LibraryTreeNode> {
-    match mode {
-        LibraryViewMode::ArtistAlbum => {
-            let mut tree: BTreeMap<String, BTreeMap<String, Vec<TrackId>>> = BTreeMap::new();
-            for t in tracks {
-                let alb = {
-                    let a = rb_titlefmt::resolve_field("album", t).text;
-                    if a.is_empty() { "[Single Tracks]".into() } else { a }
-                };
-                for art in resolve_library_artists(t) {
-                    tree.entry(art).or_default().entry(alb.clone()).or_default().push(t.id);
-                }
-            }
-            tree.into_iter()
-                .map(|(art, albs)| {
-                    let mut all_ids = Vec::new();
-                    let children: Vec<LibraryTreeNode> = albs
-                        .into_iter()
-                        .map(|(alb, ids)| {
-                            all_ids.extend_from_slice(&ids);
-                            LibraryTreeNode {
-                                label: alb.clone(),
-                                key: format!("aa:{art}\0{alb}"),
-                                filter_artist_album: Some((art.clone(), Some(alb))),
-                                track_ids: ids,
-                                children: Vec::new(),
-                            }
-                        })
-                        .collect();
-                    LibraryTreeNode {
-                        label: art.clone(),
-                        key: format!("aa:{art}"),
-                        filter_artist_album: Some((art, None)),
-                        track_ids: all_ids,
-                        children,
-                    }
-                })
-                .collect()
-        }
-        LibraryViewMode::Album => {
-            let mut map: BTreeMap<String, Vec<TrackId>> = BTreeMap::new();
-            for t in tracks {
-                let alb = {
-                    let a = rb_titlefmt::resolve_field("album", t).text;
-                    if a.is_empty() { "[Single Tracks]".into() } else { a }
-                };
-                map.entry(alb).or_default().push(t.id);
-            }
-            map.into_iter()
-                .map(|(alb, ids)| LibraryTreeNode {
-                    key: format!("alb:{alb}"),
-                    label: alb,
-                    filter_artist_album: None,
-                    track_ids: ids,
-                    children: Vec::new(),
-                })
-                .collect()
-        }
-        LibraryViewMode::Artist => {
-            let mut map: BTreeMap<String, Vec<TrackId>> = BTreeMap::new();
-            for t in tracks {
-                for art in resolve_library_artists(t) {
-                    map.entry(art).or_default().push(t.id);
-                }
-            }
-            map.into_iter()
-                .map(|(art, ids)| LibraryTreeNode {
-                    key: format!("art:{art}"),
-                    filter_artist_album: Some((art.clone(), None)),
-                    label: art,
-                    track_ids: ids,
-                    children: Vec::new(),
-                })
-                .collect()
-        }
-        LibraryViewMode::Genre | LibraryViewMode::Year => {
-            type GroupedAlbumMap = BTreeMap<String, BTreeMap<String, (String, String, Vec<TrackId>)>>;
-            let mut tree: GroupedAlbumMap = BTreeMap::new();
-            for t in tracks {
-                let groups: Vec<String> = if mode == LibraryViewMode::Genre {
-                    resolve_track_genres(t)
-                } else {
-                    let d = t.tags.get_first("DATE").unwrap_or("").trim();
-                    let yr: String = d.chars().take(4).collect();
-                    let label = if yr.len() == 4 && yr.chars().all(|c| c.is_ascii_digit()) {
-                        yr
-                    } else if !d.is_empty() {
-                        d.to_string()
-                    } else {
-                        "[Unknown Year]".into()
-                    };
-                    vec![label]
-                };
-                let art = rb_titlefmt::resolve_field("album artist", t).text;
-                let alb = {
-                    let a = rb_titlefmt::resolve_field("album", t).text;
-                    if a.is_empty() { "[Single Tracks]".into() } else { a }
-                };
-                let sub_label = if art.is_empty() {
-                    alb.clone()
-                } else {
-                    format!("{art} - {alb}")
-                };
-                for group in groups {
-                    let entry = tree
-                        .entry(group)
-                        .or_default()
-                        .entry(sub_label.clone())
-                        .or_insert_with(|| (art.clone(), alb.clone(), Vec::new()));
-                    entry.2.push(t.id);
-                }
-            }
-            let mut nodes: Vec<LibraryTreeNode> = tree
-                .into_iter()
-                .map(|(grp, subs)| {
-                    let mut all_ids = Vec::new();
-                    let children: Vec<LibraryTreeNode> = subs
-                        .into_iter()
-                        .map(|(sub_lbl, (art, alb, ids))| {
-                            all_ids.extend_from_slice(&ids);
-                            LibraryTreeNode {
-                                key: format!("{}:{grp}\0{sub_lbl}", mode.label()),
-                                label: sub_lbl,
-                                filter_artist_album: (!art.is_empty()).then_some((art, Some(alb))),
-                                track_ids: ids,
-                                children: Vec::new(),
-                            }
-                        })
-                        .collect();
-                    LibraryTreeNode {
-                        key: format!("{}:{grp}", mode.label()),
-                        label: grp,
-                        filter_artist_album: None,
-                        track_ids: all_ids,
-                        children,
-                    }
-                })
-                .collect();
-            if mode == LibraryViewMode::Year {
-                nodes.sort_by(|a, b| b.label.cmp(&a.label));
-            }
-            nodes
-        }
-        LibraryViewMode::FolderStructure => {
-            let mut root = FolderBuildNode::default();
-            for t in tracks {
-                let segs = relative_folder_segments(t, roots);
-                let mut cur = &mut root;
-                for seg in segs {
-                    cur = cur.children.entry(seg).or_default();
-                }
-                cur.track_ids.push(t.id);
-            }
-            root.into_tree("dir")
-        }
-    }
-}
-
-pub(crate) fn build_album_cards(tracks: &[Track]) -> Vec<AlbumCard> {
-    let mut map: BTreeMap<(String, String), AlbumCard> = BTreeMap::new();
-    for t in tracks {
-        let artist = rb_titlefmt::resolve_field("album artist", t).text;
-        let album_raw = rb_titlefmt::resolve_field("album", t).text;
-        let album = if album_raw.is_empty() {
-            "[Single Tracks]".to_string()
-        } else {
-            album_raw
-        };
-        let key = (artist.to_ascii_lowercase(), album.to_ascii_lowercase());
-        let year = t.tags.get_first("DATE").unwrap_or("").to_string();
-        let entry = map.entry(key).or_insert_with(|| AlbumCard {
-            artist: artist.clone(),
-            album: album.clone(),
-            year: year.clone(),
-            sample_track_id: t.id,
-            track_ids: Vec::new(),
-            total_ms: 0,
-            added_max: t.added_unix_secs,
-            play_count_sum: 0,
-            codec: t.audio.codec.clone(),
-        });
-        if entry.year.is_empty() && !year.is_empty() {
-            entry.year = year;
-        }
-        entry.track_ids.push(t.id);
-        entry.total_ms = entry.total_ms.saturating_add(t.effective_duration_ms());
-        entry.added_max = entry.added_max.max(t.added_unix_secs);
-        entry.play_count_sum = entry.play_count_sum.saturating_add(t.play_count);
-    }
-    map.into_values().collect()
-}
-
-pub(crate) fn track_matches_album_filter(
-    t: &Track,
-    artist: &str,
-    album: Option<&str>,
-) -> bool {
-    let joined_art = rb_titlefmt::resolve_field("album artist", t).text;
-    let matches_art = joined_art.eq_ignore_ascii_case(artist)
-        || resolve_library_artists(t)
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(artist));
-    if !matches_art {
-        return false;
-    }
-    if let Some(alb) = album {
-        let t_alb = rb_titlefmt::resolve_field("album", t).text;
-        let eff_alb = if t_alb.is_empty() { "[Single Tracks]" } else { t_alb.as_str() };
-        if !eff_alb.eq_ignore_ascii_case(alb) {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn tracks_matching_album(
-    tracks: &[Track],
-    artist: &str,
-    album: Option<&str>,
-) -> Vec<TrackId> {
-    tracks
-        .iter()
-        .filter(|t| track_matches_album_filter(t, artist, album))
-        .map(|t| t.id)
-        .collect()
-}
-
-#[derive(Clone)]
-pub(crate) struct PlaylistSnapshot {
-    pub(crate) playlist_idx: usize,
-    pub(crate) tracks: Vec<TrackId>,
-}
-
-pub(crate) fn mix_seed(mut x: u64) -> u64 {
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    if x == 0 { 0x9e37_79b9_7f4a_7c15 } else { x }
-}
-
-fn fisher_yates<T>(items: &mut [T], mut seed: u64) {
-    let len = items.len();
-    for i in (1..len).rev() {
-        seed = mix_seed(seed);
-        let j = (seed as usize) % (i + 1);
-        items.swap(i, j);
-    }
-}
-
-pub(crate) fn build_shuffle_order(
-    order: PlaybackOrder,
-    visible: &[TrackId],
-    track_index: &std::collections::HashMap<TrackId, usize>,
-    all_tracks: &[Track],
-    seed: u64,
-) -> Vec<usize> {
-    let len = visible.len();
-    if len <= 1 {
-        return (0..len).collect();
-    }
-    match order {
-        PlaybackOrder::ShuffleAlbums | PlaybackOrder::ShuffleFolders => {
-            let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for (row_idx, &tid) in visible.iter().enumerate() {
-                let key = if let Some(&ti) = track_index.get(&tid)
-                    && let Some(t) = all_tracks.get(ti)
-                {
-                    if order == PlaybackOrder::ShuffleAlbums {
-                        let art = rb_titlefmt::resolve_field("album artist", t).text;
-                        let alb = rb_titlefmt::resolve_field("album", t).text;
-                        format!("{}\0{}", art.to_ascii_lowercase(), alb.to_ascii_lowercase())
-                    } else {
-                        t.path
-                            .parent()
-                            .map(|p| p.to_string_lossy().to_ascii_lowercase())
-                            .unwrap_or_default()
-                    }
-                } else {
-                    format!("__row_{row_idx}")
-                };
-                groups.entry(key).or_default().push(row_idx);
-            }
-            let mut group_vecs: Vec<Vec<usize>> = groups.into_values().collect();
-            fisher_yates(&mut group_vecs, seed);
-            group_vecs.into_iter().flatten().collect()
-        }
-        _ => {
-            let mut flat: Vec<usize> = (0..len).collect();
-            fisher_yates(&mut flat, seed);
-            flat
-        }
-    }
-}
-
-pub(crate) fn next_index_for_order(
-    order: PlaybackOrder,
-    current: usize,
-    len: usize,
-    shuffle_order: &[usize],
-    shuffle_cursor: usize,
-    random_seed: u64,
-) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    match order {
-        PlaybackOrder::Default => (current + 1 < len).then_some(current + 1),
-        PlaybackOrder::RepeatPlaylist => Some((current + 1) % len),
-        PlaybackOrder::RepeatTrack => Some(current.min(len - 1)),
-        PlaybackOrder::Random => {
-            if len == 1 {
-                Some(0)
-            } else {
-                let mixed = mix_seed(random_seed ^ (current as u64).wrapping_add(1));
-                let mut pick = (mixed as usize) % len;
-                if pick == current {
-                    pick = (current + 1) % len;
-                }
-                Some(pick)
-            }
-        }
-        PlaybackOrder::ShuffleTracks
-        | PlaybackOrder::ShuffleAlbums
-        | PlaybackOrder::ShuffleFolders => {
-            if shuffle_order.is_empty() {
-                None
-            } else {
-                let pos = shuffle_order
-                    .iter()
-                    .position(|&r| r == current)
-                    .unwrap_or(shuffle_cursor);
-                Some(shuffle_order[(pos + 1) % shuffle_order.len()])
-            }
-        }
-    }
-}
-
-pub(crate) fn reorder_manual_track(tracks: &mut Vec<TrackId>, from: usize, to: usize) -> bool {
-    if from == to || from >= tracks.len() || to >= tracks.len() {
-        return false;
-    }
-    let moved = tracks.remove(from);
-    tracks.insert(to, moved);
-    true
-}
-
-pub(crate) fn reorder_selected_indices(
-    tracks: &mut [TrackId],
-    selected: &BTreeSet<usize>,
-    delta: isize,
-) -> Option<BTreeSet<usize>> {
-    if tracks.len() < 2 || selected.is_empty() || delta == 0 {
-        return None;
-    }
-    let mut new_sel = BTreeSet::new();
-    let mut changed = false;
-    if delta < 0 {
-        let mut sorted: Vec<usize> = selected.iter().copied().filter(|&i| i < tracks.len()).collect();
-        sorted.sort_unstable();
-        for idx in sorted {
-            if idx > 0 && !new_sel.contains(&(idx - 1)) {
-                tracks.swap(idx, idx - 1);
-                new_sel.insert(idx - 1);
-                changed = true;
-            } else {
-                new_sel.insert(idx);
-            }
-        }
-    } else {
-        let mut sorted: Vec<usize> = selected.iter().copied().filter(|&i| i < tracks.len()).collect();
-        sorted.sort_unstable();
-        for idx in sorted.into_iter().rev() {
-            if idx + 1 < tracks.len() && !new_sel.contains(&(idx + 1)) {
-                tracks.swap(idx, idx + 1);
-                new_sel.insert(idx + 1);
-                changed = true;
-            } else {
-                new_sel.insert(idx);
-            }
-        }
-    }
-    changed.then_some(new_sel)
 }
 
 impl RustbarApp {
@@ -1201,17 +482,9 @@ impl RustbarApp {
     }
 
     pub(crate) fn can_remove_from_active_playlist(&self) -> bool {
-        self.active_playlist_idx > 0
-            && self
-                .playlists
-                .get(self.active_playlist_idx)
-                .is_some_and(|pl| pl.auto_query.is_none())
-    }
-
-    pub(crate) fn sync_playing_row_idx(&mut self) {
-        self.playing_row_idx = self
-            .playing_track_id
-            .and_then(|tid| self.visible_track_ids.iter().position(|&id| id == tid));
+        self.playlists
+            .get(self.active_playlist_idx)
+            .is_some_and(|pl| pl.auto_query.is_none())
     }
 
     pub(crate) fn create_manual_playlist(&mut self) {
@@ -1231,21 +504,6 @@ impl RustbarApp {
         self.selected_rows.clear();
         self.primary_row = None;
         self.rebuild_visible_rows();
-    }
-
-    pub(crate) fn toggle_mute(&mut self) {
-        self.muted = !self.muted;
-        let effective = if self.muted { 0.0 } else { self.volume };
-        self.audio.send(AudioCommand::SetVolume(effective));
-    }
-
-    pub(crate) fn apply_volume_change(&mut self, new_vol: f32) {
-        self.volume = new_vol.clamp(0.0, 1.0);
-        if self.volume > 0.0 {
-            self.muted = false;
-        }
-        let effective = if self.muted { 0.0 } else { self.volume };
-        self.audio.send(AudioCommand::SetVolume(effective));
     }
 
     pub(crate) fn set_tracks_rating(&mut self, ids: &[TrackId], rating: Option<u8>) {
@@ -1408,7 +666,7 @@ impl RustbarApp {
     }
 
     pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
-        if from == 0 || to == 0 || from == to || from >= self.playlists.len() || to >= self.playlists.len() {
+        if from == to || from >= self.playlists.len() || to >= self.playlists.len() {
             return;
         }
         let moved = self.playlists.remove(from);
@@ -1426,7 +684,7 @@ impl RustbarApp {
         let Some(pl) = self.playlists.get(idx) else {
             return;
         };
-        if idx == 0 || pl.auto_query.is_some() || pl.tracks.len() < 2 {
+        if pl.auto_query.is_some() || pl.tracks.len() < 2 {
             return;
         }
         let mut new_tracks = pl.tracks.clone();
@@ -1440,8 +698,8 @@ impl RustbarApp {
         self.redo_stack.clear();
         match field {
             PlaylistSortField::Randomize => {
-                self.random_seed = mix_seed(self.random_seed ^ (idx as u64 + 1));
-                fisher_yates(&mut new_tracks, self.random_seed);
+                self.playback.random_seed = mix_seed(self.playback.random_seed ^ (idx as u64 + 1));
+                crate::playback_order::fisher_yates(&mut new_tracks, self.playback.random_seed);
             }
             PlaylistSortField::Artist | PlaylistSortField::Album | PlaylistSortField::Title => {
                 let mut keyed: Vec<(TrackId, String, String, u32)> = new_tracks
@@ -1488,149 +746,6 @@ impl RustbarApp {
             self.rebuild_visible_rows();
             self.queue_next_track();
         }
-    }
-
-    pub(crate) fn rebuild_shuffle_deck(&mut self) {
-        self.random_seed = mix_seed(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0x9e37_79b9_7f4a_7c15),
-        );
-        self.shuffle_order = build_shuffle_order(
-            self.playback_order,
-            &self.visible_track_ids,
-            &self.track_index,
-            &self.tracks,
-            self.random_seed,
-        );
-        self.shuffle_cursor = 0;
-    }
-
-    pub(crate) fn play_visible_row(&mut self, row_idx: usize) {
-        let Some(&tid) = self.visible_track_ids.get(row_idx) else {
-            return;
-        };
-        self.play_track_id(tid, Some(row_idx), true);
-    }
-
-    pub(crate) fn play_track_id(
-        &mut self,
-        tid: TrackId,
-        row_idx: Option<usize>,
-        record_history: bool,
-    ) {
-        let Some(track) = self.get_track(tid).cloned() else {
-            return;
-        };
-        self.abx_playback_active = false;
-        self.queued_next_from_queue = None;
-        self.random_seed = mix_seed(self.random_seed ^ (tid.0 as u64));
-        if record_history
-            && let Some(prev) = self.playing_track_id
-            && prev != tid
-        {
-            self.play_history.push(prev);
-            if self.play_history.len() > 200 {
-                self.play_history.remove(0);
-            }
-        }
-        let rg = track.replay_gain.linear_gain(
-            self.replay_gain_mode,
-            self.rg_preamp_db,
-            self.rg_prevent_clipping,
-        );
-        self.audio.send(AudioCommand::PlayTrack {
-            track,
-            replay_gain_linear: rg,
-        });
-        self.playing_track_id = Some(tid);
-        self.playing_row_idx = row_idx.or_else(|| {
-            self.visible_track_ids.iter().position(|&id| id == tid)
-        });
-        self.queue_next_track();
-    }
-
-    pub(crate) fn next_row_index(&self, current: usize) -> Option<usize> {
-        next_index_for_order(
-            self.playback_order,
-            current,
-            self.visible_track_ids.len(),
-            &self.shuffle_order,
-            self.shuffle_cursor,
-            self.random_seed,
-        )
-    }
-
-    fn resolve_next_track_candidate(&self) -> Option<(TrackId, bool)> {
-        if self.stop_after_current {
-            return None;
-        }
-        if let Some(&q_tid) = self.playback_queue.first()
-            && self.get_track(q_tid).is_some()
-        {
-            return Some((q_tid, true));
-        }
-        if self.playback_follows_cursor
-            && let Some(cursor_row) = self.primary_row
-            && Some(cursor_row) != self.playing_row_idx
-            && let Some(&tid) = self.visible_track_ids.get(cursor_row)
-        {
-            return Some((tid, false));
-        }
-        let cur_row = self.playing_row_idx?;
-        let next_idx = self.next_row_index(cur_row)?;
-        let tid = self.visible_track_ids.get(next_idx).copied()?;
-        Some((tid, false))
-    }
-
-    pub(crate) fn queue_next_track(&mut self) {
-        let Some((tid, from_queue)) = self.resolve_next_track_candidate() else {
-            self.queued_next_from_queue = None;
-            self.audio.send(AudioCommand::QueueNext(None));
-            return;
-        };
-        let Some((track_clone, rg)) = self.get_track(tid).map(|t| {
-            let rg = t.replay_gain.linear_gain(
-                self.replay_gain_mode,
-                self.rg_preamp_db,
-                self.rg_prevent_clipping,
-            );
-            (t.clone(), rg)
-        }) else {
-            self.queued_next_from_queue = None;
-            self.audio.send(AudioCommand::QueueNext(None));
-            return;
-        };
-        self.queued_next_from_queue = from_queue.then_some(tid);
-        self.audio.send(AudioCommand::QueueNext(Some((track_clone, rg))));
-    }
-
-    pub(crate) fn enqueue_tracks(&mut self, tids: &[TrackId], front: bool) {
-        if tids.is_empty() {
-            return;
-        }
-        if front {
-            for &tid in tids.iter().rev() {
-                self.playback_queue.insert(0, tid);
-            }
-        } else {
-            self.playback_queue.extend_from_slice(tids);
-        }
-        self.queue_next_track();
-    }
-
-    pub(crate) fn remove_tracks_from_queue(&mut self, tids: &[TrackId]) {
-        if tids.is_empty() {
-            return;
-        }
-        self.playback_queue.retain(|id| !tids.contains(id));
-        self.queue_next_track();
-    }
-
-    pub(crate) fn flush_queue(&mut self) {
-        self.playback_queue.clear();
-        self.queue_next_track();
     }
 
     pub(crate) fn push_undo_snapshot(&mut self) {
@@ -1690,51 +805,6 @@ impl RustbarApp {
         self.log("Redid playlist edit.");
     }
 
-    pub(crate) fn play_next(&mut self) {
-        if !self.playback_queue.is_empty() {
-            let tid = self.playback_queue.remove(0);
-            self.play_track_id(tid, None, true);
-            return;
-        }
-        if self.playback_follows_cursor
-            && let Some(cursor_row) = self.primary_row
-            && Some(cursor_row) != self.playing_row_idx
-            && cursor_row < self.visible_track_ids.len()
-        {
-            self.play_visible_row(cursor_row);
-            return;
-        }
-        let next_idx = match self.playing_row_idx {
-            Some(r) => self.next_row_index(r),
-            None => (!self.visible_track_ids.is_empty()).then_some(0),
-        };
-        if let Some(idx) = next_idx {
-            self.play_visible_row(idx);
-        }
-    }
-
-    pub(crate) fn play_prev(&mut self) {
-        if matches!(
-            self.playback_order,
-            PlaybackOrder::Random
-                | PlaybackOrder::ShuffleTracks
-                | PlaybackOrder::ShuffleAlbums
-                | PlaybackOrder::ShuffleFolders
-        ) && let Some(prev_id) = self.play_history.pop()
-        {
-            self.play_track_id(prev_id, None, false);
-            return;
-        }
-        if self.visible_track_ids.is_empty() {
-            return;
-        }
-        let prev_idx = match self.playing_row_idx {
-            Some(r) if r > 0 => r - 1,
-            _ => 0,
-        };
-        self.play_visible_row(prev_idx);
-    }
-
     pub(crate) fn selected_tracks(&self) -> Vec<Track> {
         let mut out: Vec<Track> = self
             .selected_rows
@@ -1743,7 +813,13 @@ impl RustbarApp {
             .filter_map(|tid| self.get_track(tid).cloned())
             .collect();
         if out.is_empty()
-            && let Some(tid) = self.playing_track_id
+            && let Some(tid) = self.selected_library_track_id
+            && let Some(t) = self.get_track(tid)
+        {
+            out.push(t.clone());
+        }
+        if out.is_empty()
+            && let Some(tid) = self.playback.playing_track_id
             && let Some(t) = self.get_track(tid)
         {
             out.push(t.clone());
@@ -1816,103 +892,6 @@ impl RustbarApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rb_core::{AudioProperties, ReplayGainInfo};
-    use std::path::PathBuf;
-
-    fn make_track(id: i64, artist: &str, album: &str) -> Track {
-        let mut tags = TagMap::new();
-        tags.set_single("ARTIST", artist);
-        if !album.is_empty() {
-            tags.set_single("ALBUM", album);
-        }
-        Track {
-            id: TrackId(id),
-            path: PathBuf::from(format!("/music/{id}.flac")),
-            subsong_index: None,
-            start_ms: None,
-            end_ms: None,
-            file_size: 100,
-            modified_unix_secs: 0,
-            added_unix_secs: 0,
-            last_played_unix_secs: None,
-            audio: AudioProperties::default(),
-            replay_gain: ReplayGainInfo::default(),
-            tags,
-            rating: None,
-            play_count: 0,
-        }
-    }
-
-    #[test]
-    fn build_album_tree_and_matching_handles_single_tracks() {
-        let tracks = vec![
-            make_track(1, "Autechre", "Amber"),
-            make_track(2, "Autechre", ""),
-            make_track(3, "Boards of Canada", "Geogaddi"),
-        ];
-        let tree = build_library_tree(&tracks, LibraryViewMode::ArtistAlbum, &[]);
-        assert_eq!(tree.len(), 2);
-        assert_eq!(tree[0].label, "Autechre");
-        assert_eq!(tree[0].children.len(), 2);
-        assert_eq!(tree[0].children[0].label, "Amber");
-        assert_eq!(tree[0].children[0].track_ids.len(), 1);
-        assert_eq!(tree[0].children[1].label, "[Single Tracks]");
-        assert_eq!(tree[0].children[1].track_ids.len(), 1);
-        assert_eq!(
-            tracks_matching_album(&tracks, "autechre", Some("[Single Tracks]")),
-            vec![TrackId(2)]
-        );
-    }
-
-    #[test]
-    fn next_index_and_manual_reorder_behave_cleanly() {
-        assert_eq!(
-            next_index_for_order(PlaybackOrder::Default, 2, 3, &[], 0, 1),
-            None
-        );
-        assert_eq!(
-            next_index_for_order(PlaybackOrder::RepeatPlaylist, 2, 3, &[], 0, 1),
-            Some(0)
-        );
-        assert_eq!(
-            next_index_for_order(PlaybackOrder::RepeatTrack, 1, 3, &[], 0, 1),
-            Some(1)
-        );
-        assert_eq!(
-            next_index_for_order(PlaybackOrder::ShuffleTracks, 2, 3, &[2, 0, 1], 0, 1),
-            Some(0)
-        );
-        let rand_next = next_index_for_order(PlaybackOrder::Random, 1, 5, &[], 0, 42).unwrap();
-        assert_ne!(rand_next, 1);
-        assert!(rand_next < 5);
-
-        let mut ids = vec![TrackId(10), TrackId(20), TrackId(30)];
-        assert!(reorder_manual_track(&mut ids, 0, 2));
-        assert_eq!(ids, vec![TrackId(20), TrackId(30), TrackId(10)]);
-        assert!(!reorder_manual_track(&mut ids, 1, 1));
-
-        let mut block = BTreeSet::from([1, 2]);
-        block = reorder_selected_indices(&mut ids, &block, -1).unwrap();
-        assert_eq!(ids, vec![TrackId(30), TrackId(10), TrackId(20)]);
-        assert_eq!(block, BTreeSet::from([0, 1]));
-    }
-
-    #[test]
-    fn build_album_cards_aggregates_duration_and_counts() {
-        let mut t1 = make_track(1, "Burial", "Untrue");
-        t1.audio.duration_ms = 120_000;
-        t1.play_count = 3;
-        t1.tags.set_single("DATE", "2007");
-        let mut t2 = make_track(2, "burial", "untrue");
-        t2.audio.duration_ms = 180_000;
-        t2.play_count = 2;
-        let cards = build_album_cards(&[t1, t2]);
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].track_ids, vec![TrackId(1), TrackId(2)]);
-        assert_eq!(cards[0].total_ms, 300_000);
-        assert_eq!(cards[0].play_count_sum, 5);
-        assert_eq!(cards[0].year, "2007");
-    }
 
     #[test]
     fn compute_display_row_offsets_tracks_header_and_track_heights() {
@@ -1933,70 +912,6 @@ mod tests {
         ];
         let offsets = compute_display_row_offsets(&rows, 22.0);
         assert_eq!(offsets, vec![0.0, 54.0, 76.0, 98.0]);
-    }
-
-    #[test]
-    fn library_tree_supports_folder_genre_year_and_artist_album() {
-        let mut t1 = make_track(1, "Deepbass", "INTRA03");
-        t1.path = PathBuf::from(r"C:\Music\Techno\Deepbass\01.flac");
-        t1.tags.set_single("GENRE", "Techno");
-        t1.tags.set_single("DATE", "2026-05-01");
-
-        let mut t2 = make_track(2, "Burial", "Untrue");
-        t2.path = PathBuf::from(r"C:\Music\Dubstep\Burial\01.flac");
-        t2.tags.set_single("GENRE", "Dubstep");
-        t2.tags.set_single("DATE", "2007");
-
-        let tracks = vec![t1, t2];
-        let roots = vec![PathBuf::from(r"C:\Music")];
-
-        let dir_tree = build_library_tree(&tracks, LibraryViewMode::FolderStructure, &roots);
-        assert_eq!(dir_tree.len(), 1);
-        assert_eq!(dir_tree[0].label, "Music");
-        assert_eq!(dir_tree[0].track_ids, vec![TrackId(2), TrackId(1)]);
-        assert_eq!(dir_tree[0].children.len(), 2);
-        assert_eq!(dir_tree[0].children[0].label, "Dubstep");
-        assert_eq!(dir_tree[0].children[1].label, "Techno");
-
-        let genre_tree = build_library_tree(&tracks, LibraryViewMode::Genre, &roots);
-        assert_eq!(genre_tree[0].label, "Dubstep");
-        assert_eq!(genre_tree[1].label, "Techno");
-
-        let year_tree = build_library_tree(&tracks, LibraryViewMode::Year, &roots);
-        assert_eq!(year_tree[0].label, "2026");
-        assert_eq!(year_tree[1].label, "2007");
-    }
-
-    #[test]
-    fn multi_artist_and_genre_expand_in_library_tree_matching_and_draft() {
-        let mut t = make_track(10, "", "Split EP");
-        t.tags.set_multi("ARTIST", "Artist1; Artist2");
-        t.tags.set_multi("GENRE", "Techno; Ambient");
-
-        let artists = resolve_library_artists(&t);
-        assert_eq!(artists, vec!["Artist1", "Artist2"]);
-        assert_eq!(rb_titlefmt::resolve_field("artist", &t).text, "Artist1, Artist2");
-
-        let tree = build_library_tree(&[t.clone()], LibraryViewMode::ArtistAlbum, &[]);
-        assert_eq!(tree.len(), 2);
-        assert_eq!(tree[0].label, "Artist1");
-        assert_eq!(tree[1].label, "Artist2");
-        assert!(track_matches_album_filter(&t, "Artist2", Some("Split EP")));
-        assert!(track_matches_album_filter(&t, "Artist1, Artist2", Some("Split EP")));
-
-        let genre_tree = build_library_tree(&[t.clone()], LibraryViewMode::Genre, &[]);
-        assert_eq!(genre_tree.len(), 2);
-        assert_eq!(genre_tree[0].label, "Ambient");
-        assert_eq!(genre_tree[1].label, "Techno");
-
-        let mut draft = TagEditDraft::from_tracks(&[t.clone()]);
-        let artist_entry = draft.fields.iter_mut().find(|f| f.key == "ARTIST").unwrap();
-        assert_eq!(artist_entry.value, "Artist1; Artist2");
-        artist_entry.value = "Artist1; Artist2; Artist3".into();
-        artist_entry.changed = true;
-        let mut tags = t.tags.clone();
-        draft.apply_to_tag_map(&mut tags);
-        assert_eq!(tags.get_all("ARTIST"), ["Artist1", "Artist2", "Artist3"]);
     }
 }
 

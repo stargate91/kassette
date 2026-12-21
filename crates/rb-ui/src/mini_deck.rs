@@ -143,7 +143,7 @@ pub(crate) fn draw_mini_deck(
                 // Track Info, Seekbar & Transport
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    if let Some(tid) = app.playing_track_id
+                    if let Some(tid) = app.playback.playing_track_id
                         && let Some(t) = app.get_track(tid)
                     {
                         let title = rb_titlefmt::resolve_field("title", t).text;
@@ -170,6 +170,7 @@ pub(crate) fn draw_mini_deck(
                     let live_ms = app.audio.metrics.position_ms().min(dur_ms);
                     let pos_ms = app.seeking_ms.unwrap_or(live_ms);
                     let peaks = app
+                        .playback
                         .playing_track_id
                         .and_then(|tid| app.waveform_cache.get(&tid))
                         .map(Vec::as_slice);
@@ -259,17 +260,14 @@ pub(crate) fn draw_mini_deck(
                         )
                         .clicked()
                         {
-                            app.stop_after_current = false;
-                            app.playing_track_id = None;
-                            app.playing_row_idx = None;
-                            app.audio.send(AudioCommand::Stop);
+                            app.stop_playback();
                         }
 
                         ui.add_space(4.0);
-                        if mute_button(ui, app.muted, app.volume).clicked() {
+                        if mute_button(ui, app.playback.muted, app.playback.volume).clicked() {
                             app.toggle_mute();
                         }
-                        let mut vol = app.volume;
+                        let mut vol = app.playback.volume;
                         if ui
                             .add_sized([54.0, 16.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
                             .changed()
@@ -301,7 +299,7 @@ fn draw_cassette_deck_graphic(app: &RustbarApp, ui: &mut egui::Ui, tokens: &Them
         Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
         Pos2::new(rect.right() - 8.0, rect.bottom() - 20.0),
     );
-    let thumb_id = app.playing_track_id.and_then(|tid| {
+    let thumb_id = app.playback.playing_track_id.and_then(|tid| {
         app.get_track(tid).and_then(|t| {
             let key = ArtworkKey::for_track(t);
             app.artwork_cache

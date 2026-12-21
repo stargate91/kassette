@@ -1,0 +1,164 @@
+use eframe::egui;
+use rb_core::Track;
+use rb_library::ops::{ConverterFormat, preview_target_path};
+use rb_titlefmt::TitleFormat;
+use std::path::PathBuf;
+
+pub struct FileOpsDialog {
+    pub open: bool,
+    pub target_dir: String,
+    pub pattern: String,
+    pub tracks: Vec<Track>,
+}
+
+impl Default for FileOpsDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            target_dir: String::new(),
+            pattern: "%album artist%/%album%/[%discnumber%.]%tracknumber% - %title%".into(),
+            tracks: Vec::new(),
+        }
+    }
+}
+
+pub struct ConverterDialog {
+    pub open: bool,
+    pub output_dir: String,
+    pub format: ConverterFormat,
+    pub tracks: Vec<Track>,
+}
+
+impl Default for ConverterDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            output_dir: String::new(),
+            format: ConverterFormat::Flac,
+            tracks: Vec::new(),
+        }
+    }
+}
+
+pub fn show_file_ops_dialog(
+    ctx: &egui::Context,
+    dlg: &mut FileOpsDialog,
+) -> Option<(PathBuf, TitleFormat, Vec<Track>)> {
+    if !dlg.open {
+        return None;
+    }
+    let mut run_job = None;
+    let mut open = dlg.open;
+    egui::Window::new("File Operations — Rename / Move")
+        .open(&mut open)
+        .default_size([620.0, 360.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Base Folder:");
+                ui.add_sized([360.0, 20.0], egui::TextEdit::singleline(&mut dlg.target_dir));
+                if ui.button("Browse...").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                {
+                    dlg.target_dir = dir.to_string_lossy().into_owned();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Pattern:");
+                ui.add_sized([460.0, 20.0], egui::TextEdit::singleline(&mut dlg.pattern));
+            });
+
+            let compiled = TitleFormat::compile(&dlg.pattern);
+            if let Err(ref e) = compiled {
+                ui.colored_label(egui::Color32::LIGHT_RED, format!("Pattern error: {e}"));
+            }
+
+            ui.separator();
+            ui.strong("Preview:");
+            let base = PathBuf::from(dlg.target_dir.trim());
+            egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                if let Ok(ref tf) = compiled {
+                    for t in dlg.tracks.iter().take(30) {
+                        let dest = preview_target_path(t, &base, tf);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}  ->  {}",
+                                t.path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                                dest.display()
+                            ))
+                            .small()
+                            .monospace(),
+                        );
+                    }
+                }
+            });
+
+            ui.separator();
+            let ready =
+                !dlg.target_dir.trim().is_empty() && compiled.is_ok() && !dlg.tracks.is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Execute Move / Rename")).clicked()
+                && let Ok(tf) = compiled
+            {
+                run_job = Some((base, tf, dlg.tracks.clone()));
+            }
+        });
+    if run_job.is_some() {
+        dlg.open = false;
+    } else {
+        dlg.open = open;
+    }
+    run_job
+}
+
+pub fn show_converter_dialog(
+    ctx: &egui::Context,
+    dlg: &mut ConverterDialog,
+) -> Option<(PathBuf, ConverterFormat, Vec<Track>)> {
+    if !dlg.open {
+        return None;
+    }
+    let mut run_job = None;
+    let mut open = dlg.open;
+    egui::Window::new("Converter (Batch Audio Transcode)")
+        .open(&mut open)
+        .default_size([500.0, 240.0])
+        .show(ctx, |ui| {
+            ui.label(format!("Selected tracks: {}", dlg.tracks.len()));
+            ui.horizontal(|ui| {
+                ui.label("Output Folder:");
+                ui.add_sized([280.0, 20.0], egui::TextEdit::singleline(&mut dlg.output_dir));
+                if ui.button("Browse...").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                {
+                    dlg.output_dir = dir.to_string_lossy().into_owned();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Format:");
+                for fmt in [
+                    ConverterFormat::Flac,
+                    ConverterFormat::Mp3Lame,
+                    ConverterFormat::Opus,
+                    ConverterFormat::AacM4a,
+                    ConverterFormat::Wav,
+                ] {
+                    ui.radio_value(&mut dlg.format, fmt, fmt.label());
+                }
+            });
+            ui.separator();
+            let ready = !dlg.output_dir.trim().is_empty() && !dlg.tracks.is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Start Conversion")).clicked() {
+                run_job = Some((
+                    PathBuf::from(dlg.output_dir.trim()),
+                    dlg.format,
+                    dlg.tracks.clone(),
+                ));
+            }
+        });
+    if run_job.is_some() {
+        dlg.open = false;
+    } else {
+        dlg.open = open;
+    }
+    run_job
+}
+

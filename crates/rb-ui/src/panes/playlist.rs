@@ -57,17 +57,16 @@ pub(crate) fn show_playlist_view(
             if resp.clicked() {
                 action.switch_playlist = Some(idx);
             }
-            if resp.middle_clicked() && idx > 0 && pl_count > 1 {
+            if resp.middle_clicked() && pl_count > 1 {
                 action.delete_playlist = Some(idx);
             }
-            if resp.double_clicked() && idx > 0 && !is_auto {
+            if resp.double_clicked() && !is_auto {
                 action.rename_playlist = Some(idx);
             }
-            if idx > 0 && resp.drag_started() {
+            if resp.drag_started() {
                 action.set_dragging_tab = Some(Some(idx));
             }
-            if idx > 0
-                && let Some(src_tab) = app.dragging_tab
+            if let Some(src_tab) = app.dragging_tab
                 && src_tab != idx
                 && ui.rect_contains_pointer(resp.rect)
             {
@@ -82,7 +81,7 @@ pub(crate) fn show_playlist_view(
             }
 
             // Internal DragTracksPayload drop onto manual playlist tabs (or OS file drop onto any tab)
-            if !is_auto && idx > 0 {
+            if !is_auto {
                 if let Some(payload) = resp.dnd_hover_payload::<DragTracksPayload>()
                     && payload.source_playlist_idx != Some(idx)
                 {
@@ -115,7 +114,7 @@ pub(crate) fn show_playlist_view(
                 }
             }
             resp.context_menu(|ui| {
-                if !is_auto && idx > 0 && ui.button("Rename Playlist...").clicked() {
+                if !is_auto && ui.button("Rename Playlist...").clicked() {
                     action.rename_playlist = Some(idx);
                     ui.close();
                 }
@@ -127,7 +126,7 @@ pub(crate) fn show_playlist_view(
                     action.duplicate_playlist = Some(idx);
                     ui.close();
                 }
-                if !is_auto && idx > 0 && pl.tracks.len() >= 2 {
+                if !is_auto && pl.tracks.len() >= 2 {
                     ui.menu_button("Sort Playlist", |ui| {
                         for (field, lbl) in [
                             (PlaylistSortField::Artist, "By Artist"),
@@ -142,7 +141,7 @@ pub(crate) fn show_playlist_view(
                         }
                     });
                 }
-                if idx > 0 && pl_count > 1 {
+                if pl_count > 1 {
                     ui.separator();
                     if ui.button("Close Playlist").clicked() {
                         action.delete_playlist = Some(idx);
@@ -261,7 +260,6 @@ pub(crate) fn show_playlist_view(
     let pointer_in_table = ui.rect_contains_pointer(table_drop_rect);
 
     if pointer_in_table
-        && app.active_playlist_idx > 0
         && active_is_manual
         && let Some(payload) = egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
         && payload.source_playlist_idx != Some(app.active_playlist_idx)
@@ -680,7 +678,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .get(cell.col_nr)
             .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
 
-        let is_playing = self.app.playing_track_id == Some(tid);
+        let is_playing = self.app.playback.playing_track_id == Some(tid);
         if is_playing {
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, self.tokens.accent_soft);
@@ -694,7 +692,8 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
             let q_pos: Vec<String> = self
                 .app
-                .playback_queue
+                .playback
+                .queue
                 .iter()
                 .enumerate()
                 .filter(|&(_, &q_id)| q_id == tid)
@@ -813,12 +812,12 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                 self.action.queue_add = Some((sel_ids.clone(), true));
                 ui.close();
             }
-            let any_queued = sel_ids.iter().any(|id| self.app.playback_queue.contains(id));
+            let any_queued = sel_ids.iter().any(|id| self.app.playback.queue.contains(id));
             if any_queued && ui.button("Remove from Playback Queue").clicked() {
                 self.action.queue_remove_ids.extend(sel_ids.iter().copied());
                 ui.close();
             }
-            if !self.app.playback_queue.is_empty() && ui.button("Flush Playback Queue").clicked() {
+            if !self.app.playback.queue.is_empty() && ui.button("Flush Playback Queue").clicked() {
                 self.action.queue_flush = true;
                 ui.close();
             }

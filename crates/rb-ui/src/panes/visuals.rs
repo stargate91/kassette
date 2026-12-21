@@ -86,11 +86,12 @@ pub(crate) fn show_artwork(app: &mut RustbarApp, ui: &mut egui::Ui) {
 
     let selected_tid = app
         .primary_row
-        .and_then(|r| app.visible_track_ids.get(r).copied());
+        .and_then(|r| app.visible_track_ids.get(r).copied())
+        .or(app.selected_library_track_id);
     let target_tid = if app.artwork_follow_selection {
-        selected_tid.or(app.playing_track_id)
+        selected_tid.or(app.playback.playing_track_id)
     } else {
-        app.playing_track_id.or(selected_tid)
+        app.playback.playing_track_id.or(selected_tid)
     };
     let tex_id = target_tid.and_then(|tid| {
         app.get_track(tid).and_then(|t| {

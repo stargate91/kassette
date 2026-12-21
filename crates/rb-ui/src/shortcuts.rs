@@ -1,4 +1,7 @@
+use crate::RustbarApp;
 use eframe::egui::{self, Key};
+use rb_audio::AudioCommand;
+use rb_core::PlaybackState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -224,5 +227,153 @@ pub fn capture_pressed_combo(input: &egui::InputState) -> Option<ShortcutCombo> 
         }
     }
     None
+}
+
+pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
+    if app.prefs_state.capturing_shortcut.is_some() {
+        return;
+    }
+    if let Some(cp_combo) = app.shortcuts.get(&ShortcutAction::CommandPalette)
+        && ctx.input(|i| cp_combo.matches(i))
+    {
+        app.command_palette.toggle();
+        return;
+    }
+    if app.command_palette.open || ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let any_focused = ctx.memory(|m| m.focused().is_some());
+    let mut fired: Vec<ShortcutAction> = Vec::new();
+    let mut move_delta: isize = 0;
+    let mut reorder_delta: isize = 0;
+    let mut clear_filter_or_sel = false;
+    let mut seek_delta_ms: i64 = 0;
+    let mut vol_delta: f32 = 0.0;
+
+    ctx.input(|i| {
+        for (&act, combo) in &app.shortcuts {
+            if act.requires_unfocused() && any_focused {
+                continue;
+            }
+            if combo.matches(i) {
+                fired.push(act);
+            }
+        }
+        if i.key_pressed(Key::Escape) {
+            clear_filter_or_sel = true;
+        }
+        if !i.modifiers.ctrl && !i.modifiers.alt {
+            if i.key_pressed(Key::ArrowLeft) {
+                seek_delta_ms = -5_000;
+            } else if i.key_pressed(Key::ArrowRight) {
+                seek_delta_ms = 5_000;
+            }
+            if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+                vol_delta = 0.05;
+            } else if i.key_pressed(Key::Minus) {
+                vol_delta = -0.05;
+            }
+        }
+        if i.key_pressed(Key::ArrowDown) {
+            if i.modifiers.alt {
+                reorder_delta = 1;
+            } else {
+                move_delta = 1;
+            }
+        }
+        if i.key_pressed(Key::ArrowUp) {
+            if i.modifiers.alt {
+                reorder_delta = -1;
+            } else {
+                move_delta = -1;
+            }
+        }
+    });
+
+    for act in fired {
+        match act {
+            ShortcutAction::FocusSearch => app.focus_search_requested = true,
+            ShortcutAction::CommandPalette => app.command_palette.toggle(),
+            ShortcutAction::NewPlaylist => app.create_manual_playlist(),
+            ShortcutAction::Undo => app.undo_playlist_edit(),
+            ShortcutAction::Redo => app.redo_playlist_edit(),
+            ShortcutAction::OpenPrefs => app.prefs_state.open = true,
+            ShortcutAction::ToggleMute => app.toggle_mute(),
+            ShortcutAction::StopPlayback => app.stop_playback(),
+            ShortcutAction::StopAfterCurrent => {
+                app.playback.stop_after_current = !app.playback.stop_after_current;
+                app.queue_next_track();
+            }
+            ShortcutAction::NextTrack => app.play_next(),
+            ShortcutAction::PrevTrack => app.play_prev(),
+            ShortcutAction::JumpToPlaying => {
+                if let Some(row) = app.playback.playing_row_idx {
+                    app.primary_row = Some(row);
+                    app.selected_rows.clear();
+                    app.selected_rows.insert(row);
+                    app.scroll_to_row = Some(row);
+                }
+            }
+            ShortcutAction::SelectAll => {
+                app.selected_rows = (0..app.visible_track_ids.len()).collect();
+            }
+            ShortcutAction::PlayPause => match app.audio.metrics.state() {
+                PlaybackState::Playing => app.audio.send(AudioCommand::Pause),
+                PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
+                PlaybackState::Stopped => {
+                    let row = app.primary_row.unwrap_or(0);
+                    app.play_visible_row(row);
+                }
+            },
+            ShortcutAction::PlaySelected => {
+                if let Some(row) = app.primary_row {
+                    app.play_visible_row(row);
+                }
+            }
+            ShortcutAction::RemoveSelected => app.remove_selected_from_playlist(),
+        }
+    }
+    if clear_filter_or_sel {
+        if !app.search_query.is_empty()
+            || app.album_filter.is_some()
+            || app.library_node_filter.is_some()
+            || app.facets.has_active_filter()
+        {
+            app.search_query.clear();
+            app.album_filter = None;
+            app.library_node_filter = None;
+            app.facets.selected.fill(None);
+            app.rebuild_facets();
+            app.rebuild_visible_rows();
+        } else {
+            app.selected_rows.clear();
+        }
+    }
+    if vol_delta != 0.0 {
+        let next_v = app.playback.volume + vol_delta;
+        app.apply_volume_change(next_v);
+    }
+    if seek_delta_ms != 0 && app.audio.metrics.state() != PlaybackState::Stopped {
+        let dur = app.audio.metrics.duration_ms();
+        let cur = app.audio.metrics.position_ms() as i64;
+        let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
+        app.audio.send(AudioCommand::SeekMs(target));
+    }
+    if reorder_delta != 0 {
+        app.move_selected_rows(reorder_delta);
+    } else if move_delta != 0 && !app.visible_track_ids.is_empty() {
+        let cur = app.primary_row.unwrap_or(0) as isize;
+        let next = (cur + move_delta).clamp(0, app.visible_track_ids.len() as isize - 1) as usize;
+        app.primary_row = Some(next);
+        app.selected_rows.clear();
+        app.selected_rows.insert(next);
+        app.scroll_to_row = Some(next);
+        if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+            app.tag_draft = None;
+        }
+        if app.playback.follows_cursor {
+            app.queue_next_track();
+        }
+    }
 }
 

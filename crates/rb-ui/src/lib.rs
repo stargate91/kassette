@@ -1,19 +1,25 @@
 mod abx;
+mod actions;
 mod artwork_cache;
 mod command_palette;
-mod extra_panes;
+mod events;
 mod icons;
 mod jobs;
+mod library_tree;
 mod lyrics_fetch;
 mod media_keys;
+mod menu_bar;
 mod mini_deck;
 mod modals;
 mod musicbrainz;
 mod panes;
+mod playback;
+mod playback_order;
 mod player_bar;
 mod radio;
 mod shortcuts;
 mod state;
+mod tag_draft;
 mod theme;
 mod tray;
 mod widgets;
@@ -22,31 +28,28 @@ pub use panes::PaneKind;
 pub use state::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 
-use abx::{AbxAction, AbxState, show_abx_window};
+use abx::AbxState;
+use actions::{PendingAction, handle_modals_and_dialogs};
 use artwork_cache::ArtworkCache;
 use command_palette::{CommandPaletteState, show_command_palette};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui;
 use egui::RichText;
 use egui_tiles::{TileId, Tiles, Tree};
-use extra_panes::{LyricLine, VuBallistics, VuMeterStyle};
 use jobs::BgJobMsg;
 use media_keys::OsMediaControls;
-use mini_deck::{compute_restored_window_rect, draw_mini_deck, toggle_mini_mode};
+use menu_bar::draw_custom_titlebar;
+use mini_deck::{compute_restored_window_rect, draw_mini_deck};
 use modals::{
-    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerAction,
-    MasstaggerDialog, MbDialogAction, MusicBrainzDialog, OpenLocationDialog, PrefWindowArgs,
-    PreferencesState, RenamePlaylistDialog, show_autoplaylist_dialog, show_converter_dialog,
-    show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog, show_musicbrainz_dialog,
-    show_open_location_dialog, show_preferences_window, show_rename_playlist_dialog,
+    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MasstaggerDialog,
+    MusicBrainzDialog, OpenLocationDialog, PrefWindowArgs, PreferencesState, RenamePlaylistDialog,
+    show_preferences_window,
 };
-use panes::{
-    PendingAction, RustbarTileBehavior, default_layout_tree, has_live_visualizer,
-    preset_compact_tree, preset_cover_grid_tree, preset_facets_lyrics_tree,
-};
+use panes::lyrics::LyricLine;
 use panes::visuals::{SpectrumStyle, SpectrumVisualState};
-use theme::{ThemeTokens, apply_theme, install_fonts};
-use rayon::prelude::*;
+use panes::vumeter::{VuBallistics, VuMeterStyle};
+use panes::{RustbarTileBehavior, default_layout_tree, has_live_visualizer};
+use playback::PlaybackController;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
     TrackCrossfadeConfig,
@@ -55,10 +58,6 @@ use rb_audio::{AudioCommand, AudioEngine, OutputMode, list_output_devices};
 use rb_core::{
     PlaybackOrder, PlaybackState, Playlist, PlaylistId, ReplayGainMode, Track, TrackId,
     format_duration_ms,
-};
-use rb_library::masstagger::apply_guessed_tags;
-use rb_library::ops::{
-    convert_track_range, embed_album_art, move_track_file, preview_target_path, write_track_tags,
 };
 use rb_library::{LibraryDb, LibraryWatcher};
 use rb_titlefmt::{StyledSpan, TitleFormat};
@@ -74,12 +73,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use theme::{ThemeTokens, apply_theme, install_fonts};
 use tracing::{error, warn};
 use tray::SystemTray;
-use widgets::{
-    draw_brand_badge, draw_signal_path_popover, draw_titlebar_drag_strip, draw_window_controls,
-    handle_window_resize_edges,
-};
+use widgets::handle_window_resize_edges;
 
 pub struct RustbarApp {
     pub(crate) db_path: PathBuf,
@@ -99,17 +96,7 @@ pub struct RustbarApp {
 
     pub(crate) selected_rows: BTreeSet<usize>,
     pub(crate) primary_row: Option<usize>,
-    pub(crate) playing_track_id: Option<TrackId>,
-    pub(crate) playing_row_idx: Option<usize>,
-    pub(crate) abx_playback_active: bool,
-    pub(crate) play_history: Vec<TrackId>,
-    pub(crate) playback_queue: Vec<TrackId>,
-    pub(crate) queued_next_from_queue: Option<TrackId>,
-    pub(crate) stop_after_current: bool,
-    pub(crate) playback_follows_cursor: bool,
-    pub(crate) random_seed: u64,
-    pub(crate) shuffle_order: Vec<usize>,
-    pub(crate) shuffle_cursor: usize,
+    pub(crate) playback: PlaybackController,
     pub(crate) undo_stack: Vec<PlaylistSnapshot>,
     pub(crate) redo_stack: Vec<PlaylistSnapshot>,
     pub(crate) portable_mode: bool,
@@ -122,6 +109,9 @@ pub struct RustbarApp {
     pub(crate) focus_search_requested: bool,
     pub(crate) album_filter: Option<(String, Option<String>)>,
     pub(crate) library_node_filter: Option<(String, Vec<TrackId>)>,
+    pub(crate) library_search_query: String,
+    pub(crate) selected_library_key: Option<String>,
+    pub(crate) selected_library_track_id: Option<TrackId>,
     pub(crate) os_drop_consumed: bool,
     pub(crate) library_roots: Vec<PathBuf>,
     pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
@@ -145,12 +135,6 @@ pub struct RustbarApp {
     pub(crate) window_title_pattern: TitleFormat,
     pub(crate) current_window_title: String,
 
-    pub(crate) replay_gain_mode: ReplayGainMode,
-    pub(crate) rg_preamp_db: f32,
-    pub(crate) rg_prevent_clipping: bool,
-    pub(crate) playback_order: PlaybackOrder,
-    pub(crate) volume: f32,
-    pub(crate) muted: bool,
     pub(crate) eq_config: EqConfig,
     pub(crate) parametric_eq: ParametricEqConfig,
     pub(crate) crossfeed: CrossfeedConfig,
@@ -310,7 +294,7 @@ impl RustbarApp {
             .num_threads(bg_threads)
             .build_global();
 
-        let db = LibraryDb::open(&db_path).expect("failed to open library database");
+        let mut db = LibraryDb::open(&db_path).expect("failed to open library database");
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
         let os_media = OsMediaControls::new(cc);
         let tray = SystemTray::new();
@@ -458,14 +442,31 @@ impl RustbarApp {
                 Vec::new()
             }
         };
+        // Migrate away legacy auto-generated "All Library" mirror playlist so the right
+        // playlist pane holds exclusively user-editable/custom playlists.
+        playlists.retain(|pl| {
+            let is_legacy_mirror = pl.name == "All Library" && pl.auto_query.is_none();
+            if is_legacy_mirror {
+                if pl.id.0 > 0 {
+                    let _ = db.delete_playlist(pl.id);
+                }
+                false
+            } else {
+                true
+            }
+        });
         if playlists.is_empty() {
-            playlists.push(Playlist {
+            let mut pl = Playlist {
                 id: PlaylistId(0),
-                name: "All Library".into(),
-                tracks: tracks.iter().map(|t| t.id).collect(),
+                name: "Playlist 1".into(),
+                tracks: Vec::new(),
                 active_index: None,
                 auto_query: None,
-            });
+            };
+            if let Ok(pid) = db.save_playlist(&pl) {
+                pl.id = pid;
+            }
+            playlists.push(pl);
         }
 
         let roots = match db.roots() {
@@ -512,17 +513,15 @@ impl RustbarApp {
             visible_track_ids: Vec::new(),
             selected_rows: BTreeSet::new(),
             primary_row: None,
-            playing_track_id: None,
-            playing_row_idx: None,
-            abx_playback_active: false,
-            play_history: Vec::new(),
-            playback_queue: Vec::new(),
-            queued_next_from_queue: None,
-            stop_after_current: false,
-            playback_follows_cursor,
-            random_seed: 0x9e37_79b9_7f4a_7c15,
-            shuffle_order: Vec::new(),
-            shuffle_cursor: 0,
+            playback: PlaybackController::new(
+                replay_gain_mode,
+                rg_preamp_db,
+                rg_prevent_clipping,
+                playback_order,
+                volume,
+                muted,
+                playback_follows_cursor,
+            ),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             portable_mode,
@@ -534,6 +533,9 @@ impl RustbarApp {
             focus_search_requested: false,
             album_filter: None,
             library_node_filter: None,
+            library_search_query: String::new(),
+            selected_library_key: None,
+            selected_library_track_id: None,
             os_drop_consumed: false,
             library_roots: roots,
             cached_album_tree: Arc::new(Vec::new()),
@@ -561,12 +563,6 @@ impl RustbarApp {
             )
             .unwrap(),
             current_window_title: String::new(),
-            replay_gain_mode,
-            rg_preamp_db,
-            rg_prevent_clipping,
-            playback_order,
-            volume,
-            muted,
             eq_config,
             parametric_eq,
             crossfeed,
@@ -688,12 +684,12 @@ impl eframe::App for RustbarApp {
         let state = PersistedUiState {
             tree: self.tree.clone(),
             columns: self.columns.clone(),
-            replay_gain_mode: self.replay_gain_mode,
-            rg_preamp_db: self.rg_preamp_db,
-            rg_prevent_clipping: self.rg_prevent_clipping,
-            playback_order: self.playback_order,
-            volume: self.volume,
-            muted: self.muted,
+            replay_gain_mode: self.playback.replay_gain_mode,
+            rg_preamp_db: self.playback.rg_preamp_db,
+            rg_prevent_clipping: self.playback.rg_prevent_clipping,
+            playback_order: self.playback.order,
+            volume: self.playback.volume,
+            muted: self.playback.muted,
             eq_config: self.eq_config.clone(),
             parametric_eq: self.parametric_eq.clone(),
             crossfeed: self.crossfeed.clone(),
@@ -705,7 +701,7 @@ impl eframe::App for RustbarApp {
             output_device: self.output_device.clone(),
             output_mode: self.output_mode,
             theme: self.theme.clone(),
-            playback_follows_cursor: self.playback_follows_cursor,
+            playback_follows_cursor: self.playback.follows_cursor,
             group_by_album: self.group_by_album,
             collapsed_album_groups: self.collapsed_album_groups.clone(),
             album_grid_sort: self.album_grid_sort,
@@ -751,8 +747,9 @@ impl eframe::App for RustbarApp {
             }
         }
         self.artwork_cache.borrow_mut().begin_frame();
-        self.poll_events(&ctx);
-        self.handle_shortcuts(&ctx);
+        events::poll_external_events(self, &ctx);
+        self.poll_bg_jobs(&ctx);
+        shortcuts::handle_shortcuts(self, &ctx);
 
         let effective_accent = if self.theme.adaptive_accent {
             self.adaptive_accent_rgb.unwrap_or(self.theme.accent_rgb)
@@ -774,7 +771,6 @@ impl eframe::App for RustbarApp {
         handle_window_resize_edges(&ctx, border_col);
 
         let accent = tokens.accent;
-        let titlebar_bg = tokens.bg_header;
 
         if self.mini_mode {
             draw_mini_deck(self, &ctx, ui, &tokens);
@@ -788,270 +784,7 @@ impl eframe::App for RustbarApp {
         }
 
         // Custom borderless titlebar with integrated menus, centered track drag strip & window controls
-        egui::Panel::top("custom_titlebar")
-            .frame(
-                egui::Frame::new()
-                    .fill(titlebar_bg)
-                    .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    draw_brand_badge(ui, accent);
-                    ui.strong("Kassette");
-                    ui.add_space(4.0);
-
-                    // Draw menu buttons inside a compact horizontal scope without MenuBar::ui(),
-                    // which otherwise steals full remaining width in egui 0.38 and pushes
-                    // right-aligned window controls + drag strip off-screen.
-                    ui.horizontal(|ui| {
-                        ui.visuals_mut().button_frame = false;
-                        ui.menu_button("File", |ui| {
-                            if ui.button("Open Audio Files...").clicked() {
-                                ui.close();
-                                if let Some(files) = rfd::FileDialog::new().pick_files() {
-                                    self.import_files(files);
-                                }
-                            }
-                            if ui.button("Open Location (Radio / URL)...").clicked() {
-                                ui.close();
-                                self.open_location_dlg.open = true;
-                            }
-                            if ui.button("Add Music Folder...").clicked() {
-                                ui.close();
-                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                    self.trigger_rescan(vec![folder]);
-                                }
-                            }
-                            if ui.button("Rescan Library").clicked() {
-                                ui.close();
-                                self.trigger_rescan(Vec::new());
-                            }
-                            ui.separator();
-                            if ui.button("New Playlist").clicked() {
-                                ui.close();
-                                self.create_manual_playlist();
-                            }
-                            if ui.button("New Autoplaylist...").clicked() {
-                                ui.close();
-                                self.autoplaylist_dlg.editing_playlist_idx = None;
-                                self.autoplaylist_dlg.name.clear();
-                                self.autoplaylist_dlg.query.clear();
-                                self.autoplaylist_dlg.open = true;
-                            }
-                            if ui.button("Import Playlist (M3U/PLS)...").clicked() {
-                                ui.close();
-                                if let Some(files) = rfd::FileDialog::new()
-                                    .add_filter("Playlists", &["m3u8", "m3u", "pls"])
-                                    .pick_files()
-                                {
-                                    self.import_files(files);
-                                }
-                            }
-                            if ui.button("Export Active Playlist...").clicked() {
-                                ui.close();
-                                let default_name = self
-                                    .playlists
-                                    .get(self.active_playlist_idx)
-                                    .map(|p| format!("{}.m3u8", p.name))
-                                    .unwrap_or_else(|| "playlist.m3u8".into());
-                                if let Some(dest) = rfd::FileDialog::new()
-                                    .set_file_name(&default_name)
-                                    .add_filter("M3U8 Playlist", &["m3u8"])
-                                    .add_filter("PLS Playlist", &["pls"])
-                                    .save_file()
-                                {
-                                    let visible: Vec<Track> = self
-                                        .visible_track_ids
-                                        .iter()
-                                        .filter_map(|tid| self.get_track(*tid).cloned())
-                                        .collect();
-                                    let is_pls = dest
-                                        .extension()
-                                        .and_then(|e| e.to_str())
-                                        .is_some_and(|e| e.eq_ignore_ascii_case("pls"));
-                                    let res = if is_pls {
-                                        rb_library::m3u::export_pls(&dest, &visible)
-                                    } else {
-                                        rb_library::m3u::export_m3u8(&dest, &visible)
-                                    };
-                                    match res {
-                                        Ok(()) => self.log(format!("Saved playlist to {}", dest.display())),
-                                        Err(e) => {
-                                            warn!("Failed to export playlist: {e}");
-                                            self.log(format!("Playlist export error: {e}"));
-                                        }
-                                    }
-                                }
-                            }
-                            ui.separator();
-                            if ui.button("Preferences...").clicked() {
-                                ui.close();
-                                self.prefs_state.open = true;
-                            }
-                        });
-
-                        ui.menu_button("Playback", |ui| {
-                            ui.label("Order:");
-                            for ord in PlaybackOrder::ALL {
-                                if ui.radio_value(&mut self.playback_order, ord, ord.label()).clicked() {
-                                    self.rebuild_shuffle_deck();
-                                    self.queue_next_track();
-                                }
-                            }
-                            ui.separator();
-                            if ui
-                                .checkbox(&mut self.stop_after_current, "Stop After Current")
-                                .changed()
-                            {
-                                self.queue_next_track();
-                            }
-                            if ui
-                                .checkbox(&mut self.playback_follows_cursor, "Playback Follows Cursor")
-                                .changed()
-                            {
-                                self.queue_next_track();
-                            }
-                            if ui
-                                .add_enabled(
-                                    !self.playback_queue.is_empty(),
-                                    egui::Button::new(format!(
-                                        "Flush Playback Queue ({})",
-                                        self.playback_queue.len()
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                self.flush_queue();
-                                ui.close();
-                            }
-                            ui.separator();
-                            ui.label("ReplayGain:");
-                            for (mode, label) in [
-                                (ReplayGainMode::Off, "None"),
-                                (ReplayGainMode::Track, "Track"),
-                                (ReplayGainMode::Album, "Album"),
-                            ] {
-                                ui.radio_value(&mut self.replay_gain_mode, mode, label);
-                            }
-                        });
-
-                        ui.menu_button("View", |ui| {
-                            ui.checkbox(&mut self.layout_editing_mode, "Layout Editing Mode");
-                            ui.menu_button("Add Pane", |ui| {
-                                for (kind, label) in [
-                                    (PaneKind::AlbumGrid, "Album Grid (Covers)"),
-                                    (PaneKind::Queue, "Playback Queue"),
-                                    (PaneKind::Facets, "Facets Browser"),
-                                    (PaneKind::Lyrics, "Lyrics"),
-                                    (PaneKind::VuMeter, "Meters & Scope"),
-                                    (PaneKind::AlbumList, "Album List"),
-                                    (PaneKind::PlaylistView, "Playlist"),
-                                    (PaneKind::TrackProperties, "Properties"),
-                                    (PaneKind::Artwork, "Artwork"),
-                                    (PaneKind::Spectrum, "Spectrum"),
-                                    (PaneKind::Console, "Console"),
-                                    (PaneKind::RadioBrowser, "Radio Browser"),
-                                    (PaneKind::Insights, "Listening Insights"),
-                                ] {
-                                    if ui.button(label).clicked() {
-                                        self.add_pane_to_tree(kind);
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            ui.menu_button("Layout Presets", |ui| {
-                                if ui.button("Default Split").clicked() {
-                                    self.tree = default_layout_tree();
-                                    ui.close();
-                                }
-                                if ui.button("Modern Cover Grid").clicked() {
-                                    self.tree = preset_cover_grid_tree();
-                                    ui.close();
-                                }
-                                if ui.button("Facets + Lyrics Power Layout").clicked() {
-                                    self.tree = preset_facets_lyrics_tree();
-                                    ui.close();
-                                }
-                                if ui.button("Compact Player").clicked() {
-                                    self.tree = preset_compact_tree();
-                                    ui.close();
-                                }
-                            });
-                            if ui.button("Jump to Playing Track (Ctrl+J)").clicked() {
-                                if let Some(row) = self.playing_row_idx {
-                                    self.primary_row = Some(row);
-                                    self.selected_rows.clear();
-                                    self.selected_rows.insert(row);
-                                    self.scroll_to_row = Some(row);
-                                }
-                                ui.close();
-                            }
-                            if ui.button("Mini-Deck Mode").clicked() {
-                                toggle_mini_mode(self, &ctx);
-                                ui.close();
-                            }
-                            if ui.button("Hide to System Tray").clicked() {
-                                self.window_hidden = true;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                                ui.close();
-                            }
-                            if ui.button("Reset Default Layout").clicked() {
-                                self.tree = default_layout_tree();
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Command Palette (Ctrl+K)").clicked() {
-                                self.command_palette.toggle();
-                                ui.close();
-                            }
-                            if ui.button("ABX Blind Comparator...").clicked() {
-                                let sel = self.selected_tracks();
-                                if sel.len() >= 2 {
-                                    self.abx_state
-                                        .open_with_tracks(sel[0].clone(), sel[1].clone());
-                                } else {
-                                    self.abx_state.open = true;
-                                }
-                                ui.close();
-                            }
-                            if ui.button("Equalizer / Preferences...").clicked() {
-                                self.prefs_state.tab = modals::PrefTab::Equalizer;
-                                self.prefs_state.open = true;
-                                ui.close();
-                            }
-                        });
-                    });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        draw_window_controls(ui);
-                        if ui
-                            .small_button("Mini")
-                            .on_hover_text("Switch to Kassette Mini-Deck Mode")
-                            .clicked()
-                        {
-                            toggle_mini_mode(self, &ctx);
-                        }
-                        ui.separator();
-                        if self.scanning {
-                            ui.label("Scanning...");
-                            ui.spinner();
-                        } else {
-                            ui.label(
-                                RichText::new(format!("{} tracks", self.tracks.len()))
-                                    .small()
-                                    .weak(),
-                            );
-                        }
-                        let title_str = if self.audio.metrics.state() == PlaybackState::Stopped {
-                            ""
-                        } else {
-                            self.current_window_title.as_str()
-                        };
-                        draw_titlebar_drag_strip(ui, title_str);
-                    });
-                });
-            });
+        draw_custom_titlebar(self, ui, &ctx, &tokens);
 
         // Bottom Status Bar (outermost footer)
         egui::Panel::bottom("status_bar")
@@ -1063,7 +796,7 @@ impl eframe::App for RustbarApp {
             )
             .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let status_text = if let Some(tid) = self.playing_track_id
+                let status_text = if let Some(tid) = self.playback.playing_track_id
                     && let Some(t) = self.get_track(tid)
                 {
                     self.status_pattern.evaluate(t)
@@ -1074,7 +807,7 @@ impl eframe::App for RustbarApp {
                     .add(egui::Label::new(RichText::new(status_text).small().color(tokens.text_muted)).sense(egui::Sense::click()))
                     .on_hover_text("Double-click to jump to playing track");
                 if status_resp.double_clicked()
-                    && let Some(row) = self.playing_row_idx
+                    && let Some(row) = self.playback.playing_row_idx
                 {
                     self.primary_row = Some(row);
                     self.selected_rows.clear();
@@ -1139,15 +872,15 @@ impl eframe::App for RustbarApp {
                         ui.label(RichText::new(job_label).small());
                         ui.spinner();
                     }
-                    if !self.playback_queue.is_empty() {
+                    if !self.playback.queue.is_empty() {
                         ui.separator();
                         ui.label(
-                            RichText::new(format!("Queue: {}", self.playback_queue.len()))
+                            RichText::new(format!("Queue: {}", self.playback.queue.len()))
                                 .small()
                                 .color(accent),
                         );
                     }
-                    if self.stop_after_current {
+                    if self.playback.stop_after_current {
                         ui.separator();
                         ui.label(
                             RichText::new("Stop After Current")
@@ -1235,10 +968,10 @@ impl eframe::App for RustbarApp {
             PrefWindowArgs {
                 selected_device: &mut self.output_device,
                 output_mode: &mut self.output_mode,
-                replay_gain_mode: &mut self.replay_gain_mode,
-                rg_preamp_db: &mut self.rg_preamp_db,
-                rg_prevent_clipping: &mut self.rg_prevent_clipping,
-                playback_order: &mut self.playback_order,
+                replay_gain_mode: &mut self.playback.replay_gain_mode,
+                rg_preamp_db: &mut self.playback.rg_preamp_db,
+                rg_prevent_clipping: &mut self.playback.rg_prevent_clipping,
+                playback_order: &mut self.playback.order,
                 eq_config: &mut self.eq_config,
                 peq_config: &mut self.parametric_eq,
                 crossfeed: &mut self.crossfeed,
@@ -1324,395 +1057,7 @@ impl eframe::App for RustbarApp {
             self.trigger_rescan(Vec::new());
         }
 
-        if let Some((edit_idx, name, query)) =
-            show_autoplaylist_dialog(&ctx, &mut self.autoplaylist_dlg, &self.tracks)
-        {
-            if let Some(idx) = edit_idx
-                && let Some(pl) = self.playlists.get_mut(idx)
-            {
-                pl.name = name;
-                pl.auto_query = Some(query);
-                self.save_playlist_persist(idx);
-                self.active_playlist_idx = idx;
-            } else {
-                let mut pl = Playlist {
-                    id: PlaylistId(0),
-                    name,
-                    tracks: Vec::new(),
-                    active_index: None,
-                    auto_query: Some(query),
-                };
-                if let Ok(pid) = self.db.save_playlist(&pl) {
-                    pl.id = pid;
-                }
-                self.playlists.push(pl);
-                self.active_playlist_idx = self.playlists.len() - 1;
-            }
-            self.refresh_autoplaylists();
-            self.rebuild_visible_rows();
-        }
-
-        if let Some((idx, new_name)) =
-            show_rename_playlist_dialog(&ctx, &mut self.rename_playlist_dlg)
-            && let Some(pl) = self.playlists.get_mut(idx)
-        {
-            pl.name = new_name;
-            self.save_playlist_persist(idx);
-        }
-
-        if let Some((base_dir, pattern, tracks)) =
-            show_file_ops_dialog(&ctx, &mut self.file_ops_dlg)
-        {
-            let db_path = self.db_path.clone();
-            let tx = self.bg_tx.clone();
-            self.active_bg_jobs += 1;
-            self.log(format!("Running File Operations on {} track(s)...", tracks.len()));
-            std::thread::spawn(move || {
-                let mut moved = 0;
-                let mut errors = 0;
-                let mut error_samples = Vec::new();
-                match LibraryDb::open(&db_path) {
-                    Ok(db) => {
-                        for t in tracks {
-                            let dest = preview_target_path(&t, &base_dir, &pattern);
-                            match move_track_file(&t.path, &dest) {
-                                Ok(()) => match db.update_track_path(t.id, &dest) {
-                                    Ok(()) => moved += 1,
-                                    Err(e) => {
-                                        errors += 1;
-                                        warn!("DB path update failed for {}: {e}", dest.display());
-                                        if error_samples.len() < 5 {
-                                            error_samples.push(format!("{}: {e}", dest.display()));
-                                        }
-                                    }
-                                },
-                                Err(e) => {
-                                    errors += 1;
-                                    warn!(
-                                        "Move failed {} -> {}: {e}",
-                                        t.path.display(),
-                                        dest.display()
-                                    );
-                                    if error_samples.len() < 5 {
-                                        error_samples.push(format!("{}: {e}", t.path.display()));
-                                    }
-                                }
-                            }
-                        }
-                        let all = match db.load_all_tracks() {
-                            Ok(t) => t,
-                            Err(e) => {
-                                let _ = tx.send(BgJobMsg::Error(format!(
-                                    "FileOps reload tracks failed: {e}"
-                                )));
-                                return;
-                            }
-                        };
-                        let _ = tx.send(BgJobMsg::FileOpsDone {
-                            moved,
-                            errors,
-                            error_samples,
-                            tracks: all,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(BgJobMsg::Error(format!(
-                            "FileOps failed to open DB: {e}"
-                        )));
-                    }
-                }
-            });
-        }
-
-        if let Some((out_dir, fmt, tracks)) = show_converter_dialog(&ctx, &mut self.converter_dlg) {
-            let tx = self.bg_tx.clone();
-            let total = tracks.len();
-            self.active_bg_jobs += 1;
-            self.converter_progress = Some((0, total));
-            self.log(format!(
-                "Converting {total} track(s) to {}...",
-                fmt.label()
-            ));
-            let jobs: Vec<(Track, PathBuf)> = {
-                let mut used_names: HashMap<String, usize> = HashMap::new();
-                tracks
-                    .into_iter()
-                    .map(|t| {
-                        let base_stem = if let Some(sub) = t.subsong_index {
-                            let raw_title = t
-                                .tags
-                                .get_first("TITLE")
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or("track");
-                            let safe_title: String = raw_title
-                                .chars()
-                                .map(|c| match c {
-                                    '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-                                    c if c.is_control() => '_',
-                                    c => c,
-                                })
-                                .collect();
-                            format!("{sub:02} - {}", safe_title.trim())
-                        } else {
-                            t.path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("track")
-                                .to_string()
-                        };
-                        let key = base_stem.to_lowercase();
-                        let count = used_names.entry(key).or_insert(0);
-                        *count += 1;
-                        let unique_stem = if *count == 1 {
-                            base_stem
-                        } else {
-                            format!("{base_stem} ({})", *count)
-                        };
-                        let dest = out_dir.join(format!("{unique_stem}.{}", fmt.extension()));
-                        (t, dest)
-                    })
-                    .collect()
-            };
-            std::thread::spawn(move || {
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                let done_counter = AtomicUsize::new(0);
-                let results: Vec<(String, Result<(), String>)> = jobs
-                    .par_iter()
-                    .map(|(t, dest)| {
-                        let res = convert_track_range(&t.path, t.start_ms, t.end_ms, dest, fmt)
-                            .map_err(|e| e.to_string());
-                        let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                        let _ = tx.send(BgJobMsg::ConverterProgress { done, total });
-                        let display_name = t
-                            .tags
-                            .get_first("TITLE")
-                            .filter(|s| !s.trim().is_empty())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| t.path.display().to_string());
-                        (display_name, res)
-                    })
-                    .collect();
-                let mut converted = 0;
-                let mut errors = 0;
-                let mut error_samples = Vec::new();
-                for (src_name, res) in results {
-                    match res {
-                        Ok(()) => converted += 1,
-                        Err(e) => {
-                            errors += 1;
-                            warn!("Convert failed for {src_name}: {e}");
-                            if error_samples.len() < 5 {
-                                error_samples.push(format!("{src_name}: {e}"));
-                            }
-                        }
-                    }
-                }
-                let _ = tx.send(BgJobMsg::ConverterDone {
-                    converted,
-                    errors,
-                    error_samples,
-                });
-            });
-        }
-
-        if let Some(MasstaggerAction::ApplyBatch(updates)) =
-            show_masstagger_dialog(&ctx, &mut self.masstagger_dlg)
-        {
-            let mut saved = 0;
-            let mut errors = 0;
-            for (mut t, guessed) in updates {
-                apply_guessed_tags(&mut t.tags, &guessed);
-                match write_track_tags(&t.path, &t.tags) {
-                    Ok(()) => {
-                        if let Err(e) = self.db.upsert_single_track(&t) {
-                            errors += 1;
-                            warn!("Masstagger DB update failed for {}: {e}", t.path.display());
-                            self.log(format!("DB error ({}): {e}", t.path.display()));
-                        } else {
-                            saved += 1;
-                        }
-                        self.cell_cache.borrow_mut().remove(&t.id);
-                        if let Some(&idx) = self.track_index.get(&t.id) {
-                            self.tracks[idx] = t;
-                        }
-                    }
-                    Err(e) => {
-                        errors += 1;
-                        warn!("Masstagger tag write failed for {}: {e}", t.path.display());
-                        self.log(format!("Tag write error ({}): {e}", t.path.display()));
-                    }
-                }
-            }
-            self.rebuild_album_tree();
-            self.tag_draft = None;
-            self.log(format!("Masstagger updated {saved} file(s), {errors} error(s)."));
-        }
-
-        if let Some(mb_act) = show_musicbrainz_dialog(&ctx, &mut self.musicbrainz_dlg) {
-            match mb_act {
-                MbDialogAction::Search { artist, album } => {
-                    self.musicbrainz_dlg.searching = true;
-                    self.musicbrainz_dlg.error = None;
-                    self.active_bg_jobs += 1;
-                    let tx = self.bg_tx.clone();
-                    std::thread::spawn(move || {
-                        let res = crate::musicbrainz::search_releases(&artist, &album);
-                        let _ = tx.send(BgJobMsg::MbSearchDone(res));
-                    });
-                }
-                MbDialogAction::FetchDetail { mbid, fetch_cover } => {
-                    self.musicbrainz_dlg.fetching_detail = true;
-                    self.musicbrainz_dlg.error = None;
-                    self.active_bg_jobs += 1;
-                    let tx = self.bg_tx.clone();
-                    std::thread::spawn(move || {
-                        let res = crate::musicbrainz::fetch_release_details_and_cover(&mbid, fetch_cover);
-                        let _ = tx.send(BgJobMsg::MbDetailDone(res));
-                    });
-                }
-                MbDialogAction::Apply {
-                    mut tracks,
-                    release,
-                    cover_bytes,
-                } => {
-                    let tx = self.bg_tx.clone();
-                    let db_path = self.db_path.clone();
-                    self.active_bg_jobs += 1;
-                    self.log(format!(
-                        "Applying MusicBrainz release '{}' to {} track(s)...",
-                        release.title,
-                        tracks.len()
-                    ));
-                    std::thread::spawn(move || {
-                        let mut updated_tracks = Vec::new();
-                        let mut errors = Vec::new();
-                        let mut db_opt = LibraryDb::open(&db_path).ok();
-                        for (idx, t) in tracks.iter_mut().enumerate() {
-                            if t.subsong_index.is_some() || t.is_stream() {
-                                continue;
-                            }
-                            if !release.artist.trim().is_empty() {
-                                t.tags.set_single("ARTIST", release.artist.trim());
-                                t.tags.set_single("ALBUM ARTIST", release.artist.trim());
-                            }
-                            if !release.title.trim().is_empty() {
-                                t.tags.set_single("ALBUM", release.title.trim());
-                            }
-                            if !release.date.trim().is_empty() {
-                                t.tags.set_single("DATE", release.date.trim());
-                            }
-                            if !release.label.trim().is_empty() {
-                                t.tags.set_single("PUBLISHER", release.label.trim());
-                            }
-                            if let Some(mb_trk) = release.tracks.get(idx) {
-                                if !mb_trk.title.trim().is_empty() {
-                                    t.tags.set_single("TITLE", mb_trk.title.trim());
-                                }
-                                if !mb_trk.number.trim().is_empty() {
-                                    t.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
-                                }
-                                t.tags.set_single("DISCNUMBER", mb_trk.disc.to_string());
-                            }
-                            if let Err(e) = write_track_tags(&t.path, &t.tags) {
-                                errors.push(format!("{}: {e}", t.path.display()));
-                                continue;
-                            }
-                            if let Some(ref cov) = cover_bytes
-                                && let Err(e) = embed_album_art(&t.path, cov)
-                            {
-                                errors.push(format!("cover {}: {e}", t.path.display()));
-                            }
-                            if let Some(ref mut db) = db_opt
-                                && let Err(e) = db.upsert_single_track(t)
-                            {
-                                errors.push(format!("DB {}: {e}", t.path.display()));
-                            }
-                            updated_tracks.push(t.clone());
-                        }
-                        let _ = tx.send(BgJobMsg::MbApplyDone {
-                            updated_tracks,
-                            errors,
-                        });
-                    });
-                }
-            }
-        }
-
-        show_dr_report_dialog(&ctx, &mut self.dr_report_dlg);
-
-        if self.signal_path_open {
-            let mut sp_open = self.signal_path_open;
-            let playing_track = self.playing_track_id.and_then(|id| self.get_track(id));
-            let sp = self.audio.metrics.signal_path();
-            let dev_label = self
-                .active_output_device
-                .as_deref()
-                .or(self.output_device.as_deref())
-                .unwrap_or("Default Output Device");
-            draw_signal_path_popover(
-                &ctx,
-                &mut sp_open,
-                playing_track,
-                &sp,
-                &self.dsp_order,
-                dev_label,
-                &tokens,
-            );
-            self.signal_path_open = sp_open;
-        }
-
-        if let Some((url, title)) = show_open_location_dialog(&ctx, &mut self.open_location_dlg)
-            && let Some(tid) =
-                self.upsert_imported_track(std::path::Path::new(&url), title.as_deref())
-        {
-            if let Some(pl) = self.playlists.get_mut(self.active_playlist_idx)
-                && pl.auto_query.is_none()
-            {
-                if !pl.tracks.contains(&tid) {
-                    pl.tracks.push(tid);
-                    self.save_playlist_persist(self.active_playlist_idx);
-                }
-            } else if let Some(all_pl) = self.playlists.get_mut(0)
-                && !all_pl.tracks.contains(&tid)
-            {
-                all_pl.tracks.push(tid);
-                self.save_playlist_persist(0);
-            }
-            self.rebuild_visible_rows();
-            self.play_track_id(tid, None, true);
-        }
-
-        if let Some(abx_act) = show_abx_window(
-            &ctx,
-            &mut self.abx_state,
-            self.audio.metrics.state(),
-            self.audio.metrics.position_ms(),
-        ) {
-            match abx_act {
-                AbxAction::PlaySlot { track, seek_ms } => {
-                    self.abx_playback_active = true;
-                    let rg = track.replay_gain.linear_gain(
-                        self.replay_gain_mode,
-                        self.rg_preamp_db,
-                        self.rg_prevent_clipping,
-                    );
-                    self.audio.send(AudioCommand::QueueNext(None));
-                    self.audio.send(AudioCommand::PlayTrack {
-                        track: *track,
-                        replay_gain_linear: rg,
-                    });
-                    if seek_ms > 0 {
-                        self.audio.send(AudioCommand::SeekMs(seek_ms));
-                    }
-                }
-                AbxAction::Stop => {
-                    self.abx_playback_active = false;
-                    self.audio.send(AudioCommand::Stop);
-                }
-            }
-        }
-
-        show_command_palette(self, &ctx, &tokens);
+        handle_modals_and_dialogs(self, &ctx, &tokens);
 
         // Adaptive vsync FPS when visualizers/scrubbing are active; lightweight 10 Hz for time/lyrics otherwise.
         if !self.window_hidden && self.audio.metrics.state() == PlaybackState::Playing {

@@ -141,7 +141,7 @@ fn build_palette_candidates(app: &RustbarApp, query: &str) -> Vec<PaletteItem> {
         },
         PaletteItem {
             category: "Action",
-            label: if app.stop_after_current {
+            label: if app.playback.stop_after_current {
                 "Disable Stop After Current"
             } else {
                 "Enable Stop After Current"
@@ -537,14 +537,9 @@ fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
         },
         PaletteAction::NextTrack => app.play_next(),
         PaletteAction::PrevTrack => app.play_prev(),
-        PaletteAction::StopPlayback => {
-            app.stop_after_current = false;
-            app.playing_track_id = None;
-            app.playing_row_idx = None;
-            app.audio.send(AudioCommand::Stop);
-        }
+        PaletteAction::StopPlayback => app.stop_playback(),
         PaletteAction::ToggleStopAfterCurrent => {
-            app.stop_after_current = !app.stop_after_current;
+            app.playback.stop_after_current = !app.playback.stop_after_current;
             app.queue_next_track();
         }
         PaletteAction::ToggleMute => app.toggle_mute(),
@@ -555,7 +550,7 @@ fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
         PaletteAction::RescanLibrary => app.trigger_rescan(Vec::new()),
         PaletteAction::NewPlaylist => app.create_manual_playlist(),
         PaletteAction::SetPlaybackOrder(ord) => {
-            app.playback_order = ord;
+            app.playback.order = ord;
             app.rebuild_shuffle_deck();
             app.queue_next_track();
         }

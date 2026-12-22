@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::file_dialogs::{FileDialogTarget, spawn_export_playlist, spawn_pick_files};
 use crate::mini_deck::toggle_mini_mode;
-use crate::panes::{LayoutPresetKind, PaneKind};
+use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::ThemeTokens;
 use crate::window_chrome::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
@@ -164,25 +164,27 @@ pub(crate) fn draw_custom_titlebar(
 
                     ui.menu_button("View", |ui| {
                         ui.checkbox(&mut app.layout_editing_mode, "Layout Editing Mode");
-                        let mut show_spectrum = app.has_pane(PaneKind::Spectrum);
-                        if ui.checkbox(&mut show_spectrum, "Show Spectrum").changed() {
-                            app.toggle_pane_kind(PaneKind::Spectrum);
-                        }
-                        let mut show_console = app.has_pane(PaneKind::Console);
-                        if ui.checkbox(&mut show_console, "Show Console").changed() {
-                            app.toggle_pane_kind(PaneKind::Console);
-                        }
-                        ui.separator();
-                        ui.menu_button("Add Panel", |ui| {
-                            for kind in PaneKind::ALL {
-                                if ui.button(kind.label()).clicked() {
-                                    if kind.is_auxiliary() || !app.layout_editing_mode {
-                                        app.focus_or_open_pane(kind);
-                                    } else {
-                                        app.add_pane_to_tree(kind);
-                                    }
-                                    ui.close();
+                        ui.menu_button("Panels", |ui| {
+                            let pane_total = pane_count_in_tree(&app.tree);
+                            let mut draw_panel_toggle = |ui: &mut egui::Ui, kind: PaneKind| {
+                                let mut enabled = app.has_pane(kind);
+                                let can_toggle = !(enabled && pane_total <= 1);
+                                if ui
+                                    .add_enabled(
+                                        can_toggle,
+                                        egui::Checkbox::new(&mut enabled, kind.label()),
+                                    )
+                                    .changed()
+                                {
+                                    app.toggle_pane_kind(kind);
                                 }
+                            };
+                            for kind in PaneKind::AUXILIARY {
+                                draw_panel_toggle(ui, kind);
+                            }
+                            ui.separator();
+                            for kind in PaneKind::PRIMARY {
+                                draw_panel_toggle(ui, kind);
                             }
                         });
                         ui.menu_button("Layout Presets", |ui| {

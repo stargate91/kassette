@@ -1,7 +1,8 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
+use crate::insights::InsightRange;
 use crate::panes::{
-    DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_close_button,
+    DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_close_icon,
     pane_count_in_tree,
 };
 use crate::theme::ThemeTokens;
@@ -9,6 +10,19 @@ use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::format_duration_ms;
 use std::sync::Arc;
+
+fn format_relative_played_at(played_at_unix: i64, now_unix: i64) -> String {
+    let diff = now_unix.saturating_sub(played_at_unix);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86_400)
+    }
+}
 
 pub(crate) fn show_insights_pane(
     app: &mut KassetteApp,
@@ -18,12 +32,26 @@ pub(crate) fn show_insights_pane(
 ) {
     app.ensure_insights();
     let insights = Arc::clone(&app.catalog.cached_insights);
+    let active_range = app.catalog.insights_range;
 
     ui.horizontal(|ui| {
-        ui.strong("Listening Insights & Library Stats");
-        if pane_count_in_tree(&app.tree) > 1 {
-            pane_close_button(ui, action, tokens, PaneKind::Insights);
+        ui.strong("Listening Insights & History");
+        if app.catalog.insights_building || insights.range != active_range {
+            ui.spinner();
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if pane_count_in_tree(&app.tree) > 1 {
+                pane_close_icon(ui, action, tokens, PaneKind::Insights);
+            }
+            for range in InsightRange::ALL.into_iter().rev() {
+                if ui
+                    .selectable_label(active_range == range, range.label())
+                    .clicked()
+                {
+                    app.catalog.set_insights_range(range);
+                }
+            }
+        });
     });
     ui.separator();
 
@@ -72,17 +100,30 @@ pub(crate) fn show_insights_pane(
                             .inner_margin(egui::Margin::same(6))
                             .show(ui, |ui| {
                                 ui.set_width(card_w);
-                                let thumb = app.get_track(alb.sample_track_id).and_then(|t| {
-                                    app.artwork_cache
-                                        .borrow_mut()
-                                        .get_or_request_thumb_for_track(t)
-                                        .map(|(id, _)| id)
-                                });
+                                let thumb = alb
+                                    .sample_track_id
+                                    .and_then(|sid| app.get_track(sid))
+                                    .and_then(|t| {
+                                        app.artwork_cache
+                                            .borrow_mut()
+                                            .get_or_request_thumb_for_track(t)
+                                            .map(|(id, _)| id)
+                                    });
                                 ui.horizontal(|ui| {
                                     if let Some(tid) = thumb {
                                         ui.add(
                                             egui::Image::new((tid, Vec2::splat(38.0)))
                                                 .corner_radius(4.0),
+                                        );
+                                    } else {
+                                        let (r, _) =
+                                            ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                                        ui.painter().rect_filled(r, 4.0, tokens.bg_elevated);
+                                        paint_icon(
+                                            ui.painter(),
+                                            r.shrink(9.0),
+                                            IconKind::Disc,
+                                            tokens.text_muted,
                                         );
                                     }
                                     ui.vertical(|ui| {
@@ -276,6 +317,65 @@ pub(crate) fn show_insights_pane(
                     }
                 });
             });
+
+            if !insights.top_genres.is_empty() {
+                ui.add_space(8.0);
+                ui.strong("Top Genres");
+                ui.horizontal_wrapped(|ui| {
+                    for (genre, plays) in &insights.top_genres {
+                        egui::Frame::new()
+                            .fill(tokens.bg_surface)
+                            .stroke(Stroke::new(1.0, tokens.border_subtle))
+                            .corner_radius(10.0)
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("{genre} ({plays})"))
+                                        .small()
+                                        .color(tokens.text_primary),
+                                );
+                            });
+                    }
+                });
+            }
+
+            ui.add_space(8.0);
+            ui.strong("Recently Played");
+            if insights.recent_plays.is_empty() {
+                ui.label(
+                    RichText::new("Listen to tracks or radio streams to build timestamped history.")
+                        .small()
+                        .color(tokens.text_muted),
+                );
+            } else {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                for entry in &insights.recent_plays {
+                    let when = format_relative_played_at(entry.played_at_unix, now_unix);
+                    let src_badge = if entry.source == "radio" {
+                        " [Radio]"
+                    } else {
+                        ""
+                    };
+                    let lbl = format!("{} — {}{} · {when}", entry.artist, entry.title, src_badge);
+                    let can_play = entry
+                        .track_id
+                        .is_some_and(|tid| app.get_track(tid).is_some());
+                    let resp = ui.add(
+                        egui::Button::selectable(false, lbl)
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .sense(Sense::click()),
+                    );
+                    if can_play
+                        && resp.double_clicked()
+                        && let Some(tid) = entry.track_id
+                    {
+                        action.library.play_library_tracks = Some((vec![tid], Some(tid)));
+                    }
+                }
+            }
         });
 }
 

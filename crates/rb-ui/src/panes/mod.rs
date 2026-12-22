@@ -124,7 +124,7 @@ pub(crate) fn draw_library_playlist_menu(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneKind {
     AlbumList,
     AlbumGrid,
@@ -163,6 +163,24 @@ impl PaneKind {
         Self::Insights,
     ];
 
+    pub(crate) const PRIMARY: [Self; 5] = [
+        Self::PlaylistView,
+        Self::AlbumList,
+        Self::AlbumGrid,
+        Self::Facets,
+        Self::Artwork,
+    ];
+
+    pub(crate) const AUXILIARY: [Self; 7] = [
+        Self::Spectrum,
+        Self::VuMeter,
+        Self::Queue,
+        Self::Lyrics,
+        Self::RadioBrowser,
+        Self::Insights,
+        Self::Console,
+    ];
+
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::AlbumList => "Album List",
@@ -197,6 +215,14 @@ impl PaneKind {
     /// Visualizers and Console dock below the playlist view and group together as tabs.
     fn is_bottom_docked(&self) -> bool {
         matches!(self, Self::Spectrum | Self::Console | Self::VuMeter)
+    }
+
+    /// Utility tool panes (Queue, Lyrics, Radio, Insights) tab with peers or Artwork when opened.
+    fn is_side_tool(&self) -> bool {
+        matches!(
+            self,
+            Self::Queue | Self::Lyrics | Self::RadioBrowser | Self::Insights
+        )
     }
 }
 
@@ -404,52 +430,72 @@ fn replace_tile_in_parent(tree: &mut Tree<PaneKind>, old_id: TileId, new_id: Til
     }
 }
 
+fn tab_alongside_tile(tree: &mut Tree<PaneKind>, existing_id: TileId, kind: PaneKind) {
+    let new_id = tree.tiles.insert_pane(kind);
+    if let Some(parent_id) = tree.tiles.parent_of(existing_id)
+        && let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(parent_id)
+    {
+        tabs.add_child(new_id);
+        tabs.set_active(new_id);
+        return;
+    }
+    // Create empty wrapper first so parent_of(existing_id) remains unambiguous during replacement.
+    let tabs_id = tree.tiles.insert_tab_tile(Vec::new());
+    replace_tile_in_parent(tree, existing_id, tabs_id);
+    if let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(tabs_id) {
+        tabs.add_child(existing_id);
+        tabs.add_child(new_id);
+        tabs.set_active(new_id);
+    }
+}
+
+fn dock_below_playlist(tree: &mut Tree<PaneKind>, kind: PaneKind) -> bool {
+    let Some(playlist_id) = find_pane_id(tree, |k| *k == PaneKind::PlaylistView) else {
+        return false;
+    };
+    let new_id = tree.tiles.insert_pane(kind);
+    if let Some(parent_id) = tree.tiles.parent_of(playlist_id)
+        && let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get_mut(parent_id)
+        && linear.dir == LinearDir::Vertical
+        && let Some(pos) = linear.children.iter().position(|&id| id == playlist_id)
+    {
+        let pl_share = linear.shares[playlist_id];
+        linear.children.insert(pos + 1, new_id);
+        linear.shares.set_share(playlist_id, pl_share * 0.78);
+        linear.shares.set_share(new_id, pl_share * 0.22);
+        return true;
+    }
+    let vert_id = tree.tiles.insert_vertical_tile(Vec::new());
+    replace_tile_in_parent(tree, playlist_id, vert_id);
+    if let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get_mut(vert_id) {
+        linear.add_child(playlist_id);
+        linear.add_child(new_id);
+        linear.shares.set_share(playlist_id, 0.78);
+        linear.shares.set_share(new_id, 0.22);
+    }
+    true
+}
+
 pub(crate) fn add_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) {
     if kind.is_bottom_docked() {
         // Tab alongside an existing bottom-docked pane (Spectrum / Console / VuMeter) if present.
         if let Some(existing_id) = find_pane_id(tree, |k| k.is_bottom_docked()) {
-            let new_id = tree.tiles.insert_pane(kind);
-            if let Some(parent_id) = tree.tiles.parent_of(existing_id)
-                && let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(parent_id)
-            {
-                tabs.add_child(new_id);
-                tabs.set_active(new_id);
-                return;
-            }
-            // Create empty wrapper first so parent_of(existing_id) remains unambiguous during replacement.
-            let tabs_id = tree.tiles.insert_tab_tile(Vec::new());
-            replace_tile_in_parent(tree, existing_id, tabs_id);
-            if let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(tabs_id) {
-                tabs.add_child(existing_id);
-                tabs.add_child(new_id);
-                tabs.set_active(new_id);
-            }
+            tab_alongside_tile(tree, existing_id, kind);
             return;
         }
-
-        // Otherwise dock neatly below the PlaylistView pane instead of creating an extra column.
-        if let Some(playlist_id) = find_pane_id(tree, |k| *k == PaneKind::PlaylistView) {
-            let new_id = tree.tiles.insert_pane(kind);
-            if let Some(parent_id) = tree.tiles.parent_of(playlist_id)
-                && let Some(Tile::Container(Container::Linear(linear))) =
-                    tree.tiles.get_mut(parent_id)
-                && linear.dir == LinearDir::Vertical
-                && let Some(pos) = linear.children.iter().position(|&id| id == playlist_id)
-            {
-                let pl_share = linear.shares[playlist_id];
-                linear.children.insert(pos + 1, new_id);
-                linear.shares.set_share(playlist_id, pl_share * 0.78);
-                linear.shares.set_share(new_id, pl_share * 0.22);
-                return;
-            }
-            let vert_id = tree.tiles.insert_vertical_tile(Vec::new());
-            replace_tile_in_parent(tree, playlist_id, vert_id);
-            if let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get_mut(vert_id) {
-                linear.add_child(playlist_id);
-                linear.add_child(new_id);
-                linear.shares.set_share(playlist_id, 0.78);
-                linear.shares.set_share(new_id, 0.22);
-            }
+        if dock_below_playlist(tree, kind) {
+            return;
+        }
+    } else if kind.is_side_tool() {
+        // Tab alongside another tool pane or Artwork (matching Cover Grid / Facets presets),
+        // or dock cleanly below PlaylistView when no side target exists (e.g., Compact Player).
+        if let Some(existing_id) =
+            find_pane_id(tree, |k| k.is_side_tool() || *k == PaneKind::Artwork)
+        {
+            tab_alongside_tile(tree, existing_id, kind);
+            return;
+        }
+        if dock_below_playlist(tree, kind) {
             return;
         }
     }
@@ -610,6 +656,28 @@ mod tests {
 
         toggle_pane_in_tree(&mut tree, PaneKind::Spectrum);
         assert!(find_pane_id(&tree, |k| *k == PaneKind::Spectrum).is_none());
+    }
+
+    #[test]
+    fn toggle_side_tool_tabs_alongside_artwork_and_toggles_off() {
+        let mut tree = default_layout_tree();
+        let art_id = find_pane_id(&tree, |k| *k == PaneKind::Artwork).expect("artwork exists");
+
+        toggle_pane_in_tree(&mut tree, PaneKind::Lyrics);
+        let lyr_id = find_pane_id(&tree, |k| *k == PaneKind::Lyrics).expect("lyrics added");
+        let tabs_id = tree.tiles.parent_of(lyr_id).expect("tabs wrapper");
+        assert_eq!(tree.tiles.parent_of(art_id), Some(tabs_id));
+        assert!(matches!(
+            tree.tiles.get(tabs_id),
+            Some(Tile::Container(Container::Tabs(_)))
+        ));
+
+        toggle_pane_in_tree(&mut tree, PaneKind::RadioBrowser);
+        let rad_id = find_pane_id(&tree, |k| *k == PaneKind::RadioBrowser).expect("radio added");
+        assert_eq!(tree.tiles.parent_of(rad_id), Some(tabs_id));
+
+        toggle_pane_in_tree(&mut tree, PaneKind::Lyrics);
+        assert!(find_pane_id(&tree, |k| *k == PaneKind::Lyrics).is_none());
     }
 
     #[test]

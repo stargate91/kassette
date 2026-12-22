@@ -1,17 +1,14 @@
 use super::BgJobMsg;
 use crossbeam_channel::{Sender, unbounded};
 use rb_core::{Playlist, TrackId};
-use rb_library::LibraryDb;
+use rb_library::{LibraryDb, PlayHistoryRecord};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use tracing::{error, warn};
 
 pub(crate) enum DbWriteMsg {
     SavePlaylist(Playlist),
-    IncrementPlayCount {
-        track_id: TrackId,
-        played_at_unix: i64,
-    },
+    RecordPlay(PlayHistoryRecord),
     ResetTracksPlayCount(Vec<TrackId>),
     SetTracksRating(Vec<TrackId>, Option<u8>),
     RemoveLibraryRoot {
@@ -64,15 +61,9 @@ pub(crate) fn spawn_playlist_writer(
                                 )));
                             }
                         }
-                        DbWriteMsg::IncrementPlayCount {
-                            track_id,
-                            played_at_unix,
-                        } => {
-                            if let Err(e) = db.increment_play_count_at(track_id, played_at_unix) {
-                                warn!(
-                                    "Failed to increment play_count for track {}: {e}",
-                                    track_id.0
-                                );
+                        DbWriteMsg::RecordPlay(event) => {
+                            if let Err(e) = db.record_play_event(&event) {
+                                warn!("Failed to persist play history event: {e}");
                             }
                         }
                         DbWriteMsg::ResetTracksPlayCount(ids) => {

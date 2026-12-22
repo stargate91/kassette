@@ -35,6 +35,9 @@ impl Drop for KassetteApp {
     fn drop(&mut self) {
         self.scrobble_tracker
             .on_stop_or_clear(&self.lastfm, self.scrobble_tx.as_ref());
+        if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
+            self.record_completed_play(done);
+        }
         if let Some(ref tx) = self.scrobble_tx {
             let _ = tx.send(crate::jobs::ScrobbleCmd::Shutdown);
         }

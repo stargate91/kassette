@@ -2,7 +2,7 @@ use crate::album_cards::{
     AlbumCard, ArtistCard, build_album_cards, build_artist_cards, tracks_matching_album,
 };
 use crate::cell_cache::CellCache;
-use crate::insights::{ListeningInsights, compute_listening_insights};
+use crate::insights::{InsightRange, ListeningInsights, compute_listening_insights};
 use crate::jobs::{
     BgJobMsg, spawn_rebuild_album_cards, spawn_rebuild_album_tree, spawn_rebuild_insights,
 };
@@ -36,6 +36,7 @@ pub(crate) struct LibraryCatalog {
     pub(crate) album_cards_building: bool,
     pub(crate) album_cards_gen: u64,
     pub(crate) cached_insights: Arc<ListeningInsights>,
+    pub(crate) insights_range: InsightRange,
     pub(crate) insights_dirty: bool,
     pub(crate) insights_building: bool,
     pub(crate) insights_gen: u64,
@@ -64,6 +65,7 @@ impl LibraryCatalog {
             album_cards_building: false,
             album_cards_gen: 1,
             cached_insights: Arc::new(ListeningInsights::default()),
+            insights_range: InsightRange::AllTime,
             insights_dirty: true,
             insights_building: false,
             insights_gen: 1,
@@ -250,18 +252,46 @@ impl LibraryCatalog {
         }
     }
 
-    pub(crate) fn ensure_insights(&mut self, bg_tx: &Sender<BgJobMsg>) {
+    pub(crate) fn ensure_insights(
+        &mut self,
+        db: &rb_library::LibraryDb,
+        db_path: &std::path::Path,
+        bg_tx: &Sender<BgJobMsg>,
+    ) {
         if !self.insights_dirty || self.insights_building {
             return;
         }
+        let range = self.insights_range;
         if self.tracks.len() <= 1000 {
-            self.cached_insights = Arc::new(compute_listening_insights(&self.tracks));
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let hist = db.summarize_play_history(range.since_unix(now_unix), 35).ok();
+            self.cached_insights = Arc::new(compute_listening_insights(
+                &self.tracks,
+                hist.as_ref(),
+                range,
+            ));
             self.insights_dirty = false;
             self.insights_building = false;
         } else {
             self.insights_building = true;
             let lib_tracks = self.library_snapshot();
-            spawn_rebuild_insights(self.insights_gen, lib_tracks, bg_tx.clone());
+            spawn_rebuild_insights(
+                self.insights_gen,
+                lib_tracks,
+                db_path.to_path_buf(),
+                range,
+                bg_tx.clone(),
+            );
+        }
+    }
+
+    pub(crate) fn set_insights_range(&mut self, range: InsightRange) {
+        if self.insights_range != range {
+            self.insights_range = range;
+            self.invalidate_insights();
         }
     }
 

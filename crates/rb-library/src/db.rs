@@ -7,6 +7,47 @@ use std::path::{Path, PathBuf};
 /// Cached PNG thumbnail bytes and optional dominant `[r, g, b]` accent color.
 pub type CachedArtworkThumb = (Vec<u8>, Option<[u8; 3]>);
 
+/// Event payload recorded into the persistent `play_history` table (and optionally `tracks.play_count`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayHistoryRecord {
+    pub track_id: Option<TrackId>,
+    pub artist: String,
+    pub album_artist: Option<String>,
+    pub title: String,
+    pub album: Option<String>,
+    pub genre: Option<String>,
+    pub duration_ms: u64,
+    pub played_at_unix: i64,
+    pub source: String,
+    pub increment_track: bool,
+}
+
+/// Persisted row returned from `play_history`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayHistoryEntry {
+    pub id: i64,
+    pub track_id: Option<TrackId>,
+    pub artist: String,
+    pub album_artist: Option<String>,
+    pub title: String,
+    pub album: Option<String>,
+    pub genre: Option<String>,
+    pub duration_ms: u64,
+    pub played_at_unix: i64,
+    pub source: String,
+}
+
+/// Aggregated statistics computed directly from `play_history` within an optional time window.
+#[derive(Debug, Clone, Default)]
+pub struct PlayHistorySummary {
+    pub total_plays: u64,
+    pub total_listened_ms: u64,
+    pub top_artists: Vec<(String, u64, Option<TrackId>)>,
+    pub top_albums: Vec<(String, String, u64, Option<TrackId>)>,
+    pub top_genres: Vec<(String, u64)>,
+    pub recent: Vec<PlayHistoryEntry>,
+}
+
 /// Offline-queued Last.fm scrobble entry (never includes `album_artist`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingScrobble {
@@ -23,6 +64,16 @@ pub struct PendingScrobble {
     pub last_attempt_unix: Option<i64>,
 }
 
+/// Current SQLite schema version (`PRAGMA user_version`).
+///
+/// Bump this whenever a new entry is appended to [`MIGRATIONS`].
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+type MigrationFn = fn(&Connection) -> Result<(), LibraryError>;
+
+/// Ordered, sequential schema migrations keyed by their target `user_version`.
+const MIGRATIONS: &[(u32, MigrationFn)] = &[(1, migrate_v1)];
+
 /// SQLite-backed music library store (tracks, tags, playlists, cached waveforms and lyrics).
 pub struct LibraryDb {
     pub(crate) conn: Connection,
@@ -34,19 +85,26 @@ impl LibraryDb {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.init_schema()?;
         Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self, LibraryError> {
         let conn = Connection::open_in_memory()?;
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.init_schema()?;
         Ok(db)
     }
 
-    fn init_schema(&self) -> Result<(), LibraryError> {
+    /// Returns the database's current `PRAGMA user_version`.
+    pub fn schema_version(&self) -> Result<u32, LibraryError> {
+        self.conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(LibraryError::from)
+    }
+
+    fn init_schema(&mut self) -> Result<(), LibraryError> {
         self.conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -55,7 +113,60 @@ impl LibraryDb {
             PRAGMA temp_store = MEMORY;
             PRAGMA cache_size = -16384;
             PRAGMA foreign_keys = ON;
+            ",
+        )?;
 
+        let mut version = self.schema_version()?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(LibraryError::UnsupportedSchemaVersion {
+                found: version,
+                supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+
+        for &(target_version, migrate) in MIGRATIONS {
+            if version >= target_version {
+                continue;
+            }
+            let tx = self.conn.transaction()?;
+            migrate(&tx)?;
+            tx.pragma_update(None, "user_version", target_version)?;
+            tx.commit()?;
+            version = target_version;
+        }
+
+        Ok(())
+    }
+}
+
+/// Adds `column` with SQL `definition` to `table` if it does not already exist.
+/// Returns `Ok(true)` when the column was added, or `Ok(false)` if already present.
+#[allow(dead_code)]
+pub(crate) fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<bool, LibraryError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let existing: String = row.get(1)?;
+        if existing.eq_ignore_ascii_case(column) {
+            return Ok(false);
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    conn.execute_batch(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+    ))?;
+    Ok(true)
+}
+
+fn migrate_v1(conn: &Connection) -> Result<(), LibraryError> {
+    conn.execute_batch(
+        "
             CREATE TABLE IF NOT EXISTS library_roots (
                 path TEXT PRIMARY KEY
             );
@@ -137,10 +248,28 @@ impl LibraryDb {
                 last_error TEXT,
                 last_attempt_unix INTEGER
             );
+
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+                artist TEXT NOT NULL,
+                album_artist TEXT,
+                title TEXT NOT NULL,
+                album TEXT,
+                genre TEXT,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                played_at_unix INTEGER NOT NULL,
+                source TEXT NOT NULL DEFAULT 'local',
+                UNIQUE(played_at_unix, artist, title)
+            );
+            CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at_unix DESC);
+            CREATE INDEX IF NOT EXISTS idx_play_history_track_id ON play_history(track_id);
             ",
-        )?;
-        Ok(())
-    }
+    )?;
+    Ok(())
+}
+
+impl LibraryDb {
 
     pub fn add_root(&self, root: &Path) -> Result<(), LibraryError> {
         self.conn.execute(
@@ -283,17 +412,167 @@ impl LibraryDb {
         Ok(())
     }
 
+    pub fn record_play_event(&mut self, event: &PlayHistoryRecord) -> Result<(), LibraryError> {
+        let tx = self.conn.transaction()?;
+        if event.increment_track
+            && let Some(track_id) = event.track_id
+        {
+            tx.execute(
+                "UPDATE tracks SET play_count = play_count + 1, last_played_unix = ?2 WHERE id = ?1",
+                params![track_id.0, event.played_at_unix],
+            )?;
+        }
+        fn clean_opt(opt: &Option<String>) -> Option<&str> {
+            opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO play_history (
+                track_id, artist, album_artist, title, album, genre,
+                duration_ms, played_at_unix, source
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                event.track_id.map(|t| t.0),
+                event.artist.trim(),
+                clean_opt(&event.album_artist),
+                event.title.trim(),
+                clean_opt(&event.album),
+                clean_opt(&event.genre),
+                event.duration_ms as i64,
+                event.played_at_unix,
+                event.source.trim(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn summarize_play_history(
+        &self,
+        since_unix: Option<i64>,
+        recent_limit: usize,
+    ) -> Result<PlayHistorySummary, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, track_id, artist, album_artist, title, album, genre,
+                    duration_ms, played_at_unix, source
+             FROM play_history
+             WHERE (?1 IS NULL OR played_at_unix >= ?1)
+             ORDER BY played_at_unix DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![since_unix], |r| {
+            Ok(PlayHistoryEntry {
+                id: r.get(0)?,
+                track_id: r.get::<_, Option<i64>>(1)?.map(TrackId),
+                artist: r.get(2)?,
+                album_artist: r.get(3)?,
+                title: r.get(4)?,
+                album: r.get(5)?,
+                genre: r.get(6)?,
+                duration_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                played_at_unix: r.get(8)?,
+                source: r.get(9)?,
+            })
+        })?;
+
+        struct AlbumCountSlot {
+            artist: String,
+            album: String,
+            plays: u64,
+            sample_track_id: Option<TrackId>,
+        }
+        let mut summary = PlayHistorySummary::default();
+        let mut artist_counts: HashMap<String, (String, u64, Option<TrackId>)> = HashMap::new();
+        let mut album_counts: HashMap<(String, String), AlbumCountSlot> = HashMap::new();
+        let mut genre_counts: HashMap<String, (String, u64)> = HashMap::new();
+
+        for row in rows {
+            let entry = row?;
+            summary.total_plays += 1;
+            summary.total_listened_ms = summary.total_listened_ms.saturating_add(entry.duration_ms);
+
+            let primary_artist_raw = entry
+                .album_artist
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(entry.artist.trim());
+            let primary_artist = primary_artist_raw
+                .split("; ")
+                .next()
+                .unwrap_or(primary_artist_raw)
+                .trim();
+            if !primary_artist.is_empty() {
+                let a_key = primary_artist.to_ascii_lowercase();
+                let a_slot = artist_counts
+                    .entry(a_key)
+                    .or_insert_with(|| (primary_artist.to_string(), 0, entry.track_id));
+                a_slot.1 += 1;
+                if a_slot.2.is_none() {
+                    a_slot.2 = entry.track_id;
+                }
+
+                if let Some(alb) = entry.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let alb_key = (primary_artist.to_ascii_lowercase(), alb.to_ascii_lowercase());
+                    let alb_slot = album_counts.entry(alb_key).or_insert_with(|| AlbumCountSlot {
+                        artist: primary_artist.to_string(),
+                        album: alb.to_string(),
+                        plays: 0,
+                        sample_track_id: entry.track_id,
+                    });
+                    alb_slot.plays += 1;
+                    if alb_slot.sample_track_id.is_none() {
+                        alb_slot.sample_track_id = entry.track_id;
+                    }
+                }
+            }
+
+            if let Some(genre_raw) = entry.genre.as_deref() {
+                for g in TagMap::split_multi_value_iter(genre_raw) {
+                    let g_key = g.to_ascii_lowercase();
+                    let g_slot = genre_counts.entry(g_key).or_insert_with(|| (g.to_string(), 0));
+                    g_slot.1 += 1;
+                }
+            }
+
+            if summary.recent.len() < recent_limit {
+                summary.recent.push(entry);
+            }
+        }
+
+        let mut artists: Vec<_> = artist_counts.into_values().collect();
+        artists.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        artists.truncate(10);
+        summary.top_artists = artists;
+
+        let mut albums: Vec<_> = album_counts
+            .into_values()
+            .map(|s| (s.artist, s.album, s.plays, s.sample_track_id))
+            .collect();
+        albums.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        albums.truncate(10);
+        summary.top_albums = albums;
+
+        let mut genres: Vec<_> = genre_counts.into_values().collect();
+        genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        genres.truncate(8);
+        summary.top_genres = genres;
+
+        Ok(summary)
+    }
+
     pub fn reset_tracks_play_count_batch(&mut self, ids: &[TrackId]) -> Result<(), LibraryError> {
         if ids.is_empty() {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
         {
-            let mut stmt = tx.prepare_cached(
+            let mut reset_stmt = tx.prepare_cached(
                 "UPDATE tracks SET play_count = 0, last_played_unix = NULL WHERE id = ?1",
             )?;
+            let mut del_hist_stmt =
+                tx.prepare_cached("DELETE FROM play_history WHERE track_id = ?1")?;
             for &tid in ids {
-                stmt.execute(params![tid.0])?;
+                reset_stmt.execute(params![tid.0])?;
+                del_hist_stmt.execute(params![tid.0])?;
             }
         }
         tx.commit()?;

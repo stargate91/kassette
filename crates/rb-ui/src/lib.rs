@@ -313,7 +313,8 @@ impl KassetteApp {
     }
 
     pub(crate) fn ensure_insights(&mut self) {
-        self.catalog.ensure_insights(&self.bg_tx);
+        self.catalog
+            .ensure_insights(&self.db, &self.db_path, &self.bg_tx);
     }
 
     pub(crate) fn ensure_waveform(&mut self, tid: TrackId) {
@@ -353,27 +354,43 @@ impl KassetteApp {
         }
     }
 
-    pub(crate) fn record_track_play(&mut self, tid: TrackId) {
-        if !self.catalog.contains(tid) {
+    pub(crate) fn record_completed_play(&mut self, play: crate::playback::CompletedPlay) {
+        if let Some(tid) = play.track_id
+            && !self.catalog.contains(tid)
+        {
             return;
         }
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
+        let inc_tid = play.increment_track.then_some(play.track_id).flatten();
+        let event = rb_library::PlayHistoryRecord {
+            track_id: play.track_id,
+            artist: play.artist,
+            album_artist: play.album_artist,
+            title: play.title,
+            album: play.album,
+            genre: play.genre,
+            duration_ms: play.duration_ms,
+            played_at_unix: now_unix,
+            source: play.source.to_string(),
+            increment_track: play.increment_track,
+        };
         let queued = self.enqueue_db_write(
-            DbWriteMsg::IncrementPlayCount {
-                track_id: tid,
-                played_at_unix: now_unix,
-            },
-            "play count increment",
+            DbWriteMsg::RecordPlay(event.clone()),
+            "play history record",
         );
-        if !queued && let Err(e) = self.db.increment_play_count_at(tid, now_unix) {
-            tracing::warn!("Failed to increment play_count for track {}: {e}", tid.0);
+        if !queued && let Err(e) = self.db.record_play_event(&event) {
+            tracing::warn!("Failed to record play event: {e}");
             return;
         }
-        self.catalog.increment_play_count_in_memory(tid, now_unix);
-        self.playlist.mark_all_autoplaylists_stale();
+        if let Some(tid) = inc_tid {
+            self.catalog.increment_play_count_in_memory(tid, now_unix);
+            self.playlist.mark_all_autoplaylists_stale();
+        } else {
+            self.catalog.invalidate_insights();
+        }
     }
 
     pub(crate) fn reset_tracks_play_count(&mut self, ids: &[TrackId]) {

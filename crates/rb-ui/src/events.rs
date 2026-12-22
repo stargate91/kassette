@@ -18,14 +18,16 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
 
     let st = app.audio.metrics.state();
     if st == PlaybackState::Stopped {
-        app.playback.play_tracker.on_stop_or_clear();
+        if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
+            app.record_completed_play(done);
+        }
         app.refresh_active_autoplaylist_if_stale();
-    } else if let Some(tid) = app
+    } else if let Some(done) = app
         .playback
         .play_tracker
         .tick(st, app.playback.abx_playback_active)
     {
-        app.record_track_play(tid);
+        app.record_completed_play(done);
     }
     app.scrobble_tracker.tick(
         st,
@@ -137,11 +139,9 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 app.ensure_waveform(tid);
                 app.ensure_dock_artwork(tid);
                 if let Some(t) = app.get_track(tid).cloned() {
-                    app.playback.play_tracker.on_track_started(
-                        tid,
-                        t.effective_duration_ms(),
-                        t.is_stream(),
-                    );
+                    if let Some(done) = app.playback.play_tracker.on_track_started(&t) {
+                        app.record_completed_play(done);
+                    }
                     app.scrobble_tracker.on_track_started(
                         &t,
                         &app.lastfm,
@@ -173,6 +173,9 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                     && app.playback.playing_track_id == Some(track_id)
                 {
                     if !app.playback.abx_playback_active {
+                        if let Some(done) = app.playback.play_tracker.on_stream_metadata(&t) {
+                            app.record_completed_play(done);
+                        }
                         app.scrobble_tracker.on_stream_metadata(
                             &t,
                             &app.lastfm,
@@ -204,6 +207,9 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if app.playback.on_track_finished_stop_check() {
                     app.scrobble_tracker
                         .on_stop_or_clear(&app.lastfm, app.scrobble_tx.as_ref());
+                    if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
+                        app.record_completed_play(done);
+                    }
                     app.refresh_active_autoplaylist_if_stale();
                     app.log("Stopped playback (Stop After Current).");
                 }

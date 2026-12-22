@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::lyrics::LyricLine;
-use crate::panes::PendingAction;
+use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
@@ -79,6 +79,9 @@ pub(crate) fn show_lyrics_pane(
         }
         if app.lyrics.is_synced {
             ui.label(RichText::new("Synced").small().color(tokens.accent));
+        }
+        if pane_count_in_tree(&app.tree) > 1 {
+            pane_close_button(ui, action, tokens, PaneKind::Lyrics);
         }
     });
     ui.separator();

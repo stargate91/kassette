@@ -19,16 +19,83 @@ pub(crate) fn compute_play_count_threshold_ms(duration_ms: u64, is_stream: bool)
     half.clamp(MIN_PLAY_COUNT_WAIT_MS.min(duration_ms), MAX_PLAY_COUNT_WAIT_MS)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompletedPlay {
+    pub(crate) track_id: Option<TrackId>,
+    pub(crate) artist: String,
+    pub(crate) album_artist: Option<String>,
+    pub(crate) title: String,
+    pub(crate) album: Option<String>,
+    pub(crate) genre: Option<String>,
+    pub(crate) duration_ms: u64,
+    pub(crate) source: &'static str,
+    pub(crate) increment_track: bool,
+}
+
 #[derive(Debug, Clone)]
 struct ActivePlaySession {
     track_id: TrackId,
+    artist: String,
+    album_artist: Option<String>,
+    title: String,
+    album: Option<String>,
+    genre: Option<String>,
+    duration_ms: u64,
+    is_stream: bool,
     listened_ms: u64,
     threshold_ms: u64,
     counted: bool,
 }
 
-/// Tracks active listening time so `play_count` increments after a real listening threshold
-/// instead of on instant track start/skip.
+fn non_empty_opt(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn build_session(track: &Track, is_stream: bool) -> ActivePlaySession {
+    let duration_ms = track.effective_duration_ms();
+    let artist = rb_titlefmt::resolve_field("artist", track).text;
+    let album_artist = non_empty_opt(&rb_titlefmt::resolve_field("album artist", track).text)
+        .filter(|aa| aa != artist.trim());
+    let title = rb_titlefmt::resolve_field("title", track).text;
+    let album = non_empty_opt(&rb_titlefmt::resolve_field("album", track).text);
+    let genre = track
+        .tags
+        .get_all("GENRE")
+        .iter()
+        .flat_map(|v| rb_core::TagMap::split_multi_value_iter(v))
+        .collect::<Vec<_>>()
+        .join("; ");
+    ActivePlaySession {
+        track_id: track.id,
+        artist: if artist.trim().is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            artist.trim().to_string()
+        },
+        album_artist,
+        title: if title.trim().is_empty() {
+            track
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Unknown Track")
+                .to_string()
+        } else {
+            title.trim().to_string()
+        },
+        album,
+        genre: non_empty_opt(&genre),
+        duration_ms,
+        is_stream,
+        listened_ms: 0,
+        threshold_ms: compute_play_count_threshold_ms(duration_ms, is_stream),
+        counted: false,
+    }
+}
+
+/// Tracks active listening time so `play_count` and `play_history` record after a real
+/// listening threshold (for both local tracks and live radio ICY segments).
 #[derive(Default)]
 pub(crate) struct PlayCountTracker {
     active: Option<ActivePlaySession>,
@@ -36,17 +103,21 @@ pub(crate) struct PlayCountTracker {
 }
 
 impl PlayCountTracker {
-    pub(crate) fn on_track_started(&mut self, track_id: TrackId, duration_ms: u64, is_stream: bool) {
+    pub(crate) fn on_track_started(&mut self, track: &Track) -> Option<CompletedPlay> {
+        let prev = self.finalize_pending_stream();
         self.last_tick = Some(Instant::now());
-        self.active = Some(ActivePlaySession {
-            track_id,
-            listened_ms: 0,
-            threshold_ms: compute_play_count_threshold_ms(duration_ms, is_stream),
-            counted: false,
-        });
+        self.active = Some(build_session(track, track.is_stream()));
+        prev
     }
 
-    pub(crate) fn tick(&mut self, state: PlaybackState, abx_active: bool) -> Option<TrackId> {
+    pub(crate) fn on_stream_metadata(&mut self, track: &Track) -> Option<CompletedPlay> {
+        let prev = self.finalize_pending_stream();
+        self.last_tick = Some(Instant::now());
+        self.active = Some(build_session(track, true));
+        prev
+    }
+
+    pub(crate) fn tick(&mut self, state: PlaybackState, abx_active: bool) -> Option<CompletedPlay> {
         let now = Instant::now();
         let dt_ms = self
             .last_tick
@@ -62,22 +133,52 @@ impl PlayCountTracker {
         state: PlaybackState,
         abx_active: bool,
         dt_ms: u64,
-    ) -> Option<TrackId> {
+    ) -> Option<CompletedPlay> {
         if state != PlaybackState::Playing || abx_active {
             return None;
         }
         let sess = self.active.as_mut()?;
         sess.listened_ms = sess.listened_ms.saturating_add(dt_ms);
-        if sess.counted || sess.listened_ms < sess.threshold_ms {
+        if sess.is_stream || sess.counted || sess.listened_ms < sess.threshold_ms {
             return None;
         }
         sess.counted = true;
-        Some(sess.track_id)
+        Some(CompletedPlay {
+            track_id: Some(sess.track_id),
+            artist: sess.artist.clone(),
+            album_artist: sess.album_artist.clone(),
+            title: sess.title.clone(),
+            album: sess.album.clone(),
+            genre: sess.genre.clone(),
+            duration_ms: sess.duration_ms,
+            source: "local",
+            increment_track: true,
+        })
     }
 
-    pub(crate) fn on_stop_or_clear(&mut self) {
+    pub(crate) fn on_stop_or_clear(&mut self) -> Option<CompletedPlay> {
+        let prev = self.finalize_pending_stream();
         self.active = None;
         self.last_tick = None;
+        prev
+    }
+
+    fn finalize_pending_stream(&mut self) -> Option<CompletedPlay> {
+        let sess = self.active.take()?;
+        if !sess.is_stream || sess.counted || sess.listened_ms < sess.threshold_ms {
+            return None;
+        }
+        Some(CompletedPlay {
+            track_id: Some(sess.track_id),
+            artist: sess.artist,
+            album_artist: sess.album_artist,
+            title: sess.title,
+            album: sess.album,
+            genre: sess.genre,
+            duration_ms: sess.listened_ms,
+            source: "radio",
+            increment_track: false,
+        })
     }
 }
 
@@ -522,6 +623,9 @@ impl KassetteApp {
     pub(crate) fn stop_playback(&mut self) {
         self.scrobble_tracker
             .on_stop_or_clear(&self.lastfm, self.scrobble_tx.as_ref());
+        if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
+            self.record_completed_play(done);
+        }
         self.playback.clear_playing();
         self.audio.send(AudioCommand::Stop);
         self.refresh_active_autoplaylist_if_stale();
@@ -711,26 +815,82 @@ mod tests {
         assert_eq!(compute_play_count_threshold_ms(2_000, false), 2_000);
         assert_eq!(compute_play_count_threshold_ms(0, true), 30_000);
 
+        let make_local = |id: i64| -> Track {
+            let mut tags = rb_core::TagMap::new();
+            tags.set_single("ARTIST", "Artist");
+            tags.set_single("TITLE", format!("Song {id}"));
+            Track {
+                id: TrackId(id),
+                path: std::path::PathBuf::from(format!("/music/{id}.flac")),
+                subsong_index: None,
+                start_ms: None,
+                end_ms: None,
+                file_size: 1000,
+                modified_unix_secs: 0,
+                added_unix_secs: 0,
+                last_played_unix_secs: None,
+                audio: rb_core::AudioProperties {
+                    duration_ms: 10_000,
+                    ..Default::default()
+                },
+                replay_gain: rb_core::ReplayGainInfo::default(),
+                tags,
+                rating: None,
+                play_count: 0,
+                in_library: true,
+            }
+        };
+
         let mut tracker = PlayCountTracker::default();
-        tracker.on_track_started(TrackId(1), 10_000, false); // 5s threshold
+        let t1 = make_local(1);
+        let t2 = make_local(2);
+        assert!(tracker.on_track_started(&t1).is_none()); // 5s threshold
         assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 3_000), None);
         assert_eq!(tracker.advance_ms(PlaybackState::Paused, false, 10_000), None);
         assert_eq!(tracker.advance_ms(PlaybackState::Playing, true, 10_000), None);
         // Skipping early discards without counting:
-        tracker.on_track_started(TrackId(2), 10_000, false);
+        assert!(tracker.on_track_started(&t2).is_none());
         assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 4_000), None);
-        assert_eq!(
-            tracker.advance_ms(PlaybackState::Playing, false, 1_500),
-            Some(TrackId(2))
-        );
+        let done = tracker
+            .advance_ms(PlaybackState::Playing, false, 1_500)
+            .expect("t2 completes at 5.5s");
+        assert_eq!(done.track_id, Some(TrackId(2)));
+        assert!(done.increment_track);
+        assert_eq!(done.source, "local");
         // Only counts once per session:
         assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 5_000), None);
         // Repeating the same track starts a fresh session:
-        tracker.on_track_started(TrackId(2), 10_000, false);
-        assert_eq!(
-            tracker.advance_ms(PlaybackState::Playing, false, 5_000),
-            Some(TrackId(2))
+        assert!(tracker.on_track_started(&t2).is_none());
+        let rep = tracker
+            .advance_ms(PlaybackState::Playing, false, 5_000)
+            .expect("repeat counts again");
+        assert_eq!(rep.track_id, Some(TrackId(2)));
+
+        // Radio ICY segment records on next metadata if listened >= 30s:
+        let mut radio = Track::new_stream(
+            std::path::PathBuf::from("https://radio.example.com/live"),
+            Some("Station"),
         );
+        radio.id = TrackId(99);
+        assert!(tracker.on_track_started(&radio).is_none());
+        radio.tags.set_single("ARTIST", "Alpha");
+        radio.tags.set_single("TITLE", "First");
+        // Switching away before 30s discards placeholder:
+        assert!(tracker.on_stream_metadata(&radio).is_none());
+        assert_eq!(
+            tracker.advance_ms(PlaybackState::Playing, false, 35_000),
+            None
+        );
+        radio.tags.set_single("ARTIST", "Beta");
+        radio.tags.set_single("TITLE", "Second");
+        let seg = tracker
+            .on_stream_metadata(&radio)
+            .expect("radio segment >= 30s recorded on switch");
+        assert_eq!(seg.artist, "Alpha");
+        assert_eq!(seg.title, "First");
+        assert_eq!(seg.duration_ms, 35_000);
+        assert_eq!(seg.source, "radio");
+        assert!(!seg.increment_track);
     }
 
     #[test]

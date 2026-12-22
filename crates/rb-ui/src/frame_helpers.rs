@@ -203,6 +203,9 @@ impl KassetteApp {
                 self.bg_tx.clone(),
             );
         }
+        if pref_actions.pick_artist_art_folder {
+            spawn_pick_folder(FileDialogTarget::PickArtistArtFolder, self.bg_tx.clone());
+        }
         if let Some(r) = pref_actions.remove_root {
             self.catalog.roots.retain(|root| root != &r);
             self.catalog.demote_outside_roots();

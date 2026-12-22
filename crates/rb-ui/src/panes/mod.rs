@@ -146,7 +146,7 @@ impl PaneKind {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::AlbumList => "Album List",
-            Self::AlbumGrid => "Album Grid (Covers)",
+            Self::AlbumGrid => "Cover Grid (Albums / Artists)",
             Self::PlaylistView => "Playlist",
             Self::Artwork => "Artwork",
             Self::Spectrum => "Spectrum",

@@ -1,4 +1,6 @@
-use crate::album_cards::{AlbumCard, build_album_cards, tracks_matching_album};
+use crate::album_cards::{
+    AlbumCard, ArtistCard, build_album_cards, build_artist_cards, tracks_matching_album,
+};
 use crate::cell_cache::CellCache;
 use crate::insights::{ListeningInsights, compute_listening_insights};
 use crate::jobs::{
@@ -29,6 +31,7 @@ pub(crate) struct LibraryCatalog {
     pub(crate) album_tree_building: bool,
     pub(crate) album_tree_gen: u64,
     pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
+    pub(crate) cached_artist_cards: Arc<Vec<ArtistCard>>,
     pub(crate) album_cards_dirty: bool,
     pub(crate) album_cards_building: bool,
     pub(crate) album_cards_gen: u64,
@@ -56,6 +59,7 @@ impl LibraryCatalog {
             album_tree_building: false,
             album_tree_gen: 1,
             cached_album_cards: Arc::new(Vec::new()),
+            cached_artist_cards: Arc::new(Vec::new()),
             album_cards_dirty: true,
             album_cards_building: false,
             album_cards_gen: 1,
@@ -235,7 +239,9 @@ impl LibraryCatalog {
             return;
         }
         if self.tracks.len() <= 1000 {
-            self.cached_album_cards = Arc::new(build_album_cards(&self.tracks));
+            let albums = build_album_cards(&self.tracks);
+            self.cached_artist_cards = Arc::new(build_artist_cards(&albums));
+            self.cached_album_cards = Arc::new(albums);
             self.album_cards_dirty = false;
         } else {
             self.album_cards_building = true;
@@ -273,6 +279,7 @@ impl LibraryCatalog {
 
     pub(crate) fn on_album_cards_ready(&mut self, gen_id: u64, cards: Arc<Vec<AlbumCard>>) {
         if gen_id == self.album_cards_gen {
+            self.cached_artist_cards = Arc::new(build_artist_cards(&cards));
             self.cached_album_cards = cards;
             self.album_cards_dirty = false;
             self.album_cards_building = false;

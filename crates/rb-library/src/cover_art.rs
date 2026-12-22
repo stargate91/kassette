@@ -4,8 +4,10 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::Tag;
 use std::path::Path;
 
-/// Extracts embedded cover art bytes via `lofty`, falling back to common cover image files in the track folder.
-pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
+fn extract_embedded_picture(
+    path: &Path,
+    predicate: impl Fn(&Picture) -> bool,
+) -> Option<Vec<u8>> {
     match lofty::probe::Probe::open(path) {
         Ok(probe) => match probe
             .options(lofty::config::ParseOptions::new().read_properties(false))
@@ -13,7 +15,7 @@ pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
         {
             Ok(tagged_file) => {
                 if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())
-                    && let Some(pic) = tag.pictures().first()
+                    && let Some(pic) = tag.pictures().iter().find(|p| predicate(p))
                 {
                     return Some(pic.data().to_vec());
                 }
@@ -25,6 +27,24 @@ pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
         Err(e) => {
             tracing::debug!("Cover probe open failed for {}: {e}", path.display());
         }
+    }
+    None
+}
+
+/// Extracts embedded artist/performer picture bytes via `lofty`.
+pub fn extract_embedded_artist_art(path: &Path) -> Option<Vec<u8>> {
+    extract_embedded_picture(path, |pic| {
+        matches!(
+            pic.pic_type(),
+            PictureType::Artist | PictureType::Band | PictureType::LeadArtist | PictureType::DuringPerformance
+        )
+    })
+}
+
+/// Extracts embedded cover art bytes via `lofty`, falling back to common cover image files in the track folder.
+pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
+    if let Some(bytes) = extract_embedded_picture(path, |_| true) {
+        return Some(bytes);
     }
 
     let dir = path.parent()?;

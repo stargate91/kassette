@@ -160,6 +160,65 @@ pub(super) fn show_appearance_tab(
             }
         }
 
+        if theme.background_mode == WorkspaceBackdropMode::ArtistArt {
+            ui.horizontal(|ui| {
+                ui.label("Artist Images Folder:");
+                if ui.button("Browse Folder...").clicked() {
+                    actions.pick_artist_art_folder = true;
+                }
+                if let Some(ref dir) = theme.artist_art_folder {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(dir.to_string_lossy().as_ref()).small(),
+                        )
+                        .truncate(),
+                    );
+                    if ui.small_button("Clear").clicked() {
+                        theme.artist_art_folder = None;
+                        actions.theme_changed = true;
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new("None (using companion artist.* / fanart.* files)")
+                            .small()
+                            .weak(),
+                    );
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut slide_secs = theme.artist_slideshow_secs as f32;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut slide_secs, 0.0..=60.0)
+                            .step_by(5.0)
+                            .text("Slideshow (s, 0 = off)")
+                            .fixed_decimals(0),
+                    )
+                    .changed()
+                {
+                    theme.artist_slideshow_secs = slide_secs.round() as u64;
+                }
+            });
+            if ui
+                .checkbox(
+                    &mut theme.artist_fallback_to_album,
+                    "Fallback to Album Cover if no Artist image found",
+                )
+                .changed()
+            {
+                actions.theme_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut theme.accent_from_background,
+                    "Match Accent to Artist Backdrop",
+                )
+                .changed()
+            {
+                actions.theme_changed = true;
+            }
+        }
+
         if theme.background_mode != WorkspaceBackdropMode::None {
             ui.horizontal(|ui| {
                 let blur_resp = ui.add(

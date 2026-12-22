@@ -14,6 +14,7 @@ pub(crate) enum FileDialogTarget {
     FileOpsTargetDir,
     ConverterOutputDir,
     PickBackgroundImage,
+    PickArtistArtFolder,
 }
 
 static FILE_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);

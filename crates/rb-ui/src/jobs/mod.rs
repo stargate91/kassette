@@ -10,7 +10,8 @@ mod tagging;
 mod ui_cache;
 
 pub(crate) use artwork::{
-    ArtworkRequest, ArtworkSender, BackdropSource, spawn_artwork_workers, spawn_load_backdrop,
+    ArtworkRequest, ArtworkSender, BackdropSource, spawn_artwork_workers,
+    spawn_load_artist_image, spawn_load_backdrop, spawn_scan_artist_art_folder,
 };
 pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
@@ -33,6 +34,7 @@ pub(crate) use ui_cache::{
 };
 
 use crate::album_cards::AlbumCard;
+use crate::artist_art::ArtistImageKey;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
 use crate::insights::ListeningInsights;
@@ -42,6 +44,7 @@ use crate::musicbrainz::MbReleaseCandidate;
 use egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
+use rb_library::artist_art::ArtistArtIndex;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -78,6 +81,14 @@ pub(crate) enum BgJobMsg {
         image: Option<ColorImage>,
         accent_rgb: Option<[u8; 3]>,
         error: Option<String>,
+    },
+    ArtistImageLoaded {
+        key: ArtistImageKey,
+        image: Option<ColorImage>,
+    },
+    ArtistArtIndexReady {
+        gen_id: u64,
+        index: ArtistArtIndex,
     },
     FileOpsDone {
         moved: usize,

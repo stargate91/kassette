@@ -63,16 +63,23 @@ pub enum WorkspaceBackdropMode {
     None,
     CustomImage,
     AmbientAlbumArt,
+    ArtistArt,
 }
 
 impl WorkspaceBackdropMode {
-    pub const ALL: [Self; 3] = [Self::None, Self::CustomImage, Self::AmbientAlbumArt];
+    pub const ALL: [Self; 4] = [
+        Self::None,
+        Self::CustomImage,
+        Self::AmbientAlbumArt,
+        Self::ArtistArt,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "Off",
             Self::CustomImage => "Custom Image",
             Self::AmbientAlbumArt => "Ambient Album Art",
+            Self::ArtistArt => "Artist Art",
         }
     }
 }
@@ -89,7 +96,16 @@ fn default_panel_opacity() -> f32 {
     0.84
 }
 
+fn default_artist_slideshow_secs() -> u64 {
+    20
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThemeConfig {
     pub preset: ThemePreset,
     pub row_height: f32,
@@ -99,6 +115,11 @@ pub struct ThemeConfig {
     pub dock_position: PlayerDockPosition,
     pub background_mode: WorkspaceBackdropMode,
     pub background_image_path: Option<PathBuf>,
+    pub artist_art_folder: Option<PathBuf>,
+    #[serde(default = "default_artist_slideshow_secs")]
+    pub artist_slideshow_secs: u64,
+    #[serde(default = "default_true")]
+    pub artist_fallback_to_album: bool,
     pub background_dim: f32,
     pub background_blur: f32,
     pub panel_opacity: f32,
@@ -118,6 +139,9 @@ impl Default for ThemeConfig {
             dock_position: PlayerDockPosition::Bottom,
             background_mode: WorkspaceBackdropMode::None,
             background_image_path: None,
+            artist_art_folder: None,
+            artist_slideshow_secs: default_artist_slideshow_secs(),
+            artist_fallback_to_album: true,
             background_dim: default_background_dim(),
             background_blur: default_background_blur(),
             panel_opacity: default_panel_opacity(),
@@ -313,7 +337,7 @@ impl ThemeTokens {
                 .background_image_path
                 .as_ref()
                 .is_some_and(|p| !p.as_os_str().is_empty()),
-            WorkspaceBackdropMode::AmbientAlbumArt => true,
+            WorkspaceBackdropMode::AmbientAlbumArt | WorkspaceBackdropMode::ArtistArt => true,
         };
         tokens.has_backdrop = backdrop_enabled;
         if backdrop_enabled {

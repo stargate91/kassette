@@ -262,6 +262,17 @@ impl KassetteApp {
                         self.log(msg);
                     }
                 }
+                BgJobMsg::ArtistImageLoaded { key, image } => {
+                    self.artist_art.on_image_loaded(ctx, key, image);
+                }
+                BgJobMsg::ArtistArtIndexReady { gen_id, index } => {
+                    let count = index.len();
+                    self.artist_art.on_index_ready(gen_id, index);
+                    self.backdrop.invalidate();
+                    if count > 0 {
+                        self.log(format!("Indexed artist artwork for {count} artist(s)."));
+                    }
+                }
                 BgJobMsg::AutoEqImported(res) => match res {
                     Ok(parsed) => {
                         self.audio_cfg.set_parametric_eq(parsed, &self.audio);
@@ -577,6 +588,17 @@ impl KassetteApp {
                 if let Some(path) = paths.into_iter().next() {
                     self.theme.background_image_path = Some(path);
                     self.theme.background_mode = crate::theme::WorkspaceBackdropMode::CustomImage;
+                    self.backdrop.invalidate();
+                    let eff = self.resolved_effective_accent();
+                    self.last_effective_accent = eff;
+                    self.active_tokens = crate::theme::apply_theme(ctx, &self.theme, Some(eff));
+                }
+            }
+            FileDialogTarget::PickArtistArtFolder => {
+                if let Some(dir) = paths.into_iter().next() {
+                    self.theme.artist_art_folder = Some(dir);
+                    self.theme.background_mode = crate::theme::WorkspaceBackdropMode::ArtistArt;
+                    self.artist_art.invalidate_folder_index();
                     self.backdrop.invalidate();
                     let eff = self.resolved_effective_accent();
                     self.last_effective_accent = eff;

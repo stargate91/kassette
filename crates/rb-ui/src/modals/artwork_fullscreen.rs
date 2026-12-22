@@ -1,11 +1,24 @@
 use crate::KassetteApp;
+use crate::artist_art::compute_ken_burns_uv;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::panes::artwork::{fit_size_preserving_aspect, resolve_artwork_target_tid};
 use crate::theme::ThemeTokens;
 use crate::widgets::draw_timed_waveform_seekbar;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use rb_core::PlaybackState;
+use rb_core::{PlaybackState, TrackId};
+
+fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
+    if !app.lyrics.is_synced || app.lyrics.track_id != Some(tid) {
+        return None;
+    }
+    app.lyrics
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.timestamp_ms.is_some_and(|ts| ts <= pos_ms) && !line.text.trim().is_empty())
+        .map(|line| line.text.trim())
+}
 
 pub(crate) fn show_artwork_fullscreen(
     app: &mut KassetteApp,
@@ -31,6 +44,28 @@ pub(crate) fn show_artwork_fullscreen(
         })
     });
 
+    let target_track = target_tid.and_then(|tid| app.get_track(tid).cloned());
+    let (theater_cur, theater_prev, theater_alpha) = if app.artwork_fullscreen_theater {
+        app.artist_art.sync_theater_slides(
+            ctx,
+            target_track.as_ref(),
+            app.theme.artist_slideshow_secs,
+            &app.bg_tx,
+        )
+    } else {
+        (None, None, 1.0)
+    };
+    let dur_ms = app.audio.metrics.duration_ms().max(1);
+    let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+    let lyric_line = if app.artwork_fullscreen_theater {
+        app.playback
+            .playing_track_id
+            .and_then(|ptid| active_synced_lyric_line(app, ptid, live_ms))
+            .map(str::to_string)
+    } else {
+        None
+    };
+
     let mut request_close = false;
     let is_playing = app.audio.metrics.state() == PlaybackState::Playing;
     let bass_aura = if app.theme.audio_reactive_glow && is_playing {
@@ -45,18 +80,82 @@ pub(crate) fn show_artwork_fullscreen(
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let (bg_rect, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            let time_secs = if is_playing {
+                ctx.input(|i| i.time)
+            } else {
+                0.0
+            };
+            let theater_fallback = if app.artwork_fullscreen_theater && theater_cur.is_none() {
+                app.backdrop.texture.clone()
+            } else {
+                None
+            };
+            let has_theater_bg = app.artwork_fullscreen_theater
+                && (theater_cur.is_some() || theater_fallback.is_some());
+
+            let solid_alpha = if has_theater_bg { 255 } else { 242 };
             let bg_col = Color32::from_rgba_unmultiplied(
                 tokens.bg_canvas.r(),
                 tokens.bg_canvas.g(),
                 tokens.bg_canvas.b(),
-                242,
+                solid_alpha,
             );
             ui.painter().rect_filled(bg_rect, 0.0, bg_col);
+
+            if has_theater_bg {
+                let painter = ui.painter();
+                if let Some(ref cur) = theater_cur {
+                    if theater_alpha < 1.0
+                        && let Some(ref prev) = theater_prev
+                    {
+                        let prev_a = ((230.0 * (1.0 - theater_alpha)).round() as u8).max(1);
+                        let prev_uv =
+                            compute_ken_burns_uv(bg_rect.size(), prev.resolution(), time_secs);
+                        painter.image(
+                            prev.id(),
+                            bg_rect,
+                            prev_uv,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, prev_a),
+                        );
+                    }
+                    let cur_a = ((230.0 * theater_alpha).round() as u8).max(1);
+                    let cur_uv =
+                        compute_ken_burns_uv(bg_rect.size(), cur.resolution(), time_secs);
+                    painter.image(
+                        cur.id(),
+                        bg_rect,
+                        cur_uv,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, cur_a),
+                    );
+                } else if let Some(ref fb) = theater_fallback {
+                    let fb_uv = compute_ken_burns_uv(bg_rect.size(), fb.resolution(), time_secs);
+                    painter.image(
+                        fb.id(),
+                        bg_rect,
+                        fb_uv,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                    );
+                }
+                // Contrast scrim for crisp foreground album cover, lyrics, and transport HUD
+                painter.rect_filled(
+                    bg_rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(
+                        tokens.bg_canvas.r(),
+                        tokens.bg_canvas.g(),
+                        tokens.bg_canvas.b(),
+                        145,
+                    ),
+                );
+                if is_playing {
+                    ctx.request_repaint();
+                }
+            }
             if bg_resp.double_clicked() {
                 request_close = true;
             }
 
-            // Top bar controls (OS Fullscreen toggle + Close)
+            // Top bar controls (Theater toggle + OS Fullscreen toggle + Close)
             let top_bar_rect = Rect::from_min_max(
                 Pos2::new(bg_rect.left() + 18.0, bg_rect.top() + 14.0),
                 Pos2::new(bg_rect.right() - 18.0, bg_rect.top() + 46.0),
@@ -87,6 +186,13 @@ pub(crate) fn show_artwork_fullscreen(
                 {
                     app.set_artwork_fullscreen_os(ctx, !app.artwork_fullscreen_os);
                 }
+                if ui
+                    .selectable_label(app.artwork_fullscreen_theater, "Theater")
+                    .on_hover_text("Toggle artist backdrop slideshow and Ken Burns motion")
+                    .clicked()
+                {
+                    app.artwork_fullscreen_theater = !app.artwork_fullscreen_theater;
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new("Double-click or press Esc to exit")
@@ -97,12 +203,14 @@ pub(crate) fn show_artwork_fullscreen(
             });
 
             // Center artwork frame
+            let lyric_reserve = if lyric_line.is_some() { 38.0 } else { 0.0 };
             let hud_reserve = 122.0;
             let art_area = Rect::from_min_max(
                 Pos2::new(bg_rect.left() + 36.0, bg_rect.top() + 56.0),
                 Pos2::new(
                     bg_rect.right() - 36.0,
-                    (bg_rect.bottom() - hud_reserve - 16.0).max(bg_rect.top() + 160.0),
+                    (bg_rect.bottom() - hud_reserve - lyric_reserve - 16.0)
+                        .max(bg_rect.top() + 160.0),
                 ),
             );
             let mut art_ui = ui.new_child(egui::UiBuilder::new().max_rect(art_area));
@@ -161,6 +269,33 @@ pub(crate) fn show_artwork_fullscreen(
                 if p_resp.double_clicked() {
                     request_close = true;
                 }
+            }
+
+            // Optional Theater active synced lyric line above transport HUD
+            if let Some(ref line_text) = lyric_line {
+                let lyr_w = 680.0_f32.min((bg_rect.width() - 48.0).max(260.0));
+                let lyr_rect = Rect::from_center_size(
+                    Pos2::new(bg_rect.center().x, bg_rect.bottom() - hud_reserve - 24.0),
+                    Vec2::new(lyr_w, 28.0),
+                );
+                let mut lyr_ui = ui.new_child(egui::UiBuilder::new().max_rect(lyr_rect));
+                lyr_ui.vertical_centered(|ui| {
+                    egui::Frame::new()
+                        .fill(tokens.bg_surface.gamma_multiply(0.84))
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(14.0)
+                        .inner_margin(egui::Margin::symmetric(14, 4))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line_text.as_str())
+                                        .size(13.5)
+                                        .color(tokens.text_primary),
+                                )
+                                .truncate(),
+                            );
+                        });
+                });
             }
 
             // Bottom Now Playing & Transport HUD

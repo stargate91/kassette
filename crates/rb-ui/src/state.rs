@@ -1,11 +1,13 @@
-pub(crate) use crate::album_cards::{AlbumCard, AlbumSortMode};
+pub(crate) use crate::album_cards::{
+    AlbumCard, AlbumSortMode, ArtistCard, ArtistSortMode, GridEntityMode,
+};
 pub(crate) use crate::cell_cache::TrackedSelection;
 pub(crate) use crate::facets_state::{FacetState, default_facet_patterns};
 pub(crate) use crate::library_tree::{
     LibraryTreeNode, LibraryViewMode, filter_library_tree,
 };
 use crate::modals::properties::PropertiesSummaryCache;
-use crate::panes::album_grid::AlbumGridCache;
+use crate::panes::album_grid::{AlbumGridCache, ArtistGridCache};
 use crate::panes::album_list::LibraryTreeCache;
 use crate::panes::playlist::HeroBannerCache;
 use crate::visualizers::{SpectrumStyle, VuMeterStyle};
@@ -39,15 +41,25 @@ pub(crate) struct LibraryBrowserState {
     pub(crate) selected_key: Option<String>,
     pub(crate) selected_track_id: Option<TrackId>,
     pub(crate) album_grid_cache: AlbumGridCache,
+    pub(crate) artist_grid_cache: ArtistGridCache,
     pub(crate) tree_cache: LibraryTreeCache,
+    pub(crate) grid_mode: GridEntityMode,
     pub(crate) album_grid_sort: AlbumSortMode,
+    pub(crate) artist_grid_sort: ArtistSortMode,
     pub(crate) view_mode: LibraryViewMode,
 }
 
 impl LibraryBrowserState {
-    pub(crate) fn new(album_grid_sort: AlbumSortMode, view_mode: LibraryViewMode) -> Self {
+    pub(crate) fn new(
+        grid_mode: GridEntityMode,
+        album_grid_sort: AlbumSortMode,
+        artist_grid_sort: ArtistSortMode,
+        view_mode: LibraryViewMode,
+    ) -> Self {
         Self {
+            grid_mode,
             album_grid_sort,
+            artist_grid_sort,
             view_mode,
             ..Self::default()
         }
@@ -153,7 +165,11 @@ pub(crate) struct PersistedUiState {
     pub(crate) cursor_follows_playback: bool,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) grid_mode: GridEntityMode,
     pub(crate) album_grid_sort: AlbumSortMode,
+    #[serde(default)]
+    pub(crate) artist_grid_sort: ArtistSortMode,
     pub(crate) library_view_mode: LibraryViewMode,
     pub(crate) spectrum_style: SpectrumStyle,
     pub(crate) vu_meter_style: VuMeterStyle,
@@ -191,7 +207,9 @@ impl Default for PersistedUiState {
             cursor_follows_playback: true,
             group_by_album: false,
             collapsed_album_groups: BTreeSet::new(),
+            grid_mode: GridEntityMode::Albums,
             album_grid_sort: AlbumSortMode::Artist,
+            artist_grid_sort: ArtistSortMode::Name,
             library_view_mode: LibraryViewMode::default(),
             spectrum_style: SpectrumStyle::default(),
             vu_meter_style: VuMeterStyle::default(),

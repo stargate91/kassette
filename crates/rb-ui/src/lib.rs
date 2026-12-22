@@ -2,6 +2,7 @@ mod abx;
 mod actions;
 mod album_cards;
 mod app_lifecycle;
+mod artist_art;
 mod artwork_cache;
 mod audio_config;
 mod backdrop;
@@ -53,6 +54,7 @@ pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
 
 use actions::PendingAction;
 use artwork_cache::ArtworkCache;
+use artist_art::ArtistArtState;
 use audio_config::AudioChainConfig;
 use backdrop::BackdropState;
 use command_palette::show_command_palette;
@@ -127,6 +129,7 @@ pub struct KassetteApp {
     pub(crate) pending_icon_accent: Option<[u8; 3]>,
     pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
     pub(crate) backdrop: BackdropState,
+    pub(crate) artist_art: ArtistArtState,
     pub(crate) backdrop_rendered: bool,
     pub(crate) seeking_ms: Option<u64>,
     pub(crate) last_live_seek: Instant,
@@ -135,6 +138,7 @@ pub struct KassetteApp {
     pub(crate) artwork_cache: RefCell<ArtworkCache>,
     pub(crate) artwork_follow_selection: bool,
     pub(crate) artwork_fullscreen: bool,
+    pub(crate) artwork_fullscreen_theater: bool,
     pub(crate) artwork_fullscreen_os: bool,
     pub(crate) artwork_fullscreen_prev_maximized: bool,
     pub(crate) lyrics: LyricsState,
@@ -184,14 +188,17 @@ impl KassetteApp {
     }
 
     pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
-        if self.theme.adaptive_accent
-            && let Some(rgb) = self.adaptive_accent_rgb
+        if self.theme.accent_from_background
+            && matches!(
+                self.theme.background_mode,
+                theme::WorkspaceBackdropMode::CustomImage | theme::WorkspaceBackdropMode::ArtistArt
+            )
+            && let Some(rgb) = self.backdrop.background_accent_rgb
         {
             return rgb;
         }
-        if self.theme.accent_from_background
-            && self.theme.background_mode == theme::WorkspaceBackdropMode::CustomImage
-            && let Some(rgb) = self.backdrop.background_accent_rgb
+        if self.theme.adaptive_accent
+            && let Some(rgb) = self.adaptive_accent_rgb
         {
             return rgb;
         }
@@ -470,16 +477,25 @@ impl eframe::App for KassetteApp {
         self.clamp_startup_window(&ctx);
 
         self.artwork_cache.borrow_mut().begin_frame();
+        self.artist_art.begin_frame();
         self.catalog.cell_cache.borrow_mut().begin_frame();
         events::poll_external_events(self, &ctx);
         self.poll_bg_jobs(&ctx);
         shortcuts::handle_shortcuts(self, &ctx);
 
+        self.artist_art
+            .sync_folder(self.theme.artist_art_folder.as_ref(), &self.bg_tx);
         let playing_track_ref = self
             .playback
             .playing_track_id
             .and_then(|tid| self.catalog.get(tid));
-        self.backdrop.sync(&self.theme, playing_track_ref, &self.bg_tx);
+        self.backdrop.sync(
+            &ctx,
+            &self.theme,
+            playing_track_ref,
+            &self.artist_art,
+            &self.bg_tx,
+        );
 
         let effective_accent = self.resolved_effective_accent();
         if effective_accent != self.last_effective_accent {

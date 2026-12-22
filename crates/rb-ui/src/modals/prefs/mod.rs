@@ -62,6 +62,7 @@ pub(crate) struct PrefActions {
     pub(crate) import_autoeq: bool,
     pub(crate) pick_add_root: bool,
     pub(crate) pick_background_image: bool,
+    pub(crate) pick_artist_art_folder: bool,
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
     pub(crate) lastfm_cfg_changed: bool,

@@ -1,6 +1,9 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
-use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
+use crate::panes::{
+    DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_close_button,
+    pane_count_in_tree,
+};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
@@ -16,7 +19,12 @@ pub(crate) fn show_insights_pane(
     app.ensure_insights();
     let insights = Arc::clone(&app.catalog.cached_insights);
 
-    ui.strong("Listening Insights & Library Stats");
+    ui.horizontal(|ui| {
+        ui.strong("Listening Insights & Library Stats");
+        if pane_count_in_tree(&app.tree) > 1 {
+            pane_close_button(ui, action, tokens, PaneKind::Insights);
+        }
+    });
     ui.separator();
 
     ui.horizontal_wrapped(|ui| {
@@ -41,8 +49,10 @@ pub(crate) fn show_insights_pane(
     });
 
     ui.add_space(6.0);
-    egui::ScrollArea::vertical()
+    let view_w = ui.available_width();
+    egui::ScrollArea::both()
         .id_salt("listening_insights_scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.strong("Top Played Albums");
             if insights.top_albums.is_empty() {
@@ -144,113 +154,127 @@ pub(crate) fn show_insights_pane(
             }
 
             ui.add_space(8.0);
-            ui.columns(2, |cols| {
-                cols[0].strong("Top Artists");
-                if insights.top_artists.is_empty() {
-                    cols[0].label(RichText::new("No play history yet.").small().color(tokens.text_muted));
-                } else {
-                    for (idx, (art, plays, cnt)) in insights.top_artists.iter().enumerate() {
-                        let resp = cols[0].add(
-                            egui::Button::selectable(
-                                false,
-                                format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art),
-                            )
-                            .truncate()
-                            .sense(Sense::click_and_drag()),
+            let col_min_w = ((view_w - 20.0) * 0.48).max(200.0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_min_width(col_min_w);
+                    ui.strong("Top Artists");
+                    if insights.top_artists.is_empty() {
+                        ui.label(
+                            RichText::new("No play history yet.")
+                                .small()
+                                .color(tokens.text_muted),
                         );
-                        if resp.clicked() {
-                            action.library.album_filter = Some(Some((art.clone(), None)));
-                        }
-                        if resp.double_clicked() {
-                            let ids = app.catalog.tracks_for_album_filter(art, None);
-                            action.library.play_library_tracks = Some((ids, None));
-                        }
-                        if resp.drag_started() {
-                            let ids = app.catalog.tracks_for_album_filter(art, None);
-                            if !ids.is_empty() {
-                                resp.dnd_set_drag_payload(DragTracksPayload {
-                                    source_playlist_idx: None,
-                                    track_ids: ids,
-                                    label: art.clone(),
-                                });
-                            }
-                        }
-                        resp.context_menu(|ui| {
-                            let ids = app.catalog.tracks_for_album_filter(art, None);
-                            draw_library_playlist_menu(
-                                ui,
-                                action,
-                                &app.playlist.playlists,
-                                app.playlist.active_idx,
-                                art,
-                                ids,
-                                None,
+                    } else {
+                        for (idx, (art, plays, cnt)) in insights.top_artists.iter().enumerate() {
+                            let resp = ui.add(
+                                egui::Button::selectable(
+                                    false,
+                                    format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .sense(Sense::click_and_drag()),
                             );
-                        });
-                    }
-                }
-
-                cols[1].strong("Forgotten Favorites");
-                if insights.forgotten_favorites.is_empty() {
-                    cols[1].label(
-                        RichText::new("Rate tracks 4-5 stars or play favorites to populate.")
-                            .small()
-                            .color(tokens.text_muted),
-                    );
-                } else {
-                    for &tid in &insights.forgotten_favorites {
-                        if let Some(t) = app.get_track(tid) {
-                            let artist = rb_titlefmt::resolve_field("artist", t).text;
-                            let title = rb_titlefmt::resolve_field("title", t).text;
-                            let lbl = if artist.is_empty() {
-                                title
-                            } else {
-                                format!("{artist} - {title}")
-                            };
-                            let resp = cols[1]
-                                .horizontal(|ui| {
-                                    let (ico_r, _) =
-                                        ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                                    paint_icon(
-                                        ui.painter(),
-                                        ico_r.shrink(1.5),
-                                        IconKind::Play,
-                                        tokens.accent,
-                                    );
-                                    ui.add(
-                                        egui::Button::selectable(
-                                            false,
-                                            format!("{lbl} ({}x)", t.play_count),
-                                        )
-                                        .truncate()
-                                        .sense(Sense::click_and_drag()),
-                                    )
-                                })
-                                .inner;
+                            if resp.clicked() {
+                                action.library.album_filter = Some(Some((art.clone(), None)));
+                            }
                             if resp.double_clicked() {
-                                action.library.play_library_tracks = Some((vec![tid], Some(tid)));
+                                let ids = app.catalog.tracks_for_album_filter(art, None);
+                                action.library.play_library_tracks = Some((ids, None));
                             }
                             if resp.drag_started() {
-                                resp.dnd_set_drag_payload(DragTracksPayload {
-                                    source_playlist_idx: None,
-                                    track_ids: vec![tid],
-                                    label: lbl.clone(),
-                                });
+                                let ids = app.catalog.tracks_for_album_filter(art, None);
+                                if !ids.is_empty() {
+                                    resp.dnd_set_drag_payload(DragTracksPayload {
+                                        source_playlist_idx: None,
+                                        track_ids: ids,
+                                        label: art.clone(),
+                                    });
+                                }
                             }
                             resp.context_menu(|ui| {
+                                let ids = app.catalog.tracks_for_album_filter(art, None);
                                 draw_library_playlist_menu(
                                     ui,
                                     action,
                                     &app.playlist.playlists,
                                     app.playlist.active_idx,
-                                    &lbl,
-                                    vec![tid],
-                                    Some(tid),
+                                    art,
+                                    ids,
+                                    None,
                                 );
                             });
                         }
                     }
-                }
+                });
+
+                ui.add_space(16.0);
+
+                ui.vertical(|ui| {
+                    ui.set_min_width(col_min_w);
+                    ui.strong("Forgotten Favorites");
+                    if insights.forgotten_favorites.is_empty() {
+                        ui.label(
+                            RichText::new("Rate tracks 4-5 stars or play favorites to populate.")
+                                .small()
+                                .color(tokens.text_muted),
+                        );
+                    } else {
+                        for &tid in &insights.forgotten_favorites {
+                            if let Some(t) = app.get_track(tid) {
+                                let artist = rb_titlefmt::resolve_field("artist", t).text;
+                                let title = rb_titlefmt::resolve_field("title", t).text;
+                                let lbl = if artist.is_empty() {
+                                    title
+                                } else {
+                                    format!("{artist} - {title}")
+                                };
+                                let resp = ui
+                                    .horizontal(|ui| {
+                                        let (ico_r, _) =
+                                            ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                                        paint_icon(
+                                            ui.painter(),
+                                            ico_r.shrink(1.5),
+                                            IconKind::Play,
+                                            tokens.accent,
+                                        );
+                                        ui.add(
+                                            egui::Button::selectable(
+                                                false,
+                                                format!("{lbl} ({}x)", t.play_count),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Extend)
+                                            .sense(Sense::click_and_drag()),
+                                        )
+                                    })
+                                    .inner;
+                                if resp.double_clicked() {
+                                    action.library.play_library_tracks =
+                                        Some((vec![tid], Some(tid)));
+                                }
+                                if resp.drag_started() {
+                                    resp.dnd_set_drag_payload(DragTracksPayload {
+                                        source_playlist_idx: None,
+                                        track_ids: vec![tid],
+                                        label: lbl.clone(),
+                                    });
+                                }
+                                resp.context_menu(|ui| {
+                                    draw_library_playlist_menu(
+                                        ui,
+                                        action,
+                                        &app.playlist.playlists,
+                                        app.playlist.active_idx,
+                                        &lbl,
+                                        vec![tid],
+                                        Some(tid),
+                                    );
+                                });
+                            }
+                        }
+                    }
+                });
             });
         });
 }

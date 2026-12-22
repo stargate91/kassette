@@ -1,3 +1,4 @@
+pub mod artist_art;
 pub mod cover_art;
 pub mod cue;
 pub mod db;

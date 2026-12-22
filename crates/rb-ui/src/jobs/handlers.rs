@@ -308,6 +308,67 @@ impl KassetteApp {
                 BgJobMsg::IncrementalLibraryPathsDone { tracks } => {
                     self.handle_incremental_scan_done(tracks);
                 }
+                BgJobMsg::LastfmAuthStarted { auth_url } => {
+                    self.lastfm_status.auth_pending_url = Some(auth_url.clone());
+                    self.lastfm_status.auth_in_progress = true;
+                    self.lastfm_status.last_error = None;
+                    ctx.open_url(egui::OpenUrl::new_tab(auth_url));
+                }
+                BgJobMsg::LastfmAuthCompleted {
+                    username,
+                    session_key,
+                } => {
+                    self.lastfm.username = Some(username.clone());
+                    self.lastfm.session_key = Some(session_key);
+                    self.lastfm_status.auth_in_progress = false;
+                    self.lastfm_status.auth_pending_url = None;
+                    self.lastfm_status.auth_invalid = false;
+                    self.lastfm_status.last_error = None;
+                    if let Some(ref tx) = self.scrobble_tx {
+                        let _ = tx.send(crate::jobs::ScrobbleCmd::UpdateConfig(self.lastfm.clone()));
+                    }
+                    self.log(format!("Connected Last.fm as '{username}'."));
+                }
+                BgJobMsg::LastfmAuthFailed(err) => {
+                    self.lastfm_status.auth_in_progress = false;
+                    self.lastfm_status.auth_pending_url = None;
+                    self.lastfm_status.last_error = Some(err.clone());
+                    warn!("Last.fm auth failed: {err}");
+                    self.log(format!("Last.fm auth failed: {err}"));
+                }
+                BgJobMsg::LastfmLoveDone {
+                    track_id,
+                    loved,
+                    label,
+                } => {
+                    self.lastfm_status.loved_cache = Some((track_id, loved));
+                    let verb = if loved { "Loved" } else { "Unloved" };
+                    let entry = format!("{verb}: {label}");
+                    self.lastfm_status.recent_events.insert(0, entry.clone());
+                    self.lastfm_status.recent_events.truncate(6);
+                    self.log(format!("Last.fm {entry}"));
+                }
+                BgJobMsg::LastfmStatus {
+                    pending_count,
+                    last_scrobbled,
+                    last_error,
+                    auth_invalid,
+                } => {
+                    self.lastfm_status.pending_count = pending_count;
+                    if let Some(ref lbl) = last_scrobbled
+                        && self.lastfm_status.last_scrobbled.as_ref() != Some(lbl)
+                    {
+                        self.lastfm_status
+                            .recent_events
+                            .insert(0, format!("Scrobbled: {lbl}"));
+                        self.lastfm_status.recent_events.truncate(6);
+                    }
+                    if last_scrobbled.is_some() {
+                        self.lastfm_status.last_scrobbled = last_scrobbled;
+                    }
+                    self.lastfm_status.last_error = last_error;
+                    self.lastfm_status.auth_invalid = auth_invalid;
+                }
                 BgJobMsg::Info(msg) => {
                     self.log(msg);
                 }

@@ -149,6 +149,44 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                 {
                     app.modals.signal_path_open = !app.modals.signal_path_open;
                 }
+                if app.lastfm.enabled || app.lastfm.is_connected() || app.lastfm_status.pending_count > 0 {
+                    ui.separator();
+                    let (lfm_text, lfm_col, lfm_tip) = if !app.lastfm.is_connected() {
+                        (
+                            "LFM (off)".to_string(),
+                            tokens.text_muted,
+                            "Last.fm not connected — click to configure",
+                        )
+                    } else if app.lastfm_status.auth_invalid {
+                        (
+                            "LFM !".to_string(),
+                            tokens.danger,
+                            "Last.fm session expired — click to reconnect",
+                        )
+                    } else if app.lastfm_status.pending_count > 0 {
+                        (
+                            format!("LFM ({})", app.lastfm_status.pending_count),
+                            tokens.warn,
+                            "Last.fm has offline queued scrobbles — click to inspect",
+                        )
+                    } else {
+                        (
+                            "LFM".to_string(),
+                            tokens.success,
+                            "Last.fm connected — click for scrobbler details",
+                        )
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(lfm_text).small().color(lfm_col))
+                                .frame(false),
+                        )
+                        .on_hover_text(lfm_tip)
+                        .clicked()
+                    {
+                        app.modals.lastfm_popover_open = !app.modals.lastfm_popover_open;
+                    }
+                }
                 ui.separator();
                 ui.label(RichText::new(count_summary).small().color(tokens.text_muted));
                 if app.active_bg_jobs > 0 {

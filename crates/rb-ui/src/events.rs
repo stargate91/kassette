@@ -16,8 +16,15 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     poll_media_keys(app);
     poll_audio_events(app, ctx);
 
+    let st = app.audio.metrics.state();
+    app.scrobble_tracker.tick(
+        st,
+        app.playback.abx_playback_active,
+        &app.lastfm,
+        app.scrobble_tx.as_ref(),
+    );
     app.os_media
-        .sync_playback(app.audio.metrics.state(), app.audio.metrics.position_ms());
+        .sync_playback(st, app.audio.metrics.position_ms());
 
     tick_filter_debounces(app, ctx);
 
@@ -141,6 +148,11 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 app.ensure_waveform(tid);
                 app.ensure_dock_artwork(tid);
                 if let Some(t) = app.get_track(tid).cloned() {
+                    app.scrobble_tracker.on_track_started(
+                        &t,
+                        &app.lastfm,
+                        app.scrobble_tx.as_ref(),
+                    );
                     let title_win = app.window_title_pattern.evaluate(&t);
                     app.current_window_title = title_win.clone();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
@@ -160,6 +172,13 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if let Some(t) = app.catalog.apply_stream_metadata(track_id, &title)
                     && app.playback.playing_track_id == Some(track_id)
                 {
+                    if !app.playback.abx_playback_active {
+                        app.scrobble_tracker.on_stream_metadata(
+                            &t,
+                            &app.lastfm,
+                            app.scrobble_tx.as_ref(),
+                        );
+                    }
                     let title_win = app.window_title_pattern.evaluate(&t);
                     app.current_window_title = title_win.clone();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
@@ -177,6 +196,8 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
             }
             AudioEvent::TrackFinished(_tid) => {
                 if app.playback.on_track_finished_stop_check() {
+                    app.scrobble_tracker
+                        .on_stop_or_clear(&app.lastfm, app.scrobble_tx.as_ref());
                     app.log("Stopped playback (Stop After Current).");
                 }
             }

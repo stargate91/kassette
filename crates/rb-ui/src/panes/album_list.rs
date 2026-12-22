@@ -188,6 +188,15 @@ fn resolve_node<'a>(mut slice: &'a [LibraryTreeNode], indices: &[usize]) -> Opti
     slice.get(last)
 }
 
+fn library_row_button<'a>(
+    selected: bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Button<'a> {
+    egui::Button::selectable(selected, text)
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .sense(Sense::click_and_drag())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_flat_library_row(
     app: &KassetteApp,
@@ -228,11 +237,7 @@ fn draw_flat_library_row(
                         tokens.text_muted
                     },
                 );
-                ui.add(
-                    egui::Button::selectable(is_selected, display)
-                        .truncate()
-                        .sense(Sense::click_and_drag()),
-                )
+                ui.add(library_row_button(is_selected, display))
             })
             .inner;
         let resp = resp.on_hover_ui(|ui| {
@@ -289,11 +294,7 @@ fn draw_flat_library_row(
             } else {
                 ui.add_space(16.0);
             }
-            ui.add(
-                egui::Button::selectable(is_selected, &row_label)
-                    .truncate()
-                    .sense(Sense::click_and_drag()),
-            )
+            ui.add(library_row_button(is_selected, &row_label))
         })
         .inner;
     if resp.clicked() {
@@ -326,7 +327,7 @@ pub(crate) fn show_album_list(
         let mut selected_mode = app.browser.view_mode;
         egui::ComboBox::from_id_salt("library_view_mode")
             .selected_text(selected_mode.label())
-            .width((ui.available_width() - 8.0).clamp(110.0, 200.0))
+            .width((ui.available_width() - 8.0).clamp(40.0, 200.0))
             .show_ui(ui, |ui| {
                 for mode in LibraryViewMode::ALL {
                     if ui
@@ -343,7 +344,7 @@ pub(crate) fn show_album_list(
         ui.label("Filter:");
         let resp = ui
             .add_sized(
-                [(ui.available_width() - 32.0).max(60.0), 22.0],
+                [(ui.available_width() - 32.0).max(32.0), 22.0],
                 egui::TextEdit::singleline(&mut app.browser.search_query)
                     .id(egui::Id::unique("library_tree_filter"))
                     .hint_text("Filter library..."),
@@ -419,21 +420,17 @@ pub(crate) fn show_album_list(
     let total_rows = 1 + app.browser.tree_cache.flat_rows.len();
     let mut toggled_key: Option<String> = None;
 
-    egui::ScrollArea::vertical()
+    egui::ScrollArea::both()
         .id_salt("album_list_scroll")
         .auto_shrink([false, false])
         .show_rows(ui, row_h, total_rows, |ui, row_range| {
             for r in row_range {
                 if r == 0 {
                     let all_selected = app.browser.selected_key.is_none();
-                    let all_resp = ui.add(
-                        egui::Button::selectable(
-                            all_selected,
-                            format!("All Music ({})", all_ids.len()),
-                        )
-                        .truncate()
-                        .sense(Sense::click_and_drag()),
-                    );
+                    let all_resp = ui.add(library_row_button(
+                        all_selected,
+                        format!("All Music ({})", all_ids.len()),
+                    ));
                     if all_resp.clicked() {
                         action.library.select_library_node = Some((None, None));
                     }

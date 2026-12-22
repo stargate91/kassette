@@ -138,7 +138,7 @@ pub(crate) fn show_facets_pane(
             let total_entries = entries.len();
 
             let row_h = col_ui.spacing().interact_size.y.max(18.0);
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt(("facet_scroll", col_idx))
                 .auto_shrink([false, false])
                 .show_rows(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
@@ -150,7 +150,7 @@ pub(crate) fn show_facets_pane(
                                         selected_val.is_none(),
                                         format!("All ({total_entries})"),
                                     )
-                                    .truncate(),
+                                    .wrap_mode(egui::TextWrapMode::Extend),
                                 )
                                 .clicked()
                             {
@@ -160,7 +160,7 @@ pub(crate) fn show_facets_pane(
                             let is_sel = selected_val.is_some_and(|s| s == val);
                             let resp = ui.add(
                                 egui::Button::selectable(is_sel, format!("{val} ({count})"))
-                                    .truncate()
+                                    .wrap_mode(egui::TextWrapMode::Extend)
                                     .sense(Sense::click_and_drag()),
                             );
                             if resp.clicked() {

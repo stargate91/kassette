@@ -653,6 +653,21 @@ impl PlaylistWorkspace {
             .filter_map(|tid| catalog.get(tid).cloned())
             .collect()
     }
+
+    /// Returns the lowest unused `"Playlist N"` (`N >= 1`) across existing playlists.
+    pub(crate) fn next_default_playlist_name(&self) -> String {
+        for n in 1.. {
+            let candidate = format!("Playlist {n}");
+            if !self
+                .playlists
+                .iter()
+                .any(|pl| pl.name.trim().eq_ignore_ascii_case(&candidate))
+            {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
 }
 
 fn cached_autoplaylist_expr<'a>(
@@ -733,8 +748,8 @@ impl KassetteApp {
     }
 
     pub(crate) fn create_manual_playlist(&mut self) {
-        let idx = self.playlist.playlists.len() + 1;
-        self.create_playlist_with_tracks(format!("Playlist {idx}"), Vec::new());
+        let name = self.playlist.next_default_playlist_name();
+        self.create_playlist_with_tracks(name, Vec::new());
     }
 
     pub(crate) fn create_playlist_with_tracks(&mut self, name: String, tracks: Vec<TrackId>) {
@@ -1062,5 +1077,24 @@ mod tests {
         ws.ensure_autoplaylist_fresh(1, &catalog);
         assert!(!ws.stale_autoplaylists.contains(&PlaylistId(2)));
         assert_eq!(ws.playlists[1].tracks, vec![TrackId(2)]);
+    }
+
+    #[test]
+    fn next_default_playlist_name_reuses_freed_lowest_number() {
+        let mk = |id, name: &str| Playlist {
+            id: PlaylistId(id),
+            name: name.into(),
+            tracks: Vec::new(),
+            active_index: None,
+            auto_query: None,
+        };
+        let mut ws = PlaylistWorkspace::new(vec![mk(2, "Playlist 2")], false, BTreeSet::new());
+        assert_eq!(ws.next_default_playlist_name(), "Playlist 1");
+
+        ws.playlists.push(mk(1, "Playlist 1"));
+        assert_eq!(ws.next_default_playlist_name(), "Playlist 3");
+
+        ws.playlists.push(mk(3, "Favorites"));
+        assert_eq!(ws.next_default_playlist_name(), "Playlist 3");
     }
 }

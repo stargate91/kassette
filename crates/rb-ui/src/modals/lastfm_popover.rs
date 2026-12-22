@@ -1,0 +1,135 @@
+use crate::KassetteApp;
+use crate::jobs::ScrobbleCmd;
+use crate::modals::PrefTab;
+use crate::theme::ThemeTokens;
+use eframe::egui;
+use egui::RichText;
+use rb_core::format_duration_ms;
+
+pub(crate) fn draw_lastfm_popover(
+    app: &mut KassetteApp,
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+) {
+    if !app.modals.lastfm_popover_open {
+        return;
+    }
+
+    let mut is_open = app.modals.lastfm_popover_open;
+    let mut open_settings = false;
+    let mut flush_now = false;
+    let mut toggle_love_tid = None;
+
+    crate::modals::show_themed_window(
+        ctx,
+        "Last.fm Scrobbler",
+        &mut is_open,
+        tokens,
+        [360.0, 290.0],
+        true,
+        Some("kassette_lastfm_popover"),
+        |ui| {
+            ui.horizontal(|ui| {
+                if !app.lastfm.is_connected() {
+                    ui.label(RichText::new("Not connected").strong().color(tokens.text_muted));
+                } else if app.lastfm_status.auth_invalid {
+                    ui.label(RichText::new("Auth invalid").strong().color(tokens.danger));
+                } else if !app.lastfm.enabled {
+                    ui.label(RichText::new("Paused (Disabled)").strong().color(tokens.warn));
+                } else {
+                    let user = app.lastfm.username.as_deref().unwrap_or("Connected");
+                    ui.label(
+                        RichText::new(format!("Connected: {user}"))
+                            .strong()
+                            .color(tokens.success),
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Settings...").clicked() {
+                        open_settings = true;
+                    }
+                });
+            });
+            ui.separator();
+
+            if let Some((payload, listened_ms, threshold_ms, scrobbled)) =
+                app.scrobble_tracker.active_summary()
+            {
+                ui.label(
+                    RichText::new(format!("{} — {}", payload.artist, payload.track))
+                        .strong()
+                        .color(tokens.text_primary),
+                );
+                let frac = (listened_ms as f32 / threshold_ms.max(1) as f32).clamp(0.0, 1.0);
+                let status_line = if scrobbled {
+                    "Scrobbled".to_string()
+                } else {
+                    format!(
+                        "{} / {} to scrobble",
+                        format_duration_ms(listened_ms),
+                        format_duration_ms(threshold_ms)
+                    )
+                };
+                ui.add(egui::ProgressBar::new(frac).text(status_line));
+                if app.lastfm.is_connected()
+                    && let Some(tid) = app.playback.playing_track_id
+                {
+                    let loved = app.is_track_loved(tid);
+                    if ui
+                        .small_button(if loved { "Unlove on Last.fm" } else { "Love on Last.fm" })
+                        .clicked()
+                    {
+                        toggle_love_tid = Some(tid);
+                    }
+                }
+            } else {
+                ui.label(
+                    RichText::new("No active scrobble session.")
+                        .small()
+                        .color(tokens.text_muted),
+                );
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(format!("Offline queue: {}", app.lastfm_status.pending_count));
+                if ui
+                    .add_enabled(
+                        app.lastfm.is_connected() && app.lastfm_status.pending_count > 0,
+                        egui::Button::new("Retry / Flush").small(),
+                    )
+                    .clicked()
+                {
+                    flush_now = true;
+                }
+            });
+            if let Some(ref err) = app.lastfm_status.last_error {
+                ui.colored_label(tokens.danger, err);
+            }
+
+            if !app.lastfm_status.recent_events.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Recent Activity").small().strong());
+                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                    for ev in &app.lastfm_status.recent_events {
+                        ui.label(RichText::new(format!("• {ev}")).small().color(tokens.text_muted));
+                    }
+                });
+            }
+        },
+    );
+
+    app.modals.lastfm_popover_open = is_open;
+    if open_settings {
+        app.modals.prefs.tab = PrefTab::Lastfm;
+        app.modals.prefs.open = true;
+        app.modals.lastfm_popover_open = false;
+    }
+    if flush_now && let Some(ref tx) = app.scrobble_tx {
+        let _ = tx.send(ScrobbleCmd::FlushNow);
+    }
+    if let Some(tid) = toggle_love_tid {
+        app.toggle_track_love(tid);
+    }
+}
+

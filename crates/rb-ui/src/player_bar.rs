@@ -578,7 +578,10 @@ fn draw_dock_right_controls(
         ),
     );
 
-    let fixed_controls_w = meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0;
+    let show_love =
+        app.lastfm.enabled && app.lastfm.is_connected() && app.playback.playing_track_id.is_some();
+    let fixed_controls_w =
+        meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0 + if show_love { 29.0 } else { 0.0 };
     let vol_w = (right_w - fixed_controls_w).clamp(36.0, 108.0);
     let mut ui_vol = app.playback.volume;
     let vol_resp = ui.add_sized(
@@ -624,6 +627,29 @@ fn draw_dock_right_controls(
     }
     if q_resp.clicked() {
         app.toggle_queue_view();
+    }
+
+    if app.lastfm.enabled
+        && app.lastfm.is_connected()
+        && let Some(tid) = app.playback.playing_track_id
+    {
+        let loved = app.is_track_loved(tid);
+        if icon_button(
+            ui,
+            IconKind::Heart,
+            Vec2::new(24.0, 24.0),
+            if loved {
+                "Loved on Last.fm (click to unlove)"
+            } else {
+                "Love track on Last.fm"
+            },
+            loved,
+            tokens.accent,
+        )
+        .clicked()
+        {
+            app.toggle_track_love(tid);
+        }
     }
 }
 

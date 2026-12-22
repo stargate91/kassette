@@ -481,6 +481,30 @@ pub(crate) fn draw_mini_deck(
                 app.queue_next_track();
             }
 
+            if right_w >= 312.0
+                && app.lastfm.enabled
+                && app.lastfm.is_connected()
+                && let Some(ref trk) = active_track
+            {
+                let loved = app.is_track_loved(trk.id);
+                if icon_button(
+                    &mut tr_ui,
+                    IconKind::Heart,
+                    Vec2::splat(20.0),
+                    if loved {
+                        "Loved on Last.fm (click to unlove)"
+                    } else {
+                        "Love track on Last.fm"
+                    },
+                    loved,
+                    tokens.accent,
+                )
+                .clicked()
+                {
+                    app.toggle_track_love(trk.id);
+                }
+            }
+
             let mut audio_ui = right_ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(ctrl_rect)

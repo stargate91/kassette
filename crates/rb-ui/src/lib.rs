@@ -16,6 +16,7 @@ mod frame_helpers;
 mod icons;
 mod insights;
 mod jobs;
+mod lastfm;
 mod library_catalog;
 mod library_import;
 mod library_tree;
@@ -34,6 +35,7 @@ mod player_bar;
 mod playlist_state;
 mod playlist_view;
 mod radio;
+mod scrobble;
 mod shortcuts;
 mod state;
 mod status_bar;
@@ -57,7 +59,9 @@ use command_palette::show_command_palette;
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use egui_tiles::{TileId, Tiles, Tree};
-use jobs::{BgJobMsg, DbWriteMsg};
+use jobs::{BgJobMsg, DbWriteMsg, ScrobbleCmd};
+use lastfm::{LastfmConfig, LastfmUiStatus};
+use scrobble::ScrobbleTracker;
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{MiniDeckState, draw_mini_deck};
@@ -151,6 +155,11 @@ pub struct KassetteApp {
 
     pub(crate) db_writer_tx: Option<Sender<DbWriteMsg>>,
     pub(crate) db_writer_join: Option<JoinHandle<()>>,
+    pub(crate) lastfm: LastfmConfig,
+    pub(crate) lastfm_status: LastfmUiStatus,
+    pub(crate) scrobble_tracker: ScrobbleTracker,
+    pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
+    pub(crate) scrobble_join: Option<JoinHandle<()>>,
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     pub(crate) corrupt_ui_state_backup: Option<String>,
 }
@@ -334,8 +343,51 @@ impl KassetteApp {
             return;
         }
         self.catalog.apply_rating_in_memory(&valid_ids, clamped);
+        if clamped == Some(5) && self.lastfm.enabled && self.lastfm.auto_love_5star {
+            for &tid in &valid_ids {
+                if let Some(t) = self.get_track(tid)
+                    && let Some(meta) = lastfm::extract_scrobble_meta(t)
+                    && let Some(ref tx) = self.scrobble_tx
+                {
+                    let _ = tx.send(ScrobbleCmd::SetLove {
+                        track_id: tid,
+                        artist: meta.artist,
+                        track: meta.track,
+                        loved: true,
+                    });
+                }
+            }
+        }
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
+    }
+
+    pub(crate) fn is_track_loved(&self, tid: TrackId) -> bool {
+        self.lastfm_status
+            .loved_cache
+            .is_some_and(|(id, loved)| id == tid && loved)
+    }
+
+    pub(crate) fn toggle_track_love(&mut self, tid: TrackId) {
+        if !self.lastfm.is_connected() {
+            return;
+        }
+        let Some(t) = self.get_track(tid) else {
+            return;
+        };
+        let Some(meta) = lastfm::extract_scrobble_meta(t) else {
+            self.log("Cannot love track on Last.fm: missing ARTIST or TITLE tag.");
+            return;
+        };
+        let next_loved = !self.is_track_loved(tid);
+        if let Some(ref tx) = self.scrobble_tx {
+            let _ = tx.send(ScrobbleCmd::SetLove {
+                track_id: tid,
+                artist: meta.artist,
+                track: meta.track,
+                loved: next_loved,
+            });
+        }
     }
 
     pub(crate) fn log(&mut self, line: impl Into<String>) {

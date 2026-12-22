@@ -3,15 +3,17 @@ use crate::artwork_cache::ArtworkCache;
 use crate::audio_config::AudioChainConfig;
 use crate::backdrop::BackdropState;
 use crate::library_watcher::LibraryWatcherState;
-use crate::jobs::{spawn_artwork_workers, spawn_playlist_writer};
+use crate::jobs::{spawn_artwork_workers, spawn_playlist_writer, spawn_scrobble_worker};
 use crate::library_catalog::LibraryCatalog;
 use crate::media_keys::OsMediaControls;
+use crate::lastfm::LastfmUiStatus;
 use crate::mini_deck::MiniDeckState;
 use crate::modals::ModalState;
 use crate::panes::lyrics::LyricsState;
 use crate::panes::radio::RadioState;
 use crate::playback::PlaybackController;
 use crate::playlist_state::PlaylistWorkspace;
+use crate::scrobble::ScrobbleTracker;
 use crate::shortcuts::default_shortcuts;
 use crate::state::{
     FacetState, LibraryBrowserState, PersistedUiState, UiCaches, compile_columns,
@@ -31,6 +33,18 @@ use tracing::{error, warn};
 
 impl Drop for KassetteApp {
     fn drop(&mut self) {
+        self.scrobble_tracker
+            .on_stop_or_clear(&self.lastfm, self.scrobble_tx.as_ref());
+        if let Some(ref tx) = self.scrobble_tx {
+            let _ = tx.send(crate::jobs::ScrobbleCmd::Shutdown);
+        }
+        self.scrobble_tx.take();
+        if let Some(j) = self.scrobble_join.take()
+            && j.join().is_err()
+        {
+            error!("Last.fm scrobble worker thread panicked during shutdown");
+        }
+
         self.db_writer_tx.take();
         if let Some(j) = self.db_writer_join.take()
             && j.join().is_err()
@@ -168,6 +182,8 @@ impl KassetteApp {
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
         let (db_writer_tx, db_writer_join) =
             spawn_playlist_writer(db_path.clone(), bg_tx.clone());
+        let (scrobble_tx, scrobble_join) =
+            spawn_scrobble_worker(db_path.clone(), p.lastfm.clone(), bg_tx.clone());
         let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
 
@@ -237,6 +253,11 @@ impl KassetteApp {
             converter_progress: None,
             db_writer_tx: Some(db_writer_tx),
             db_writer_join: Some(db_writer_join),
+            lastfm: p.lastfm,
+            lastfm_status: LastfmUiStatus::default(),
+            scrobble_tracker: ScrobbleTracker::default(),
+            scrobble_tx: Some(scrobble_tx),
+            scrobble_join: Some(scrobble_join),
             ipc_rx,
             corrupt_ui_state_backup,
         };
@@ -285,6 +306,7 @@ impl KassetteApp {
             lyrics_backdrop: self.lyrics.backdrop,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
+            lastfm: self.lastfm.clone(),
         };
         eframe::set_value(storage, "kassette_ui_state", &state);
     }

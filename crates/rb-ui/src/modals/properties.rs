@@ -229,7 +229,7 @@ fn draw_properties_contents(
         let label_w = summary.label_w;
 
         if let Some(ref mut draft) = app.tag_draft {
-            let field_w = (content_w - label_w - 48.0).max(160.0);
+            let field_w = (content_w - label_w - 48.0).max(100.0);
 
             egui::Grid::new("tag_edit_grid")
                 .num_columns(3)
@@ -409,7 +409,7 @@ fn draw_properties_contents(
         ui.separator();
         let total_ms = summary.total_ms;
         let common_rating = summary.common_rating;
-        let prop_val_max_w = (content_w - 140.0).max(160.0);
+        let prop_val_max_w = (content_w - 140.0).max(120.0);
         egui::Grid::new("tech_props_grid")
             .num_columns(2)
             .striped(true)

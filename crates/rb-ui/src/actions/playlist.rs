@@ -227,7 +227,7 @@ impl PlaylistActions {
                     }
                 }
                 None => {
-                    let name = format!("Playlist {}", app.playlist.playlists.len() + 1);
+                    let name = app.playlist.next_default_playlist_name();
                     app.create_playlist_with_tracks(name.clone(), ids);
                     app.log(format!("Created playlist '{name}' with {count} track(s)."));
                 }

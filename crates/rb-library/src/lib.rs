@@ -7,7 +7,7 @@ pub mod metadata;
 pub mod scanner;
 pub mod watcher;
 
-pub use db::LibraryDb;
+pub use db::{LibraryDb, PendingScrobble};
 pub use metadata::{is_audio_file, read_track_metadata};
 pub use watcher::{LibraryWatcher, is_fs_remove_or_rename};
 
@@ -245,5 +245,59 @@ mod tests {
             Some((b"pngdata".to_vec(), Some([10, 20, 30])))
         );
         assert_eq!(db.load_artwork_thumb("alb:a\0b", 99).unwrap(), None);
+    }
+
+    #[test]
+    fn pending_scrobbles_queue_roundtrip() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        assert_eq!(db.pending_scrobble_count().unwrap(), 0);
+
+        let id1 = db
+            .enqueue_scrobble(&PendingScrobble {
+                id: 0,
+                artist: "Boards of Canada".into(),
+                track: "Roygbiv".into(),
+                album: Some("Music Has the Right to Children".into()),
+                track_number: Some(4),
+                duration_secs: Some(151),
+                mbid: None,
+                timestamp_unix: 1_700_000_010,
+                attempts: 0,
+                last_error: None,
+                last_attempt_unix: None,
+            })
+            .unwrap();
+        let id2 = db
+            .enqueue_scrobble(&PendingScrobble {
+                id: 0,
+                artist: "Autechre".into(),
+                track: "Bike".into(),
+                album: Some("Incunabula".into()),
+                track_number: Some(3),
+                duration_secs: Some(477),
+                mbid: Some("11111111-2222-3333-4444-555555555555".into()),
+                timestamp_unix: 1_700_000_005,
+                attempts: 0,
+                last_error: None,
+                last_attempt_unix: None,
+            })
+            .unwrap();
+
+        assert_eq!(db.pending_scrobble_count().unwrap(), 2);
+        let batch = db.load_pending_scrobbles(50).unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].id, id2);
+        assert_eq!(batch[0].artist, "Autechre");
+        assert_eq!(batch[1].id, id1);
+
+        db.mark_scrobbles_failed(&[id2], "offline", 1_700_000_100)
+            .unwrap();
+        let batch2 = db.load_pending_scrobbles(50).unwrap();
+        assert_eq!(batch2[0].attempts, 1);
+        assert_eq!(batch2[0].last_error.as_deref(), Some("offline"));
+        assert_eq!(batch2[0].last_attempt_unix, Some(1_700_000_100));
+
+        db.delete_scrobbles(&[id1, id2]).unwrap();
+        assert_eq!(db.pending_scrobble_count().unwrap(), 0);
     }
 }

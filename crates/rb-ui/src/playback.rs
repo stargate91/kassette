@@ -437,6 +437,8 @@ impl KassetteApp {
     }
 
     pub(crate) fn stop_playback(&mut self) {
+        self.scrobble_tracker
+            .on_stop_or_clear(&self.lastfm, self.scrobble_tx.as_ref());
         self.playback.clear_playing();
         self.audio.send(AudioCommand::Stop);
     }

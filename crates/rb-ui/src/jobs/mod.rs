@@ -5,6 +5,7 @@ mod handlers;
 mod library;
 mod online;
 mod runtime;
+mod scrobble;
 mod tagging;
 mod ui_cache;
 
@@ -24,6 +25,7 @@ pub(crate) use online::{
     spawn_radio_search,
 };
 pub(crate) use runtime::send_bg;
+pub(crate) use scrobble::{ScrobbleCmd, spawn_scrobble_worker};
 pub(crate) use tagging::{spawn_cover_embed, spawn_file_ops, spawn_tag_updates};
 pub(crate) use ui_cache::{
     spawn_build_accent_icons, spawn_rebuild_album_cards, spawn_rebuild_album_tree,
@@ -169,6 +171,25 @@ pub(crate) enum BgJobMsg {
     OutputDevicesLoaded(Vec<String>),
     IncrementalLibraryPathsDone {
         tracks: Vec<Track>,
+    },
+    LastfmAuthStarted {
+        auth_url: String,
+    },
+    LastfmAuthCompleted {
+        username: String,
+        session_key: String,
+    },
+    LastfmAuthFailed(String),
+    LastfmLoveDone {
+        track_id: TrackId,
+        loved: bool,
+        label: String,
+    },
+    LastfmStatus {
+        pending_count: usize,
+        last_scrobbled: Option<String>,
+        last_error: Option<String>,
+        auth_invalid: bool,
     },
     Info(String),
     Warning(String),

@@ -1,12 +1,14 @@
 mod appearance;
 mod columns;
 mod equalizer;
+mod lastfm;
 mod library;
 mod playback;
 mod shortcuts;
 
 use crate::ColumnSpec;
 use crate::audio_config::AudioChainConfig;
+use crate::lastfm::{LastfmConfig, LastfmUiStatus};
 use crate::playback::PlaybackController;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::{ThemeConfig, ThemeTokens};
@@ -24,6 +26,7 @@ pub enum PrefTab {
     Appearance,
     Shortcuts,
     Library,
+    Lastfm,
 }
 
 #[derive(Default)]
@@ -60,6 +63,11 @@ pub(crate) struct PrefActions {
     pub(crate) pick_background_image: bool,
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
+    pub(crate) lastfm_cfg_changed: bool,
+    pub(crate) lastfm_start_auth: bool,
+    pub(crate) lastfm_poll_auth: bool,
+    pub(crate) lastfm_cancel_auth: bool,
+    pub(crate) lastfm_flush_now: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -72,6 +80,8 @@ pub(crate) fn show_preferences_window(
     theme: &mut ThemeConfig,
     shortcuts: &mut BTreeMap<ShortcutAction, ShortcutCombo>,
     roots: &[PathBuf],
+    lastfm_cfg: &mut LastfmConfig,
+    lastfm_status: &LastfmUiStatus,
     tokens: &ThemeTokens,
 ) -> PrefActions {
     let mut actions = PrefActions::default();
@@ -85,7 +95,7 @@ pub(crate) fn show_preferences_window(
         "Preferences",
         &mut open,
         tokens,
-        [590.0, 480.0],
+        [640.0, 500.0],
         true,
         None,
         |ui| {
@@ -96,6 +106,7 @@ pub(crate) fn show_preferences_window(
                 ui.selectable_value(&mut state.tab, PrefTab::Appearance, "Appearance");
                 ui.selectable_value(&mut state.tab, PrefTab::Shortcuts, "Shortcuts");
                 ui.selectable_value(&mut state.tab, PrefTab::Library, "Media Library");
+                ui.selectable_value(&mut state.tab, PrefTab::Lastfm, "Last.fm");
             });
             ui.separator();
 
@@ -117,6 +128,16 @@ pub(crate) fn show_preferences_window(
                 }
                 PrefTab::Library => {
                     library::show_library_tab(ui, roots, &mut actions);
+                }
+                PrefTab::Lastfm => {
+                    lastfm::show_lastfm_tab(
+                        ui,
+                        ctx,
+                        lastfm_cfg,
+                        lastfm_status,
+                        tokens,
+                        &mut actions,
+                    );
                 }
             }
         });

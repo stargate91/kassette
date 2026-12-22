@@ -172,6 +172,8 @@ impl KassetteApp {
             &mut self.theme,
             &mut self.shortcuts,
             &self.catalog.roots,
+            &mut self.lastfm,
+            &self.lastfm_status,
             tokens,
         );
         self.audio_cfg.apply_pref_actions(&pref_actions, &self.audio);
@@ -246,6 +248,39 @@ impl KassetteApp {
         if pref_actions.rescan_now {
             self.trigger_rescan(Vec::new());
         }
+        if pref_actions.lastfm_cfg_changed
+            && let Some(ref tx) = self.scrobble_tx
+        {
+            let _ = tx.send(crate::jobs::ScrobbleCmd::UpdateConfig(self.lastfm.clone()));
+        }
+        if pref_actions.lastfm_start_auth
+            && let Some((api_key, api_secret)) = self.lastfm.resolve_api_pair()
+            && let Some(ref tx) = self.scrobble_tx
+        {
+            self.lastfm_status.auth_in_progress = true;
+            self.lastfm_status.last_error = None;
+            let _ = tx.send(crate::jobs::ScrobbleCmd::StartAuth {
+                api_key,
+                api_secret,
+            });
+        }
+        if pref_actions.lastfm_poll_auth
+            && let Some(ref tx) = self.scrobble_tx
+        {
+            let _ = tx.send(crate::jobs::ScrobbleCmd::PollAuthOnce);
+        }
+        if pref_actions.lastfm_cancel_auth
+            && let Some(ref tx) = self.scrobble_tx
+        {
+            self.lastfm_status.auth_in_progress = false;
+            self.lastfm_status.auth_pending_url = None;
+            let _ = tx.send(crate::jobs::ScrobbleCmd::CancelAuth);
+        }
+        if pref_actions.lastfm_flush_now
+            && let Some(ref tx) = self.scrobble_tx
+        {
+            let _ = tx.send(crate::jobs::ScrobbleCmd::FlushNow);
+        }
     }
 
     pub(crate) fn schedule_frame_repaint(
@@ -270,7 +305,7 @@ impl KassetteApp {
             ctx.request_repaint();
         } else if is_playing {
             ctx.request_repaint_after(Duration::from_millis(50));
-        } else if self.scanning || self.active_bg_jobs > 0 {
+        } else if self.scanning || self.active_bg_jobs > 0 || self.lastfm_status.auth_in_progress {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }

@@ -3,6 +3,7 @@ pub mod converter;
 pub mod dispatch;
 pub mod dr_report;
 pub mod file_ops;
+mod lastfm_popover;
 pub mod musicbrainz;
 pub mod playlist_dialogs;
 pub mod prefs;
@@ -13,6 +14,7 @@ pub use converter::{ConverterDialog, show_converter_dialog};
 pub(crate) use dispatch::handle_modals_and_dialogs;
 pub use dr_report::{DrReportDialog, show_dr_report_dialog};
 pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
+pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
 pub use playlist_dialogs::{
     AutoplaylistDialog, OpenLocationDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
@@ -45,6 +47,7 @@ pub(crate) struct ModalState {
     pub(crate) properties_open: bool,
     pub(crate) properties_ids: Vec<TrackId>,
     pub(crate) signal_path_open: bool,
+    pub(crate) lastfm_popover_open: bool,
     pub(crate) queue_popover_open: bool,
 }
 
@@ -111,63 +114,74 @@ pub(crate) fn show_themed_window(
         let prev_spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        egui::Frame::NONE
-            .fill(tokens.bg_header)
-            .corner_radius(egui::CornerRadius {
+        // Reserve only a compact minimum size so the titlebar never inflates the window's
+        // minimum width/height or prevents horizontal shrinking, while spanning max_rect().x_range().
+        let (_, slot) = ui.allocate_space(egui::vec2(180.0, 30.0));
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), slot.top()),
+            egui::pos2(ui.max_rect().right(), slot.bottom()),
+        );
+        ui.painter().rect_filled(
+            bar_rect,
+            egui::CornerRadius {
                 nw: 7,
                 ne: 7,
                 sw: 0,
                 se: 0,
-            })
-            .inner_margin(egui::Margin {
-                left: 10,
-                right: 8,
-                top: 5,
-                bottom: 5,
-            })
-            .show(ui, |ui| {
-                ui.set_min_height(22.0);
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        if icon_button(
-                            ui,
-                            IconKind::Close,
-                            egui::Vec2::splat(20.0),
-                            "Close",
-                            false,
-                            tokens.danger,
-                        )
-                        .clicked()
-                        {
-                            close_clicked = true;
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let (pill, _) =
-                                ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
-                            ui.painter().rect_filled(pill, 1.5, tokens.accent);
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&title_str)
-                                        .size(12.5)
-                                        .strong()
-                                        .color(tokens.text_primary),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
-                        });
-                    },
-                );
-            });
-
-        let sep_x = ui.max_rect().x_range();
-        let (_, sep_rect) = ui.allocate_space(egui::vec2(0.0, 1.0));
+            },
+            tokens.bg_header,
+        );
         ui.painter().hline(
-            sep_x,
-            sep_rect.center().y,
+            bar_rect.left()..=bar_rect.right(),
+            bar_rect.bottom(),
             egui::Stroke::new(1.0, tokens.border_subtle),
+        );
+
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(bar_rect.right() - 18.0, bar_rect.center().y),
+            egui::Vec2::splat(20.0),
+        );
+        let mut close_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(close_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if icon_button(
+            &mut close_ui,
+            IconKind::Close,
+            egui::Vec2::splat(20.0),
+            "Close",
+            false,
+            tokens.danger,
+        )
+        .clicked()
+        {
+            close_clicked = true;
+        }
+
+        let title_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.left() + 10.0, bar_rect.top() + 4.0),
+            egui::pos2((close_rect.left() - 6.0).max(bar_rect.left() + 40.0), bar_rect.bottom() - 4.0),
+        );
+        let mut title_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(title_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        title_ui.set_clip_rect(title_rect);
+        let (pill, _) =
+            title_ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
+        title_ui.painter().rect_filled(pill, 1.5, tokens.accent);
+        title_ui.add_space(4.0);
+        title_ui.add(
+            egui::Label::new(
+                egui::RichText::new(&title_str)
+                    .size(12.5)
+                    .strong()
+                    .color(tokens.text_primary),
+            )
+            .truncate()
+            .selectable(false),
         );
 
         ui.spacing_mut().item_spacing = prev_spacing;
@@ -178,5 +192,62 @@ pub(crate) fn show_themed_window(
 
     if close_clicked {
         *open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeConfig, ThemeTokens};
+
+    #[test]
+    fn show_themed_window_keeps_compact_titlebar_and_body_top() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::from_config(&ThemeConfig::default(), None);
+        let mut open = true;
+        let mut body_top = 0.0_f32;
+        let mut win_top = 0.0_f32;
+        let mut win_rect = egui::Rect::NOTHING;
+
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1920.0, 1080.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_themed_window(
+                        ui.ctx(),
+                        "Preferences",
+                        &mut open,
+                        &tokens,
+                        [640.0, 500.0],
+                        true,
+                        Some("test_themed_win"),
+                        |ui| {
+                            win_rect = ui.max_rect();
+                            body_top = ui.cursor().top();
+                            win_top = ui.clip_rect().top();
+                            ui.label("Body");
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        assert!(body_top > win_top);
+        assert!(
+            body_top - win_top < 80.0,
+            "titlebar expanded unexpectedly: body_top={body_top}, win_top={win_top}"
+        );
+        assert!(
+            win_rect.width() <= 680.0,
+            "window expanded horizontally: width={}",
+            win_rect.width()
+        );
     }
 }

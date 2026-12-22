@@ -1,7 +1,85 @@
 use serde::Deserialize;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-const MB_USER_AGENT: &str = "Kassette/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
+const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
+const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
+const MB_MAX_ATTEMPTS: usize = 3;
+
+static MB_NEXT_ALLOWED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn wait_for_mb_rate_limit() {
+    let sleep_for = {
+        let mut guard = MB_NEXT_ALLOWED_AT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let allowed = guard.map_or(now, |next| next.max(now));
+        *guard = Some(allowed + MB_MIN_REQUEST_INTERVAL);
+        allowed.saturating_duration_since(now)
+    };
+    if !sleep_for.is_zero() {
+        std::thread::sleep(sleep_for);
+    }
+}
+
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+fn retry_backoff_duration(attempt: usize) -> Duration {
+    Duration::from_millis(1200 * (1u64 << attempt.min(3)))
+}
+
+fn format_mb_error(err_prefix: &str, err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::StatusCode(503) => format!(
+            "{err_prefix}: http status: 503 (MusicBrainz rate-limiting or temporarily busy; please wait a moment and try again)"
+        ),
+        ureq::Error::StatusCode(429) => format!(
+            "{err_prefix}: http status: 429 (MusicBrainz rate limit exceeded; please wait a moment and try again)"
+        ),
+        _ => format!("{err_prefix}: {err}"),
+    }
+}
+
+fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
+    for attempt in 0..MB_MAX_ATTEMPTS {
+        wait_for_mb_rate_limit();
+        match agent.get(url).call() {
+            Ok(mut resp) => {
+                return resp
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| format!("Failed reading MusicBrainz response: {e}"));
+            }
+            Err(ureq::Error::StatusCode(code))
+                if is_retryable_status(code) && attempt + 1 < MB_MAX_ATTEMPTS =>
+            {
+                let delay = retry_backoff_duration(attempt);
+                tracing::warn!(
+                    "MusicBrainz returned HTTP {code} (attempt {}/{MB_MAX_ATTEMPTS}); retrying in {}ms",
+                    attempt + 1,
+                    delay.as_millis()
+                );
+                std::thread::sleep(delay);
+            }
+            Err(err @ (ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed))
+                if attempt + 1 < MB_MAX_ATTEMPTS =>
+            {
+                let delay = retry_backoff_duration(attempt);
+                tracing::warn!(
+                    "MusicBrainz transient transport error ({err}) on attempt {}/{MB_MAX_ATTEMPTS}; retrying in {}ms",
+                    attempt + 1,
+                    delay.as_millis()
+                );
+                std::thread::sleep(delay);
+            }
+            Err(err) => return Err(format_mb_error(err_prefix, &err)),
+        }
+    }
+    Err(format!("{err_prefix}: exhausted retries"))
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct MbTrackInfo {
@@ -181,14 +259,7 @@ pub(crate) fn search_releases(artist: &str, album: &str) -> Result<Vec<MbRelease
         "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=12",
         url_encode_query(&query)
     );
-    let mut resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("MusicBrainz request failed: {e}"))?;
-    let body = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("Failed reading MusicBrainz response: {e}"))?;
+    let body = fetch_mb_json(&agent, &url, "MusicBrainz request failed")?;
     parse_mb_search_json(&body)
 }
 
@@ -202,14 +273,7 @@ pub(crate) fn fetch_release_details_and_cover(
         "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artists+labels&fmt=json",
         url_encode_query(mbid.trim())
     );
-    let mut resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("MusicBrainz release lookup failed: {e}"))?;
-    let body = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("Failed reading release details: {e}"))?;
+    let body = fetch_mb_json(&agent, &url, "MusicBrainz release lookup failed")?;
     let release = parse_mb_release_detail_json(&body)?;
 
     let cover_bytes = if fetch_cover {
@@ -217,29 +281,46 @@ pub(crate) fn fetch_release_details_and_cover(
             "https://coverartarchive.org/release/{}/front-500",
             url_encode_query(mbid.trim())
         );
-        match agent.get(&cover_url).call() {
-            Ok(mut r) => match r.body_mut().read_to_vec() {
-                Ok(bytes) if rb_library::cover_art::detect_image_mime(&bytes).is_some() => Some(bytes),
-                Ok(_) => {
-                    tracing::warn!("Cover Art Archive returned unrecognized image bytes for {mbid}");
-                    None
-                }
-                Err(e) => {
-                    tracing::warn!("Failed reading Cover Art Archive body for {mbid}: {e}");
-                    None
-                }
-            },
-            Err(ureq::Error::StatusCode(404)) => None,
-            Err(e) => {
-                tracing::warn!("Cover Art Archive lookup failed for {mbid}: {e}");
-                None
-            }
-        }
+        fetch_cover_art(&agent, &cover_url, mbid)
     } else {
         None
     };
 
     Ok((release, cover_bytes))
+}
+
+fn fetch_cover_art(agent: &ureq::Agent, cover_url: &str, mbid: &str) -> Option<Vec<u8>> {
+    for attempt in 0..2 {
+        match agent.get(cover_url).call() {
+            Ok(mut r) => match r.body_mut().read_to_vec() {
+                Ok(bytes) if rb_library::cover_art::detect_image_mime(&bytes).is_some() => {
+                    return Some(bytes);
+                }
+                Ok(_) => {
+                    tracing::warn!("Cover Art Archive returned unrecognized image bytes for {mbid}");
+                    return None;
+                }
+                Err(e) => {
+                    tracing::warn!("Failed reading Cover Art Archive body for {mbid}: {e}");
+                    return None;
+                }
+            },
+            Err(ureq::Error::StatusCode(404)) => return None,
+            Err(ureq::Error::StatusCode(code)) if is_retryable_status(code) && attempt == 0 => {
+                let delay = retry_backoff_duration(attempt);
+                tracing::warn!(
+                    "Cover Art Archive returned HTTP {code} for {mbid}; retrying in {}ms",
+                    delay.as_millis()
+                );
+                std::thread::sleep(delay);
+            }
+            Err(e) => {
+                tracing::warn!("Cover Art Archive lookup failed for {mbid}: {e}");
+                return None;
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn apply_release_to_track(
@@ -348,6 +429,22 @@ mod tests {
         assert_eq!(trk.tags.get_first("TITLE"), Some("An Eagle in Your Mind"));
         assert_eq!(trk.tags.get_first("TRACKNUMBER"), Some("2"));
         assert_eq!(trk.tags.get_first("DISCNUMBER"), Some("1"));
+    }
+
+    #[test]
+    fn retry_helpers_classify_transient_statuses_and_format_503() {
+        assert!(is_retryable_status(503));
+        assert!(is_retryable_status(429));
+        assert!(is_retryable_status(502));
+        assert!(!is_retryable_status(404));
+        assert!(!is_retryable_status(400));
+
+        assert_eq!(retry_backoff_duration(0), Duration::from_millis(1200));
+        assert_eq!(retry_backoff_duration(1), Duration::from_millis(2400));
+
+        let msg = format_mb_error("MusicBrainz request failed", &ureq::Error::StatusCode(503));
+        assert!(msg.contains("503"));
+        assert!(msg.contains("rate-limiting"));
     }
 }
 

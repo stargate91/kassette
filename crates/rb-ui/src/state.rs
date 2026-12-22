@@ -137,6 +137,8 @@ pub(crate) struct PersistedUiState {
     pub(crate) lyrics_backdrop: bool,
     pub(crate) facet_patterns: Vec<String>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
+    #[serde(default)]
+    pub(crate) lastfm: crate::lastfm::LastfmConfig,
 }
 
 impl Default for PersistedUiState {
@@ -171,6 +173,7 @@ impl Default for PersistedUiState {
             lyrics_backdrop: true,
             facet_patterns: default_facet_patterns(),
             shortcuts: default_shortcuts(),
+            lastfm: crate::lastfm::LastfmConfig::default(),
         }
     }
 }

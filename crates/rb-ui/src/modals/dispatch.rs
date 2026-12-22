@@ -5,8 +5,8 @@ use crate::jobs::{
     spawn_converter, spawn_file_ops, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
 };
 use crate::modals::{
-    MbDialogAction, draw_signal_path_popover, show_autoplaylist_dialog, show_converter_dialog,
-    show_dr_report_dialog, show_file_ops_dialog, show_musicbrainz_dialog,
+    MbDialogAction, draw_lastfm_popover, draw_signal_path_popover, show_autoplaylist_dialog,
+    show_converter_dialog, show_dr_report_dialog, show_file_ops_dialog, show_musicbrainz_dialog,
     show_open_location_dialog, show_rename_playlist_dialog,
 };
 use crate::panes::queue::show_queue_window;
@@ -139,6 +139,8 @@ pub(crate) fn handle_modals_and_dialogs(
         );
         app.modals.signal_path_open = sp_open;
     }
+
+    draw_lastfm_popover(app, ctx, tokens);
 
     if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
     {

@@ -4,7 +4,8 @@ use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use rb_core::Track;
 use rb_library::artist_art::{
-    ArtistArtBundle, ArtistArtIndex, primary_artist_for_art, resolve_artist_art,
+    ArtistArtBundle, ArtistArtIndex, normalize_artist_key, primary_artist_for_art,
+    resolve_artist_art,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,8 @@ pub(crate) struct ArtistArtState {
     lru_order: VecDeque<(ArtistImageKey, u64)>,
     pending: HashSet<ArtistImageKey>,
     failed: HashSet<ArtistImageKey>,
+    pending_fetches: HashSet<String>,
+    auto_attempted_fetches: HashSet<String>,
     tick: u64,
 
     // Fullscreen theater sharp artist slideshow state:
@@ -55,6 +58,8 @@ impl Default for ArtistArtState {
             lru_order: VecDeque::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            pending_fetches: HashSet::new(),
+            auto_attempted_fetches: HashSet::new(),
             tick: 1,
             theater_artist: None,
             theater_slides: Vec::new(),
@@ -99,6 +104,45 @@ impl ArtistArtState {
             self.failed.clear();
             self.reset_theater_state();
         }
+    }
+
+    pub(crate) fn is_fetching(&self, artist: &str) -> bool {
+        let key = normalize_artist_key(artist);
+        !key.is_empty() && self.pending_fetches.contains(&key)
+    }
+
+    pub(crate) fn begin_fetch(&mut self, artist: &str, auto: bool) -> bool {
+        let key = normalize_artist_key(artist);
+        if key.is_empty() || self.pending_fetches.contains(&key) {
+            return false;
+        }
+        if auto && self.auto_attempted_fetches.contains(&key) {
+            return false;
+        }
+        if auto {
+            self.auto_attempted_fetches.insert(key.clone());
+        }
+        self.pending_fetches.insert(key);
+        true
+    }
+
+    pub(crate) fn finish_fetch(&mut self, artist: &str, saved_path: Option<PathBuf>) {
+        let key = normalize_artist_key(artist);
+        self.pending_fetches.remove(&key);
+        if let Some(path) = saved_path {
+            self.on_saved_images(artist, vec![path]);
+        }
+    }
+
+    pub(crate) fn on_saved_images(&mut self, artist: &str, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        for p in paths {
+            self.index.upsert_saved_image(artist, p);
+        }
+        self.failed.clear();
+        self.reset_theater_state();
     }
 
     pub(crate) fn resolve(&self, artist: &str, sample_track: Option<&Track>) -> ArtistArtBundle {

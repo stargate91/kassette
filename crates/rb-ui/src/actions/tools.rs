@@ -25,8 +25,11 @@ pub(crate) struct ToolActions {
     pub(crate) embed_cover: Option<(Vec<Track>, Vec<u8>)>,
     pub(crate) open_abx: Option<(Track, Track)>,
     pub(crate) fetch_lyrics: Option<TrackId>,
-    pub(crate) search_radio: Option<(String, String)>,
+    pub(crate) search_radio: Option<(String, String, String)>,
     pub(crate) close_pane: Option<PaneKind>,
+    pub(crate) pick_artist_image: Option<String>,
+    pub(crate) drop_artist_image: Option<(String, Vec<std::path::PathBuf>)>,
+    pub(crate) fetch_artist_art: Option<String>,
 }
 
 impl ToolActions {
@@ -146,16 +149,31 @@ impl ToolActions {
             app.log(format!("Looking up lyrics on LRCLIB for {artist} — {title}..."));
             spawn_lyrics_fetch(app.db_path.clone(), tid, t, app.bg_tx.clone());
         }
-        if let Some((query, tag)) = self.search_radio
+        if let Some((query, tag, countrycode)) = self.search_radio
             && !app.radio.searching
         {
             app.radio.searching = true;
             app.radio.error = None;
             app.active_bg_jobs += 1;
-            spawn_radio_search(query, tag, app.bg_tx.clone());
+            spawn_radio_search(query, tag, countrycode, app.bg_tx.clone());
         }
         if let Some(kind) = self.close_pane {
             app.close_pane_kind(kind);
+        }
+        if let Some(artist) = self.pick_artist_image {
+            app.modals.pending_artist_image_target = Some(artist);
+            crate::file_dialogs::spawn_pick_files(
+                crate::file_dialogs::FileDialogTarget::PickArtistPortrait,
+                Some(("Images", &["png", "jpg", "jpeg", "webp"])),
+                app.bg_tx.clone(),
+            );
+        }
+        if let Some((artist, files)) = self.drop_artist_image {
+            app.os_drop_consumed = true;
+            app.save_artist_image_files(artist, files);
+        }
+        if let Some(artist) = self.fetch_artist_art {
+            app.trigger_fetch_artist_art(artist, false);
         }
     }
 }

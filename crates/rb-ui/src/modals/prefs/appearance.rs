@@ -4,11 +4,14 @@ use crate::theme::{
 };
 use eframe::egui;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_appearance_tab(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     state: &mut PreferencesState,
     theme: &mut ThemeConfig,
+    artist_art_dir: &std::path::Path,
+    artist_art_stats: (usize, usize),
     tokens: &ThemeTokens,
     actions: &mut PrefActions,
 ) {
@@ -162,30 +165,6 @@ pub(super) fn show_appearance_tab(
 
         if theme.background_mode == WorkspaceBackdropMode::ArtistArt {
             ui.horizontal(|ui| {
-                ui.label("Artist Images Folder:");
-                if ui.button("Browse Folder...").clicked() {
-                    actions.pick_artist_art_folder = true;
-                }
-                if let Some(ref dir) = theme.artist_art_folder {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(dir.to_string_lossy().as_ref()).small(),
-                        )
-                        .truncate(),
-                    );
-                    if ui.small_button("Clear").clicked() {
-                        theme.artist_art_folder = None;
-                        actions.theme_changed = true;
-                    }
-                } else {
-                    ui.label(
-                        egui::RichText::new("None (using companion artist.* / fanart.* files)")
-                            .small()
-                            .weak(),
-                    );
-                }
-            });
-            ui.horizontal(|ui| {
                 let mut slide_secs = theme.artist_slideshow_secs as f32;
                 if ui
                     .add(
@@ -283,6 +262,53 @@ pub(super) fn show_appearance_tab(
                 actions.theme_changed = true;
             }
         }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.heading("Artist Artwork Collection");
+        ui.horizontal(|ui| {
+            ui.label("Folder:");
+            if ui.button("Browse...").clicked() {
+                actions.pick_artist_art_folder = true;
+            }
+            if ui
+                .button("Open Folder")
+                .on_hover_text("Create if needed and open in file manager")
+                .clicked()
+            {
+                actions.open_artist_art_folder = true;
+            }
+            if theme.artist_art_folder.is_some() && ui.small_button("Reset Default").clicked() {
+                theme.artist_art_folder = None;
+                actions.theme_changed = true;
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(artist_art_dir.to_string_lossy().as_ref())
+                    .small()
+                    .color(tokens.text_muted),
+            )
+            .truncate(),
+        );
+        let (with_art, total_artists) = artist_art_stats;
+        let summary = if total_artists > 0 {
+            format!("Collection: {with_art} / {total_artists} artists have custom photos")
+        } else {
+            format!("Indexed artist entries: {with_art}")
+        };
+        ui.label(egui::RichText::new(summary).small().color(tokens.text_muted));
+        ui.checkbox(
+            &mut theme.auto_fetch_artist_art,
+            "Auto-fetch missing artist photos when playing tracks",
+        );
+        ui.label(
+            egui::RichText::new(
+                "Tip: You can also drop JPG/PNG/WebP images directly onto any Artist card or Artist banner.",
+            )
+            .small()
+            .weak(),
+        );
     });
 }
 

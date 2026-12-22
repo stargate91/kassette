@@ -27,6 +27,26 @@ use rb_core::{Playlist, TrackId};
 use serde::{Deserialize, Serialize};
 use vumeter::show_vumeter_pane;
 
+/// Returns `(hovered_images, dropped_image_paths)` for OS file drags containing supported images.
+pub(crate) fn os_image_drop_state(ui: &egui::Ui) -> (bool, Vec<std::path::PathBuf>) {
+    ui.input(|i| {
+        let hovered = i.raw.hovered_files.iter().any(|f| {
+            f.path
+                .as_deref()
+                .is_some_and(rb_library::artist_art::is_supported_image)
+                || f.mime.starts_with("image/")
+        });
+        let dropped: Vec<std::path::PathBuf> = i
+            .raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .filter(|p| rb_library::artist_art::is_supported_image(p))
+            .collect();
+        (hovered, dropped)
+    })
+}
+
 /// Rejects external OS file drops onto library panes (folders are only added in Preferences).
 pub(crate) fn block_library_os_drop(
     ui: &egui::Ui,
@@ -299,6 +319,28 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
     }
 }
 
+/// Renders the inline close icon button inside an existing header strip layout.
+pub(crate) fn pane_close_icon(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    kind: PaneKind,
+) {
+    let tooltip = format!("Close {}", kind.label());
+    if icon_button(
+        ui,
+        IconKind::Close,
+        Vec2::splat(18.0),
+        &tooltip,
+        false,
+        tokens.text_muted,
+    )
+    .clicked()
+    {
+        action.tools.close_pane = Some(kind);
+    }
+}
+
 /// Draws a right-aligned close icon button inside an auxiliary pane's header bar.
 pub(crate) fn pane_close_button(
     ui: &mut egui::Ui,
@@ -306,20 +348,8 @@ pub(crate) fn pane_close_button(
     tokens: ThemeTokens,
     kind: PaneKind,
 ) {
-    let tooltip = format!("Close {}", kind.label());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if icon_button(
-            ui,
-            IconKind::Close,
-            Vec2::splat(18.0),
-            &tooltip,
-            false,
-            tokens.text_muted,
-        )
-        .clicked()
-        {
-            action.tools.close_pane = Some(kind);
-        }
+        pane_close_icon(ui, action, tokens, kind);
     });
 }
 

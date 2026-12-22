@@ -173,7 +173,7 @@ pub(crate) fn draw_custom_titlebar(
                             app.toggle_pane_kind(PaneKind::Console);
                         }
                         ui.separator();
-                        ui.menu_button("Add Pane", |ui| {
+                        ui.menu_button("Add Panel", |ui| {
                             for kind in PaneKind::ALL {
                                 if ui.button(kind.label()).clicked() {
                                     if kind.is_auxiliary() || !app.layout_editing_mode {

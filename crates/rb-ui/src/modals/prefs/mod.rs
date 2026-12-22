@@ -63,6 +63,7 @@ pub(crate) struct PrefActions {
     pub(crate) pick_add_root: bool,
     pub(crate) pick_background_image: bool,
     pub(crate) pick_artist_art_folder: bool,
+    pub(crate) open_artist_art_folder: bool,
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
     pub(crate) lastfm_cfg_changed: bool,
@@ -82,6 +83,8 @@ pub(crate) fn show_preferences_window(
     theme: &mut ThemeConfig,
     shortcuts: &mut BTreeMap<ShortcutAction, ShortcutCombo>,
     roots: &[PathBuf],
+    artist_art_dir: &std::path::Path,
+    artist_art_stats: (usize, usize),
     lastfm_cfg: &mut LastfmConfig,
     lastfm_status: &LastfmUiStatus,
     tokens: &ThemeTokens,
@@ -123,7 +126,16 @@ pub(crate) fn show_preferences_window(
                     columns::show_columns_tab(ui, state, columns, tokens, &mut actions);
                 }
                 PrefTab::Appearance => {
-                    appearance::show_appearance_tab(ui, ctx, state, theme, tokens, &mut actions);
+                    appearance::show_appearance_tab(
+                        ui,
+                        ctx,
+                        state,
+                        theme,
+                        artist_art_dir,
+                        artist_art_stats,
+                        tokens,
+                        &mut actions,
+                    );
                 }
                 PrefTab::Shortcuts => {
                     shortcuts::show_shortcuts_tab(ui, ctx, state, shortcuts);

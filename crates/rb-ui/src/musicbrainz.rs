@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
+pub(crate) const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
 const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
 const MB_MAX_ATTEMPTS: usize = 3;
 
@@ -43,7 +43,7 @@ fn format_mb_error(err_prefix: &str, err: &ureq::Error) -> String {
     }
 }
 
-fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
+pub(crate) fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
     for attempt in 0..MB_MAX_ATTEMPTS {
         wait_for_mb_rate_limit();
         match agent.get(url).call() {

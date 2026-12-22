@@ -299,8 +299,8 @@ pub(crate) fn build_palette_candidates(
 
     for kind in PaneKind::ALL {
         items.push(PaletteItem {
-            category: "Pane",
-            label: format!("Focus / Open Pane: {}", kind.label()),
+            category: "Panel",
+            label: format!("Focus / Open Panel: {}", kind.label()),
             hint: "View".into(),
             action: PaletteAction::FocusPane(kind),
         });

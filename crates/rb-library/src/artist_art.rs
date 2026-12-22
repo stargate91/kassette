@@ -1,8 +1,97 @@
+use crate::cover_art::detect_image_mime;
+use lofty::picture::MimeType;
 use rb_core::Track;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+
+/// Default local artist image folder next to the library database.
+pub fn default_artist_art_folder(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("artist_art")
+}
+
+/// Sanitizes an artist name into a safe single directory component.
+pub fn sanitize_artist_folder_name(artist: &str) -> String {
+    let mut out = String::with_capacity(artist.len());
+    for ch in artist.trim().chars() {
+        if ch.is_control() || matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let trimmed = out.trim_end_matches(['.', ' ']).trim_start();
+    if trimmed.is_empty() {
+        "_unknown_artist".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn extension_for_image_bytes(bytes: &[u8]) -> Result<&'static str, String> {
+    match detect_image_mime(bytes) {
+        Some(MimeType::Png) => Ok("png"),
+        Some(MimeType::Jpeg) => Ok("jpg"),
+        Some(MimeType::Unknown(ref s)) if s == "image/webp" => Ok("webp"),
+        _ => Err("Unsupported image format (expected JPG, PNG, or WebP)".to_string()),
+    }
+}
+
+fn has_existing_portrait(dir: &Path) -> bool {
+    IMAGE_EXTS.iter().any(|ext| {
+        dir.join(format!("artist.{ext}")).is_file()
+            || dir.join(format!("folder.{ext}")).is_file()
+            || dir.join(format!("portrait.{ext}")).is_file()
+    })
+}
+
+/// Saves raw image bytes into `root/<Artist>/artist.<ext>` (or `fanart_NN.<ext>` if a portrait
+/// already exists so extra drops build a slideshow without overwriting the primary portrait).
+pub fn save_artist_image_bytes(
+    root: &Path,
+    artist: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let ext = extension_for_image_bytes(bytes)?;
+    let artist_dir = root.join(sanitize_artist_folder_name(artist));
+    std::fs::create_dir_all(&artist_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", artist_dir.display()))?;
+
+    let dest = if !has_existing_portrait(&artist_dir) {
+        artist_dir.join(format!("artist.{ext}"))
+    } else {
+        let mut chosen = None;
+        for idx in 1..=999_u32 {
+            let taken = IMAGE_EXTS
+                .iter()
+                .any(|e| artist_dir.join(format!("fanart_{idx:02}.{e}")).is_file());
+            if !taken {
+                chosen = Some(artist_dir.join(format!("fanart_{idx:02}.{ext}")));
+                break;
+            }
+        }
+        chosen.ok_or_else(|| "Artist fanart folder reached 999 image limit".to_string())?
+    };
+
+    std::fs::write(&dest, bytes)
+        .map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// Reads an image file from disk and saves it into the managed artist artwork folder.
+pub fn save_artist_image_file(
+    root: &Path,
+    artist: &str,
+    src_path: &Path,
+) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(src_path)
+        .map_err(|e| format!("Failed to read {}: {e}", src_path.display()))?;
+    save_artist_image_bytes(root, artist, &bytes)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtistArtBundle {
@@ -65,6 +154,25 @@ impl ArtistArtIndex {
             return None;
         }
         self.entries.get(&key)
+    }
+
+    pub fn upsert_saved_image(&mut self, artist: &str, path: PathBuf) {
+        let key = normalize_artist_key(artist);
+        if key.is_empty() {
+            return;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut bundle = ArtistArtBundle::default();
+        if stem == "artist" || stem == "folder" || stem == "portrait" || stem == "thumb" || stem == "cover" {
+            bundle.portraits.push(path);
+        } else {
+            bundle.backdrops.push(path);
+        }
+        self.entries.entry(key).or_default().merge_from(bundle);
     }
 
     /// Scans `root` (top-level `<Artist>.<ext>` files and `<Artist>/` subfolders) into an in-memory index.
@@ -353,5 +461,30 @@ mod tests {
             resolved.backdrop_paths(),
             &[parent_dir.join("fanart.jpg")]
         );
+    }
+
+    #[test]
+    fn save_artist_image_creates_portrait_then_numbered_fanart() {
+        let tmp = TempDirGuard::new("save");
+        let root = tmp.0.join("artist_art");
+        let png_hdr = b"\x89PNG\r\n\x1a\nfake_png_body";
+        let jpg_hdr = [0xFF_u8, 0xD8, 0xFF, 0xE0, 0x00];
+
+        let p1 = save_artist_image_bytes(&root, "AC/DC", png_hdr).unwrap();
+        assert_eq!(p1.file_name().and_then(|s| s.to_str()), Some("artist.png"));
+        assert!(p1.is_file());
+
+        let p2 = save_artist_image_bytes(&root, "AC/DC", &jpg_hdr).unwrap();
+        assert_eq!(p2.file_name().and_then(|s| s.to_str()), Some("fanart_01.jpg"));
+        assert!(p2.is_file());
+
+        let mut idx = ArtistArtIndex::default();
+        idx.upsert_saved_image("AC/DC", p1.clone());
+        idx.upsert_saved_image("AC/DC", p2.clone());
+        let bundle = idx.get("AC/DC").unwrap();
+        assert_eq!(bundle.primary_portrait(), Some(p1.as_path()));
+        assert_eq!(bundle.backdrop_paths(), &[p2]);
+
+        assert!(save_artist_image_bytes(&root, "AC/DC", b"not an image").is_err());
     }
 }

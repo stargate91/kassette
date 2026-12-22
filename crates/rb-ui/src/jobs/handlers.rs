@@ -273,6 +273,44 @@ impl KassetteApp {
                         self.log(format!("Indexed artist artwork for {count} artist(s)."));
                     }
                 }
+                BgJobMsg::ArtistArtSaved {
+                    artist,
+                    saved_paths,
+                    errors,
+                } => {
+                    let n = saved_paths.len();
+                    if n > 0 {
+                        self.artist_art.on_saved_images(&artist, saved_paths);
+                        self.backdrop.invalidate();
+                        self.caches.hero_banner = None;
+                        self.log(format!("Saved {n} artist image(s) for '{artist}'."));
+                    }
+                    for err in errors {
+                        warn!("Artist image save failed for '{artist}': {err}");
+                        self.log(format!("Artist image save failed: {err}"));
+                    }
+                }
+                BgJobMsg::ArtistArtFetched {
+                    artist,
+                    saved_path,
+                    error,
+                    auto,
+                } => {
+                    let got_one = saved_path.is_some();
+                    self.artist_art.finish_fetch(&artist, saved_path);
+                    if got_one {
+                        self.backdrop.invalidate();
+                        self.caches.hero_banner = None;
+                        self.log(format!("Fetched and saved artist image for '{artist}'."));
+                    } else if let Some(err) = error {
+                        warn!("Artist image fetch failed for '{artist}': {err}");
+                        if !auto {
+                            self.log(format!("Artist photo lookup failed for '{artist}': {err}"));
+                        }
+                    } else if !auto {
+                        self.log(format!("No online artist photo found for '{artist}'."));
+                    }
+                }
                 BgJobMsg::AutoEqImported(res) => match res {
                     Ok(parsed) => {
                         self.audio_cfg.set_parametric_eq(parsed, &self.audio);
@@ -597,12 +635,18 @@ impl KassetteApp {
             FileDialogTarget::PickArtistArtFolder => {
                 if let Some(dir) = paths.into_iter().next() {
                     self.theme.artist_art_folder = Some(dir);
-                    self.theme.background_mode = crate::theme::WorkspaceBackdropMode::ArtistArt;
                     self.artist_art.invalidate_folder_index();
                     self.backdrop.invalidate();
                     let eff = self.resolved_effective_accent();
                     self.last_effective_accent = eff;
                     self.active_tokens = crate::theme::apply_theme(ctx, &self.theme, Some(eff));
+                }
+            }
+            FileDialogTarget::PickArtistPortrait => {
+                if let Some(artist) = self.modals.pending_artist_image_target.take()
+                    && !paths.is_empty()
+                {
+                    self.save_artist_image_files(artist, paths);
                 }
             }
         }

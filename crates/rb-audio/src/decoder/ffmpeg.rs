@@ -207,6 +207,8 @@ fn spawn_ffmpeg_stream(
         .is_some_and(|s| s.starts_with("http://") || s.starts_with("https://"));
     if is_http {
         cmd.args([
+            "-icy",
+            "1",
             "-reconnect",
             "1",
             "-reconnect_streamed",
@@ -215,12 +217,16 @@ fn spawn_ffmpeg_stream(
             "2",
         ]);
     }
-    let log_level = if is_http { "info" } else { "error" };
+    let log_level = if is_http { "verbose" } else { "error" };
     cmd.arg("-i")
         .arg(path)
         .args(["-vn", "-sn", "-dn", "-ac", "2", "-ar"])
         .arg(sample_rate.to_string())
-        .args(["-f", "f32le", "-acodec", "pcm_f32le", "-v", log_level, "pipe:1"])
+        .args(["-f", "f32le", "-acodec", "pcm_f32le", "-v", log_level]);
+    if is_http {
+        cmd.arg("-nostats");
+    }
+    cmd.arg("pipe:1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -306,6 +312,12 @@ mod tests {
         assert_eq!(
             parse_icy_stream_title("  icy-title       : Radio Paradise"),
             Some("Radio Paradise".to_string())
+        );
+        assert_eq!(
+            parse_icy_stream_title(
+                "[http @ 00000282a0409d80] Metadata update for StreamTitle: Beta Artist - Second Song"
+            ),
+            Some("Beta Artist - Second Song".to_string())
         );
         assert_eq!(parse_icy_stream_title("    StreamTitle     : "), None);
         assert_eq!(parse_icy_stream_title("    StreamTitle     : -"), None);

@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::backdrop::compute_cover_uv;
 use crate::icons::{IconKind, icon_button};
-use crate::panes::PendingAction;
+use crate::panes::{PendingAction, os_image_drop_state};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align, Color32, Pos2, Rect, RichText, Sense, Vec2};
@@ -252,6 +252,7 @@ fn draw_artist_hero_banner(
         if cached.total_plays == 1 { "" } else { "s" },
     );
 
+    let fetching_photo = app.artist_art.is_fetching(artist);
     let (frame_rect, bg_rect) = draw_hero_card_frame(
         ui,
         tokens.bg_surface,
@@ -341,6 +342,25 @@ fn draw_artist_hero_banner(
                             action.queue.queue_add =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
+                        if ui
+                            .small_button("Set Image...")
+                            .on_hover_text("Pick or drop an image file onto this banner")
+                            .clicked()
+                        {
+                            action.tools.pick_artist_image = Some(artist.to_string());
+                        }
+                        let fetch_lbl = if fetching_photo {
+                            "Fetching..."
+                        } else {
+                            "Fetch Photo"
+                        };
+                        if ui
+                            .add_enabled(!fetching_photo, egui::Button::new(RichText::new(fetch_lbl).small()))
+                            .on_hover_text("Fetch artist portrait online and save locally")
+                            .clicked()
+                        {
+                            action.tools.fetch_artist_art = Some(artist.to_string());
+                        }
                         if ui.small_button("Show All").clicked() {
                             if clear_is_facet {
                                 action.library.facet_reset = true;
@@ -353,7 +373,21 @@ fn draw_artist_hero_banner(
             });
         },
     );
-    let _ = (frame_rect, bg_rect);
+    let (img_hovered, img_dropped) = os_image_drop_state(ui);
+    if ui.rect_contains_pointer(frame_rect) {
+        if img_hovered {
+            ui.painter().rect_stroke(
+                frame_rect.shrink(1.0),
+                8.0,
+                egui::Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if !img_dropped.is_empty() {
+            action.tools.drop_artist_image = Some((artist.to_string(), img_dropped));
+        }
+    }
+    let _ = bg_rect;
     true
 }
 

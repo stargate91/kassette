@@ -1,15 +1,30 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
-use crate::panes::PendingAction;
+use crate::panes::{PaneKind, PendingAction, pane_close_icon, pane_count_in_tree};
 use crate::radio::RadioStation;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense, Vec2};
 
+const COUNTRY_PRESETS: &[(&str, &str)] = &[
+    ("", "All Countries"),
+    ("RU", "RU — Russia"),
+    ("HU", "HU — Hungary"),
+    ("US", "US — United States"),
+    ("GB", "GB — United Kingdom"),
+    ("DE", "DE — Germany"),
+    ("FR", "FR — France"),
+    ("NL", "NL — Netherlands"),
+    ("PL", "PL — Poland"),
+    ("UA", "UA — Ukraine"),
+    ("JP", "JP — Japan"),
+];
+
 #[derive(Default)]
 pub(crate) struct RadioState {
     pub(crate) query: String,
     pub(crate) tag: String,
+    pub(crate) countrycode: String,
     pub(crate) stations: Vec<RadioStation>,
     pub(crate) searching: bool,
     pub(crate) error: Option<String>,
@@ -21,25 +36,29 @@ pub(crate) fn show_radio_browser_pane(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    let show_close = pane_count_in_tree(&app.tree) > 1;
+    let mut trigger_search = false;
     ui.horizontal(|ui| {
         ui.strong("Internet Radio Browser");
         if app.radio.searching {
             ui.spinner();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if show_close {
+                pane_close_icon(ui, action, tokens, PaneKind::RadioBrowser);
+            }
             if ui.button("Top Popular").clicked() {
                 app.radio.query.clear();
                 app.radio.tag.clear();
-                action.tools.search_radio = Some((String::new(), String::new()));
+                trigger_search = true;
             }
         });
     });
 
-    let mut trigger_search = false;
     ui.horizontal_wrapped(|ui| {
         let avail = ui.available_width();
-        let name_w = (avail * 0.45).clamp(110.0, 180.0);
-        let tag_w = (avail - name_w - 72.0).clamp(90.0, 140.0);
+        let name_w = (avail * 0.36).clamp(95.0, 170.0);
+        let tag_w = (avail * 0.28).clamp(80.0, 130.0);
         let name_resp = ui.add_sized(
             [name_w, 22.0],
             egui::TextEdit::singleline(&mut app.radio.query).hint_text("Station name..."),
@@ -48,7 +67,28 @@ pub(crate) fn show_radio_browser_pane(
             [tag_w, 22.0],
             egui::TextEdit::singleline(&mut app.radio.tag).hint_text("Genre / tag..."),
         );
-        if (name_resp.lost_focus() || tag_resp.lost_focus())
+        let cc_resp = ui
+            .add_sized(
+                [38.0, 22.0],
+                egui::TextEdit::singleline(&mut app.radio.countrycode)
+                    .hint_text("CC")
+                    .char_limit(2),
+            )
+            .on_hover_text("Optional 2-letter ISO country code (e.g. RU, HU, US, GB)");
+        ui.menu_button("▾", |ui| {
+            for &(code, label) in COUNTRY_PRESETS {
+                let selected = app.radio.countrycode.trim().eq_ignore_ascii_case(code);
+                if ui.selectable_label(selected, label).clicked() {
+                    app.radio.countrycode = code.to_string();
+                    trigger_search = true;
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Choose country filter");
+
+        if (name_resp.lost_focus() || tag_resp.lost_focus() || cc_resp.lost_focus())
             && ui.input(|i| i.key_pressed(egui::Key::Enter))
         {
             trigger_search = true;
@@ -76,7 +116,11 @@ pub(crate) fn show_radio_browser_pane(
     });
 
     if trigger_search && !app.radio.searching {
-        action.tools.search_radio = Some((app.radio.query.clone(), app.radio.tag.clone()));
+        action.tools.search_radio = Some((
+            app.radio.query.clone(),
+            app.radio.tag.clone(),
+            app.radio.countrycode.clone(),
+        ));
     }
 
     if let Some(ref err) = app.radio.error {

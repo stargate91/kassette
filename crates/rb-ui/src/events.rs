@@ -147,6 +147,12 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                         &app.lastfm,
                         app.scrobble_tx.as_ref(),
                     );
+                    if app.theme.auto_fetch_artist_art
+                        && let Some(artist) = rb_library::artist_art::primary_artist_for_art(&t)
+                        && app.artist_art.resolve(&artist, Some(&t)).is_empty()
+                    {
+                        app.trigger_fetch_artist_art(artist, true);
+                    }
                     let title_win = app.window_title_pattern.evaluate(&t);
                     app.current_window_title = title_win.clone();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
@@ -172,6 +178,12 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                             &app.lastfm,
                             app.scrobble_tx.as_ref(),
                         );
+                        if app.theme.auto_fetch_artist_art
+                            && let Some(artist) = rb_library::artist_art::primary_artist_for_art(&t)
+                            && app.artist_art.resolve(&artist, Some(&t)).is_empty()
+                        {
+                            app.trigger_fetch_artist_art(artist, true);
+                        }
                     }
                     let title_win = app.window_title_pattern.evaluate(&t);
                     app.current_window_title = title_win.clone();

@@ -154,6 +154,18 @@ impl KassetteApp {
         } else {
             None
         };
+        self.ensure_album_cards();
+        let artist_art_dir = self.effective_artist_art_folder();
+        let total_artists = self.catalog.cached_artist_cards.len();
+        let with_art = if total_artists > 0 {
+            self.catalog
+                .cached_artist_cards
+                .iter()
+                .filter(|c| self.artist_art.index.get(&c.artist).is_some())
+                .count()
+        } else {
+            self.artist_art.index.len()
+        };
         let pref_actions = show_preferences_window(
             ctx,
             &mut self.modals.prefs,
@@ -163,6 +175,8 @@ impl KassetteApp {
             &mut self.theme,
             &mut self.shortcuts,
             &self.catalog.roots,
+            &artist_art_dir,
+            (with_art, total_artists),
             &mut self.lastfm,
             &self.lastfm_status,
             tokens,
@@ -205,6 +219,9 @@ impl KassetteApp {
         }
         if pref_actions.pick_artist_art_folder {
             spawn_pick_folder(FileDialogTarget::PickArtistArtFolder, self.bg_tx.clone());
+        }
+        if pref_actions.open_artist_art_folder {
+            self.open_artist_art_folder_in_os();
         }
         if let Some(r) = pref_actions.remove_root {
             self.catalog.roots.retain(|root| root != &r);

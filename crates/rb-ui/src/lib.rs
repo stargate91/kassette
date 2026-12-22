@@ -3,6 +3,7 @@ mod actions;
 mod album_cards;
 mod app_lifecycle;
 mod artist_art;
+mod artist_fetch;
 mod artwork_cache;
 mod audio_config;
 mod backdrop;
@@ -92,6 +93,28 @@ use theme::{ThemeTokens, apply_theme};
 use tray::SystemTray;
 use visualizers::VisualizerState;
 use window_chrome::handle_window_resize_edges;
+
+pub(crate) fn open_dir_in_os(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(dir);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(dir);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
+    };
+    cmd.spawn().map(|_| ())
+}
 
 pub struct KassetteApp {
     pub(crate) db_path: PathBuf,
@@ -450,6 +473,59 @@ impl KassetteApp {
         }
     }
 
+    pub(crate) fn effective_artist_art_folder(&self) -> PathBuf {
+        self.theme
+            .artist_art_folder
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .cloned()
+            .unwrap_or_else(|| rb_library::artist_art::default_artist_art_folder(&self.db_path))
+    }
+
+    pub(crate) fn ensure_artist_art_folder_configured(&mut self) -> PathBuf {
+        let dir = self.effective_artist_art_folder();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("Failed to create artist art folder {}: {e}", dir.display());
+            self.log(format!("Failed to create artist art folder: {e}"));
+        }
+        if self
+            .theme
+            .artist_art_folder
+            .as_ref()
+            .is_none_or(|p| p.as_os_str().is_empty())
+        {
+            self.theme.artist_art_folder = Some(dir.clone());
+        }
+        dir
+    }
+
+    pub(crate) fn save_artist_image_files(&mut self, artist: String, files: Vec<PathBuf>) {
+        if artist.trim().is_empty() || files.is_empty() {
+            return;
+        }
+        let root = self.ensure_artist_art_folder_configured();
+        jobs::spawn_save_artist_images(root, artist, files, self.bg_tx.clone());
+    }
+
+    pub(crate) fn trigger_fetch_artist_art(&mut self, artist: String, auto: bool) {
+        if !self.artist_art.begin_fetch(&artist, auto) {
+            return;
+        }
+        let root = self.ensure_artist_art_folder_configured();
+        if !auto {
+            self.log(format!("Looking up artist photo for '{artist}'..."));
+        }
+        jobs::spawn_fetch_artist_art(root, artist, auto, self.bg_tx.clone());
+    }
+
+    pub(crate) fn open_artist_art_folder_in_os(&mut self) {
+        let dir = self.ensure_artist_art_folder_configured();
+        if let Err(e) = open_dir_in_os(&dir) {
+            tracing::warn!("Failed to open artist art folder {}: {e}", dir.display());
+            self.log(format!("Failed to open artist art folder: {e}"));
+        }
+    }
+
     pub(crate) fn toggle_queue_view(&mut self) {
         if self.is_pane_visible(PaneKind::Queue) {
             self.close_pane_kind(PaneKind::Queue);
@@ -483,8 +559,9 @@ impl eframe::App for KassetteApp {
         self.poll_bg_jobs(&ctx);
         shortcuts::handle_shortcuts(self, &ctx);
 
+        let eff_artist_dir = self.effective_artist_art_folder();
         self.artist_art
-            .sync_folder(self.theme.artist_art_folder.as_ref(), &self.bg_tx);
+            .sync_folder(eff_artist_dir.is_dir().then_some(&eff_artist_dir), &self.bg_tx);
         let playing_track_ref = self
             .playback
             .playing_track_id

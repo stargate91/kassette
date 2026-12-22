@@ -22,18 +22,9 @@ pub(crate) fn show_console(
             if let Err(e) = std::fs::create_dir_all(&log_dir) {
                 warn!("Failed to create log folder {}: {e}", log_dir.display());
                 app.log(format!("Failed to create log folder: {e}"));
-            } else {
-                #[cfg(target_os = "windows")]
-                let res = std::process::Command::new("explorer").arg(&log_dir).spawn();
-                #[cfg(target_os = "macos")]
-                let res = std::process::Command::new("open").arg(&log_dir).spawn();
-                #[cfg(all(unix, not(target_os = "macos")))]
-                let res = std::process::Command::new("xdg-open").arg(&log_dir).spawn();
-
-                if let Err(e) = res {
-                    warn!("Failed to open log folder {}: {e}", log_dir.display());
-                    app.log(format!("Failed to open log folder: {e}"));
-                }
+            } else if let Err(e) = crate::open_dir_in_os(&log_dir) {
+                warn!("Failed to open log folder {}: {e}", log_dir.display());
+                app.log(format!("Failed to open log folder: {e}"));
             }
         }
         if ui.small_button("Clear").clicked() {

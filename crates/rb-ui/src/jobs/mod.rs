@@ -22,8 +22,8 @@ pub(crate) use library::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
 pub(crate) use online::{
-    spawn_load_local_lyrics, spawn_lyrics_fetch, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
-    spawn_radio_search,
+    spawn_fetch_artist_art, spawn_load_local_lyrics, spawn_lyrics_fetch, spawn_mb_apply,
+    spawn_mb_detail, spawn_mb_search, spawn_radio_search, spawn_save_artist_images,
 };
 pub(crate) use runtime::send_bg;
 pub(crate) use scrobble::{ScrobbleCmd, spawn_scrobble_worker};
@@ -89,6 +89,17 @@ pub(crate) enum BgJobMsg {
     ArtistArtIndexReady {
         gen_id: u64,
         index: ArtistArtIndex,
+    },
+    ArtistArtSaved {
+        artist: String,
+        saved_paths: Vec<PathBuf>,
+        errors: Vec<String>,
+    },
+    ArtistArtFetched {
+        artist: String,
+        saved_path: Option<PathBuf>,
+        error: Option<String>,
+        auto: bool,
     },
     FileOpsDone {
         moved: usize,

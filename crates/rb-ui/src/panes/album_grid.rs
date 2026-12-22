@@ -3,7 +3,7 @@ use crate::backdrop::compute_cover_uv;
 use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, block_library_os_drop,
-    draw_library_playlist_menu,
+    draw_library_playlist_menu, os_image_drop_state,
 };
 use crate::state::{AlbumCard, AlbumSortMode, ArtistCard, ArtistSortMode, GridEntityMode};
 use crate::theme::ThemeTokens;
@@ -38,7 +38,10 @@ pub(crate) fn show_album_grid(
     ui: &mut egui::Ui,
 ) {
     let pane_rect = ui.available_rect_before_wrap();
-    block_library_os_drop(ui, action, pane_rect, tokens.danger);
+    let (img_hovered, img_dropped) = os_image_drop_state(ui);
+    if app.browser.grid_mode == GridEntityMode::Albums || (!img_hovered && img_dropped.is_empty()) {
+        block_library_os_drop(ui, action, pane_rect, tokens.danger);
+    }
     app.ensure_album_cards();
 
     ui.horizontal_wrapped(|ui| {
@@ -605,6 +608,21 @@ fn draw_artist_card(
     let (card_rect, art_rect, resp, hovered) =
         allocate_card_shell(ui, tokens, card_w, card_h, art_side, is_selected);
 
+    let (img_hovered, img_dropped) = os_image_drop_state(ui);
+    if ui.rect_contains_pointer(card_rect) {
+        if img_hovered {
+            ui.painter().rect_stroke(
+                card_rect.shrink(1.0),
+                7.0,
+                Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if !img_dropped.is_empty() {
+            action.tools.drop_artist_image = Some((card.artist.clone(), img_dropped));
+        }
+    }
+
     let radius = art_side * 0.5;
     let portrait_path = {
         let sample = app.get_track(card.sample_track_id);
@@ -793,6 +811,7 @@ fn draw_artist_card(
         ));
     });
 
+    let fetching_photo = app.artist_art.is_fetching(&card.artist);
     resp.context_menu(|ui| {
         draw_library_playlist_menu(
             ui,
@@ -803,6 +822,23 @@ fn draw_artist_card(
             card.track_ids.clone(),
             None,
         );
+        ui.separator();
+        if ui.button("Set Artist Image...").clicked() {
+            action.tools.pick_artist_image = Some(card.artist.clone());
+            ui.close();
+        }
+        let fetch_lbl = if fetching_photo {
+            "Fetching Artist Photo..."
+        } else {
+            "Fetch Artist Photo Online"
+        };
+        if ui
+            .add_enabled(!fetching_photo, egui::Button::new(fetch_lbl))
+            .clicked()
+        {
+            action.tools.fetch_artist_art = Some(card.artist.clone());
+            ui.close();
+        }
         ui.separator();
         if ui.button("Analyze Dynamic Range...").clicked() {
             let tracks: Vec<_> = card

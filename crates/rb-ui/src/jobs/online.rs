@@ -4,6 +4,7 @@ use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
 use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
 use rb_library::LibraryDb;
+use rb_library::artist_art::{save_artist_image_bytes, save_artist_image_file};
 use rb_library::cover_art::embed_album_art;
 use rb_library::metadata::write_track_tags;
 use std::path::PathBuf;
@@ -88,13 +89,18 @@ pub(crate) fn spawn_load_local_lyrics(db_path: PathBuf, track: Track, tx: Sender
     });
 }
 
-pub(crate) fn spawn_radio_search(query: String, tag: String, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_radio_search(
+    query: String,
+    tag: String,
+    countrycode: String,
+    tx: Sender<BgJobMsg>,
+) {
     spawn_worker(
         "rb-radio-search",
         tx,
         |err| BgJobMsg::RadioSearchDone(Err(err)),
         move |tx| {
-            let res = crate::radio::search_radio_stations(&query, &tag);
+            let res = crate::radio::search_radio_stations(&query, &tag, &countrycode);
             send_bg(tx, BgJobMsg::RadioSearchDone(res));
         },
     );
@@ -171,5 +177,79 @@ pub(crate) fn spawn_mb_apply(
             },
         );
     });
+}
+
+pub(crate) fn spawn_save_artist_images(
+    root: PathBuf,
+    artist: String,
+    files: Vec<PathBuf>,
+    tx: Sender<BgJobMsg>,
+) {
+    let err_artist = artist.clone();
+    spawn_worker(
+        "rb-artist-save",
+        tx,
+        move |err| BgJobMsg::ArtistArtSaved {
+            artist: err_artist.clone(),
+            saved_paths: Vec::new(),
+            errors: vec![err],
+        },
+        move |tx| {
+            let mut saved_paths = Vec::new();
+            let mut errors = Vec::new();
+            for src in files {
+                match save_artist_image_file(&root, &artist, &src) {
+                    Ok(dest) => saved_paths.push(dest),
+                    Err(e) => errors.push(e),
+                }
+            }
+            send_bg(
+                tx,
+                BgJobMsg::ArtistArtSaved {
+                    artist,
+                    saved_paths,
+                    errors,
+                },
+            );
+        },
+    );
+}
+
+pub(crate) fn spawn_fetch_artist_art(
+    root: PathBuf,
+    artist: String,
+    auto: bool,
+    tx: Sender<BgJobMsg>,
+) {
+    let err_artist = artist.clone();
+    spawn_worker(
+        "rb-artist-fetch",
+        tx,
+        move |err| BgJobMsg::ArtistArtFetched {
+            artist: err_artist.clone(),
+            saved_path: None,
+            error: Some(err),
+            auto,
+        },
+        move |tx| {
+            let (saved_path, error) = match crate::artist_fetch::fetch_artist_image(&artist) {
+                Ok(Some(bytes)) => match save_artist_image_bytes(&root, &artist, &bytes) {
+                    Ok(dest) => (Some(dest), None),
+                    Err(e) => (None, Some(e)),
+                },
+                Ok(None) => (None, None),
+                Err(e) => (None, Some(e)),
+            };
+            send_bg(
+                tx,
+                BgJobMsg::ArtistArtFetched {
+                    artist,
+                    saved_path,
+                    error,
+                    auto,
+                },
+            );
+        },
+    );
 }
 

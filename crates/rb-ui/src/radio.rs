@@ -42,7 +42,7 @@ pub(crate) fn parse_radio_stations_json(raw: &str) -> Result<Vec<RadioStation>, 
     Ok(stations)
 }
 
-fn url_encode_component(s: &str) -> String {
+pub(crate) fn url_encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         match b {
@@ -56,15 +56,24 @@ fn url_encode_component(s: &str) -> String {
     out
 }
 
-pub(crate) fn search_radio_stations(
-    query: &str,
-    tag: &str,
-) -> Result<Vec<RadioStation>, String> {
-    let agent = crate::lyrics_fetch::build_http_agent(
-        Duration::from_secs(8),
-        "Kassette/0.1 (Desktop Audio Player)",
-    );
+pub(crate) fn normalize_country_code(raw: &str) -> Option<String> {
+    let letters: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.len() != 2 {
+        return None;
+    }
+    if letters == "UK" {
+        Some("GB".to_string())
+    } else {
+        Some(letters)
+    }
+}
 
+pub(crate) fn build_search_query_string(query: &str, tag: &str, countrycode: &str) -> String {
     let mut params = vec![
         "hidebroken=true".to_string(),
         "order=votes".to_string(),
@@ -79,7 +88,22 @@ pub(crate) fn search_radio_stations(
     if !t.is_empty() {
         params.push(format!("tag={}", url_encode_component(t)));
     }
-    let qs = params.join("&");
+    if let Some(cc) = normalize_country_code(countrycode) {
+        params.push(format!("countrycode={}", url_encode_component(&cc)));
+    }
+    params.join("&")
+}
+
+pub(crate) fn search_radio_stations(
+    query: &str,
+    tag: &str,
+    countrycode: &str,
+) -> Result<Vec<RadioStation>, String> {
+    let agent = crate::lyrics_fetch::build_http_agent(
+        Duration::from_secs(8),
+        "Kassette/0.1 (Desktop Audio Player)",
+    );
+    let qs = build_search_query_string(query, tag, countrycode);
 
     let mut last_err = String::from("No Radio Browser mirrors reachable");
     for host in [
@@ -139,6 +163,22 @@ mod tests {
         assert_eq!(
             stations[0].stream_url(),
             Some("https://ice1.somafm.com/groovesalad-256-mp3")
+        );
+    }
+
+    #[test]
+    fn builds_radio_search_query_with_normalized_countrycode() {
+        assert_eq!(
+            build_search_query_string("Record", "electronic", "ru"),
+            "hidebroken=true&order=votes&reverse=true&limit=60&name=Record&tag=electronic&countrycode=RU"
+        );
+        assert_eq!(
+            build_search_query_string("", "", "uk"),
+            "hidebroken=true&order=votes&reverse=true&limit=60&countrycode=GB"
+        );
+        assert_eq!(
+            build_search_query_string("", "jazz", "  "),
+            "hidebroken=true&order=votes&reverse=true&limit=60&tag=jazz"
         );
     }
 }

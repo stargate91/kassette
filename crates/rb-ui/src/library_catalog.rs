@@ -380,9 +380,11 @@ impl LibraryCatalog {
                     trk.tags.set_single("ARTIST", art.to_string());
                     trk.tags.set_single("TITLE", t_str.to_string());
                 } else {
+                    trk.tags.set_single("ARTIST", "");
                     trk.tags.set_single("TITLE", title.to_string());
                 }
             } else {
+                trk.tags.set_single("ARTIST", "");
                 trk.tags.set_single("TITLE", title.to_string());
             }
         }
@@ -451,6 +453,25 @@ mod tests {
         assert!(cat.get(TrackId(1)).unwrap().in_library);
         assert!(!cat.get(TrackId(2)).unwrap().in_library);
         assert_eq!(cat.cached_library_count, 1);
+    }
+
+    #[test]
+    fn apply_stream_metadata_updates_tags_clears_stale_artist_and_invalidates_rev() {
+        let stream = Track::new_stream(PathBuf::from("https://radio.example.com/live"), Some("Station"));
+        let mut cat = LibraryCatalog::new(vec![stream], Vec::new());
+        let tid = cat.tracks[0].id;
+        let rev0 = cat.metadata_rev();
+
+        let t1 = cat.apply_stream_metadata(tid, "Alpha Artist - Track One").unwrap();
+        assert_eq!(t1.tags.get_first("ARTIST"), Some("Alpha Artist"));
+        assert_eq!(t1.tags.get_first("TITLE"), Some("Track One"));
+        assert!(cat.metadata_rev() > rev0);
+
+        let rev1 = cat.metadata_rev();
+        let t2 = cat.apply_stream_metadata(tid, "Live Station Jingle").unwrap();
+        assert_eq!(t2.tags.get_first("ARTIST"), None);
+        assert_eq!(t2.tags.get_first("TITLE"), Some("Live Station Jingle"));
+        assert!(cat.metadata_rev() > rev1);
     }
 }
 

@@ -72,7 +72,10 @@ pub(crate) fn show_playlist_view(
                 egui::StrokeKind::Inside,
             );
         }
-        if !os_dropped.is_empty() && action.playlist.drop_os_paths_to_playlist.is_none() {
+        if !os_dropped.is_empty()
+            && action.playlist.drop_os_paths_to_playlist.is_none()
+            && action.tools.drop_artist_image.is_none()
+        {
             let target = active_is_manual.then_some(app.playlist.active_idx);
             action.playlist.drop_os_paths_to_playlist = Some((target, os_dropped));
         }

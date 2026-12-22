@@ -64,7 +64,7 @@ use mini_deck::{MiniDeckState, draw_mini_deck};
 use modals::{ModalState, handle_modals_and_dialogs};
 use crate::library_catalog::LibraryCatalog;
 use library_watcher::LibraryWatcherState;
-use panes::RustbarTileBehavior;
+use panes::KassetteTileBehavior;
 use panes::lyrics::LyricsState;
 use panes::radio::RadioState;
 use playback::PlaybackController;
@@ -87,7 +87,7 @@ use tray::SystemTray;
 use visualizers::VisualizerState;
 use window_chrome::handle_window_resize_edges;
 
-pub struct RustbarApp {
+pub struct KassetteApp {
     pub(crate) db_path: PathBuf,
     pub(crate) db: LibraryDb,
     pub(crate) audio: AudioEngine,
@@ -155,7 +155,7 @@ pub struct RustbarApp {
     pub(crate) corrupt_ui_state_backup: Option<String>,
 }
 
-impl RustbarApp {
+impl KassetteApp {
 
     fn add_pane_to_tree(&mut self, kind: PaneKind) {
         let new_id = self.tree.tiles.insert_pane(kind);
@@ -315,13 +315,19 @@ impl RustbarApp {
         if valid_ids.is_empty() {
             return;
         }
-        let queued = self
-            .db_writer_tx
-            .as_ref()
-            .is_some_and(|tx| {
-                tx.send(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped))
-                    .is_ok()
-            });
+        let queued = if let Some(tx) = self.db_writer_tx.as_ref() {
+            match tx.send(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped)) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(
+                        "DB background writer channel closed during rating update; falling back to synchronous write: {e}"
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
         if !queued && let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
             tracing::error!("Failed to update rating for {} track(s): {e}", valid_ids.len());
             self.log(format!("DB error updating rating: {e}"));
@@ -351,7 +357,7 @@ impl RustbarApp {
     }
 }
 
-impl eframe::App for RustbarApp {
+impl eframe::App for KassetteApp {
     fn auto_save_interval(&self) -> Duration {
         Duration::from_secs(120)
     }
@@ -428,7 +434,7 @@ impl eframe::App for RustbarApp {
                 );
                 let mut action = PendingAction::default();
                 {
-                    let mut behavior = RustbarTileBehavior {
+                    let mut behavior = KassetteTileBehavior {
                         app: self,
                         action: &mut action,
                         tokens,

@@ -1,11 +1,11 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use crate::visualizers::VuMeterStyle;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::Instant;
 
-pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
+pub(crate) fn show_vumeter_pane(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();

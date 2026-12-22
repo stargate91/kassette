@@ -1,5 +1,5 @@
-use crate::RustbarApp;
-use crate::facets_state::eval_facet_values;
+use crate::KassetteApp;
+use crate::facets_state::eval_facet_values_into;
 use crate::state::LibraryViewMode;
 use rb_core::TrackId;
 
@@ -12,7 +12,7 @@ pub(crate) enum AlbumContextAction {
 }
 
 fn apply_track_batch_context(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     kind: AlbumContextAction,
     label: String,
     ids: Vec<TrackId>,
@@ -55,7 +55,7 @@ pub(crate) struct LibraryActions {
 impl LibraryActions {
     /// Applies library-browser and facet actions; returns `true` if a playlist filter rebuild
     /// already ran so `PlaylistActions` can skip a redundant pass.
-    pub(crate) fn apply(self, app: &mut RustbarApp) -> bool {
+    pub(crate) fn apply(self, app: &mut KassetteApp) -> bool {
         if self.reject_library_os_drop {
             app.os_drop_consumed = true;
             app.log("Library folders can only be added in Preferences -> Media Library.");
@@ -81,7 +81,12 @@ impl LibraryActions {
             if node_filter.is_some() {
                 app.clear_library_browse_filters();
             }
-            app.playlist.library_node_filter = node_filter;
+            app.playlist.library_node_filter = node_filter.map(|(lbl, ids)| {
+                (
+                    lbl,
+                    std::sync::Arc::new(ids.into_iter().collect::<std::collections::HashSet<_>>()),
+                )
+            });
             app.playlist.pending_filter_at = None;
             app.rebuild_visible_rows();
             filter_rebuilt = true;
@@ -110,7 +115,8 @@ impl LibraryActions {
         }
         if self.facet_reset {
             app.facets.selected.fill(None);
-            app.rebuild_facets();
+            app.facets.matching_ids = None;
+            app.trigger_facets_rebuild();
             app.rebuild_visible_rows();
         }
         if let Some((col_idx, pat)) = self.facet_pattern_change
@@ -119,8 +125,9 @@ impl LibraryActions {
             app.facets.patterns[col_idx] = pat;
             app.facets.selected[col_idx..].fill(None);
             app.facets.recompile();
-            app.rebuild_facets();
-            app.rebuild_visible_rows();
+            if app.trigger_facets_rebuild() {
+                app.rebuild_visible_rows();
+            }
         }
         if let Some((col_idx, val_opt)) = self.facet_select
             && col_idx < app.facets.selected.len()
@@ -130,8 +137,9 @@ impl LibraryActions {
             }
             app.facets.selected[col_idx] = val_opt;
             app.facets.selected[(col_idx + 1)..].fill(None);
-            app.rebuild_facets();
-            app.rebuild_visible_rows();
+            if app.trigger_facets_rebuild() {
+                app.rebuild_visible_rows();
+            }
         }
         if let Some((col_idx, val)) = self.facet_play
             && col_idx < app.facets.selected.len()
@@ -139,7 +147,7 @@ impl LibraryActions {
             app.playlist.clear_browse_filters();
             app.facets.selected[col_idx] = Some(val.clone());
             app.facets.selected[(col_idx + 1)..].fill(None);
-            app.rebuild_facets();
+            app.trigger_facets_rebuild();
             if let Some(Some(tf)) = app.facets.compiled.get(col_idx) {
                 let pat = app
                     .facets
@@ -147,14 +155,18 @@ impl LibraryActions {
                     .get(col_idx)
                     .map(String::as_str)
                     .unwrap_or("");
+                let mut vals = Vec::with_capacity(4);
+                let mut scratch = String::with_capacity(64);
                 let ids: Vec<TrackId> = app
                     .catalog
                     .tracks
                     .iter()
                     .filter(|t| {
-                        t.in_library
-                            && app.facets.matches_track(t, col_idx)
-                            && eval_facet_values(pat, tf, t).iter().any(|v| v == &val)
+                        if !t.in_library || !app.facets.matches_track(t, col_idx) {
+                            return false;
+                        }
+                        eval_facet_values_into(pat, tf, t, &mut vals, &mut scratch);
+                        vals.iter().any(|v| v == &val)
                     })
                     .map(|t| t.id)
                     .collect();

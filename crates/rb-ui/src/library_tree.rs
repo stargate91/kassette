@@ -44,7 +44,6 @@ pub(crate) struct LibraryTreeNode {
     pub(crate) label: String,
     pub(crate) key: String,
     pub(crate) track_id: Option<TrackId>,
-    pub(crate) tooltip: Option<String>,
     pub(crate) filter_artist_album: Option<(String, Option<String>)>,
     pub(crate) track_ids: Arc<Vec<TrackId>>,
     pub(crate) children: Vec<LibraryTreeNode>,
@@ -61,8 +60,8 @@ pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
     let mut out = Vec::new();
     for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
         for v in track.tags.get_all(key) {
-            for part in TagMap::split_multi_value(v) {
-                push_unique_ci(&mut out, &part);
+            for part in TagMap::split_multi_value_iter(v) {
+                push_unique_ci(&mut out, part);
             }
         }
         if !out.is_empty() {
@@ -70,8 +69,8 @@ pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
         }
     }
     for v in track.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value(v) {
-            push_unique_ci(&mut out, &part);
+        for part in TagMap::split_multi_value_iter(v) {
+            push_unique_ci(&mut out, part);
         }
     }
     if out.is_empty() {
@@ -83,8 +82,8 @@ pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
 pub(crate) fn resolve_track_genres(track: &Track) -> Vec<String> {
     let mut out = Vec::new();
     for v in track.tags.get_all("GENRE") {
-        for part in TagMap::split_multi_value(v) {
-            push_unique_ci(&mut out, &part);
+        for part in TagMap::split_multi_value_iter(v) {
+            push_unique_ci(&mut out, part);
         }
     }
     if out.is_empty() {
@@ -158,7 +157,7 @@ fn format_library_track_label(track: &Track, mode: LibraryViewMode) -> String {
     }
 }
 
-fn format_library_track_tooltip(track: &Track) -> String {
+pub(crate) fn format_library_track_tooltip(track: &Track) -> String {
     let dur = rb_core::format_duration_ms(track.effective_duration_ms());
     let codec = if track.audio.codec.trim().is_empty() {
         String::new()
@@ -220,7 +219,6 @@ fn make_track_leaf_nodes(
                 label: format_library_track_label(t, mode),
                 key: format!("{parent_key}\0t:{}", tid.0),
                 track_id: Some(tid),
-                tooltip: Some(format_library_track_tooltip(t)),
                 filter_artist_album: None,
                 track_ids: Arc::new(vec![tid]),
                 children: Vec::new(),
@@ -247,20 +245,46 @@ pub(crate) fn filter_library_tree(
             None
         }
     };
-    let needle = q_trim.to_ascii_lowercase();
-    filter_nodes_recursive(nodes, expr.as_ref(), &needle, tracks, track_index)
+    let needle = q_trim.to_lowercase();
+    let mut query_buf = String::with_capacity(64);
+    filter_nodes_recursive(
+        nodes,
+        expr.as_ref(),
+        &needle,
+        tracks,
+        track_index,
+        &mut query_buf,
+    )
+}
+
+fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() && haystack.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        if nb.len() > haystack.len() {
+            return false;
+        }
+        return haystack
+            .as_bytes()
+            .windows(nb.len())
+            .any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
 }
 
 fn track_matches_library_filter(
     track: &Track,
     expr: Option<&QueryExpr>,
     needle: &str,
+    query_buf: &mut String,
 ) -> bool {
     if let Some(q) = expr {
-        return q.matches(track);
+        return q.matches_with_scratch(track, query_buf);
     }
-    if track_filename_label(track).to_ascii_lowercase().contains(needle)
-        || track.path.to_string_lossy().to_ascii_lowercase().contains(needle)
+    if contains_icase(&track_filename_label(track), needle)
+        || contains_icase(&track.path.to_string_lossy(), needle)
     {
         return true;
     }
@@ -269,7 +293,7 @@ fn track_matches_library_filter(
             .tags
             .get_all(key)
             .iter()
-            .any(|v| v.to_ascii_lowercase().contains(needle))
+            .any(|v| contains_icase(v, needle))
         {
             return true;
         }
@@ -283,38 +307,48 @@ fn filter_nodes_recursive(
     needle: &str,
     tracks: &[impl Borrow<Track>],
     track_index: &HashMap<TrackId, usize>,
+    query_buf: &mut String,
 ) -> Vec<LibraryTreeNode> {
     let mut out = Vec::new();
     for node in nodes {
         if let Some(tid) = node.track_id {
-            let matches_leaf = node.label.to_ascii_lowercase().contains(needle)
+            let matches_leaf = (expr.is_none() && contains_icase(&node.label, needle))
                 || track_index
                     .get(&tid)
                     .and_then(|&i| tracks.get(i))
                     .map(Borrow::borrow)
-                    .is_some_and(|t| track_matches_library_filter(t, expr, needle));
+                    .is_some_and(|t| track_matches_library_filter(t, expr, needle, query_buf));
             if matches_leaf {
                 out.push(node.clone());
             }
             continue;
         }
-        let folder_label_matches =
-            expr.is_none() && node.label.to_ascii_lowercase().contains(needle);
+        let folder_label_matches = expr.is_none() && contains_icase(&node.label, needle);
         if folder_label_matches {
             out.push(node.clone());
             continue;
         }
-        let filtered_children =
-            filter_nodes_recursive(&node.children, expr, needle, tracks, track_index);
+        let filtered_children = filter_nodes_recursive(
+            &node.children,
+            expr,
+            needle,
+            tracks,
+            track_index,
+            query_buf,
+        );
         if !filtered_children.is_empty() {
             let mut sub_ids = Vec::new();
             for ch in &filtered_children {
                 sub_ids.extend_from_slice(&ch.track_ids);
             }
-            let mut cloned = node.clone();
-            cloned.track_ids = Arc::new(sub_ids);
-            cloned.children = filtered_children;
-            out.push(cloned);
+            out.push(LibraryTreeNode {
+                label: node.label.clone(),
+                key: node.key.clone(),
+                track_id: node.track_id,
+                filter_artist_album: node.filter_artist_album.clone(),
+                track_ids: Arc::new(sub_ids),
+                children: filtered_children,
+            });
         }
     }
     out
@@ -358,7 +392,6 @@ impl FolderBuildNode {
                     label: name,
                     key,
                     track_id: None,
-                    tooltip: None,
                     filter_artist_album: None,
                     track_ids: Arc::new(all_ids),
                     children,
@@ -457,7 +490,6 @@ pub(crate) fn build_library_tree(
                                 label: alb.clone(),
                                 key: alb_key,
                                 track_id: None,
-                                tooltip: None,
                                 filter_artist_album: Some((art.clone(), Some(alb))),
                                 track_ids: Arc::new(sorted_ids),
                                 children: leaves,
@@ -468,7 +500,6 @@ pub(crate) fn build_library_tree(
                         label: art.clone(),
                         key: format!("aa:{art}"),
                         track_id: None,
-                        tooltip: None,
                         filter_artist_album: Some((art, None)),
                         track_ids: Arc::new(all_ids),
                         children,
@@ -497,7 +528,6 @@ pub(crate) fn build_library_tree(
                         key,
                         label: alb,
                         track_id: None,
-                        tooltip: None,
                         filter_artist_album: None,
                         track_ids: Arc::new(sorted_ids),
                         children: leaves,
@@ -520,7 +550,6 @@ pub(crate) fn build_library_tree(
                     LibraryTreeNode {
                         key,
                         track_id: None,
-                        tooltip: None,
                         filter_artist_album: Some((art.clone(), None)),
                         label: art,
                         track_ids: Arc::new(sorted_ids),
@@ -586,7 +615,6 @@ pub(crate) fn build_library_tree(
                                 key: sub_key,
                                 label: sub_lbl,
                                 track_id: None,
-                                tooltip: None,
                                 filter_artist_album: (!art.is_empty()).then_some((art, Some(alb))),
                                 track_ids: Arc::new(sorted_ids),
                                 children: leaves,
@@ -597,7 +625,6 @@ pub(crate) fn build_library_tree(
                         key: format!("{}:{grp}", mode.label()),
                         label: grp,
                         track_id: None,
-                        tooltip: None,
                         filter_artist_album: None,
                         track_ids: Arc::new(all_ids),
                         children,
@@ -627,7 +654,7 @@ pub(crate) fn build_library_tree(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::album_cards::{build_album_cards, track_matches_album_filter, tracks_matching_album};
+    use crate::album_cards::{build_album_cards, tracks_matching_album};
     use rb_core::{AudioProperties, ReplayGainInfo};
 
     pub(crate) fn make_test_track(id: i64, artist: &str, album: &str) -> Track {
@@ -738,8 +765,19 @@ pub(crate) mod tests {
         assert_eq!(tree.len(), 2);
         assert_eq!(tree[0].label, "Artist1");
         assert_eq!(tree[1].label, "Artist2");
-        assert!(track_matches_album_filter(&t, "Artist2", Some("Split EP")));
-        assert!(track_matches_album_filter(&t, "Artist1, Artist2", Some("Split EP")));
+        let mut buf = String::with_capacity(64);
+        assert!(crate::album_cards::track_matches_album_filter_with_buf(
+            &t,
+            "Artist2",
+            Some("Split EP"),
+            &mut buf,
+        ));
+        assert!(crate::album_cards::track_matches_album_filter_with_buf(
+            &t,
+            "Artist1, Artist2",
+            Some("Split EP"),
+            &mut buf,
+        ));
 
         let genre_tree = build_library_tree(&[t], LibraryViewMode::Genre, &[]);
         assert_eq!(genre_tree.len(), 2);

@@ -11,7 +11,7 @@ pub(crate) fn spawn_directory_scan(
     roots: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-dir-scan", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-dir-scan", tx, BgJobMsg::ScanError, move |tx| {
         match LibraryDb::open(&db_path) {
             Ok(mut db) => match db.scan_directories(&roots) {
                 Ok(stats) => match db.load_all_tracks() {
@@ -21,16 +21,16 @@ pub(crate) fn spawn_directory_scan(
                     Err(e) => {
                         send_bg(
                             tx,
-                            BgJobMsg::Error(format!("Failed to reload tracks after scan: {e}")),
+                            BgJobMsg::ScanError(format!("Failed to reload tracks after scan: {e}")),
                         );
                     }
                 },
                 Err(e) => {
-                    send_bg(tx, BgJobMsg::Error(e.to_string()));
+                    send_bg(tx, BgJobMsg::ScanError(e.to_string()));
                 }
             },
             Err(e) => {
-                send_bg(tx, BgJobMsg::Error(e.to_string()));
+                send_bg(tx, BgJobMsg::ScanError(e.to_string()));
             }
         }
     });
@@ -41,7 +41,7 @@ pub(crate) fn spawn_incremental_library_scan(
     paths: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-inc-scan", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-inc-scan", tx, BgJobMsg::ScanError, move |tx| {
         match LibraryDb::open(&db_path) {
             Ok(mut db) => match db.scan_library_paths_collecting_ids(&paths) {
                 Ok(ids) => match db.load_tracks_by_ids(&ids) {
@@ -51,21 +51,23 @@ pub(crate) fn spawn_incremental_library_scan(
                     Err(e) => {
                         send_bg(
                             tx,
-                            BgJobMsg::Error(format!("Incremental reload failed: {e}")),
+                            BgJobMsg::ScanError(format!("Incremental reload failed: {e}")),
                         );
                     }
                 },
                 Err(e) => {
                     send_bg(
                         tx,
-                        BgJobMsg::Error(format!("Incremental scan failed: {e}")),
+                        BgJobMsg::ScanError(format!("Incremental scan failed: {e}")),
                     );
                 }
             },
             Err(e) => {
                 send_bg(
                     tx,
-                    BgJobMsg::Error(format!("Failed to open library DB for incremental scan: {e}")),
+                    BgJobMsg::ScanError(format!(
+                        "Failed to open library DB for incremental scan: {e}"
+                    )),
                 );
             }
         }
@@ -87,13 +89,13 @@ pub(crate) fn spawn_import_paths(
         .unwrap_or("Imported Files")
         .to_string();
 
-    spawn_worker("rb-import-paths", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-import-paths", tx, BgJobMsg::TrackedJobError, move |tx| {
         let mut db = match LibraryDb::open(&db_path) {
             Ok(db) => db,
             Err(e) => {
                 send_bg(
                     tx,
-                    BgJobMsg::Error(format!("Failed to open library DB for import: {e}")),
+                    BgJobMsg::TrackedJobError(format!("Failed to open library DB for import: {e}")),
                 );
                 return;
             }
@@ -222,12 +224,15 @@ pub(crate) fn spawn_import_paths(
                 Err(e) => {
                     send_bg(
                         tx,
-                        BgJobMsg::Error(format!("Failed to load imported tracks: {e}")),
+                        BgJobMsg::TrackedJobError(format!("Failed to load imported tracks: {e}")),
                     );
                 }
             },
             Err(e) => {
-                send_bg(tx, BgJobMsg::Error(format!("Import failed: {e}")));
+                send_bg(
+                    tx,
+                    BgJobMsg::TrackedJobError(format!("Import failed: {e}")),
+                );
             }
         }
     });

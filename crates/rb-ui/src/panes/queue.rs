@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::{PaneKind, PendingAction};
 use crate::theme::ThemeTokens;
@@ -7,6 +7,7 @@ use egui::{RichText, Vec2};
 use rb_core::{TrackId, format_duration_ms};
 use std::collections::HashMap;
 use std::sync::Arc;
+use tracing::error;
 
 #[derive(Clone)]
 struct QueueLabelCache {
@@ -14,7 +15,7 @@ struct QueueLabelCache {
     entries: Arc<std::sync::Mutex<HashMap<TrackId, String>>>,
 }
 
-fn cached_queue_row_body(app: &RustbarApp, ui: &egui::Ui, tid: TrackId) -> Option<String> {
+fn cached_queue_row_body(app: &KassetteApp, ui: &egui::Ui, tid: TrackId) -> Option<String> {
     let rev = app.catalog.metadata_rev();
     let cache_id = egui::Id::unique("queue_row_label_cache");
     let map_arc = ui.ctx().data_mut(|d| {
@@ -36,10 +37,18 @@ fn cached_queue_row_body(app: &RustbarApp, ui: &egui::Ui, tid: TrackId) -> Optio
             fresh
         }
     });
-    if let Ok(guard) = map_arc.lock()
-        && let Some(hit) = guard.get(&tid)
-    {
-        return Some(hit.clone());
+    match map_arc.lock() {
+        Ok(guard) => {
+            if let Some(hit) = guard.get(&tid) {
+                return Some(hit.clone());
+            }
+        }
+        Err(e) => {
+            error!("Queue label cache mutex poisoned (read): {e}");
+            if let Some(hit) = e.into_inner().get(&tid) {
+                return Some(hit.clone());
+            }
+        }
     }
     let t = app.get_track(tid)?;
     let title = rb_titlefmt::resolve_field("title", t).text;
@@ -50,17 +59,22 @@ fn cached_queue_row_body(app: &RustbarApp, ui: &egui::Ui, tid: TrackId) -> Optio
     } else {
         format!("{artist} - {title} ({dur})")
     };
-    if let Ok(mut guard) = map_arc.lock() {
-        if guard.len() >= 1024 {
-            guard.clear();
+    let mut guard = match map_arc.lock() {
+        Ok(g) => g,
+        Err(e) => {
+            error!("Queue label cache mutex poisoned (write): {e}");
+            e.into_inner()
         }
-        guard.insert(tid, body.clone());
+    };
+    if guard.len() >= 1024 {
+        guard.clear();
     }
+    guard.insert(tid, body.clone());
     Some(body)
 }
 
 pub(crate) fn show_queue_pane(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -69,7 +83,7 @@ pub(crate) fn show_queue_pane(
 }
 
 pub(crate) fn show_queue_window(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -95,7 +109,7 @@ pub(crate) fn show_queue_window(
 }
 
 fn draw_queue_contents(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

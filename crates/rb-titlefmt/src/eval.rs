@@ -38,10 +38,11 @@ pub(crate) fn eval_nodes_into(nodes: &[Node], track: &Track, out: &mut String) -
 fn eval_func_into(name: &str, args: &[Vec<Node>], track: &Track, out: &mut String) -> bool {
     match name {
         "if" => {
-            let mut cond_buf = String::new();
+            let start = out.len();
             let cond = args
                 .first()
-                .is_some_and(|n| eval_nodes_into(n, track, &mut cond_buf));
+                .is_some_and(|n| eval_nodes_into(n, track, out));
+            out.truncate(start);
             let branch = if cond { args.get(1) } else { args.get(2) };
             branch.is_some_and(|n| eval_nodes_into(n, track, out))
         }
@@ -67,30 +68,116 @@ fn eval_func_into(name: &str, args: &[Vec<Node>], track: &Track, out: &mut Strin
             if args.is_empty() {
                 return false;
             }
-            let mut tmp = String::new();
+            let start = out.len();
             for arg_nodes in args {
-                tmp.clear();
-                if !eval_nodes_into(arg_nodes, track, &mut tmp) {
+                out.truncate(start);
+                if !eval_nodes_into(arg_nodes, track, out) {
+                    out.truncate(start);
                     return false;
                 }
             }
+            out.truncate(start);
             true
         }
         "or" => {
-            let mut tmp = String::new();
+            let start = out.len();
             for arg_nodes in args {
-                tmp.clear();
-                if eval_nodes_into(arg_nodes, track, &mut tmp) {
+                out.truncate(start);
+                if eval_nodes_into(arg_nodes, track, out) {
+                    out.truncate(start);
                     return true;
                 }
             }
+            out.truncate(start);
             false
         }
         "not" => {
-            let mut tmp = String::new();
-            !args
+            let start = out.len();
+            let res = !args
                 .first()
-                .is_some_and(|n| eval_nodes_into(n, track, &mut tmp))
+                .is_some_and(|n| eval_nodes_into(n, track, out));
+            out.truncate(start);
+            res
+        }
+        "lower" | "upper" => {
+            let start = out.len();
+            if let Some(arg0) = args.first() {
+                eval_nodes_into(arg0, track, out);
+            }
+            let slice = &mut out[start..];
+            if slice.is_ascii() {
+                if name == "lower" {
+                    slice.make_ascii_lowercase();
+                } else {
+                    slice.make_ascii_uppercase();
+                }
+            } else {
+                let converted = if name == "lower" {
+                    slice.to_lowercase()
+                } else {
+                    slice.to_uppercase()
+                };
+                out.truncate(start);
+                out.push_str(&converted);
+            }
+            true
+        }
+        "trim" => {
+            let start = out.len();
+            if let Some(arg0) = args.first() {
+                eval_nodes_into(arg0, track, out);
+            }
+            let trimmed_len = {
+                let s = &out[start..];
+                let trimmed = s.trim();
+                let lead = trimmed.as_ptr() as usize - s.as_ptr() as usize;
+                let len = trimmed.len();
+                (lead, len)
+            };
+            if trimmed_len.0 > 0 {
+                out.drain(start..start + trimmed_len.0);
+            }
+            out.truncate(start + trimmed_len.1);
+            true
+        }
+        "num" => {
+            use std::fmt::Write;
+            let start = out.len();
+            let n = if let Some(arg0) = args.first() {
+                eval_nodes_into(arg0, track, out);
+                out[start..].trim().parse::<i64>().unwrap_or(0)
+            } else {
+                0
+            };
+            out.truncate(start);
+            let width = if let Some(arg1) = args.get(1) {
+                eval_nodes_into(arg1, track, out);
+                out[start..].trim().parse::<usize>().unwrap_or(1)
+            } else {
+                1
+            };
+            out.truncate(start);
+            let _ = write!(out, "{n:0width$}");
+            true
+        }
+        "rgb" => {
+            use std::fmt::Write;
+            if args.len() >= 3 {
+                let start = out.len();
+                let mut parse_u8 = |idx: usize| -> u8 {
+                    out.truncate(start);
+                    eval_nodes_into(&args[idx], track, out);
+                    out[start..].trim().parse::<u8>().unwrap_or(255)
+                };
+                let r = parse_u8(0);
+                let g = parse_u8(1);
+                let b = parse_u8(2);
+                out.truncate(start);
+                let _ = write!(out, "{RGB_SENTINEL_START}{r},{g},{b}]");
+            } else {
+                out.push_str(RGB_SENTINEL_RESET);
+            }
+            false
         }
         _ => {
             let v = eval_func(name, args, track);

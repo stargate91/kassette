@@ -8,7 +8,7 @@ pub(crate) use playlist::PlaylistActions;
 pub(crate) use queue::QueueActions;
 pub(crate) use tools::ToolActions;
 
-use crate::RustbarApp;
+use crate::KassetteApp;
 use eframe::egui;
 
 #[derive(Default)]
@@ -20,7 +20,7 @@ pub(crate) struct PendingAction {
 }
 
 impl PendingAction {
-    pub(crate) fn apply(self, app: &mut RustbarApp, ctx: &egui::Context) {
+    pub(crate) fn apply(self, app: &mut KassetteApp, ctx: &egui::Context) {
         let library_filter_updated = self.library.apply(app);
         self.playlist.apply(app, ctx, library_filter_updated);
         self.tools.apply(app);

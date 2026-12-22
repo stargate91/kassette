@@ -4,6 +4,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// Cached PNG thumbnail bytes and optional dominant `[r, g, b]` accent color.
+pub type CachedArtworkThumb = (Vec<u8>, Option<[u8; 3]>);
+
 /// SQLite-backed music library store (tracks, tags, playlists, cached waveforms and lyrics).
 pub struct LibraryDb {
     pub(crate) conn: Connection,
@@ -96,6 +99,13 @@ impl LibraryDb {
             CREATE TABLE IF NOT EXISTS track_lyrics (
                 track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
                 raw_lyrics TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS artwork_thumbs (
+                art_key TEXT PRIMARY KEY,
+                sig INTEGER NOT NULL,
+                png_bytes BLOB NOT NULL,
+                dom_rgb INTEGER
             );
             ",
         )?;
@@ -334,16 +344,48 @@ impl LibraryDb {
             tx.last_insert_rowid()
         };
 
-        tx.execute(
-            "DELETE FROM playlist_items WHERE playlist_id = ?1",
-            params![id],
-        )?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+        let common_prefix = if playlist.id.0 > 0 {
+            let mut existing = Vec::new();
+            {
+                let mut q = tx.prepare_cached(
+                    "SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position",
+                )?;
+                let rows = q.query_map(params![id], |r| Ok(TrackId(r.get(0)?)))?;
+                for r in rows {
+                    existing.push(r?);
+                }
+            }
+            existing
+                .iter()
+                .zip(playlist.tracks.iter())
+                .take_while(|(a, b)| a == b)
+                .count()
+        } else {
+            0
+        };
+
+        let same_items = playlist.id.0 > 0 && {
+            let existing_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM playlist_items WHERE playlist_id = ?1",
+                params![id],
+                |r| r.get(0),
             )?;
-            for (pos, tid) in playlist.tracks.iter().enumerate() {
-                stmt.execute(params![id, pos as i64, tid.0])?;
+            common_prefix == playlist.tracks.len() && existing_count as usize == common_prefix
+        };
+
+        if !same_items {
+            tx.execute(
+                "DELETE FROM playlist_items WHERE playlist_id = ?1 AND position >= ?2",
+                params![id, common_prefix as i64],
+            )?;
+            if common_prefix < playlist.tracks.len() {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+                )?;
+                for (offset, tid) in playlist.tracks[common_prefix..].iter().enumerate() {
+                    let pos = common_prefix + offset;
+                    stmt.execute(params![id, pos as i64, tid.0])?;
+                }
             }
         }
         tx.commit()?;
@@ -365,14 +407,25 @@ impl LibraryDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(blob.map(|bytes| {
+        let Some(bytes) = blob else {
+            return Ok(None);
+        };
+        if bytes.len() % 4 != 0 {
+            tracing::warn!(
+                "Corrupt waveform blob for track {} ({} bytes, not divisible by 4); discarding",
+                track_id.0,
+                bytes.len()
+            );
+            return Ok(None);
+        }
+        Ok(Some(
             bytes
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .map(|c| f32::from_le_bytes(*c))
-                .collect()
-        }))
+                .collect(),
+        ))
     }
 
     pub fn save_waveform(&self, track_id: TrackId, peaks: &[f32]) -> Result<(), LibraryError> {
@@ -404,6 +457,46 @@ impl LibraryDb {
             "INSERT INTO track_lyrics (track_id, raw_lyrics) VALUES (?1, ?2)
              ON CONFLICT(track_id) DO UPDATE SET raw_lyrics = excluded.raw_lyrics",
             params![track_id.0, raw],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_artwork_thumb(
+        &self,
+        art_key: &str,
+        sig: i64,
+    ) -> Result<Option<CachedArtworkThumb>, LibraryError> {
+        let row: Option<(i64, Vec<u8>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT sig, png_bytes, dom_rgb FROM artwork_thumbs WHERE art_key = ?1",
+                params![art_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(saved_sig, bytes, dom_opt)| {
+            (saved_sig == sig).then(|| {
+                let rgb = dom_opt.map(|packed| {
+                    let u = packed as u32;
+                    [((u >> 16) & 0xFF) as u8, ((u >> 8) & 0xFF) as u8, (u & 0xFF) as u8]
+                });
+                (bytes, rgb)
+            })
+        }))
+    }
+
+    pub fn save_artwork_thumb(
+        &self,
+        art_key: &str,
+        sig: i64,
+        png_bytes: &[u8],
+        dom_rgb: Option<[u8; 3]>,
+    ) -> Result<(), LibraryError> {
+        let packed = dom_rgb.map(|[r, g, b]| ((r as i64) << 16) | ((g as i64) << 8) | (b as i64));
+        self.conn.execute(
+            "INSERT INTO artwork_thumbs (art_key, sig, png_bytes, dom_rgb) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(art_key) DO UPDATE SET sig = excluded.sig, png_bytes = excluded.png_bytes, dom_rgb = excluded.dom_rgb",
+            params![art_key, sig, png_bytes, packed],
         )?;
         Ok(())
     }

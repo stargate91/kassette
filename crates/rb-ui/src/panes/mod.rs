@@ -12,7 +12,7 @@ pub mod spectrum;
 pub mod vumeter;
 
 pub(crate) use crate::actions::{AlbumContextAction, PendingAction};
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::WidgetText;
@@ -195,14 +195,14 @@ impl LayoutPresetKind {
     }
 }
 
-pub(crate) struct RustbarTileBehavior<'a> {
-    pub(crate) app: &'a mut RustbarApp,
+pub(crate) struct KassetteTileBehavior<'a> {
+    pub(crate) app: &'a mut KassetteApp,
     pub(crate) action: &'a mut PendingAction,
     pub(crate) tokens: ThemeTokens,
     pub(crate) backdrop_rendered: bool,
 }
 
-impl<'a> Behavior<PaneKind> for RustbarTileBehavior<'a> {
+impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
     fn tab_title_for_pane(&mut self, pane: &PaneKind) -> WidgetText {
         pane.label().into()
     }

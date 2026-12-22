@@ -17,7 +17,7 @@ pub(crate) fn spawn_album_rg_scan(
     album_tracks: Vec<Track>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-rg-album", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-rg-album", tx, BgJobMsg::TrackedJobError, move |tx| {
         match scan_album_replay_gain(&album_tracks) {
             Ok(updates) => {
                 let mut updated_tracks = Vec::with_capacity(updates.len());
@@ -75,14 +75,14 @@ pub(crate) fn spawn_album_rg_scan(
                 );
             }
             Err(e) => {
-                send_bg(tx, BgJobMsg::Error(e.to_string()));
+                send_bg(tx, BgJobMsg::TrackedJobError(e.to_string()));
             }
         }
     });
 }
 
 pub(crate) fn spawn_track_rg_scan(db_path: PathBuf, mut track: Track, tx: Sender<BgJobMsg>) {
-    spawn_worker("rb-rg-track", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-rg-track", tx, BgJobMsg::TrackedJobError, move |tx| {
         match scan_replay_gain(&track.path) {
             Ok((gain_db, peak)) => {
                 apply_replay_gain_to_track(&mut track, gain_db, peak, None, None);
@@ -123,20 +123,23 @@ pub(crate) fn spawn_track_rg_scan(db_path: PathBuf, mut track: Track, tx: Sender
                 send_bg(tx, BgJobMsg::ReplayGainDone { track });
             }
             Err(e) => {
-                send_bg(tx, BgJobMsg::Error(e.to_string()));
+                send_bg(tx, BgJobMsg::TrackedJobError(e.to_string()));
             }
         }
     });
 }
 
 pub(crate) fn spawn_dr_analysis(title: String, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
-    spawn_worker("rb-dr-scan", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-dr-scan", tx, BgJobMsg::TrackedJobError, move |tx| {
         match rb_audio::analyze_album_dr(&tracks) {
             Ok(summary) => {
                 send_bg(tx, BgJobMsg::DrAnalysisDone { title, summary });
             }
             Err(e) => {
-                send_bg(tx, BgJobMsg::Error(format!("DR analysis failed: {e}")));
+                send_bg(
+                    tx,
+                    BgJobMsg::TrackedJobError(format!("DR analysis failed: {e}")),
+                );
             }
         }
     });
@@ -193,7 +196,7 @@ pub(crate) fn spawn_converter(
 ) {
     let total = tracks.len();
     let jobs = plan_converter_jobs(&out_dir, fmt, tracks);
-    spawn_worker("rb-converter", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-converter", tx, BgJobMsg::TrackedJobError, move |tx| {
         let done_counter = AtomicUsize::new(0);
         let results: Vec<(String, Result<(), String>)> = jobs
             .par_iter()

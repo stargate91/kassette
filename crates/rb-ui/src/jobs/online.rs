@@ -131,7 +131,7 @@ pub(crate) fn spawn_mb_apply(
     cover_bytes: Option<Vec<u8>>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-mb-apply", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-mb-apply", tx, BgJobMsg::TrackedJobError, move |tx| {
         let mut updated_tracks = Vec::new();
         let mut errors = Vec::new();
         let mut db_opt = match LibraryDb::open(&db_path) {

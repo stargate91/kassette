@@ -241,10 +241,28 @@ fn run_wasapi_thread(
     let out_channels = format.get_nchannels() as usize;
     let blockalign = format.get_blockalign() as usize;
 
-    let (_, min_period) = audio_client.get_device_period().unwrap_or((100_000, 30_000));
-    let mut period = audio_client
-        .calculate_aligned_period_near((min_period * 2).max(100_000), Some(128), &format)
-        .unwrap_or(100_000);
+    let (_, min_period) = match audio_client.get_device_period() {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                "WASAPI get_device_period failed: {e}"
+            ))));
+            return;
+        }
+    };
+    let mut period = match audio_client.calculate_aligned_period_near(
+        (min_period * 2).max(100_000),
+        Some(128),
+        &format,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                "WASAPI aligned period calculation failed: {e}"
+            ))));
+            return;
+        }
+    };
 
     let mut mode = StreamMode::EventsExclusive { period_hns: period };
     if let Err(e) = audio_client.initialize_client(&format, Direction::Render, mode, None) {
@@ -285,7 +303,15 @@ fn run_wasapi_thread(
             return;
         }
     };
-    let buffer_frames = audio_client.get_buffer_size().unwrap_or(480) as usize;
+    let buffer_frames = match audio_client.get_buffer_size() {
+        Ok(n) => n as usize,
+        Err(e) => {
+            let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                "WASAPI get_buffer_size failed: {e}"
+            ))));
+            return;
+        }
+    };
 
     let silence = vec![0u8; buffer_frames * blockalign];
     if let Err(e) = render_client.write_to_device(&silence, None) {
@@ -345,7 +371,9 @@ fn run_wasapi_thread(
             break;
         }
     }
-    let _ = audio_client.stop_stream();
+    if let Err(e) = audio_client.stop_stream() {
+        warn!("WASAPI stop_stream failed: {e}");
+    }
 }
 
 fn encode_wasapi_samples(

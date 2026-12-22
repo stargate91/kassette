@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::abx::{AbxAction, show_abx_window};
 use crate::command_palette::show_command_palette;
 use crate::jobs::{
@@ -16,7 +16,7 @@ use rb_audio::AudioCommand;
 use rb_core::{Playlist, PlaylistId};
 
 pub(crate) fn handle_modals_and_dialogs(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {

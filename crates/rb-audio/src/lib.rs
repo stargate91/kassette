@@ -15,11 +15,10 @@ pub mod wasapi_out;
 
 pub use analysis::{
     AlbumDrSummary, TrackDrResult, TrackReplayGainUpdate, analyze_album_dr, compute_track_dr_range,
-    compute_waveform_peaks, compute_waveform_peaks_range, scan_album_replay_gain,
-    scan_replay_gain,
+    compute_waveform_peaks_range, scan_album_replay_gain, scan_replay_gain,
 };
 pub use convert::{
-    ConverterFormat, build_ffmpeg_convert_args, convert_track, convert_track_range, stream_as_wav,
+    ConverterFormat, build_ffmpeg_convert_args, convert_track_range, stream_as_wav,
 };
 pub use autoeq::parse_autoeq_txt;
 pub use dsp::{
@@ -43,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -115,6 +114,12 @@ pub enum AudioEvent {
     StreamMetadata { track_id: TrackId, title: String },
     OutputDeviceChanged(String),
     Error(String),
+}
+
+pub(crate) fn emit_audio_event(evt_tx: &Sender<AudioEvent>, evt: AudioEvent) {
+    if let Err(e) = evt_tx.send(evt) {
+        debug!("AudioEvent dropped (receiver closed): {e}");
+    }
 }
 
 pub(crate) const RING_CAPACITY: usize = 192_000 * 2 * 2;

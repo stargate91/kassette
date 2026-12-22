@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::playback_order::{build_shuffle_order, mix_seed, next_index_for_order};
 use rb_audio::AudioCommand;
 use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
@@ -401,7 +401,7 @@ impl PlaybackController {
     }
 }
 
-impl RustbarApp {
+impl KassetteApp {
     pub(crate) fn toggle_play_pause(&mut self) {
         match self.audio.metrics.state() {
             rb_core::PlaybackState::Playing => self.audio.send(AudioCommand::Pause),

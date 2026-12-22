@@ -1,10 +1,11 @@
-use crate::jobs::BgJobMsg;
+use crate::jobs::{BgJobMsg, send_bg};
 use crossbeam_channel::Sender;
 use rb_core::Track;
 use rb_library::cover_art::export_album_art;
 use rb_library::file_ops::sanitize_filename;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tracing::error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileDialogTarget {
@@ -17,17 +18,49 @@ pub(crate) enum FileDialogTarget {
 
 static FILE_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-fn run_file_dialog_thread(f: impl FnOnce() + Send + 'static) {
+struct FileDialogActiveGuard;
+
+impl Drop for FileDialogActiveGuard {
+    fn drop(&mut self) {
+        FILE_DIALOG_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+fn run_file_dialog_thread(tx: Sender<BgJobMsg>, f: impl FnOnce(&Sender<BgJobMsg>) + Send + 'static) {
     if FILE_DIALOG_ACTIVE
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return;
     }
-    std::thread::spawn(move || {
-        f();
+    let tx_spawn = tx.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("rb-file-dialog".into())
+        .spawn(move || {
+            let _guard = FileDialogActiveGuard;
+            let tx_inner = tx.clone();
+            if let Err(payload) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || f(&tx_inner)))
+            {
+                let detail = if let Some(s) = payload.downcast_ref::<&str>() {
+                    *s
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                    s.as_str()
+                } else {
+                    "unknown panic"
+                };
+                error!("File dialog thread panicked: {detail}");
+                send_bg(&tx, BgJobMsg::Error(format!("File dialog failed: {detail}")));
+            }
+        })
+    {
         FILE_DIALOG_ACTIVE.store(false, Ordering::Release);
-    });
+        error!("Failed to spawn file dialog thread: {e}");
+        send_bg(
+            &tx_spawn,
+            BgJobMsg::Error(format!("Failed to open file dialog: {e}")),
+        );
+    }
 }
 
 pub(crate) fn default_playlist_filename(raw_name: &str) -> String {
@@ -44,7 +77,7 @@ pub(crate) fn spawn_pick_files(
     filter: Option<(&'static str, &'static [&'static str])>,
     tx: Sender<BgJobMsg>,
 ) {
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         let mut dlg = rfd::FileDialog::new();
         if let Some((name, exts)) = filter {
             dlg = dlg.add_filter(name, exts);
@@ -52,18 +85,21 @@ pub(crate) fn spawn_pick_files(
         if let Some(paths) = dlg.pick_files()
             && !paths.is_empty()
         {
-            let _ = tx.send(BgJobMsg::FileDialogPaths { target, paths });
+            send_bg(tx, BgJobMsg::FileDialogPaths { target, paths });
         }
     });
 }
 
 pub(crate) fn spawn_pick_folder(target: FileDialogTarget, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            let _ = tx.send(BgJobMsg::FileDialogPaths {
-                target,
-                paths: vec![dir],
-            });
+            send_bg(
+                tx,
+                BgJobMsg::FileDialogPaths {
+                    target,
+                    paths: vec![dir],
+                },
+            );
         }
     });
 }
@@ -74,7 +110,7 @@ pub(crate) fn spawn_export_playlist(
     tx: Sender<BgJobMsg>,
 ) {
     let default_name = default_playlist_filename(&raw_name);
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         if let Some(dest) = rfd::FileDialog::new()
             .set_file_name(&default_name)
             .add_filter("M3U8 Playlist", &["m3u8"])
@@ -91,22 +127,18 @@ pub(crate) fn spawn_export_playlist(
                 rb_library::m3u::export_m3u8(&dest, &visible_tracks)
             };
             match res {
-                Ok(()) => {
-                    let _ = tx.send(BgJobMsg::Info(format!(
-                        "Saved playlist to {}",
-                        dest.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!("Playlist export error: {e}")));
-                }
+                Ok(()) => send_bg(
+                    tx,
+                    BgJobMsg::Info(format!("Saved playlist to {}", dest.display())),
+                ),
+                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Playlist export error: {e}"))),
             }
         }
     });
 }
 
 pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("AutoEQ / Peace Preset", &["txt"])
             .pick_file()
@@ -114,69 +146,62 @@ pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
             let res = std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|raw| rb_audio::parse_autoeq_txt(&raw));
-            let _ = tx.send(BgJobMsg::AutoEqImported(res));
+            send_bg(tx, BgJobMsg::AutoEqImported(res));
         }
     });
 }
 
 pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         if let Some(img_path) = rfd::FileDialog::new()
             .add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"])
             .pick_file()
         {
             match std::fs::read(&img_path) {
                 Ok(img_bytes) => {
-                    let _ = tx.send(BgJobMsg::CoverBytesPicked { tracks, img_bytes });
+                    send_bg(tx, BgJobMsg::CoverBytesPicked { tracks, img_bytes });
                 }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!(
+                Err(e) => send_bg(
+                    tx,
+                    BgJobMsg::Error(format!(
                         "Failed to read cover image {}: {e}",
                         img_path.display()
-                    )));
-                }
+                    )),
+                ),
             }
         }
     });
 }
 
 pub(crate) fn spawn_export_cover(src_path: PathBuf, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         if let Some(dest) = rfd::FileDialog::new()
             .set_file_name("cover.jpg")
             .save_file()
         {
             match export_album_art(&src_path, &dest) {
-                Ok(()) => {
-                    let _ = tx.send(BgJobMsg::Info(format!(
-                        "Exported cover art to {}",
-                        dest.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!("Export cover failed: {e}")));
-                }
+                Ok(()) => send_bg(
+                    tx,
+                    BgJobMsg::Info(format!("Exported cover art to {}", dest.display())),
+                ),
+                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Export cover failed: {e}"))),
             }
         }
     });
 }
 
 pub(crate) fn spawn_save_dr_report(report_text: String, tx: Sender<BgJobMsg>) {
-    run_file_dialog_thread(move || {
+    run_file_dialog_thread(tx, move |tx| {
         if let Some(dest) = rfd::FileDialog::new()
             .set_file_name("dr_report.txt")
             .save_file()
         {
             match std::fs::write(&dest, report_text) {
-                Ok(()) => {
-                    let _ = tx.send(BgJobMsg::Info(format!(
-                        "Saved DR report to {}",
-                        dest.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(BgJobMsg::Error(format!("Save DR report failed: {e}")));
-                }
+                Ok(()) => send_bg(
+                    tx,
+                    BgJobMsg::Info(format!("Saved DR report to {}", dest.display())),
+                ),
+                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Save DR report failed: {e}"))),
             }
         }
     });

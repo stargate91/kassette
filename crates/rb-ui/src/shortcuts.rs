@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use eframe::egui::{self, Key};
 use rb_audio::AudioCommand;
 use rb_core::PlaybackState;
@@ -84,12 +84,17 @@ pub struct ShortcutCombo {
 
 impl ShortcutCombo {
     pub fn new(ctrl: bool, alt: bool, shift: bool, key: Key) -> Self {
-        Self {
+        Self::try_new(ctrl, alt, shift, key)
+            .expect("shortcut key missing from KEY_TABLE")
+    }
+
+    pub fn try_new(ctrl: bool, alt: bool, shift: bool, key: Key) -> Option<Self> {
+        Some(Self {
             ctrl,
             alt,
             shift,
-            key: key_to_name(key).to_string(),
-        }
+            key: key_to_name(key)?.to_string(),
+        })
     }
 
     pub fn display(&self) -> String {
@@ -206,11 +211,10 @@ const KEY_TABLE: &[(&str, Key)] = &[
     ("F12", Key::F12),
 ];
 
-pub fn key_to_name(key: Key) -> &'static str {
+pub fn key_to_name(key: Key) -> Option<&'static str> {
     KEY_TABLE
         .iter()
         .find_map(|&(name, k)| (k == key).then_some(name))
-        .unwrap_or("Space")
 }
 
 pub fn name_to_key(name: &str) -> Option<Key> {
@@ -222,18 +226,18 @@ pub fn name_to_key(name: &str) -> Option<Key> {
 pub fn capture_pressed_combo(input: &egui::InputState) -> Option<ShortcutCombo> {
     for &(_, k) in KEY_TABLE {
         if input.key_pressed(k) {
-            return Some(ShortcutCombo::new(
+            return ShortcutCombo::try_new(
                 input.modifiers.ctrl || input.modifiers.command,
                 input.modifiers.alt,
                 input.modifiers.shift,
                 k,
-            ));
+            );
         }
     }
     None
 }
 
-pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
+pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
     if app.modals.prefs.capturing_shortcut.is_some() {
         return;
     }
@@ -348,7 +352,7 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
     }
 }
 
-pub(crate) fn execute_shortcut_action(app: &mut RustbarApp, act: ShortcutAction) {
+pub(crate) fn execute_shortcut_action(app: &mut KassetteApp, act: ShortcutAction) {
     match act {
         ShortcutAction::FocusSearch => app.browser.focus_search_requested = true,
         ShortcutAction::CommandPalette => app.modals.command_palette.toggle(),

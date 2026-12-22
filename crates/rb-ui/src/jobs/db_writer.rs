@@ -88,6 +88,9 @@ pub(crate) fn spawn_playlist_writer(
                                 warn!(
                                     "Failed to update library membership after root removal: {e}"
                                 );
+                                let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                                    "DB error updating library membership after root removal: {e}"
+                                )));
                             }
                         }
                     }

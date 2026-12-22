@@ -1,5 +1,6 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
+use crate::library_tree::format_library_track_tooltip;
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
 };
@@ -13,9 +14,37 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Clone)]
+pub(crate) enum NodePath {
+    Inline { len: u8, buf: [usize; 8] },
+    Heap(Vec<usize>),
+}
+
+impl NodePath {
+    fn from_slice(indices: &[usize]) -> Self {
+        if indices.len() <= 8 {
+            let mut buf = [0_usize; 8];
+            buf[..indices.len()].copy_from_slice(indices);
+            Self::Inline {
+                len: indices.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(indices.to_vec())
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline { len, buf } => &buf[..*len as usize],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct FlatLibraryRow {
     pub(crate) depth: usize,
-    pub(crate) indices: Vec<usize>,
+    pub(crate) indices: NodePath,
     pub(crate) sibling_ids: Arc<Vec<TrackId>>,
 }
 
@@ -34,7 +63,7 @@ pub(crate) struct LibraryTreeCache {
 }
 
 fn node_context_menu(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     resp: &egui::Response,
     label: &str,
@@ -126,7 +155,7 @@ fn flatten_nodes_into(
         prefix.push(idx);
         out.push(FlatLibraryRow {
             depth,
-            indices: prefix.clone(),
+            indices: NodePath::from_slice(prefix),
             sibling_ids: Arc::clone(sibling_ids),
         });
         if !node.children.is_empty() && (force_open || expanded.contains(&node.key)) {
@@ -161,7 +190,7 @@ fn resolve_node<'a>(mut slice: &'a [LibraryTreeNode], indices: &[usize]) -> Opti
 
 #[allow(clippy::too_many_arguments)]
 fn draw_flat_library_row(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     tokens: ThemeTokens,
@@ -181,7 +210,7 @@ fn draw_flat_library_row(
         } else {
             tokens.text_primary
         });
-        let mut resp = ui
+        let resp = ui
             .horizontal(|ui| {
                 ui.add_space(indent + 14.0);
                 let (ico_r, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), Sense::hover());
@@ -206,9 +235,11 @@ fn draw_flat_library_row(
                 )
             })
             .inner;
-        if let Some(ref tip) = node.tooltip {
-            resp = resp.on_hover_text(tip);
-        }
+        let resp = resp.on_hover_ui(|ui| {
+            if let Some(t) = app.get_track(tid) {
+                ui.label(format_library_track_tooltip(t));
+            }
+        });
         if resp.clicked() {
             action.library.select_library_node = Some((Some(node.key.clone()), Some(tid)));
         }
@@ -283,7 +314,7 @@ fn draw_flat_library_row(
 }
 
 pub(crate) fn show_album_list(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -427,7 +458,7 @@ pub(crate) fn show_album_list(
                         );
                     });
                 } else if let Some(flat_row) = app.browser.tree_cache.flat_rows.get(r - 1)
-                    && let Some(node) = resolve_node(&nodes_arc, &flat_row.indices)
+                    && let Some(node) = resolve_node(&nodes_arc, flat_row.indices.as_slice())
                 {
                     let is_open =
                         filtering || app.browser.tree_cache.expanded_keys.contains(&node.key);

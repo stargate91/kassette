@@ -1,11 +1,11 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
 use rb_core::format_duration_ms;
 use std::sync::Arc;
 
-fn cached_status_text(app: &mut RustbarApp) -> Arc<str> {
+fn cached_status_text(app: &mut KassetteApp) -> Arc<str> {
     let Some(tid) = app.playback.playing_track_id else {
         return Arc::from("Ready");
     };
@@ -30,7 +30,7 @@ struct CachedTrackCountSummary {
     text: String,
 }
 
-fn cached_count_summary(app: &RustbarApp, ui: &egui::Ui) -> String {
+fn cached_count_summary(app: &KassetteApp, ui: &egui::Ui) -> String {
     let vis_len = app.playlist.visible_track_ids.len();
     let sel_count = app.playlist.selected_rows.len();
     let sel_rev = app.playlist.selected_rows.rev();
@@ -64,7 +64,60 @@ fn cached_count_summary(app: &RustbarApp, ui: &egui::Ui) -> String {
     text
 }
 
-pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+#[derive(Clone, PartialEq, Eq)]
+struct SignalPathStatusSig {
+    src_rate: u32,
+    out_rate: u32,
+    is_bit_perfect: bool,
+    resampling_active: bool,
+}
+
+#[derive(Clone)]
+struct CachedSignalPathStatus {
+    sig: SignalPathStatusSig,
+    label: String,
+}
+
+fn cached_status_signal_label(
+    ui: &egui::Ui,
+    sp: &rb_audio::SignalPathSnapshot,
+) -> String {
+    let sig = SignalPathStatusSig {
+        src_rate: sp.source_sample_rate,
+        out_rate: sp.output_sample_rate,
+        is_bit_perfect: sp.is_bit_perfect,
+        resampling_active: sp.resampling_active,
+    };
+    let cache_id = egui::Id::unique("status_bar_signal_path_label");
+    if let Some(hit) = ui.ctx().data(|d| {
+        d.get_temp::<CachedSignalPathStatus>(cache_id)
+            .filter(|c| c.sig == sig)
+            .map(|c| c.label)
+    }) {
+        return hit;
+    }
+    let label = if sp.source_sample_rate == 0 {
+        format!("Out: {} Hz", sp.output_sample_rate)
+    } else if sp.is_bit_perfect {
+        format!("Bit-Perfect {} Hz", sp.output_sample_rate)
+    } else if sp.resampling_active {
+        format!("{} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate)
+    } else {
+        format!("{} Hz (DSP)", sp.output_sample_rate)
+    };
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedSignalPathStatus {
+                sig,
+                label: label.clone(),
+            },
+        );
+    });
+    label
+}
+
+pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let accent = tokens.accent;
 
     egui::Panel::bottom("status_bar")
@@ -78,17 +131,13 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let count_summary = cached_count_summary(app, ui);
                 let sp = app.audio.metrics.signal_path();
-                let (sp_label, sp_color) = if sp.source_sample_rate == 0 {
-                    (format!("Out: {} Hz", sp.output_sample_rate), tokens.text_muted)
+                let sp_label = cached_status_signal_label(ui, &sp);
+                let sp_color = if sp.source_sample_rate == 0 {
+                    tokens.text_muted
                 } else if sp.is_bit_perfect {
-                    (format!("Bit-Perfect {} Hz", sp.output_sample_rate), tokens.success)
-                } else if sp.resampling_active {
-                    (
-                        format!("{} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate),
-                        accent,
-                    )
+                    tokens.success
                 } else {
-                    (format!("{} Hz (DSP)", sp.output_sample_rate), accent)
+                    accent
                 };
                 let sp_resp = ui.add(
                     egui::Button::new(RichText::new(sp_label).small().color(sp_color))

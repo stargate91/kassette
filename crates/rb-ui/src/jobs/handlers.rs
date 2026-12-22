@@ -1,5 +1,5 @@
 use super::{BgJobMsg, spawn_cover_embed};
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
 use eframe::egui;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, warn};
 
-impl RustbarApp {
+impl KassetteApp {
     pub(crate) fn poll_bg_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
@@ -83,8 +83,14 @@ impl RustbarApp {
                     tracks,
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.catalog.replace_all(tracks);
-                    self.rebuild_visible_rows();
+                    if !tracks.is_empty() {
+                        for t in tracks {
+                            self.artwork_cache.borrow_mut().invalidate_track(&t);
+                            self.catalog.upsert_track(t, true);
+                        }
+                        self.catalog.rebuild_track_index();
+                        self.rebuild_visible_rows();
+                    }
                     self.log(format!(
                         "File Operations finished: {moved} moved/renamed, {errors} error(s)."
                     ));
@@ -223,6 +229,21 @@ impl RustbarApp {
                 BgJobMsg::InsightsReady { gen_id, insights } => {
                     self.catalog.on_insights_ready(gen_id, insights);
                 }
+                BgJobMsg::FacetsReady {
+                    gen_id,
+                    cols,
+                    matching_ids,
+                } => {
+                    if gen_id == self.facets.facets_gen {
+                        self.facets.cached_cols = cols;
+                        self.facets.matching_ids = matching_ids;
+                        self.facets.building = false;
+                        self.catalog.facets_dirty = false;
+                        if self.facets.has_active_filter() || self.has_library_browse_filter() {
+                            self.rebuild_visible_rows();
+                        }
+                    }
+                }
                 BgJobMsg::FileDialogPaths { target, paths } => {
                     self.handle_file_dialog_paths(ctx, target, paths);
                 }
@@ -294,15 +315,20 @@ impl RustbarApp {
                     warn!("{msg}");
                     self.log(format!("Warning: {msg}"));
                 }
-                BgJobMsg::Error(e) => {
-                    if self.scanning {
-                        self.scanning = false;
-                    } else {
-                        self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                        self.converter_progress = None;
-                    }
+                BgJobMsg::ScanError(e) => {
+                    self.scanning = false;
+                    error!("Library scan error: {e}");
+                    self.log(format!("Library scan error: {e}"));
+                }
+                BgJobMsg::TrackedJobError(e) => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.converter_progress = None;
                     error!("Background job error: {e}");
                     self.log(format!("Background job error: {e}"));
+                }
+                BgJobMsg::Error(e) => {
+                    error!("Background task error: {e}");
+                    self.log(format!("Background task error: {e}"));
                 }
             }
         }
@@ -325,7 +351,7 @@ impl RustbarApp {
         }
         if saved > 0 {
             self.catalog.invalidate_album_views();
-            self.rebuild_facets();
+            self.trigger_facets_rebuild();
             self.refresh_autoplaylists();
             self.rebuild_visible_rows();
         }

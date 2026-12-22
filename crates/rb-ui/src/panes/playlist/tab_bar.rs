@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::PlaylistSortField;
@@ -9,7 +9,7 @@ use egui::{Pos2, Sense, Vec2};
 use std::path::PathBuf;
 
 pub(super) fn draw_playlist_tab_bar(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

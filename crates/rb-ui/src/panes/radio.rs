@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
 use crate::radio::RadioStation;
@@ -16,7 +16,7 @@ pub(crate) struct RadioState {
 }
 
 pub(crate) fn show_radio_browser_pane(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

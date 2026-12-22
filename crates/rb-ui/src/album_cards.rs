@@ -1,5 +1,4 @@
-use crate::library_tree::resolve_library_artists;
-use rb_core::{Track, TrackId};
+use rb_core::{TagMap, Track, TrackId, format_duration_ms};
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
@@ -47,6 +46,7 @@ pub(crate) struct AlbumCard {
     pub(crate) added_max: i64,
     pub(crate) play_count_sum: u32,
     pub(crate) codec: String,
+    pub(crate) sub_label: String,
 }
 
 pub(crate) fn build_album_cards(tracks: &[impl Borrow<Track>]) -> Vec<AlbumCard> {
@@ -83,6 +83,7 @@ pub(crate) fn build_album_cards(tracks: &[impl Borrow<Track>]) -> Vec<AlbumCard>
             added_max: t.added_unix_secs,
             play_count_sum: 0,
             codec: t.audio.codec.clone(),
+            sub_label: String::new(),
         });
         if entry.year.is_empty() && !year.is_empty() {
             entry.year = year.to_string();
@@ -92,28 +93,61 @@ pub(crate) fn build_album_cards(tracks: &[impl Borrow<Track>]) -> Vec<AlbumCard>
         entry.added_max = entry.added_max.max(t.added_unix_secs);
         entry.play_count_sum = entry.play_count_sum.saturating_add(t.play_count);
     }
-    map.into_values().collect()
+    let mut cards: Vec<AlbumCard> = map.into_values().collect();
+    for card in &mut cards {
+        card.sub_label = if card.year.is_empty() {
+            format!("{} · {}", card.artist, format_duration_ms(card.total_ms))
+        } else {
+            format!("{} · {}", card.artist, card.year)
+        };
+    }
+    cards
 }
 
-pub(crate) fn track_matches_album_filter(
+pub(crate) fn track_matches_album_filter_with_buf(
     t: &Track,
     artist: &str,
     album: Option<&str>,
+    buf: &mut String,
 ) -> bool {
-    let joined_art = rb_titlefmt::resolve_field("album artist", t).text;
-    let matches_art = joined_art.eq_ignore_ascii_case(artist)
-        || resolve_library_artists(t)
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(artist));
+    buf.clear();
+    rb_titlefmt::resolve_field_into("album artist", t, buf);
+    let mut matches_art = buf.eq_ignore_ascii_case(artist);
+    if !matches_art {
+        let mut checked_album_artist = false;
+        for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
+            let vals = t.tags.get_all(key);
+            if !vals.is_empty() {
+                checked_album_artist = true;
+                if vals
+                    .iter()
+                    .flat_map(|v| TagMap::split_multi_value_iter(v))
+                    .any(|part| part.eq_ignore_ascii_case(artist))
+                {
+                    matches_art = true;
+                    break;
+                }
+            }
+        }
+        if !matches_art && !checked_album_artist {
+            matches_art = t
+                .tags
+                .get_all("ARTIST")
+                .iter()
+                .flat_map(|v| TagMap::split_multi_value_iter(v))
+                .any(|part| part.eq_ignore_ascii_case(artist));
+        }
+    }
     if !matches_art {
         return false;
     }
     if let Some(alb) = album {
-        let t_alb = rb_titlefmt::resolve_field("album", t).text;
-        let eff_alb = if t_alb.is_empty() {
+        buf.clear();
+        rb_titlefmt::resolve_field_into("album", t, buf);
+        let eff_alb = if buf.is_empty() {
             "[Single Tracks]"
         } else {
-            t_alb.as_str()
+            buf.as_str()
         };
         if !eff_alb.eq_ignore_ascii_case(alb) {
             return false;
@@ -127,10 +161,11 @@ pub(crate) fn tracks_matching_album(
     artist: &str,
     album: Option<&str>,
 ) -> Vec<TrackId> {
+    let mut buf = String::with_capacity(64);
     tracks
         .iter()
         .map(Borrow::borrow)
-        .filter(|t| t.in_library && track_matches_album_filter(t, artist, album))
+        .filter(|t| t.in_library && track_matches_album_filter_with_buf(t, artist, album, &mut buf))
         .map(|t| t.id)
         .collect()
 }

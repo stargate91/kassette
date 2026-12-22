@@ -1,4 +1,5 @@
 use rb_core::Track;
+use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LyricLine {
@@ -72,10 +73,25 @@ pub(crate) fn load_lyrics_for_track(track: &Track) -> (Vec<LyricLine>, bool) {
     if !track.is_stream() {
         for ext in ["lrc", "LRC", "txt"] {
             let candidate = track.path.with_extension(ext);
-            if candidate.is_file()
-                && let Ok(text) = std::fs::read_to_string(&candidate)
-            {
-                return parse_lyrics(&text);
+            if candidate.is_file() {
+                match std::fs::read(&candidate) {
+                    Ok(bytes) => {
+                        let text = match std::str::from_utf8(&bytes) {
+                            Ok(s) => std::borrow::Cow::Borrowed(s),
+                            Err(_) => {
+                                warn!(
+                                    "Lyrics file {} contains non-UTF-8 bytes; decoding lossily",
+                                    candidate.display()
+                                );
+                                String::from_utf8_lossy(&bytes)
+                            }
+                        };
+                        return parse_lyrics(&text);
+                    }
+                    Err(e) => {
+                        warn!("Failed to read lyrics file {}: {e}", candidate.display());
+                    }
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
@@ -15,7 +15,7 @@ pub(crate) fn fit_size_preserving_aspect(bounds: Vec2, native: Vec2) -> Vec2 {
     Vec2::new((native.x * scale).max(1.0), (native.y * scale).max(1.0))
 }
 
-pub(crate) fn resolve_artwork_target_tid(app: &RustbarApp) -> Option<TrackId> {
+pub(crate) fn resolve_artwork_target_tid(app: &KassetteApp) -> Option<TrackId> {
     let selected_tid = app
         .playlist
         .primary_row
@@ -28,7 +28,7 @@ pub(crate) fn resolve_artwork_target_tid(app: &RustbarApp) -> Option<TrackId> {
     }
 }
 
-pub(crate) fn show_artwork(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
+pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let lbl = if app.artwork_follow_selection {
             "Follow: Selection"

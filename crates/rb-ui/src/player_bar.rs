@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::color_utils::mix_color;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
@@ -11,7 +11,7 @@ use rb_audio::OutputMode;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
 
 pub(crate) fn draw_player_dock(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
 ) {
@@ -131,7 +131,7 @@ pub(crate) struct DockTrackMeta {
 }
 
 pub(crate) fn cached_dock_meta(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     tid: rb_core::TrackId,
 ) -> Option<std::sync::Arc<DockTrackMeta>> {
     let rev = app.catalog.metadata_rev();
@@ -168,7 +168,7 @@ pub(crate) fn cached_dock_meta(
     Some(meta)
 }
 
-fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens, dock_h: f32) {
+fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens, dock_h: f32) {
     let art_size = Vec2::splat((dock_h - 4.0).clamp(44.0, 68.0));
     let playing_tid = app.playback.playing_track_id;
 
@@ -318,7 +318,7 @@ fn cached_signal_path_label(
 }
 
 fn draw_signal_path_chips(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     codec: &str,
@@ -400,7 +400,7 @@ fn draw_signal_path_chips(
 }
 
 fn draw_dock_transport_and_seek(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     center_w: f32,
@@ -552,7 +552,7 @@ fn draw_dock_transport_and_seek(
 }
 
 fn draw_dock_right_controls(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     right_w: f32,

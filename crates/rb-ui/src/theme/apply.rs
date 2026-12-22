@@ -2,6 +2,7 @@ use super::{ThemeConfig, ThemeTokens};
 use eframe::egui;
 use egui::{CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
 use std::path::Path;
+use tracing::warn;
 
 /// Registers crisp OS UI + monospace fonts (with egui's bundled fonts kept as fallback).
 pub fn install_fonts(ctx: &egui::Context) {
@@ -18,14 +19,18 @@ pub fn install_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
     ];
     for p in ui_candidates {
-        if let Ok(bytes) = std::fs::read(Path::new(p)) {
-            fonts
-                .font_data
-                .insert("kassette_ui".to_owned(), FontData::from_owned(bytes).into());
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-                fam.insert(0, "kassette_ui".to_owned());
+        match std::fs::read(Path::new(p)) {
+            Ok(bytes) => {
+                fonts
+                    .font_data
+                    .insert("kassette_ui".to_owned(), FontData::from_owned(bytes).into());
+                if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                    fam.insert(0, "kassette_ui".to_owned());
+                }
+                break;
             }
-            break;
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!("Failed to read UI font {p}: {e}"),
         }
     }
 
@@ -42,15 +47,19 @@ pub fn install_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     ];
     for p in mono_candidates {
-        if let Ok(bytes) = std::fs::read(Path::new(p)) {
-            fonts.font_data.insert(
-                "kassette_mono".to_owned(),
-                FontData::from_owned(bytes).into(),
-            );
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-                fam.insert(0, "kassette_mono".to_owned());
+        match std::fs::read(Path::new(p)) {
+            Ok(bytes) => {
+                fonts.font_data.insert(
+                    "kassette_mono".to_owned(),
+                    FontData::from_owned(bytes).into(),
+                );
+                if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+                    fam.insert(0, "kassette_mono".to_owned());
+                }
+                break;
             }
-            break;
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!("Failed to read monospace font {p}: {e}"),
         }
     }
 

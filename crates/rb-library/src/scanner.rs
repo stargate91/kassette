@@ -233,27 +233,6 @@ impl LibraryDb {
 }
 
 fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_dir = entry
-                .file_type()
-                .map(|ft| ft.is_dir())
-                .unwrap_or_else(|_| path.is_dir());
-            if is_dir {
-                collect_files(&path, audio, cues);
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-            {
-                cues.push(path);
-            } else if is_audio_file(&path) {
-                audio.push(path);
-            }
-        }
-        return;
-    }
     if dir.is_file() {
         if dir
             .extension()
@@ -263,6 +242,42 @@ fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) 
             cues.push(dir.to_path_buf());
         } else if is_audio_file(dir) {
             audio.push(dir.to_path_buf());
+        }
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => {
+            warn!("Failed to read directory {}: {e}", dir.display());
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                warn!("Failed reading directory entry in {}: {e}", dir.display());
+                continue;
+            }
+        };
+        let path = entry.path();
+        let is_dir = match entry.file_type() {
+            Ok(ft) => ft.is_dir(),
+            Err(e) => {
+                warn!("Failed checking file type for {}: {e}", path.display());
+                path.is_dir()
+            }
+        };
+        if is_dir {
+            collect_files(&path, audio, cues);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+        {
+            cues.push(path);
+        } else if is_audio_file(&path) {
+            audio.push(path);
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::state::{ColumnSpec, PlaylistSortField, compile_columns};
 use eframe::egui;
 use std::path::PathBuf;
@@ -43,7 +43,7 @@ pub(crate) struct PlaylistActions {
 impl PlaylistActions {
     pub(crate) fn apply(
         self,
-        app: &mut RustbarApp,
+        app: &mut KassetteApp,
         ctx: &egui::Context,
         library_filter_updated: bool,
     ) {
@@ -214,12 +214,19 @@ impl PlaylistActions {
             && !ids.is_empty()
         {
             let count = ids.len();
-            let added_to_existing = target_pl
-                .is_some_and(|pl_idx| app.add_tracks_to_playlist_idx(pl_idx, ids.clone(), false));
-            if !added_to_existing {
-                let name = format!("Playlist {}", app.playlist.playlists.len() + 1);
-                app.create_playlist_with_tracks(name.clone(), ids);
-                app.log(format!("Created playlist '{name}' with {count} track(s)."));
+            match target_pl {
+                Some(pl_idx) => {
+                    if !app.add_tracks_to_playlist_idx(pl_idx, ids, false) {
+                        app.log(
+                            "Cannot add tracks to this playlist (it may be an autoplaylist).",
+                        );
+                    }
+                }
+                None => {
+                    let name = format!("Playlist {}", app.playlist.playlists.len() + 1);
+                    app.create_playlist_with_tracks(name.clone(), ids);
+                    app.log(format!("Created playlist '{name}' with {count} track(s)."));
+                }
             }
         }
         if let Some((target_pl, paths)) = self.drop_os_paths_to_playlist
@@ -294,7 +301,7 @@ fn adjust_sort_col_after_move(
 }
 
 fn reorder_playlist_column(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     from: usize,
     to: usize,

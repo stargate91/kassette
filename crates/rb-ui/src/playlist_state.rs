@@ -1,5 +1,5 @@
-use crate::RustbarApp;
-use crate::album_cards::track_matches_album_filter;
+use crate::KassetteApp;
+use crate::album_cards::track_matches_album_filter_with_buf;
 use crate::facets_state::FacetState;
 use crate::library_catalog::LibraryCatalog;
 use crate::playback_order::{
@@ -15,7 +15,8 @@ use rayon::prelude::*;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_titlefmt::{QueryExpr, TitleFormat};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 use tracing::error;
 
@@ -40,9 +41,10 @@ pub(crate) struct PlaylistWorkspace {
     pub(crate) dragging_col: Option<usize>,
     pub(crate) search_query: String,
     pub(crate) cached_search_query: Option<(String, Option<QueryExpr>)>,
+    pub(crate) cached_autoplaylist_queries: HashMap<PlaylistId, (String, Option<QueryExpr>)>,
     pub(crate) pending_filter_at: Option<Instant>,
     pub(crate) album_filter: Option<(String, Option<String>)>,
-    pub(crate) library_node_filter: Option<(String, Vec<TrackId>)>,
+    pub(crate) library_node_filter: Option<(String, Arc<HashSet<TrackId>>)>,
 
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
@@ -74,6 +76,7 @@ impl PlaylistWorkspace {
             dragging_col: None,
             search_query: String::new(),
             cached_search_query: None,
+            cached_autoplaylist_queries: HashMap::new(),
             pending_filter_at: None,
             album_filter: None,
             library_node_filter: None,
@@ -178,24 +181,25 @@ impl PlaylistWorkspace {
     pub(crate) fn refresh_autoplaylists(&mut self, catalog: &LibraryCatalog) {
         self.stale_autoplaylists.clear();
         let active = self.active_idx;
+        let mut scratch = String::with_capacity(64);
         for (idx, pl) in self.playlists.iter_mut().enumerate() {
             let Some(ref q) = pl.auto_query else {
                 continue;
             };
             if idx == active {
-                match QueryExpr::parse(q) {
-                    Ok(Some(expr)) => {
-                        pl.tracks = catalog
-                            .tracks
-                            .iter()
-                            .filter(|t| t.in_library && expr.matches(t))
-                            .map(|t| t.id)
-                            .collect();
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        tracing::warn!("Invalid autoplaylist query '{}' for '{}': {e}", q, pl.name);
-                    }
+                let expr_opt = cached_autoplaylist_expr(
+                    &mut self.cached_autoplaylist_queries,
+                    pl.id,
+                    &pl.name,
+                    q,
+                );
+                if let Some(expr) = expr_opt {
+                    pl.tracks = catalog
+                        .tracks
+                        .iter()
+                        .filter(|t| t.in_library && expr.matches_with_scratch(t, &mut scratch))
+                        .map(|t| t.id)
+                        .collect();
                 }
             } else {
                 self.stale_autoplaylists.insert(pl.id);
@@ -211,19 +215,20 @@ impl PlaylistWorkspace {
             return;
         }
         if let Some(ref q) = pl.auto_query {
-            match QueryExpr::parse(q) {
-                Ok(Some(expr)) => {
-                    pl.tracks = catalog
-                        .tracks
-                        .iter()
-                        .filter(|t| t.in_library && expr.matches(t))
-                        .map(|t| t.id)
-                        .collect();
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::warn!("Invalid autoplaylist query '{}' for '{}': {e}", q, pl.name);
-                }
+            let expr_opt = cached_autoplaylist_expr(
+                &mut self.cached_autoplaylist_queries,
+                pl.id,
+                &pl.name,
+                q,
+            );
+            if let Some(expr) = expr_opt {
+                let mut scratch = String::with_capacity(64);
+                pl.tracks = catalog
+                    .tracks
+                    .iter()
+                    .filter(|t| t.in_library && expr.matches_with_scratch(t, &mut scratch))
+                    .map(|t| t.id)
+                    .collect();
             }
         }
     }
@@ -238,10 +243,10 @@ impl PlaylistWorkspace {
     ) {
         self.ensure_autoplaylist_fresh(self.active_idx, catalog);
         let browsing_library = self.has_browse_filter() || facets.has_active_filter();
-        let node_filter_set: Option<HashSet<TrackId>> = self
+        let node_filter_set = self
             .library_node_filter
             .as_ref()
-            .map(|(_, ids)| ids.iter().copied().collect());
+            .map(|(_, ids)| ids.as_ref());
         let query = if let Some((ref cached_raw, ref cached_expr)) = self.cached_search_query
             && cached_raw == &self.search_query
         {
@@ -260,9 +265,10 @@ impl PlaylistWorkspace {
                 .and_then(|(_, expr)| expr.as_ref())
         };
         let facet_allow = facets.matching_ids.as_ref();
+        let album_filter = self.album_filter.as_ref();
 
-        let matches_filters = |t: &Track| -> bool {
-            if let Some(ref allow) = node_filter_set
+        let matches_track = |t: &Track, buf: &mut String| -> bool {
+            if let Some(allow) = node_filter_set
                 && !allow.contains(&t.id)
             {
                 return false;
@@ -272,35 +278,48 @@ impl PlaylistWorkspace {
             {
                 return false;
             }
-            if let Some((ref art, ref alb_opt)) = self.album_filter
-                && !track_matches_album_filter(t, art, alb_opt.as_deref())
+            if let Some((art, alb_opt)) = album_filter
+                && !track_matches_album_filter_with_buf(t, art, alb_opt.as_deref(), buf)
             {
                 return false;
             }
             if let Some(q) = query {
-                return q.matches(t);
+                return q.matches_with_scratch(t, buf);
             }
             true
         };
 
         if browsing_library {
-            self.visible_track_ids = catalog
-                .tracks
-                .iter()
-                .filter(|t| t.in_library && matches_filters(t))
-                .map(|t| t.id)
-                .collect();
+            if catalog.tracks.len() >= 4000 && (query.is_some() || album_filter.is_some()) {
+                self.visible_track_ids = catalog
+                    .tracks
+                    .par_iter()
+                    .filter_map(|t| {
+                        let mut buf = String::with_capacity(64);
+                        (t.in_library && matches_track(t, &mut buf)).then_some(t.id)
+                    })
+                    .collect();
+            } else {
+                let mut buf = String::with_capacity(64);
+                self.visible_track_ids = catalog
+                    .tracks
+                    .iter()
+                    .filter(|t| t.in_library && matches_track(t, &mut buf))
+                    .map(|t| t.id)
+                    .collect();
+            }
         } else {
             let Some(pl) = self.playlists.get(self.active_idx) else {
                 self.visible_track_ids.clear();
                 catalog.bump_metadata_rev();
                 return;
             };
+            let mut buf = String::with_capacity(64);
             self.visible_track_ids = pl
                 .tracks
                 .iter()
                 .copied()
-                .filter(|tid| catalog.get(*tid).is_some_and(matches_filters))
+                .filter(|tid| catalog.get(*tid).is_some_and(|t| matches_track(t, &mut buf)))
                 .collect();
         }
 
@@ -636,7 +655,27 @@ impl PlaylistWorkspace {
     }
 }
 
-impl RustbarApp {
+fn cached_autoplaylist_expr<'a>(
+    cache: &'a mut HashMap<PlaylistId, (String, Option<QueryExpr>)>,
+    pl_id: PlaylistId,
+    pl_name: &str,
+    query: &str,
+) -> Option<&'a QueryExpr> {
+    let needs_parse = !matches!(cache.get(&pl_id), Some((raw, _)) if raw == query);
+    if needs_parse {
+        let parsed = match QueryExpr::parse(query) {
+            Ok(opt) => opt,
+            Err(e) => {
+                tracing::warn!("Invalid autoplaylist query '{}' for '{}': {e}", query, pl_name);
+                None
+            }
+        };
+        cache.insert(pl_id, (query.to_string(), parsed));
+    }
+    cache.get(&pl_id).and_then(|(_, expr)| expr.as_ref())
+}
+
+impl KassetteApp {
     pub(crate) fn toggle_album_group(&mut self, key: &str) {
         self.playlist
             .toggle_album_group(key, &self.catalog, self.theme.row_height);
@@ -680,7 +719,8 @@ impl RustbarApp {
         self.playlist.clear_browse_filters();
         if self.facets.has_active_filter() {
             self.facets.selected.fill(None);
-            self.rebuild_facets();
+            self.facets.matching_ids = None;
+            self.trigger_facets_rebuild();
         }
     }
 

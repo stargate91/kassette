@@ -1,6 +1,6 @@
 pub(crate) use crate::album_cards::{AlbumCard, AlbumSortMode};
 pub(crate) use crate::cell_cache::TrackedSelection;
-pub(crate) use crate::facets_state::{FacetState, default_facet_patterns, eval_facet_values};
+pub(crate) use crate::facets_state::{FacetState, default_facet_patterns};
 pub(crate) use crate::library_tree::{
     LibraryTreeNode, LibraryViewMode, filter_library_tree,
 };

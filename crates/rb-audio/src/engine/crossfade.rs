@@ -103,7 +103,7 @@ impl CrossfadeMixer {
                 Ok(false) => next_eof = true,
                 Err(e) => {
                     warn!("Crossfade next track decode error: {e}");
-                    let _ = evt_tx.send(AudioEvent::Error(e.to_string()));
+                    crate::emit_audio_event(evt_tx, AudioEvent::Error(e.to_string()));
                     next_eof = true;
                 }
             }

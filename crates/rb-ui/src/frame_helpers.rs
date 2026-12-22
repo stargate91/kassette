@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::file_dialogs::{FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder};
 use crate::jobs::{self, DbWriteMsg};
 use crate::mini_deck::compute_restored_window_rect;
@@ -11,7 +11,7 @@ use egui::RichText;
 use std::time::Duration;
 use tracing::{error, warn};
 
-impl RustbarApp {
+impl KassetteApp {
     pub(crate) fn clamp_startup_window(&mut self, ctx: &egui::Context) {
         if self.mini_deck.startup_window_clamped || self.mini_deck.active {
             return;

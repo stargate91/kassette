@@ -1,8 +1,8 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
 };
-use crate::state::eval_facet_values;
+use crate::facets_state::eval_facet_values_into;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense};
@@ -18,7 +18,7 @@ struct CachedFacetMenuIds {
 }
 
 fn cached_facet_matching_ids(
-    app: &RustbarApp,
+    app: &KassetteApp,
     ui: &egui::Ui,
     col_idx: usize,
     val: &str,
@@ -56,25 +56,29 @@ const FACET_PATTERN_PRESETS: &[(&str, &str)] = &[
     ("Codec", "%codec%"),
 ];
 
-fn facet_matching_ids(app: &RustbarApp, col_idx: usize, val: &str) -> Vec<TrackId> {
+fn facet_matching_ids(app: &KassetteApp, col_idx: usize, val: &str) -> Vec<TrackId> {
     let Some(Some(tf)) = app.facets.compiled.get(col_idx) else {
         return Vec::new();
     };
     let pat = app.facets.patterns.get(col_idx).map(String::as_str).unwrap_or("");
+    let mut vals = Vec::with_capacity(4);
+    let mut scratch = String::with_capacity(64);
     app.catalog
         .tracks
         .iter()
         .filter(|t| {
-            t.in_library
-                && app.facets.matches_track(t, col_idx)
-                && eval_facet_values(pat, tf, t).iter().any(|v| v == val)
+            if !t.in_library || !app.facets.matches_track(t, col_idx) {
+                return false;
+            }
+            eval_facet_values_into(pat, tf, t, &mut vals, &mut scratch);
+            vals.iter().any(|v| v == val)
         })
         .map(|t| t.id)
         .collect()
 }
 
 pub(crate) fn show_facets_pane(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

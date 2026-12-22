@@ -1,10 +1,10 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use crate::visualizers::SpectrumStyle;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
-pub(crate) fn show_spectrum(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
+pub(crate) fn show_spectrum(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         for mode in SpectrumStyle::ALL {
             if ui

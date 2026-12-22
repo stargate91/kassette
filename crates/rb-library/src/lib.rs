@@ -185,4 +185,65 @@ mod tests {
         assert_eq!(subset[0].rating, Some(3));
         assert!(db.load_tracks_by_ids(&[]).unwrap().is_empty());
     }
+
+    #[test]
+    fn save_playlist_prefix_diff_and_artwork_thumb_cache_roundtrip() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let make_t = |name: &str| Track {
+            id: TrackId(0),
+            path: PathBuf::from(format!("/m/{name}.flac")),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags: TagMap::new(),
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        let t1 = db.upsert_single_track(&make_t("01")).unwrap();
+        let t2 = db.upsert_single_track(&make_t("02")).unwrap();
+        let t3 = db.upsert_single_track(&make_t("03")).unwrap();
+
+        let mut pl = Playlist {
+            id: PlaylistId(0),
+            name: "List".into(),
+            tracks: vec![t1, t2],
+            active_index: None,
+            auto_query: None,
+        };
+        pl.id = db.save_playlist(&pl).unwrap();
+        assert_eq!(db.load_playlists().unwrap()[0].tracks, vec![t1, t2]);
+
+        // Append t3
+        pl.tracks.push(t3);
+        db.save_playlist(&pl).unwrap();
+        assert_eq!(db.load_playlists().unwrap()[0].tracks, vec![t1, t2, t3]);
+
+        // Rename without item changes
+        pl.name = "Renamed".into();
+        db.save_playlist(&pl).unwrap();
+        let loaded = db.load_playlists().unwrap();
+        assert_eq!(loaded[0].name, "Renamed");
+        assert_eq!(loaded[0].tracks, vec![t1, t2, t3]);
+
+        // Truncate / middle edit
+        pl.tracks = vec![t1, t3];
+        db.save_playlist(&pl).unwrap();
+        assert_eq!(db.load_playlists().unwrap()[0].tracks, vec![t1, t3]);
+
+        // Artwork thumb cache honors signature matching
+        db.save_artwork_thumb("alb:a\0b", 42, b"pngdata", Some([10, 20, 30]))
+            .unwrap();
+        assert_eq!(
+            db.load_artwork_thumb("alb:a\0b", 42).unwrap(),
+            Some((b"pngdata".to_vec(), Some([10, 20, 30])))
+        );
+        assert_eq!(db.load_artwork_thumb("alb:a\0b", 99).unwrap(), None);
+    }
 }

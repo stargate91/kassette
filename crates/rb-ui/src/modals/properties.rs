@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::artwork_cache::CoverSelectionState;
 use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
 use crate::icons::{IconKind, icon_button, paint_icon};
@@ -24,7 +24,7 @@ pub(crate) struct PropertiesSummaryCache {
 }
 
 pub(crate) fn show_properties_window(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -78,7 +78,7 @@ pub(crate) fn show_properties_window(
 }
 
 fn draw_properties_contents(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

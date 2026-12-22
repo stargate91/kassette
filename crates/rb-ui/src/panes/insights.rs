@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::theme::ThemeTokens;
@@ -8,7 +8,7 @@ use rb_core::format_duration_ms;
 use std::sync::Arc;
 
 pub(crate) fn show_insights_pane(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

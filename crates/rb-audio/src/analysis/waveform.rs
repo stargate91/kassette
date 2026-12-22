@@ -1,4 +1,4 @@
-use super::open_symphonia_track;
+use super::{decode_symphonia_range, open_symphonia_track};
 use crate::AudioError;
 use std::path::Path;
 
@@ -59,11 +59,6 @@ impl BoundedPeakCollector {
     }
 }
 
-/// Computes `buckets` normalized amplitude peak values (`0.0..=1.0`) across an audio file.
-pub fn compute_waveform_peaks(path: &Path, buckets: usize) -> Result<Vec<f32>, AudioError> {
-    compute_waveform_peaks_range(path, None, None, buckets)
-}
-
 /// Computes `buckets` normalized amplitude peak values across an optional CUE subtrack time range.
 pub fn compute_waveform_peaks_range(
     path: &Path,
@@ -73,52 +68,30 @@ pub fn compute_waveform_peaks_range(
 ) -> Result<Vec<f32>, AudioError> {
     let buckets = buckets.max(16);
     let mut opened = open_symphonia_track(path, start_ms)?;
+    let channels = opened.channels;
+    let total_frames = opened.total_frames;
 
-    let mut pcm: Vec<f32> = Vec::new();
     let mut out = vec![0.0_f32; buckets];
-    let start_offset = start_ms.unwrap_or(0);
-
     let has_cue_bounds = start_ms.is_some() || end_ms.is_some();
-    if !has_cue_bounds && let Some(tf) = std::num::NonZeroU64::new(opened.total_frames) {
+    if !has_cue_bounds && let Some(tf) = std::num::NonZeroU64::new(total_frames) {
         let mut frame_idx = 0_u64;
-        while let Ok(Some(pkt)) = opened.reader.next_packet() {
-            if pkt.track_id != opened.track_idx {
-                continue;
-            }
-            if let Ok(decoded) = opened.decoder.decode(&pkt) {
-                pcm.clear();
-                decoded.copy_to_vec_interleaved(&mut pcm);
-                for frame in pcm.chunks_exact(opened.channels) {
-                    let amp = frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
-                    let b = ((frame_idx * buckets as u64) / tf.get()) as usize;
-                    if b < buckets && amp > out[b] {
-                        out[b] = amp;
-                    }
-                    frame_idx += 1;
+        decode_symphonia_range(&mut opened, path, start_ms, end_ms, "Waveform", |pcm| {
+            for frame in pcm.chunks_exact(channels) {
+                let amp = frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+                let b = ((frame_idx * buckets as u64) / tf.get()) as usize;
+                if b < buckets && amp > out[b] {
+                    out[b] = amp;
                 }
+                frame_idx += 1;
             }
-        }
+        })?;
     } else {
         let mut collector = BoundedPeakCollector::new();
-        let mut frames_seen = (start_offset * opened.rate as u64) / 1000;
-        while let Ok(Some(pkt)) = opened.reader.next_packet() {
-            if pkt.track_id != opened.track_idx {
-                continue;
+        decode_symphonia_range(&mut opened, path, start_ms, end_ms, "Waveform", |pcm| {
+            for frame in pcm.chunks_exact(channels) {
+                collector.push(frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
             }
-            if let Some(end) = end_ms
-                && (frames_seen * 1000) / opened.rate.max(1) as u64 >= end
-            {
-                break;
-            }
-            if let Ok(decoded) = opened.decoder.decode(&pkt) {
-                frames_seen += decoded.frames() as u64;
-                pcm.clear();
-                decoded.copy_to_vec_interleaved(&mut pcm);
-                for frame in pcm.chunks_exact(opened.channels) {
-                    collector.push(frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
-                }
-            }
-        }
+        })?;
         collector.finish_into(&mut out);
     }
 

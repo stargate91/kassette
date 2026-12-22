@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::artwork_cache::ArtworkCache;
 use crate::audio_config::AudioChainConfig;
 use crate::backdrop::BackdropState;
@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use tracing::{error, warn};
 
-impl Drop for RustbarApp {
+impl Drop for KassetteApp {
     fn drop(&mut self) {
         self.db_writer_tx.take();
         if let Some(j) = self.db_writer_join.take()
@@ -40,20 +40,7 @@ impl Drop for RustbarApp {
     }
 }
 
-impl RustbarApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, db_path: PathBuf) -> Self {
-        Self::new_with_startup(cc, db_path, Vec::new(), false)
-    }
-
-    pub fn new_with_startup(
-        cc: &eframe::CreationContext<'_>,
-        db_path: PathBuf,
-        startup_paths: Vec<PathBuf>,
-        portable_mode: bool,
-    ) -> Self {
-        Self::new_with_ipc(cc, db_path, startup_paths, portable_mode, None)
-    }
-
+impl KassetteApp {
     pub fn new_with_ipc(
         cc: &eframe::CreationContext<'_>,
         db_path: PathBuf,
@@ -177,7 +164,7 @@ impl RustbarApp {
         };
 
         let (bg_tx, bg_rx) = unbounded();
-        let art_tx = spawn_artwork_workers(bg_tx.clone());
+        let art_tx = spawn_artwork_workers(db_path.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
         let (db_writer_tx, db_writer_join) =
             spawn_playlist_writer(db_path.clone(), bg_tx.clone());

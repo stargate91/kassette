@@ -68,28 +68,6 @@ impl SpectrumAnalyzer {
         self.frames_since_fft = 0;
     }
 
-    /// Feeds interleaved samples (`channels` >= 1) and returns updated 32 normalized log bands.
-    pub fn push_interleaved(
-        &mut self,
-        samples: &[f32],
-        channels: usize,
-        sample_rate: u32,
-    ) -> [f32; SPECTRUM_BANDS] {
-        let ch = channels.max(1);
-        let mut pushed_frames = 0_usize;
-        for frame in samples.chunks_exact(ch) {
-            let mono = if ch >= 2 {
-                0.5 * (frame[0] + frame[1])
-            } else {
-                frame[0]
-            };
-            self.ring[self.ring_pos] = mono;
-            self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
-            pushed_frames += 1;
-        }
-        self.finish_push(pushed_frames, sample_rate)
-    }
-
     /// Feeds pre-mixed mono samples and returns updated 32 normalized log bands.
     pub fn push_mono(&mut self, mono_samples: &[f32], sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
         for &mono in mono_samples {
@@ -107,9 +85,18 @@ impl SpectrumAnalyzer {
         }
         self.frames_since_fft = 0;
 
-        for i in 0..FFT_SIZE {
-            let idx = (self.ring_pos + i) % FFT_SIZE;
-            self.input[i] = self.ring[idx] * self.window[i];
+        let split = FFT_SIZE - self.ring_pos;
+        for (dst, (&sample, &win)) in self.input[..split]
+            .iter_mut()
+            .zip(self.ring[self.ring_pos..].iter().zip(self.window[..split].iter()))
+        {
+            *dst = sample * win;
+        }
+        for (dst, (&sample, &win)) in self.input[split..]
+            .iter_mut()
+            .zip(self.ring[..self.ring_pos].iter().zip(self.window[split..].iter()))
+        {
+            *dst = sample * win;
         }
 
         if let Err(e) = self.fft.process(&mut self.input, &mut self.spectrum) {
@@ -117,16 +104,18 @@ impl SpectrumAnalyzer {
         }
         self.ensure_bin_ranges(sample_rate);
 
+        let inv_scale = 1.0 / (FFT_SIZE as f32 * 0.25);
         for b in 0..SPECTRUM_BANDS {
             let (bin0, bin1) = self.bin_ranges[b];
 
-            let mut max_mag = 0.0_f32;
+            let mut max_mag_sqr = 0.0_f32;
             for c in &self.spectrum[bin0..bin1] {
-                let mag = c.norm() / (FFT_SIZE as f32 * 0.25);
-                if mag > max_mag {
-                    max_mag = mag;
+                let mag_sqr = c.norm_sqr();
+                if mag_sqr > max_mag_sqr {
+                    max_mag_sqr = mag_sqr;
                 }
             }
+            let max_mag = max_mag_sqr.sqrt() * inv_scale;
             let db = 20.0 * (max_mag.max(1e-6)).log10();
             let norm = ((db + 64.0) / 64.0).clamp(0.0, 1.0);
             // Fast attack, smooth decay
@@ -154,13 +143,12 @@ mod tests {
     fn spectrum_analyzer_detects_1khz_tone() {
         let mut spec = SpectrumAnalyzer::new();
         let samples: Vec<f32> = (0..FFT_SIZE)
-            .flat_map(|i| {
+            .map(|i| {
                 let t = i as f32 / 44100.0;
-                let s = (t * 1000.0 * 2.0 * PI).sin() * 0.8;
-                [s, s]
+                (t * 1000.0 * 2.0 * PI).sin() * 0.8
             })
             .collect();
-        let bands = spec.push_interleaved(&samples, 2, 44100);
+        let bands = spec.push_mono(&samples, 44100);
         let peak_band = bands
             .iter()
             .enumerate()

@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, block_library_os_drop,
@@ -22,7 +22,7 @@ pub(crate) struct AlbumGridCache {
 }
 
 pub(crate) fn show_album_grid(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -181,7 +181,7 @@ fn sort_album_indices(cards: &[AlbumCard], indices: &mut [usize], mode: AlbumSor
 
 #[allow(clippy::too_many_arguments)]
 fn draw_album_card(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -321,13 +321,9 @@ fn draw_album_card(
         )
         .truncate(),
     );
-    let sub = if card.year.is_empty() {
-        format!("{} · {}", card.artist, format_duration_ms(card.total_ms))
-    } else {
-        format!("{} · {}", card.artist, card.year)
-    };
     text_ui.add(
-        egui::Label::new(RichText::new(sub).small().color(tokens.text_muted)).truncate(),
+        egui::Label::new(RichText::new(&card.sub_label).small().color(tokens.text_muted))
+            .truncate(),
     );
 
     if !overlay_clicked {

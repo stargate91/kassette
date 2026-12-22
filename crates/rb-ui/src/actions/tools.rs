@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::jobs::{
     spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch,
     spawn_radio_search, spawn_tag_updates, spawn_track_rg_scan,
@@ -29,7 +29,7 @@ pub(crate) struct ToolActions {
 }
 
 impl ToolActions {
-    pub(crate) fn apply(self, app: &mut RustbarApp) {
+    pub(crate) fn apply(self, app: &mut KassetteApp) {
         if let Some(tab) = self.open_prefs_tab {
             app.modals.prefs.tab = tab;
             app.modals.prefs.open = true;

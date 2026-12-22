@@ -2,7 +2,7 @@ mod model;
 
 pub(crate) use model::CommandPaletteState;
 
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::PaneKind;
 use crate::shortcuts::execute_shortcut_action;
@@ -12,7 +12,7 @@ use egui::{Color32, Key, RichText, Sense, Stroke, Vec2};
 use model::{PaletteAction, PaletteQueryInput, build_palette_candidates, filter_palette_items};
 
 pub(crate) fn show_command_palette(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -198,7 +198,7 @@ pub(crate) fn show_command_palette(
     }
 }
 
-fn execute_palette_action(app: &mut RustbarApp, act: PaletteAction) {
+fn execute_palette_action(app: &mut KassetteApp, act: PaletteAction) {
     match act {
         PaletteAction::Shortcut(shortcut) => execute_shortcut_action(app, shortcut),
         PaletteAction::ToggleGroupAlbums => {

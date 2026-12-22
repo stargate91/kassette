@@ -9,7 +9,7 @@ mod tagging;
 mod ui_cache;
 
 pub(crate) use artwork::{
-    ArtworkRequest, BackdropSource, spawn_artwork_workers, spawn_load_backdrop,
+    ArtworkRequest, ArtworkSender, BackdropSource, spawn_artwork_workers, spawn_load_backdrop,
 };
 pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
@@ -23,10 +23,11 @@ pub(crate) use online::{
     spawn_load_local_lyrics, spawn_lyrics_fetch, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
     spawn_radio_search,
 };
+pub(crate) use runtime::send_bg;
 pub(crate) use tagging::{spawn_cover_embed, spawn_file_ops, spawn_tag_updates};
 pub(crate) use ui_cache::{
     spawn_build_accent_icons, spawn_rebuild_album_cards, spawn_rebuild_album_tree,
-    spawn_rebuild_insights,
+    spawn_rebuild_facets, spawn_rebuild_insights,
 };
 
 use crate::album_cards::AlbumCard;
@@ -39,6 +40,7 @@ use crate::musicbrainz::MbReleaseCandidate;
 use egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -139,6 +141,11 @@ pub(crate) enum BgJobMsg {
         gen_id: u64,
         insights: Arc<ListeningInsights>,
     },
+    FacetsReady {
+        gen_id: u64,
+        cols: Vec<Vec<(String, usize)>>,
+        matching_ids: Option<HashSet<TrackId>>,
+    },
     FileDialogPaths {
         target: FileDialogTarget,
         paths: Vec<PathBuf>,
@@ -165,5 +172,7 @@ pub(crate) enum BgJobMsg {
     },
     Info(String),
     Warning(String),
+    ScanError(String),
+    TrackedJobError(String),
     Error(String),
 }

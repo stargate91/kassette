@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
@@ -19,7 +19,7 @@ pub(crate) struct HeroBannerCache {
 }
 
 pub(super) fn draw_active_filter_banner(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -85,7 +85,7 @@ pub(super) fn draw_active_filter_banner(
 }
 
 fn ensure_hero_banner_cache<'a>(
-    app: &'a mut RustbarApp,
+    app: &'a mut KassetteApp,
     filter_artist: &str,
     filter_album: Option<&str>,
 ) -> Option<&'a HeroBannerCache> {
@@ -149,7 +149,7 @@ fn ensure_hero_banner_cache<'a>(
 }
 
 fn draw_album_hero_banner(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

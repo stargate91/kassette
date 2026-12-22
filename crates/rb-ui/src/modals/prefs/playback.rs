@@ -73,8 +73,6 @@ pub(super) fn show_playback_tab(
                 Some((audio_cfg.output_device.clone(), OutputMode::WasapiExclusive));
         }
     });
-    #[cfg(not(target_os = "windows"))]
-    let _ = &audio_cfg.output_mode;
 
     ui.add_space(12.0);
     ui.heading("ReplayGain");

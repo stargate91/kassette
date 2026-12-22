@@ -2,8 +2,9 @@ use super::BgJobMsg;
 use super::runtime::{send_bg, spawn_worker};
 use crate::album_cards::build_album_cards;
 use crate::cassette_icon::build_cassette_icon_rgba;
-use crate::library_tree::{LibraryViewMode, build_library_tree};
+use crate::facets_state::compute_facets_for_patterns;
 use crate::insights::compute_listening_insights;
+use crate::library_tree::{LibraryViewMode, build_library_tree};
 use crossbeam_channel::Sender;
 use rb_core::Track;
 use std::path::PathBuf;
@@ -56,6 +57,26 @@ pub(crate) fn spawn_rebuild_insights(
     spawn_worker("rb-insights", tx, BgJobMsg::Error, move |tx| {
         let insights = Arc::new(compute_listening_insights(&tracks));
         send_bg(tx, BgJobMsg::InsightsReady { gen_id, insights });
+    });
+}
+
+pub(crate) fn spawn_rebuild_facets(
+    gen_id: u64,
+    tracks: Arc<Vec<Arc<Track>>>,
+    patterns: Vec<String>,
+    selected: Vec<Option<String>>,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker("rb-facets", tx, BgJobMsg::Error, move |tx| {
+        let (cols, matching_ids) = compute_facets_for_patterns(&tracks, &patterns, &selected);
+        send_bg(
+            tx,
+            BgJobMsg::FacetsReady {
+                gen_id,
+                cols,
+                matching_ids,
+            },
+        );
     });
 }
 

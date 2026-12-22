@@ -1,5 +1,4 @@
-use crate::jobs::ArtworkRequest;
-use crossbeam_channel::Sender;
+use crate::jobs::{ArtworkRequest, ArtworkSender};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use rb_core::{Track, TrackId};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -43,6 +42,7 @@ pub(crate) struct ArtworkCache {
     thumbs: HashMap<Arc<ArtworkKey>, CachedEntry<TextureHandle>>,
     thumb_order: VecDeque<(Arc<ArtworkKey>, u64)>,
     track_keys: HashMap<TrackId, Arc<ArtworkKey>>,
+    track_key_order: VecDeque<TrackId>,
     pending_thumbs: HashSet<Arc<ArtworkKey>>,
     failed_thumbs: HashSet<Arc<ArtworkKey>>,
     full: HashMap<TrackId, CachedEntry<TextureHandle>>,
@@ -53,7 +53,7 @@ pub(crate) struct ArtworkCache {
     loaded_rev: u64,
     max_thumbs: usize,
     max_full: usize,
-    req_tx: Option<Sender<ArtworkRequest>>,
+    req_tx: Option<ArtworkSender>,
 }
 
 impl Default for ArtworkCache {
@@ -63,11 +63,12 @@ impl Default for ArtworkCache {
 }
 
 impl ArtworkCache {
-    pub(crate) fn new(req_tx: Option<Sender<ArtworkRequest>>) -> Self {
+    pub(crate) fn new(req_tx: Option<ArtworkSender>) -> Self {
         Self {
             thumbs: HashMap::with_capacity(256),
             thumb_order: VecDeque::with_capacity(256),
             track_keys: HashMap::with_capacity(1024),
+            track_key_order: VecDeque::with_capacity(1024),
             pending_thumbs: HashSet::new(),
             failed_thumbs: HashSet::new(),
             full: HashMap::with_capacity(16),
@@ -103,10 +104,13 @@ impl ArtworkCache {
             return Arc::clone(key);
         }
         let key = Arc::new(ArtworkKey::for_track(track));
-        if self.track_keys.len() >= 16_384 {
-            self.track_keys.clear();
+        if self.track_keys.len() >= 32_768
+            && let Some(old_id) = self.track_key_order.pop_front()
+        {
+            self.track_keys.remove(&old_id);
         }
         self.track_keys.insert(track.id, Arc::clone(&key));
+        self.track_key_order.push_back(track.id);
         key
     }
 
@@ -293,6 +297,7 @@ impl ArtworkCache {
         self.thumbs.clear();
         self.thumb_order.clear();
         self.track_keys.clear();
+        self.track_key_order.clear();
         self.failed_thumbs.clear();
         self.full.clear();
         self.full_order.clear();

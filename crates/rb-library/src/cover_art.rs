@@ -28,7 +28,7 @@ pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
     }
 
     let dir = path.parent()?;
-    for candidate in [
+    const CANDIDATES: &[&str] = &[
         "cover.jpg",
         "cover.jpeg",
         "cover.png",
@@ -37,9 +37,12 @@ pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
         "folder.png",
         "front.jpg",
         "front.png",
+        #[cfg(not(target_os = "windows"))]
         "Cover.jpg",
+        #[cfg(not(target_os = "windows"))]
         "Folder.jpg",
-    ] {
+    ];
+    for candidate in CANDIDATES {
         let p = dir.join(candidate);
         if p.is_file() {
             match std::fs::read(&p) {

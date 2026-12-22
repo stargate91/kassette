@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::theme::ThemeTokens;
 use crate::widgets::{draw_waveform_seekbar, mute_button};
@@ -28,7 +28,7 @@ struct MiniDeckTrackMeta {
     artist: String,
 }
 
-fn cached_mini_deck_meta(app: &RustbarApp, ui: &egui::Ui, t: &Track) -> Arc<MiniDeckTrackMeta> {
+fn cached_mini_deck_meta(app: &KassetteApp, ui: &egui::Ui, t: &Track) -> Arc<MiniDeckTrackMeta> {
     let cache_id = egui::Id::unique("mini_deck_track_meta");
     let rev = app.catalog.metadata_rev();
     if let Some(hit) = ui.ctx().data(|d| {
@@ -74,7 +74,7 @@ pub(crate) fn compute_restored_window_rect(
     (size, target_pos)
 }
 
-pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
+pub(crate) fn toggle_mini_mode(app: &mut KassetteApp, ctx: &egui::Context) {
     if !app.mini_deck.active {
         let (inner_size, outer_pos) = ctx.input(|i| {
             (
@@ -116,7 +116,7 @@ pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
 }
 
 pub(crate) fn draw_mini_deck(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
@@ -324,7 +324,7 @@ pub(crate) fn draw_mini_deck(
         });
 }
 
-fn draw_cassette_deck_graphic(app: &RustbarApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+fn draw_cassette_deck_graphic(app: &KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let size = Vec2::new(118.0, 78.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter_at(rect);

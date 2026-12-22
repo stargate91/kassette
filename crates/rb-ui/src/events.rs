@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::library_watcher::WatcherAction;
 use crate::tray::TrayAction;
 use eframe::egui;
@@ -10,7 +10,7 @@ use std::time::Instant;
 use tracing::{error, warn};
 
 /// Polls single-instance IPC, system tray, OS media keys, audio engine events, and FS watcher.
-pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
+pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     poll_ipc(app, ctx);
     poll_tray(app, ctx);
     poll_media_keys(app);
@@ -29,7 +29,7 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
     }
 }
 
-fn poll_ipc(app: &mut RustbarApp, ctx: &egui::Context) {
+fn poll_ipc(app: &mut KassetteApp, ctx: &egui::Context) {
     let mut incoming_batches: Vec<Vec<PathBuf>> = Vec::new();
     if let Some(ref rx) = app.ipc_rx {
         while let Ok(paths) = rx.try_recv() {
@@ -49,7 +49,7 @@ fn poll_ipc(app: &mut RustbarApp, ctx: &egui::Context) {
     }
 }
 
-fn poll_tray(app: &mut RustbarApp, ctx: &egui::Context) {
+fn poll_tray(app: &mut KassetteApp, ctx: &egui::Context) {
     for ta in app.tray.poll_actions() {
         match ta {
             TrayAction::PlayPause => app.toggle_play_pause(),
@@ -69,7 +69,7 @@ fn poll_tray(app: &mut RustbarApp, ctx: &egui::Context) {
     }
 }
 
-fn poll_media_keys(app: &mut RustbarApp) {
+fn poll_media_keys(app: &mut KassetteApp) {
     let media_events: Vec<MediaControlEvent> = app.os_media.events.try_iter().collect();
     for ev in media_events {
         match ev {
@@ -100,7 +100,7 @@ fn poll_media_keys(app: &mut RustbarApp) {
     }
 }
 
-fn poll_audio_events(app: &mut RustbarApp, ctx: &egui::Context) {
+fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
     while let Ok(evt) = app.audio.events.try_recv() {
         match evt {
             AudioEvent::TrackStarted(tid) => {
@@ -115,7 +115,15 @@ fn poll_audio_events(app: &mut RustbarApp, ctx: &egui::Context) {
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
                 let persisted = if let Some(ref tx) = app.db_writer_tx {
-                    tx.send(crate::jobs::DbWriteMsg::IncrementPlayCount(tid)).is_ok()
+                    match tx.send(crate::jobs::DbWriteMsg::IncrementPlayCount(tid)) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            warn!(
+                                "DB background writer channel closed during play count increment; falling back to synchronous write: {e}"
+                            );
+                            false
+                        }
+                    }
                 } else {
                     false
                 };
@@ -184,7 +192,7 @@ fn poll_audio_events(app: &mut RustbarApp, ctx: &egui::Context) {
     }
 }
 
-fn tick_filter_debounces(app: &mut RustbarApp, ctx: &egui::Context) {
+fn tick_filter_debounces(app: &mut KassetteApp, ctx: &egui::Context) {
     let now = Instant::now();
     if let Some(due) = app.playlist.pending_filter_at {
         if now >= due {

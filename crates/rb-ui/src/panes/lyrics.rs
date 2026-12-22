@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::lyrics::LyricLine;
 use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
@@ -35,7 +35,7 @@ impl LyricsState {
 }
 
 pub(crate) fn show_lyrics_pane(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

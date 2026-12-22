@@ -20,11 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
-fn emit_event(evt_tx: &Sender<AudioEvent>, evt: AudioEvent) {
-    if let Err(e) = evt_tx.send(evt) {
-        debug!("AudioEvent dropped (receiver closed): {e}");
-    }
-}
+use crate::emit_audio_event as emit_event;
 
 fn trigger_flush(metrics: &SharedPlaybackMetrics) {
     let next = metrics.flush_req.fetch_add(1, Ordering::AcqRel) + 1;
@@ -197,6 +193,10 @@ impl DecoderLoopState {
         let deadline = Instant::now() + Duration::from_millis(250);
         loop {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                warn!(
+                    "Timed out waiting 250 ms for audio output swap; continuing with {} Hz",
+                    self.out_rate
+                );
                 return true;
             };
             match self.cmd_rx.recv_timeout(rem) {
@@ -233,7 +233,13 @@ impl DecoderLoopState {
                         return false;
                     }
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => return true,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    warn!(
+                        "Timed out waiting 250 ms for audio output swap; continuing with {} Hz",
+                        self.out_rate
+                    );
+                    return true;
+                }
                 Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                     warn!("Audio command channel closed while waiting for SwapOutput");
                     return false;

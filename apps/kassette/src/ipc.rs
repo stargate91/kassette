@@ -20,10 +20,21 @@ pub struct IpcGuard {
 impl Drop for IpcGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Ok(contents) = std::fs::read_to_string(&self.port_file)
-            && contents.trim() == self.port.to_string()
-        {
-            let _ = std::fs::remove_file(&self.port_file);
+        match std::fs::read_to_string(&self.port_file) {
+            Ok(contents) if contents.trim() == self.port.to_string() => {
+                if let Err(e) = std::fs::remove_file(&self.port_file) {
+                    warn!(
+                        "Failed to remove IPC port file {}: {e}",
+                        self.port_file.display()
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => debug!(
+                "Failed reading IPC port file {} during cleanup: {e}",
+                self.port_file.display()
+            ),
         }
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
         let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
@@ -183,8 +194,12 @@ fn handle_client(
     tx: &Sender<Vec<PathBuf>>,
     wake: &Arc<Mutex<Option<egui::Context>>>,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if let Err(e) = stream.set_read_timeout(Some(Duration::from_millis(500))) {
+        debug!("Failed to set IPC client read timeout: {e}");
+    }
+    if let Err(e) = stream.set_write_timeout(Some(Duration::from_millis(500))) {
+        debug!("Failed to set IPC client write timeout: {e}");
+    }
     let mut reader = BufReader::new(&stream);
     let mut first = String::new();
     if let Err(e) = reader.read_line(&mut first) {

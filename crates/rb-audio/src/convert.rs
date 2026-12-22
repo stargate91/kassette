@@ -72,8 +72,10 @@ pub fn stream_as_wav(path: &Path, writer: &mut impl Write) -> Result<(u32, u16),
                 continue;
             }
             Err(e) => {
-                warn!("WAV stream demux error for {}: {e}", path.display());
-                break;
+                return Err(AudioError::Decode(format!(
+                    "WAV stream demux error for {}: {e}",
+                    path.display()
+                )));
             }
         };
         if pkt.track_id != opened.track_idx {
@@ -164,15 +166,6 @@ pub fn build_ffmpeg_convert_args(
     args
 }
 
-/// Converts a single file into `dest` using built-in WAV or `ffmpeg`.
-pub fn convert_track(
-    src: &Path,
-    dest: &Path,
-    fmt: ConverterFormat,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    convert_track_range(src, None, None, dest, fmt)
-}
-
 /// Converts `src` (with optional CUE `start_ms`/`end_ms` bounds) into `dest`.
 pub fn convert_track_range(
     src: &Path,
@@ -188,7 +181,17 @@ pub fn convert_track_range(
     if fmt == ConverterFormat::Wav && start_ms.is_none() && end_ms.is_none() {
         let file = std::fs::File::create(dest)?;
         let mut writer = BufWriter::new(file);
-        stream_as_wav(src, &mut writer)?;
+        let res = stream_as_wav(src, &mut writer).and_then(|_| Ok(writer.flush()?));
+        if let Err(e) = res {
+            drop(writer);
+            if let Err(rm_err) = std::fs::remove_file(dest) {
+                warn!(
+                    "Failed to remove partial WAV file {}: {rm_err}",
+                    dest.display()
+                );
+            }
+            return Err(e.into());
+        }
         return Ok(());
     }
 

@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::panes::artwork::{fit_size_preserving_aspect, resolve_artwork_target_tid};
 use crate::theme::ThemeTokens;
@@ -8,7 +8,7 @@ use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::PlaybackState;
 
 pub(crate) fn show_artwork_fullscreen(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {

@@ -54,7 +54,7 @@ impl QueryExpr {
         self.matches_with_scratch(track, &mut scratch)
     }
 
-    fn matches_with_scratch(&self, track: &Track, buf: &mut String) -> bool {
+    pub fn matches_with_scratch(&self, track: &Track, buf: &mut String) -> bool {
         match self {
             QueryExpr::And(a, b) => {
                 a.matches_with_scratch(track, buf) && b.matches_with_scratch(track, buf)

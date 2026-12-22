@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use tracing::warn;
+use tracing::{debug, warn};
 
 struct FfmpegProcess {
     child: Child,
@@ -12,8 +12,14 @@ struct FfmpegProcess {
 
 impl Drop for FfmpegProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Err(e) = self.child.kill()
+            && e.kind() != std::io::ErrorKind::InvalidInput
+        {
+            debug!("Failed to kill ffmpeg child process: {e}");
+        }
+        if let Err(e) = self.child.wait() {
+            debug!("Failed to wait on ffmpeg child process: {e}");
+        }
     }
 }
 
@@ -245,8 +251,9 @@ fn spawn_ffmpeg_stream(
                 for line in reader.lines().map_while(Result::ok) {
                     if let Some(ref title_tx) = tx
                         && let Some(title) = parse_icy_stream_title(&line)
+                        && let Err(e) = title_tx.send(title)
                     {
-                        let _ = title_tx.send(title);
+                        debug!("ICY stream metadata receiver closed: {e}");
                     }
                     let trimmed = line.trim();
                     if !trimmed.is_empty()

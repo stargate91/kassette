@@ -6,7 +6,7 @@ mod table;
 
 pub(crate) use hero_banner::HeroBannerCache;
 
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::PlaylistDisplayRow;
 use crate::theme::ThemeTokens;
@@ -15,7 +15,7 @@ use egui_table::{Column, HeaderRow, Table, TableState};
 use table::PlaylistTableDelegate;
 
 pub(crate) fn show_playlist_view(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -81,18 +81,18 @@ pub(crate) fn show_playlist_view(
         action.playlist.set_playlist_table_id = Some(table_id);
     }
 
-    let col_ids: Vec<egui::Id> = (0..app.columns.len())
-        .map(playlist_col_id)
-        .collect();
     // Seed/resync TableState before Table::show so egui_table never triggers its
     // `is_new` / `needs_refit` sizing_pass, which collapses custom-painted columns to tiny widths.
+    let col_count = app.columns.len();
     let needs_seed = match TableState::load(ui.ctx(), table_id) {
         None => true,
         Some(ts) => {
-            ts.columns.len() != col_ids.len()
-                || col_ids
-                    .iter()
-                    .any(|cid| ts.columns.get(cid).is_none_or(|cs| cs.needs_refit))
+            ts.columns.len() != col_count
+                || (0..col_count).any(|i| {
+                    ts.columns
+                        .get(&playlist_col_id(i))
+                        .is_none_or(|cs| cs.needs_refit)
+                })
         }
     };
     if needs_seed {
@@ -107,7 +107,7 @@ pub(crate) fn show_playlist_view(
             let range = playlist_col_range(i);
             Column::new(range.clamp(c.width))
                 .range(range)
-                .id(col_ids[i])
+                .id(playlist_col_id(i))
                 .resizable(true)
         })
         .collect();
@@ -160,13 +160,14 @@ pub(crate) fn show_playlist_view(
     table.show(ui, &mut delegate);
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
-    // Sync user column resizing back into ColumnSpec only when pointer interaction occurred.
-    let pointer_interacted = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    // Sync user column resizing back into ColumnSpec only when pointer interacted near the table.
+    let pointer_interacted = ui.input(|i| {
+        i.pointer.any_released() || (pointer_in_table && i.pointer.any_down())
+    });
     if pointer_interacted && let Some(tstate) = TableState::load(ui.ctx(), table_id) {
         let mut updates = Vec::new();
-        for (idx, cid) in col_ids.iter().enumerate() {
-            if let Some(cs) = tstate.columns.get(cid)
-                && let Some(spec) = app.columns.get(idx)
+        for (idx, spec) in app.columns.iter().enumerate() {
+            if let Some(cs) = tstate.columns.get(&playlist_col_id(idx))
                 && (cs.width - spec.width).abs() > 0.5
             {
                 updates.push((idx, cs.width));

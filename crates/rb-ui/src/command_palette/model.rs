@@ -73,6 +73,9 @@ fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
     }
     if needle_lower.is_ascii() && haystack.is_ascii() {
         let nb = needle_lower.as_bytes();
+        if nb.len() > haystack.len() {
+            return false;
+        }
         return haystack
             .as_bytes()
             .windows(nb.len())
@@ -81,12 +84,20 @@ fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
     haystack.to_lowercase().contains(needle_lower)
 }
 
+fn starts_with_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_ascii() && haystack.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return haystack.len() >= nb.len() && haystack.as_bytes()[..nb.len()].eq_ignore_ascii_case(nb);
+    }
+    haystack.to_lowercase().starts_with(needle_lower)
+}
+
 pub(crate) fn filter_palette_items(
     items: Vec<PaletteItem>,
     query: &str,
     limit: usize,
 ) -> Vec<PaletteItem> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim().to_lowercase();
     if q.is_empty() {
         return items.into_iter().take(limit).collect();
     }
@@ -102,15 +113,18 @@ pub(crate) fn filter_palette_items(
             if !all_match {
                 return None;
             }
-            let lbl = item.label.to_ascii_lowercase();
             let mut score = 0_i32;
-            if lbl.starts_with(&q) {
+            if starts_with_icase(&item.label, &q) {
                 score += 100;
-            } else if lbl.contains(&q) {
+            } else if contains_icase(&item.label, &q) {
                 score += 60;
             }
             for term in &terms {
-                if lbl.split_whitespace().any(|w| w.starts_with(term)) {
+                if item
+                    .label
+                    .split_whitespace()
+                    .any(|w| starts_with_icase(w, term))
+                {
                     score += 20;
                 }
             }
@@ -340,30 +354,61 @@ pub(crate) fn build_palette_candidates(
     }
 
     if q.len() >= 2 {
-        let mut track_hits = 0usize;
+        let mut best_tracks: Vec<(i32, usize, String, String)> = Vec::with_capacity(16);
         let mut title_buf = String::with_capacity(64);
         let mut artist_buf = String::with_capacity(64);
-        for t in input.tracks.iter().filter(|t| t.in_library) {
+        for (idx, t) in input.tracks.iter().enumerate() {
+            if !t.in_library {
+                continue;
+            }
             title_buf.clear();
             rb_titlefmt::resolve_field_into("title", t, &mut title_buf);
             artist_buf.clear();
             rb_titlefmt::resolve_field_into("artist", t, &mut artist_buf);
-            if contains_icase(&title_buf, &q) || contains_icase(&artist_buf, &q) {
-                items.push(PaletteItem {
-                    category: "Track",
-                    label: if artist_buf.is_empty() {
-                        title_buf.clone()
-                    } else {
-                        format!("{artist_buf} — {title_buf}")
-                    },
-                    hint: t.audio.codec.clone(),
-                    action: PaletteAction::PlayTrack(t.id),
-                });
-                track_hits += 1;
-                if track_hits >= 15 {
-                    break;
-                }
+            let title_prefix = starts_with_icase(&title_buf, &q);
+            let artist_prefix = starts_with_icase(&artist_buf, &q);
+            let title_hit = title_prefix || contains_icase(&title_buf, &q);
+            let artist_hit = artist_prefix || contains_icase(&artist_buf, &q);
+            if !title_hit && !artist_hit {
+                continue;
             }
+            let score = if title_prefix {
+                100
+            } else if artist_prefix {
+                80
+            } else if title_hit {
+                60
+            } else {
+                40
+            };
+            if best_tracks.len() < 15 {
+                let label = if artist_buf.is_empty() {
+                    title_buf.clone()
+                } else {
+                    format!("{artist_buf} — {title_buf}")
+                };
+                best_tracks.push((score, idx, label, t.audio.codec.clone()));
+            } else if let Some((min_pos, &(min_score, _, _, _))) = best_tracks
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.0)
+                && score > min_score
+            {
+                let label = if artist_buf.is_empty() {
+                    title_buf.clone()
+                } else {
+                    format!("{artist_buf} — {title_buf}")
+                };
+                best_tracks[min_pos] = (score, idx, label, t.audio.codec.clone());
+            }
+        }
+        for (_, idx, label, hint) in best_tracks {
+            items.push(PaletteItem {
+                category: "Track",
+                label,
+                hint,
+                action: PaletteAction::PlayTrack(input.tracks[idx].id),
+            });
         }
     }
 

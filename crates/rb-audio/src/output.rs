@@ -72,7 +72,10 @@ pub(crate) fn output_manager_loop(
                 Err(boxed) => {
                     let (e, returned_consumer) = *boxed;
                     warn!("WASAPI Exclusive failed ({e}); attempting Shared output");
-                    let _ = evt_tx.send(AudioEvent::Error(format!("WASAPI Exclusive unavailable: {e}")));
+                    crate::emit_audio_event(
+                        &evt_tx,
+                        AudioEvent::Error(format!("WASAPI Exclusive unavailable: {e}")),
+                    );
                     Err(returned_consumer)
                 }
             }
@@ -106,18 +109,24 @@ pub(crate) fn output_manager_loop(
                         }
                         Err(e) => {
                             error!("Failed to start output stream ({e}); audio output disabled");
-                            let _ = evt_tx.send(AudioEvent::Error(format!(
-                                "Audio output stream failed ({e}); no audio device active"
-                            )));
+                            crate::emit_audio_event(
+                                &evt_tx,
+                                AudioEvent::Error(format!(
+                                    "Audio output stream failed ({e}); no audio device active"
+                                )),
+                            );
                             None
                         }
                     }
                 }
                 Err(e) => {
                     error!("Audio output unavailable ({e}); audio output disabled");
-                    let _ = evt_tx.send(AudioEvent::Error(format!(
-                        "Audio output unavailable ({e}); no audio device active"
-                    )));
+                    crate::emit_audio_event(
+                        &evt_tx,
+                        AudioEvent::Error(format!(
+                            "Audio output unavailable ({e}); no audio device active"
+                        )),
+                    );
                     None
                 }
             },
@@ -142,9 +151,10 @@ pub(crate) fn output_manager_loop(
                     }) {
                         debug!("Decoder command channel closed during SwapOutput: {e}");
                     }
-                    let _ = evt_tx.send(AudioEvent::OutputDeviceChanged(format!(
-                        "{dev_label} ({rate} Hz)"
-                    )));
+                    crate::emit_audio_event(
+                        &evt_tx,
+                        AudioEvent::OutputDeviceChanged(format!("{dev_label} ({rate} Hz)")),
+                    );
                 }
                 rate
             }
@@ -161,9 +171,10 @@ pub(crate) fn output_manager_loop(
                     if let Err(e) = cmd_tx.send(AudioCommand::DisableOutput) {
                         debug!("Decoder command channel closed during DisableOutput: {e}");
                     }
-                    let _ = evt_tx.send(AudioEvent::OutputDeviceChanged(
-                        "No Output Device".into(),
-                    ));
+                    crate::emit_audio_event(
+                        &evt_tx,
+                        AudioEvent::OutputDeviceChanged("No Output Device".into()),
+                    );
                 }
                 0
             }

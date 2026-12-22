@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::file_dialogs::{FileDialogTarget, spawn_export_playlist, spawn_pick_files};
 use crate::mini_deck::toggle_mini_mode;
 use crate::panes::{LayoutPresetKind, PaneKind};
@@ -9,7 +9,7 @@ use eframe::egui;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track};
 
 pub(crate) fn draw_custom_titlebar(
-    app: &mut RustbarApp,
+    app: &mut KassetteApp,
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     tokens: &ThemeTokens,

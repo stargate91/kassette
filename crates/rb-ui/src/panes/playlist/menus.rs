@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::modals::PrefTab;
 use crate::panes::PendingAction;
 use crate::state::ColumnSpec;
@@ -7,7 +7,7 @@ use egui::RichText;
 use rb_core::{Track, TrackId};
 
 pub(super) fn draw_column_header_context_menu(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     col_nr: usize,
@@ -60,7 +60,7 @@ pub(super) fn draw_column_header_context_menu(
 }
 
 pub(super) fn draw_group_context_menu(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     group_key: &str,
@@ -122,7 +122,7 @@ pub(super) fn draw_group_context_menu(
 }
 
 pub(super) fn draw_track_context_menu(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     row_idx: usize,

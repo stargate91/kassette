@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use rb_audio::AudioCommand;
 use rb_core::TrackId;
 
@@ -16,7 +16,7 @@ pub(crate) struct QueueActions {
 }
 
 impl QueueActions {
-    pub(crate) fn apply(self, app: &mut RustbarApp) {
+    pub(crate) fn apply(self, app: &mut KassetteApp) {
         if self.queue_flush {
             app.flush_queue();
         }

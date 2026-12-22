@@ -1,6 +1,6 @@
 use super::group_header::draw_group_header_cell;
 use super::menus::{draw_column_header_context_menu, draw_track_context_menu};
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::PlaylistDisplayRow;
@@ -14,7 +14,7 @@ use rb_titlefmt::StyledSpan;
 use std::sync::Arc;
 
 pub(super) struct PlaylistTableDelegate<'a> {
-    pub(super) app: &'a RustbarApp,
+    pub(super) app: &'a KassetteApp,
     pub(super) action: &'a mut PendingAction,
     pub(super) tokens: ThemeTokens,
     pub(super) can_reorder: bool,
@@ -275,7 +275,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
 }
 
 fn format_col0_into<'a>(
-    app: &'a RustbarApp,
+    app: &'a KassetteApp,
     row_idx: usize,
     tid: TrackId,
     is_playing: bool,
@@ -295,7 +295,7 @@ fn format_col0_into<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_track_cell_interactions(
-    app: &RustbarApp,
+    app: &KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &egui::Ui,

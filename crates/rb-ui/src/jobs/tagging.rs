@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use tracing::warn;
 
 pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Sender<BgJobMsg>) {
-    spawn_worker("rb-cover-embed", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-cover-embed", tx, BgJobMsg::TrackedJobError, move |tx| {
         let mut embedded_ids = Vec::new();
         let mut errors = Vec::new();
         for t in &tracks {
@@ -41,17 +41,21 @@ pub(crate) fn spawn_file_ops(
     tracks: Vec<Track>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-file-ops", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-file-ops", tx, BgJobMsg::TrackedJobError, move |tx| {
         let mut moved = 0;
         let mut errors = 0;
         let mut error_samples = Vec::new();
+        let mut moved_ids = Vec::new();
         match LibraryDb::open(&db_path) {
             Ok(db) => {
                 for t in tracks {
                     let dest = preview_target_path(&t, &base_dir, &pattern);
                     match move_track_file(&t.path, &dest) {
                         Ok(()) => match db.update_track_path(t.id, &dest) {
-                            Ok(()) => moved += 1,
+                            Ok(()) => {
+                                moved += 1;
+                                moved_ids.push(t.id);
+                            }
                             Err(e) => {
                                 errors += 1;
                                 warn!("DB path update failed for {}: {e}", dest.display());
@@ -73,12 +77,12 @@ pub(crate) fn spawn_file_ops(
                         }
                     }
                 }
-                let all = match db.load_all_tracks() {
+                let updated = match db.load_tracks_by_ids(&moved_ids) {
                     Ok(t) => t,
                     Err(e) => {
                         send_bg(
                             tx,
-                            BgJobMsg::Error(format!("FileOps reload tracks failed: {e}")),
+                            BgJobMsg::TrackedJobError(format!("FileOps reload tracks failed: {e}")),
                         );
                         return;
                     }
@@ -89,14 +93,14 @@ pub(crate) fn spawn_file_ops(
                         moved,
                         errors,
                         error_samples,
-                        tracks: all,
+                        tracks: updated,
                     },
                 );
             }
             Err(e) => {
                 send_bg(
                     tx,
-                    BgJobMsg::Error(format!("FileOps failed to open DB: {e}")),
+                    BgJobMsg::TrackedJobError(format!("FileOps failed to open DB: {e}")),
                 );
             }
         }
@@ -109,7 +113,7 @@ pub(crate) fn spawn_tag_updates(
     context_label: String,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-tag-update", tx, BgJobMsg::Error, move |tx| {
+    spawn_worker("rb-tag-update", tx, BgJobMsg::TrackedJobError, move |tx| {
         let write_results: Vec<Result<Track, String>> = updated_tracks
             .into_par_iter()
             .map(|updated| {

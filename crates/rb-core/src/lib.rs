@@ -98,7 +98,7 @@ impl TagMap {
         )
     }
 
-    fn split_multi_value_iter(raw: &str) -> impl Iterator<Item = &str> {
+    pub fn split_multi_value_iter(raw: &str) -> impl Iterator<Item = &str> {
         raw.split([';', '\0'])
             .map(str::trim)
             .filter(|s| !s.is_empty())

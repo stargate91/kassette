@@ -2,7 +2,7 @@ mod ipc;
 
 use directories::ProjectDirs;
 use eframe::egui;
-use rb_ui::{RustbarApp, ThemeConfig, build_cassette_icon_data};
+use rb_ui::{KassetteApp, ThemeConfig, build_cassette_icon_data};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tracing_appender::non_blocking::WorkerGuard;
@@ -113,10 +113,14 @@ fn main() -> eframe::Result {
         "Kassette",
         native_options,
         Box::new(move |cc| {
-            if let Ok(mut guard) = wake_slot.lock() {
-                *guard = Some(cc.egui_ctx.clone());
+            match wake_slot.lock() {
+                Ok(mut guard) => *guard = Some(cc.egui_ctx.clone()),
+                Err(e) => {
+                    tracing::error!("IPC wake mutex poisoned during UI init: {e}");
+                    *e.into_inner() = Some(cc.egui_ctx.clone());
+                }
             }
-            Ok(Box::new(RustbarApp::new_with_ipc(
+            Ok(Box::new(KassetteApp::new_with_ipc(
                 cc,
                 db_path,
                 startup_paths,

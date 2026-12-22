@@ -142,7 +142,8 @@ impl TrackOpener {
                     *preloaded_next = Some(opened);
                 }
                 Err(e) => {
-                    let _ = evt_tx.send(AudioEvent::Error(e.to_string()));
+                    warn!("Failed to preload queued track: {e}");
+                    crate::emit_audio_event(evt_tx, AudioEvent::Error(e.to_string()));
                 }
             }
         }

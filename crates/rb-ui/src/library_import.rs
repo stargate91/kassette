@@ -1,4 +1,4 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use crate::jobs::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
@@ -6,9 +6,9 @@ use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
-use tracing::warn;
+use tracing::{debug, error, warn};
 
-impl RustbarApp {
+impl KassetteApp {
     pub(crate) fn merge_loaded_tracks(&mut self, tracks: Vec<Track>) {
         for t in tracks {
             self.catalog.upsert_track(t, false);
@@ -53,7 +53,14 @@ impl RustbarApp {
     }
 
     pub(crate) fn trigger_incremental_library_scan(&mut self, paths: Vec<PathBuf>) {
-        if self.scanning || paths.is_empty() {
+        if paths.is_empty() {
+            return;
+        }
+        if self.scanning {
+            debug!(
+                "Deferring/dropping {} incremental watcher path(s) while library scan is in progress",
+                paths.len()
+            );
             return;
         }
         self.scanning = true;
@@ -227,8 +234,12 @@ impl RustbarApp {
                 active_index: None,
                 auto_query: None,
             };
-            if let Ok(pid) = self.db.save_playlist(&pl) {
-                pl.id = pid;
+            match self.db.save_playlist(&pl) {
+                Ok(pid) => pl.id = pid,
+                Err(e) => {
+                    error!("Failed to save 'Radio Streams' playlist: {e}");
+                    self.log(format!("DB error saving playlist 'Radio Streams': {e}"));
+                }
             }
             self.playlist.playlists.push(pl);
             self.playlist.active_idx = self.playlist.playlists.len() - 1;

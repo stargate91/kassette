@@ -7,7 +7,7 @@ pub use dynamic_range::{
     compute_track_dr_range,
 };
 pub use replay_gain::{TrackReplayGainUpdate, scan_album_replay_gain, scan_replay_gain};
-pub use waveform::{compute_waveform_peaks, compute_waveform_peaks_range};
+pub use waveform::compute_waveform_peaks_range;
 
 use crate::{AudioError, opus_codec};
 use std::fs::File;

@@ -1,9 +1,9 @@
-use crate::RustbarApp;
+use crate::KassetteApp;
 use eframe::egui;
 use egui::RichText;
 use tracing::warn;
 
-pub(crate) fn show_console(app: &mut RustbarApp, ui: &mut egui::Ui) {
+pub(crate) fn show_console(app: &mut KassetteApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         if ui.small_button("Open Log Folder").clicked() {
             let log_dir = app

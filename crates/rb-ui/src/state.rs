@@ -175,9 +175,12 @@ pub(crate) struct PersistedUiState {
     pub(crate) vu_meter_style: VuMeterStyle,
     pub(crate) lyrics_backdrop: bool,
     pub(crate) facet_patterns: Vec<String>,
+    #[serde(default)]
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     #[serde(default)]
     pub(crate) lastfm: crate::lastfm::LastfmConfig,
+    #[serde(default)]
+    pub(crate) acoustid: crate::acoustid::AcoustIdConfig,
 }
 
 impl Default for PersistedUiState {
@@ -217,6 +220,7 @@ impl Default for PersistedUiState {
             facet_patterns: default_facet_patterns(),
             shortcuts: default_shortcuts(),
             lastfm: crate::lastfm::LastfmConfig::default(),
+            acoustid: crate::acoustid::AcoustIdConfig::default(),
         }
     }
 }

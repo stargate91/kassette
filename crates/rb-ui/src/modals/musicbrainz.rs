@@ -11,6 +11,7 @@ pub(crate) struct MusicBrainzDialog {
     pub(crate) searching: bool,
     pub(crate) fetching_detail: bool,
     pub(crate) fetch_cover: bool,
+    pub(crate) link_only: bool,
     pub(crate) candidates: Vec<MbReleaseCandidate>,
     pub(crate) selected_mbid: Option<String>,
     pub(crate) detail: Option<(MbReleaseCandidate, Option<Vec<u8>>)>,
@@ -27,6 +28,7 @@ impl Default for MusicBrainzDialog {
             searching: false,
             fetching_detail: false,
             fetch_cover: true,
+            link_only: false,
             candidates: Vec::new(),
             selected_mbid: None,
             detail: None,
@@ -40,8 +42,9 @@ pub(crate) enum MbDialogAction {
     FetchDetail { mbid: String, fetch_cover: bool },
     Apply {
         tracks: Vec<Track>,
-        release: MbReleaseCandidate,
+        release: Box<MbReleaseCandidate>,
         cover_bytes: Option<Vec<u8>>,
+        link_only: bool,
     },
 }
 
@@ -86,10 +89,17 @@ pub(crate) fn show_musicbrainz_dialog(
                     ui.spinner();
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(
-                    &mut dlg.fetch_cover,
-                    "Also download & embed front cover from Cover Art Archive",
+                    &mut dlg.link_only,
+                    "Link in DB only (keep audio files untouched on disk)",
+                );
+                ui.add_enabled(
+                    !dlg.link_only,
+                    egui::Checkbox::new(
+                        &mut dlg.fetch_cover,
+                        "Also download & embed front cover from Cover Art Archive",
+                    ),
                 );
                 ui.label(
                     egui::RichText::new(format!("({} local track(s))", dlg.tracks.len()))
@@ -120,7 +130,7 @@ pub(crate) fn show_musicbrainz_dialog(
                                 dlg.selected_mbid = Some(c.mbid.clone());
                                 action = Some(MbDialogAction::FetchDetail {
                                     mbid: c.mbid.clone(),
-                                    fetch_cover: dlg.fetch_cover,
+                                    fetch_cover: dlg.fetch_cover && !dlg.link_only,
                                 });
                             }
                         }
@@ -174,15 +184,21 @@ pub(crate) fn show_musicbrainz_dialog(
 
             ui.separator();
             let can_apply = dlg.detail.is_some() && !dlg.tracks.is_empty() && !dlg.fetching_detail;
+            let apply_label = if dlg.link_only {
+                "Link Release to DB"
+            } else {
+                "Apply Tags & Cover"
+            };
             if ui
-                .add_enabled(can_apply, egui::Button::new("Apply Tags & Cover"))
+                .add_enabled(can_apply, egui::Button::new(apply_label))
                 .clicked()
                 && let Some((ref release, ref cover_bytes)) = dlg.detail
             {
                 action = Some(MbDialogAction::Apply {
                     tracks: dlg.tracks.clone(),
-                    release: release.clone(),
-                    cover_bytes: cover_bytes.clone(),
+                    release: Box::new(release.clone()),
+                    cover_bytes: (!dlg.link_only).then(|| cover_bytes.clone()).flatten(),
+                    link_only: dlg.link_only,
                 });
             }
         });

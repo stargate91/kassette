@@ -103,18 +103,28 @@ pub(crate) fn handle_modals_and_dialogs(
                 tracks,
                 release,
                 cover_bytes,
+                link_only,
             } => {
                 app.active_bg_jobs += 1;
-                app.log(format!(
-                    "Applying MusicBrainz release '{}' to {} track(s)...",
-                    release.title,
-                    tracks.len()
-                ));
+                if link_only {
+                    app.log(format!(
+                        "Linking MusicBrainz release '{}' in DB to {} track(s) (files untouched)...",
+                        release.title,
+                        tracks.len()
+                    ));
+                } else {
+                    app.log(format!(
+                        "Applying MusicBrainz release '{}' to {} track(s)...",
+                        release.title,
+                        tracks.len()
+                    ));
+                }
                 spawn_mb_apply(
                     app.db_path.clone(),
                     tracks,
-                    release,
+                    *release,
                     cover_bytes,
+                    link_only,
                     app.bg_tx.clone(),
                 );
             }

@@ -95,6 +95,9 @@ impl TagMap {
                 | "REMIXER"
                 | "STYLE"
                 | "MOOD"
+                | "MUSICBRAINZ_ARTISTID"
+                | "MUSICBRAINZ_ALBUMARTISTID"
+                | "ISRC"
         )
     }
 

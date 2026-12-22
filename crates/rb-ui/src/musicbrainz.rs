@@ -87,6 +87,9 @@ pub(crate) struct MbTrackInfo {
     pub(crate) disc: u32,
     pub(crate) title: String,
     pub(crate) length_ms: Option<u64>,
+    pub(crate) recording_mbid: Option<String>,
+    pub(crate) isrc: Option<String>,
+    pub(crate) artist_mbids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +97,7 @@ pub(crate) struct MbReleaseCandidate {
     pub(crate) mbid: String,
     pub(crate) title: String,
     pub(crate) artist: String,
+    pub(crate) artist_mbids: Vec<String>,
     pub(crate) date: String,
     pub(crate) country: String,
     pub(crate) label: String,
@@ -102,11 +106,18 @@ pub(crate) struct MbReleaseCandidate {
 }
 
 #[derive(Deserialize)]
+struct MbArtistRef {
+    #[serde(default)]
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct MbArtistCredit {
     #[serde(default)]
     name: String,
     #[serde(default)]
     joinphrase: String,
+    artist: Option<MbArtistRef>,
 }
 
 #[derive(Deserialize)]
@@ -131,12 +142,25 @@ struct MbMediaItem {
 }
 
 #[derive(Deserialize)]
+struct MbRecordingRaw {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    isrcs: Vec<String>,
+    #[serde(rename = "artist-credit", default)]
+    artist_credit: Vec<MbArtistCredit>,
+}
+
+#[derive(Deserialize)]
 struct MbTrackRaw {
     #[serde(default)]
     number: String,
     #[serde(default)]
     title: String,
     length: Option<u64>,
+    recording: Option<MbRecordingRaw>,
+    #[serde(rename = "artist-credit", default)]
+    artist_credit: Vec<MbArtistCredit>,
 }
 
 #[derive(Deserialize)]
@@ -174,8 +198,25 @@ fn format_artist_credit(credits: &[MbArtistCredit]) -> String {
     out.trim().to_string()
 }
 
+fn collect_artist_mbids(credits: &[MbArtistCredit]) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in credits {
+        if let Some(id) = c
+            .artist
+            .as_ref()
+            .map(|a| a.id.trim())
+            .filter(|s| !s.is_empty())
+            && !out.iter().any(|existing| existing == id)
+        {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
 fn convert_release_raw(r: MbReleaseRaw) -> MbReleaseCandidate {
     let artist = format_artist_credit(&r.artist_credit);
+    let release_artist_mbids = collect_artist_mbids(&r.artist_credit);
     let label = r
         .label_info
         .first()
@@ -188,11 +229,32 @@ fn convert_release_raw(r: MbReleaseRaw) -> MbReleaseCandidate {
         let disc = m.position.max(1);
         media_sum += m.track_count.max(m.tracks.len());
         for t in m.tracks {
+            let rec_mbid = t
+                .recording
+                .as_ref()
+                .map(|rec| rec.id.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let isrc = t.recording.as_ref().and_then(|rec| {
+                rec.isrcs
+                    .iter()
+                    .map(|s| s.trim())
+                    .find(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+            let mut trk_artist_mbids = collect_artist_mbids(&t.artist_credit);
+            if trk_artist_mbids.is_empty()
+                && let Some(rec) = t.recording.as_ref()
+            {
+                trk_artist_mbids = collect_artist_mbids(&rec.artist_credit);
+            }
             tracks.push(MbTrackInfo {
                 number: t.number,
                 disc,
                 title: t.title,
                 length_ms: t.length,
+                recording_mbid: rec_mbid,
+                isrc,
+                artist_mbids: trk_artist_mbids,
             });
         }
     }
@@ -201,6 +263,7 @@ fn convert_release_raw(r: MbReleaseRaw) -> MbReleaseCandidate {
         mbid: r.id,
         title: r.title,
         artist,
+        artist_mbids: release_artist_mbids,
         date: r.date,
         country: r.country,
         label,
@@ -270,7 +333,7 @@ pub(crate) fn fetch_release_details_and_cover(
     let agent = crate::lyrics_fetch::build_http_agent(Duration::from_secs(12), MB_USER_AGENT);
 
     let url = format!(
-        "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artists+labels&fmt=json",
+        "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artists+labels+isrcs&fmt=json",
         url_encode_query(mbid.trim())
     );
     let body = fetch_mb_json(&agent, &url, "MusicBrainz release lookup failed")?;
@@ -328,9 +391,20 @@ pub(crate) fn apply_release_to_track(
     release: &MbReleaseCandidate,
     track_idx: usize,
 ) {
+    if !release.mbid.trim().is_empty() {
+        track.tags.set_single("MUSICBRAINZ_ALBUMID", release.mbid.trim());
+    }
     if !release.artist.trim().is_empty() {
         track.tags.set_single("ARTIST", release.artist.trim());
         track.tags.set_single("ALBUM ARTIST", release.artist.trim());
+    }
+    if !release.artist_mbids.is_empty() {
+        track
+            .tags
+            .set_multi("MUSICBRAINZ_ALBUMARTISTID", &release.artist_mbids.join(";"));
+        track
+            .tags
+            .set_multi("MUSICBRAINZ_ARTISTID", &release.artist_mbids.join(";"));
     }
     if !release.title.trim().is_empty() {
         track.tags.set_single("ALBUM", release.title.trim());
@@ -351,6 +425,17 @@ pub(crate) fn apply_release_to_track(
         track
             .tags
             .set_single("DISCNUMBER", mb_trk.disc.to_string());
+        if let Some(ref rec_mbid) = mb_trk.recording_mbid {
+            track.tags.set_single("MUSICBRAINZ_TRACKID", rec_mbid);
+        }
+        if let Some(ref isrc) = mb_trk.isrc {
+            track.tags.set_single("ISRC", isrc);
+        }
+        if !mb_trk.artist_mbids.is_empty() {
+            track
+                .tags
+                .set_multi("MUSICBRAINZ_ARTISTID", &mb_trk.artist_mbids.join(";"));
+        }
     }
 }
 
@@ -385,13 +470,21 @@ mod tests {
             "title": "Music Has the Right to Children",
             "date": "1998-04-20",
             "country": "GB",
-            "artist-credit": [{"name": "Boards of Canada", "joinphrase": ""}],
+            "artist-credit": [{"name": "Boards of Canada", "joinphrase": "", "artist": {"id": "art-boc"}}],
             "media": [
                 {
                     "position": 1,
                     "tracks": [
                         {"number": "1", "title": "Wildlife Analysis", "length": 75000},
-                        {"number": "2", "title": "An Eagle in Your Mind", "length": 385000}
+                        {
+                            "number": "2",
+                            "title": "An Eagle in Your Mind",
+                            "length": 385000,
+                            "recording": {
+                                "id": "rec-eagle",
+                                "isrcs": ["GBBPW9800002"]
+                            }
+                        }
                     ]
                 }
             ]
@@ -429,6 +522,10 @@ mod tests {
         assert_eq!(trk.tags.get_first("TITLE"), Some("An Eagle in Your Mind"));
         assert_eq!(trk.tags.get_first("TRACKNUMBER"), Some("2"));
         assert_eq!(trk.tags.get_first("DISCNUMBER"), Some("1"));
+        assert_eq!(trk.tags.get_first("MUSICBRAINZ_ALBUMID"), Some("rel-123"));
+        assert_eq!(trk.tags.get_first("MUSICBRAINZ_TRACKID"), Some("rec-eagle"));
+        assert_eq!(trk.tags.get_first("MUSICBRAINZ_ARTISTID"), Some("art-boc"));
+        assert_eq!(trk.tags.get_first("ISRC"), Some("GBBPW9800002"));
     }
 
     #[test]

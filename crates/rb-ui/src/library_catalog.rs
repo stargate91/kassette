@@ -268,9 +268,11 @@ impl LibraryCatalog {
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             let hist = db.summarize_play_history(range.since_unix(now_unix), 35).ok();
+            let linked_ids = db.load_linked_track_ids().ok();
             self.cached_insights = Arc::new(compute_listening_insights(
                 &self.tracks,
                 hist.as_ref(),
+                linked_ids.as_ref(),
                 range,
             ));
             self.insights_dirty = false;

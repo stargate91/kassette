@@ -8,7 +8,7 @@ use tracing::{error, warn};
 
 pub(crate) enum DbWriteMsg {
     SavePlaylist(Playlist),
-    RecordPlay(PlayHistoryRecord),
+    RecordPlay(Box<PlayHistoryRecord>),
     ResetTracksPlayCount(Vec<TrackId>),
     SetTracksRating(Vec<TrackId>, Option<u8>),
     RemoveLibraryRoot {

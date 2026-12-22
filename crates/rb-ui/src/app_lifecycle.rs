@@ -267,6 +267,7 @@ impl KassetteApp {
             db_writer_join: Some(db_writer_join),
             lastfm: p.lastfm,
             lastfm_status: LastfmUiStatus::default(),
+            acoustid: p.acoustid,
             scrobble_tracker: ScrobbleTracker::default(),
             scrobble_tx: Some(scrobble_tx),
             scrobble_join: Some(scrobble_join),
@@ -323,6 +324,7 @@ impl KassetteApp {
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
             lastfm: self.lastfm.clone(),
+            acoustid: self.acoustid.clone(),
         };
         eframe::set_value(storage, "kassette_ui_state", &state);
     }

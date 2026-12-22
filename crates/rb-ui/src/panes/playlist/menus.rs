@@ -116,6 +116,10 @@ pub(super) fn draw_group_context_menu(
         action.tools.open_musicbrainz = Some(collect_album_tracks());
         ui.close();
     }
+    if track_count > 0 && ui.button("Identify via Acoustic Fingerprint (AcoustID)...").clicked() {
+        action.tools.identify_acoustid_tracks = Some(collect_album_tracks());
+        ui.close();
+    }
 }
 
 pub(super) fn draw_track_context_menu(
@@ -199,6 +203,10 @@ pub(super) fn draw_track_context_menu(
     }
     if ui.button("Lookup on MusicBrainz...").clicked() {
         action.tools.open_musicbrainz = Some(materialize_tracks());
+        ui.close();
+    }
+    if ui.button("Identify via Acoustic Fingerprint (AcoustID)...").clicked() {
+        action.tools.identify_acoustid_tracks = Some(materialize_tracks());
         ui.close();
     }
     if sel_ids.len() == 2 && ui.button("ABX Comparator...").clicked() {

@@ -7,6 +7,7 @@ mod playback;
 mod shortcuts;
 
 use crate::ColumnSpec;
+use crate::acoustid::AcoustIdConfig;
 use crate::audio_config::AudioChainConfig;
 use crate::lastfm::{LastfmConfig, LastfmUiStatus};
 use crate::playback::PlaybackController;
@@ -71,6 +72,8 @@ pub(crate) struct PrefActions {
     pub(crate) lastfm_poll_auth: bool,
     pub(crate) lastfm_cancel_auth: bool,
     pub(crate) lastfm_flush_now: bool,
+    pub(crate) pick_fpcalc_binary: bool,
+    pub(crate) identify_unlinked_library: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -87,6 +90,7 @@ pub(crate) fn show_preferences_window(
     artist_art_stats: (usize, usize),
     lastfm_cfg: &mut LastfmConfig,
     lastfm_status: &LastfmUiStatus,
+    acoustid_cfg: &mut AcoustIdConfig,
     tokens: &ThemeTokens,
 ) -> PrefActions {
     let mut actions = PrefActions::default();
@@ -141,7 +145,7 @@ pub(crate) fn show_preferences_window(
                     shortcuts::show_shortcuts_tab(ui, ctx, state, shortcuts);
                 }
                 PrefTab::Library => {
-                    library::show_library_tab(ui, roots, &mut actions);
+                    library::show_library_tab(ui, roots, acoustid_cfg, tokens, &mut actions);
                 }
                 PrefTab::Lastfm => {
                     lastfm::show_lastfm_tab(

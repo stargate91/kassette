@@ -56,10 +56,28 @@ pub(crate) fn show_insights_pane(
     ui.separator();
 
     ui.horizontal_wrapped(|ui| {
+        let total_sessions = insights.completed_plays + insights.partial_plays + insights.total_skips;
+        let completion_str = (insights.completed_plays * 100)
+            .checked_div(total_sessions)
+            .map_or_else(|| "-".to_string(), |pct| format!("{pct}%"));
+        let id_str = (insights.identified_tracks * 100)
+            .checked_div(insights.total_tracks)
+            .map_or_else(
+                || "-".to_string(),
+                |pct| {
+                    format!(
+                        "{pct}% ({}/{})",
+                        insights.identified_tracks, insights.total_tracks
+                    )
+                },
+            );
         for (lbl, val) in [
             ("Tracks", format!("{}", insights.total_tracks)),
             ("Total Plays", format!("{}", insights.total_plays)),
             ("Listening Time", format_duration_ms(insights.total_listened_ms)),
+            ("Completion", completion_str),
+            ("Skips", format!("{}", insights.total_skips)),
+            ("Identified", id_str),
             ("Rated", format!("{}", insights.rated_tracks)),
         ] {
             egui::Frame::new()
@@ -318,6 +336,51 @@ pub(crate) fn show_insights_pane(
                 });
             });
 
+            if !insights.quality_buckets.is_empty() {
+                ui.add_space(8.0);
+                ui.strong("Audio Quality Breakdown");
+                let total_q_ms: u64 = insights.quality_buckets.iter().map(|(_, _, ms)| *ms).sum();
+                ui.horizontal_wrapped(|ui| {
+                    for (label, plays, ms) in &insights.quality_buckets {
+                        let pct = (ms * 100).checked_div(total_q_ms).unwrap_or(0);
+                        egui::Frame::new()
+                            .fill(tokens.bg_surface)
+                            .stroke(Stroke::new(1.0, tokens.border_subtle))
+                            .corner_radius(10.0)
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{label} · {} ({plays} · {pct}%)",
+                                        format_duration_ms(*ms)
+                                    ))
+                                    .small()
+                                    .color(tokens.text_primary),
+                                );
+                            });
+                    }
+                });
+            }
+
+            if !insights.most_skipped.is_empty() {
+                ui.add_space(8.0);
+                ui.strong("Most Skipped");
+                for (artist, title, skips, track_id) in &insights.most_skipped {
+                    let lbl = format!("{artist} — {title} ({skips} skip(s))");
+                    let resp = ui.add(
+                        egui::Button::selectable(false, lbl)
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .sense(Sense::click()),
+                    );
+                    if let Some(tid) = track_id
+                        && app.get_track(*tid).is_some()
+                        && resp.double_clicked()
+                    {
+                        action.library.play_library_tracks = Some((vec![*tid], Some(*tid)));
+                    }
+                }
+            }
+
             if !insights.top_genres.is_empty() {
                 ui.add_space(8.0);
                 ui.strong("Top Genres");
@@ -359,15 +422,48 @@ pub(crate) fn show_insights_pane(
                     } else {
                         ""
                     };
-                    let lbl = format!("{} — {}{} · {when}", entry.artist, entry.title, src_badge);
+                    let outcome_badge = if entry.outcome == rb_library::PLAY_OUTCOME_PARTIAL {
+                        " [Partial]"
+                    } else {
+                        ""
+                    };
+                    let lbl = format!(
+                        "{} — {}{}{} · {when}",
+                        entry.artist, entry.title, src_badge, outcome_badge
+                    );
                     let can_play = entry
                         .track_id
                         .is_some_and(|tid| app.get_track(tid).is_some());
-                    let resp = ui.add(
-                        egui::Button::selectable(false, lbl)
-                            .wrap_mode(egui::TextWrapMode::Extend)
-                            .sense(Sense::click()),
-                    );
+                    let resp = ui
+                        .add(
+                            egui::Button::selectable(false, lbl)
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(format!(
+                            "Listened: {} · Outcome: {}{}{}{}",
+                            format_duration_ms(if entry.listened_ms > 0 {
+                                entry.listened_ms
+                            } else {
+                                entry.duration_ms
+                            }),
+                            entry.outcome,
+                            entry
+                                .codec
+                                .as_deref()
+                                .map(|c| format!(" · {c}"))
+                                .unwrap_or_default(),
+                            entry
+                                .recording_mbid
+                                .as_deref()
+                                .map(|id| format!("\nRecording MBID: {id}"))
+                                .unwrap_or_default(),
+                            entry
+                                .isrc
+                                .as_deref()
+                                .map(|id| format!("\nISRC: {id}"))
+                                .unwrap_or_default(),
+                        ));
                     if can_play
                         && resp.double_clicked()
                         && let Some(tid) = entry.track_id

@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch,
-    spawn_radio_search, spawn_tag_updates, spawn_track_rg_scan,
+    spawn_acoustid_identify, spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis,
+    spawn_lyrics_fetch, spawn_radio_search, spawn_tag_updates, spawn_track_rg_scan,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -22,6 +22,7 @@ pub(crate) struct ToolActions {
     pub(crate) open_converter: Option<Vec<Track>>,
     pub(crate) open_properties: Option<Option<Vec<usize>>>,
     pub(crate) open_musicbrainz: Option<Vec<Track>>,
+    pub(crate) identify_acoustid_tracks: Option<Vec<Track>>,
     pub(crate) embed_cover: Option<(Vec<Track>, Vec<u8>)>,
     pub(crate) open_abx: Option<(Track, Track)>,
     pub(crate) fetch_lyrics: Option<TrackId>,
@@ -126,6 +127,21 @@ impl ToolActions {
             app.modals.musicbrainz.detail = None;
             app.modals.musicbrainz.error = None;
             app.modals.musicbrainz.open = true;
+        }
+        if let Some(tracks) = self.identify_acoustid_tracks
+            && !tracks.is_empty()
+        {
+            app.active_bg_jobs += 1;
+            app.log(format!(
+                "Identifying {} track(s) via Chromaprint / AcoustID...",
+                tracks.len()
+            ));
+            spawn_acoustid_identify(
+                app.db_path.clone(),
+                app.acoustid.clone(),
+                tracks,
+                app.bg_tx.clone(),
+            );
         }
         if let Some((tracks, img_bytes)) = self.embed_cover
             && !tracks.is_empty()

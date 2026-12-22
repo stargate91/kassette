@@ -171,8 +171,28 @@ impl KassetteApp {
                 }
                 BgJobMsg::MbApplyDone {
                     updated_tracks,
+                    linked_count,
+                    link_only,
                     errors,
-                } => self.handle_mb_apply_done(updated_tracks, errors),
+                } => self.handle_mb_apply_done(updated_tracks, linked_count, link_only, errors),
+                BgJobMsg::AcoustIdDone {
+                    fingerprinted,
+                    linked,
+                    skipped,
+                    errors,
+                } => {
+                    self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    if linked > 0 {
+                        self.catalog.invalidate_insights();
+                    }
+                    self.log(format!(
+                        "AcoustID identification done: {fingerprinted} fingerprinted, {linked} linked in DB, {skipped} skipped ({} error(s)).",
+                        errors.len()
+                    ));
+                    for e in errors.into_iter().take(5) {
+                        self.log(format!("  [AcoustID] {e}"));
+                    }
+                }
                 BgJobMsg::ImportPathsDone {
                     target_playlist_idx,
                     tracks,
@@ -578,22 +598,39 @@ impl KassetteApp {
         }
     }
 
-    fn handle_mb_apply_done(&mut self, updated_tracks: Vec<Track>, errors: Vec<String>) {
+    fn handle_mb_apply_done(
+        &mut self,
+        updated_tracks: Vec<Track>,
+        linked_count: usize,
+        link_only: bool,
+        errors: Vec<String>,
+    ) {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
         let count = updated_tracks.len();
-        for t in updated_tracks {
-            self.artwork_cache.borrow_mut().invalidate_track(&t);
-            if self.catalog.contains(t.id) {
-                self.catalog.upsert_track(t, false);
+        if !updated_tracks.is_empty() {
+            for t in updated_tracks {
+                self.artwork_cache.borrow_mut().invalidate_track(&t);
+                if self.catalog.contains(t.id) {
+                    self.catalog.upsert_track(t, false);
+                }
             }
+            self.catalog.invalidate_album_views();
+            self.rebuild_visible_rows();
+            self.tag_draft = None;
+        } else if linked_count > 0 {
+            self.catalog.invalidate_insights();
         }
-        self.catalog.invalidate_album_views();
-        self.rebuild_visible_rows();
-        self.tag_draft = None;
-        self.log(format!(
-            "MusicBrainz tagged {count} file(s) ({} error(s)).",
-            errors.len()
-        ));
+        if link_only {
+            self.log(format!(
+                "MusicBrainz linked {linked_count} track(s) in DB without modifying files ({} error(s)).",
+                errors.len()
+            ));
+        } else {
+            self.log(format!(
+                "MusicBrainz tagged {count} file(s), linked {linked_count} in DB ({} error(s)).",
+                errors.len()
+            ));
+        }
         for e in errors.into_iter().take(5) {
             self.log(format!("  [MusicBrainz] {e}"));
         }
@@ -647,6 +684,11 @@ impl KassetteApp {
                     && !paths.is_empty()
                 {
                     self.save_artist_image_files(artist, paths);
+                }
+            }
+            FileDialogTarget::PickFpcalcBinary => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.acoustid.fpcalc_path = path.to_string_lossy().into_owned();
                 }
             }
         }

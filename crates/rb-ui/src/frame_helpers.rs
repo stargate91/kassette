@@ -179,6 +179,7 @@ impl KassetteApp {
             (with_art, total_artists),
             &mut self.lastfm,
             &self.lastfm_status,
+            &mut self.acoustid,
             tokens,
         );
         self.audio_cfg.apply_pref_actions(&pref_actions, &self.audio);
@@ -291,6 +292,44 @@ impl KassetteApp {
             && let Some(ref tx) = self.scrobble_tx
         {
             let _ = tx.send(crate::jobs::ScrobbleCmd::FlushNow);
+        }
+        if pref_actions.pick_fpcalc_binary {
+            #[cfg(target_os = "windows")]
+            let filter = Some(("Executable", &["exe"][..]));
+            #[cfg(not(target_os = "windows"))]
+            let filter = None;
+            spawn_pick_files(FileDialogTarget::PickFpcalcBinary, filter, self.bg_tx.clone());
+        }
+        if pref_actions.identify_unlinked_library {
+            let linked = self.db.load_linked_track_ids().unwrap_or_default();
+            let targets: Vec<rb_core::Track> = self
+                .catalog
+                .tracks
+                .iter()
+                .filter(|t| {
+                    t.in_library
+                        && t.id.0 > 0
+                        && t.subsong_index.is_none()
+                        && !t.is_stream()
+                        && !linked.contains(&t.id)
+                })
+                .map(|t| (**t).clone())
+                .collect();
+            if targets.is_empty() {
+                self.log("All library tracks are already entity-linked.");
+            } else {
+                self.active_bg_jobs += 1;
+                self.log(format!(
+                    "Identifying {} unlinked library track(s) via Chromaprint / AcoustID...",
+                    targets.len()
+                ));
+                jobs::spawn_acoustid_identify(
+                    self.db_path.clone(),
+                    self.acoustid.clone(),
+                    targets,
+                    self.bg_tx.clone(),
+                );
+            }
         }
     }
 

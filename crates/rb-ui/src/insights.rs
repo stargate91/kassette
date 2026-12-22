@@ -1,7 +1,7 @@
 use rb_core::{Track, TrackId};
 use rb_library::{PlayHistoryEntry, PlayHistorySummary};
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum InsightRange {
@@ -76,20 +76,41 @@ pub(crate) struct InsightAlbum {
 pub(crate) struct ListeningInsights {
     pub(crate) range: InsightRange,
     pub(crate) total_tracks: usize,
+    pub(crate) identified_tracks: usize,
     pub(crate) total_plays: u64,
+    pub(crate) completed_plays: u64,
+    pub(crate) partial_plays: u64,
+    pub(crate) total_skips: u64,
+    pub(crate) identified_plays: u64,
     pub(crate) total_listened_ms: u64,
     pub(crate) rated_tracks: usize,
     pub(crate) top_albums: Vec<InsightAlbum>,
     pub(crate) top_artists: Vec<(String, u64, usize)>,
     pub(crate) top_genres: Vec<(String, u64)>,
+    pub(crate) quality_buckets: Vec<(String, u64, u64)>,
+    pub(crate) most_skipped: Vec<(String, String, u64, Option<TrackId>)>,
     pub(crate) recent_plays: Vec<PlayHistoryEntry>,
     pub(crate) forgotten_favorites: Vec<TrackId>,
     pub(crate) recently_added: Vec<TrackId>,
 }
 
+fn track_has_identifier(t: &Track, linked_track_ids: Option<&HashSet<TrackId>>) -> bool {
+    linked_track_ids.is_some_and(|set| set.contains(&t.id))
+        || t.tags
+            .get_first("MUSICBRAINZ_TRACKID")
+            .is_some_and(|s| !s.trim().is_empty())
+        || t.tags
+            .get_first("MUSICBRAINZ TRACK ID")
+            .is_some_and(|s| !s.trim().is_empty())
+        || t.tags
+            .get_first("ISRC")
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
 pub(crate) fn compute_listening_insights(
     tracks: &[impl Borrow<Track>],
     history: Option<&PlayHistorySummary>,
+    linked_track_ids: Option<&HashSet<TrackId>>,
     range: InsightRange,
 ) -> ListeningInsights {
     let mut out = ListeningInsights {
@@ -108,6 +129,9 @@ pub(crate) fn compute_listening_insights(
 
     for t in tracks.iter().map(Borrow::borrow).filter(|t| t.in_library) {
         out.total_tracks += 1;
+        if track_has_identifier(t, linked_track_ids) {
+            out.identified_tracks += 1;
+        }
         let plays = t.play_count as u64;
         if range == InsightRange::AllTime {
             out.total_plays += plays;
@@ -194,6 +218,12 @@ pub(crate) fn compute_listening_insights(
 
         if let Some(h) = history {
             out.recent_plays = h.recent.clone();
+            out.completed_plays = h.completed_plays;
+            out.partial_plays = h.partial_plays;
+            out.total_skips = h.total_skips;
+            out.identified_plays = h.identified_plays;
+            out.quality_buckets = h.quality_buckets.clone();
+            out.most_skipped = h.most_skipped.clone();
             if !h.top_genres.is_empty() {
                 out.top_genres = h.top_genres.clone();
             }
@@ -206,7 +236,13 @@ pub(crate) fn compute_listening_insights(
         }
     } else if let Some(h) = history {
         out.total_plays = h.total_plays;
+        out.completed_plays = h.completed_plays;
+        out.partial_plays = h.partial_plays;
+        out.total_skips = h.total_skips;
+        out.identified_plays = h.identified_plays;
         out.total_listened_ms = h.total_listened_ms;
+        out.quality_buckets = h.quality_buckets.clone();
+        out.most_skipped = h.most_skipped.clone();
         out.top_albums = h
             .top_albums
             .iter()
@@ -298,8 +334,9 @@ mod tests {
             make_track(3, "Artist B", "Album Two", 3, Some(4), Some(10)),
             ext_track,
         ];
-        let ins = compute_listening_insights(&tracks, None, InsightRange::AllTime);
+        let ins = compute_listening_insights(&tracks, None, None, InsightRange::AllTime);
         assert_eq!(ins.total_tracks, 3);
+        assert_eq!(ins.identified_tracks, 0);
         assert_eq!(ins.total_plays, 12);
         assert_eq!(ins.total_listened_ms, 12 * 60_000);
         assert_eq!(ins.rated_tracks, 2);
@@ -310,14 +347,26 @@ mod tests {
 
         let hist = PlayHistorySummary {
             total_plays: 2,
+            completed_plays: 2,
+            partial_plays: 0,
+            total_skips: 1,
+            identified_plays: 1,
             total_listened_ms: 240_000,
             top_artists: vec![("Artist B".into(), 2, Some(TrackId(3)))],
             top_albums: vec![("Artist B".into(), "Album Two".into(), 2, Some(TrackId(3)))],
             top_genres: vec![("Ambient".into(), 2)],
+            quality_buckets: vec![("FLAC 24/96".into(), 2, 240_000)],
+            most_skipped: vec![("Artist A".into(), "Track 1".into(), 1, Some(TrackId(1)))],
             recent: Vec::new(),
         };
-        let win = compute_listening_insights(&tracks, Some(&hist), InsightRange::Last7Days);
+        let linked = HashSet::from([TrackId(1)]);
+        let win = compute_listening_insights(&tracks, Some(&hist), Some(&linked), InsightRange::Last7Days);
         assert_eq!(win.total_plays, 2);
+        assert_eq!(win.total_skips, 1);
+        assert_eq!(win.identified_tracks, 1);
+        assert_eq!(win.identified_plays, 1);
+        assert_eq!(win.quality_buckets[0].0, "FLAC 24/96");
+        assert_eq!(win.most_skipped[0].1, "Track 1");
         assert_eq!(win.top_artists[0].0, "Artist B");
         assert_eq!(win.top_albums[0].track_count, 1);
     }

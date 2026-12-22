@@ -74,12 +74,23 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
                     ItemKey::Label => "PUBLISHER",
                     ItemKey::Conductor => "CONDUCTOR",
                     ItemKey::Lyrics | ItemKey::UnsyncLyrics => "LYRICS",
+                    ItemKey::MusicBrainzRecordingId => "MUSICBRAINZ_TRACKID",
+                    ItemKey::MusicBrainzTrackId => "MUSICBRAINZ_RELEASETRACKID",
+                    ItemKey::MusicBrainzReleaseId => "MUSICBRAINZ_ALBUMID",
+                    ItemKey::MusicBrainzReleaseGroupId => "MUSICBRAINZ_RELEASEGROUPID",
+                    ItemKey::MusicBrainzArtistId => "MUSICBRAINZ_ARTISTID",
+                    ItemKey::MusicBrainzReleaseArtistId => "MUSICBRAINZ_ALBUMARTISTID",
+                    ItemKey::MusicBrainzWorkId => "MUSICBRAINZ_WORKID",
+                    ItemKey::MusicBrainzReleaseType => "MUSICBRAINZ_ALBUMTYPE",
+                    ItemKey::Isrc => "ISRC",
+                    ItemKey::AcoustId => "ACOUSTID_ID",
+                    ItemKey::AcoustIdFingerprint => "ACOUSTID_FINGERPRINT",
                     other => {
-                        if let Some(mapped) = other.map_key(lofty::tag::TagType::VorbisComments) {
-                            key_owned = mapped.to_ascii_uppercase();
-                        } else {
-                            key_owned = format!("{other:?}").to_ascii_uppercase();
-                        }
+                        let raw_upper = other
+                            .map_key(lofty::tag::TagType::VorbisComments)
+                            .map(|s| s.to_ascii_uppercase())
+                            .unwrap_or_else(|| format!("{other:?}").to_ascii_uppercase());
+                        key_owned = canonical_identifier_key(&raw_upper).into_owned();
                         key_owned.as_str()
                     }
                 };
@@ -157,6 +168,45 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
 
 fn parse_rg_db(s: &str) -> Option<f32> {
     s.split_whitespace().next()?.trim().parse::<f32>().ok()
+}
+
+/// Maps free-form or format-specific MusicBrainz/ISRC/AcoustID tag names to canonical Vorbis-style keys.
+pub(crate) fn canonical_identifier_key(raw_upper: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw_upper.trim();
+    let canonical = match trimmed {
+        "MUSICBRAINZ TRACK ID"
+        | "MUSICBRAINZ_RECORDINGID"
+        | "MUSICBRAINZ RECORDING ID"
+        | "----:COM.APPLE.ITUNES:MUSICBRAINZ TRACK ID" => "MUSICBRAINZ_TRACKID",
+        "MUSICBRAINZ RELEASE TRACK ID"
+        | "----:COM.APPLE.ITUNES:MUSICBRAINZ RELEASE TRACK ID" => "MUSICBRAINZ_RELEASETRACKID",
+        "MUSICBRAINZ ALBUM ID"
+        | "MUSICBRAINZ_RELEASEID"
+        | "MUSICBRAINZ RELEASE ID"
+        | "----:COM.APPLE.ITUNES:MUSICBRAINZ ALBUM ID" => "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ RELEASE GROUP ID"
+        | "----:COM.APPLE.ITUNES:MUSICBRAINZ RELEASE GROUP ID" => "MUSICBRAINZ_RELEASEGROUPID",
+        "MUSICBRAINZ ARTIST ID" | "----:COM.APPLE.ITUNES:MUSICBRAINZ ARTIST ID" => {
+            "MUSICBRAINZ_ARTISTID"
+        }
+        "MUSICBRAINZ ALBUM ARTIST ID"
+        | "MUSICBRAINZ_RELEASEARTISTID"
+        | "MUSICBRAINZ RELEASE ARTIST ID"
+        | "----:COM.APPLE.ITUNES:MUSICBRAINZ ALBUM ARTIST ID" => "MUSICBRAINZ_ALBUMARTISTID",
+        "MUSICBRAINZ WORK ID" | "----:COM.APPLE.ITUNES:MUSICBRAINZ WORK ID" => {
+            "MUSICBRAINZ_WORKID"
+        }
+        "MUSICBRAINZ ALBUM TYPE"
+        | "MUSICBRAINZ_RELEASETYPE"
+        | "----:COM.APPLE.ITUNES:MUSICBRAINZ ALBUM TYPE" => "MUSICBRAINZ_ALBUMTYPE",
+        "TSRC" | "----:COM.APPLE.ITUNES:ISRC" => "ISRC",
+        "ACOUSTID ID" | "----:COM.APPLE.ITUNES:ACOUSTID ID" => "ACOUSTID_ID",
+        "ACOUSTID FINGERPRINT"
+        | "CHROMAPRINT"
+        | "----:COM.APPLE.ITUNES:ACOUSTID FINGERPRINT" => "ACOUSTID_FINGERPRINT",
+        _ => return std::borrow::Cow::Borrowed(trimmed),
+    };
+    std::borrow::Cow::Borrowed(canonical)
 }
 
 /// Writes common metadata tags and ReplayGain tags back to the audio file on disk.
@@ -345,6 +395,32 @@ mod tests {
         assert_eq!(track.tags.get_first("REPLAYGAIN_TRACK_PEAK"), Some("0.912345"));
         assert_eq!(track.tags.get_first("REPLAYGAIN_ALBUM_GAIN"), Some("-7.10 dB"));
         assert_eq!(track.tags.get_first("REPLAYGAIN_ALBUM_PEAK"), Some("0.987654"));
+    }
+
+    #[test]
+    fn canonical_identifier_key_normalizes_mbid_isrc_and_fingerprint_aliases() {
+        assert_eq!(
+            canonical_identifier_key("MUSICBRAINZ TRACK ID"),
+            "MUSICBRAINZ_TRACKID"
+        );
+        assert_eq!(
+            canonical_identifier_key("MUSICBRAINZ_RECORDINGID"),
+            "MUSICBRAINZ_TRACKID"
+        );
+        assert_eq!(
+            canonical_identifier_key("MUSICBRAINZ ALBUM ID"),
+            "MUSICBRAINZ_ALBUMID"
+        );
+        assert_eq!(
+            canonical_identifier_key("MUSICBRAINZ ARTIST ID"),
+            "MUSICBRAINZ_ARTISTID"
+        );
+        assert_eq!(canonical_identifier_key("TSRC"), "ISRC");
+        assert_eq!(
+            canonical_identifier_key("ACOUSTID FINGERPRINT"),
+            "ACOUSTID_FINGERPRINT"
+        );
+        assert_eq!(canonical_identifier_key("CUSTOM_TAG"), "CUSTOM_TAG");
     }
 }
 

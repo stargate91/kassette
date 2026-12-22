@@ -9,8 +9,10 @@ pub mod scanner;
 pub mod watcher;
 
 pub use db::{
-    CURRENT_SCHEMA_VERSION, LibraryDb, PendingScrobble, PlayHistoryEntry, PlayHistoryRecord,
-    PlayHistorySummary,
+    CURRENT_SCHEMA_VERSION, ENTITY_MATCH_FINGERPRINT, ENTITY_MATCH_ISRC, ENTITY_MATCH_MANUAL,
+    ENTITY_MATCH_TAG_MBID, LibraryDb, PLAY_OUTCOME_COMPLETED, PLAY_OUTCOME_PARTIAL,
+    PLAY_OUTCOME_SKIPPED, PLAY_SYNC_PENDING, PLAY_SYNC_SYNCED, PendingScrobble, PlayHistoryEntry,
+    PlayHistoryRecord, PlayHistorySummary, TrackEntityLink, new_event_uid,
 };
 pub use metadata::{is_audio_file, read_track_metadata};
 pub use watcher::{LibraryWatcher, is_fs_remove_or_rename};
@@ -128,16 +130,22 @@ mod tests {
 
         // Play history logging, deduplication, time filtering, SET NULL preservation & reset sync:
         let ev1 = PlayHistoryRecord {
+            event_uid: None,
             track_id: Some(tid),
             artist: "Boards of Canada".into(),
             album_artist: Some("Boards of Canada".into()),
             title: "Roygbiv".into(),
             album: Some("Music Has the Right to Children".into()),
             genre: Some("IDM; Electronic".into()),
+            recording_mbid: Some("11111111-1111-1111-1111-111111111111".into()),
+            release_mbid: Some("22222222-2222-2222-2222-222222222222".into()),
+            artist_mbids: Some("33333333-3333-3333-3333-333333333333;44444444-4444-4444-4444-444444444444".into()),
+            isrc: Some("GBBPW9800007".into()),
             duration_ms: 151_000,
             played_at_unix: 1_700_000_000,
             source: "local".into(),
             increment_track: true,
+            ..Default::default()
         };
         let ev_radio = PlayHistoryRecord {
             track_id: None,
@@ -150,6 +158,7 @@ mod tests {
             played_at_unix: 1_700_010_000,
             source: "radio".into(),
             increment_track: false,
+            ..Default::default()
         };
         db.record_play_event(&ev1).unwrap();
         db.record_play_event(&ev1).unwrap(); // UNIQUE prevents duplicate row at same timestamp
@@ -159,6 +168,19 @@ mod tests {
         assert_eq!(all_hist.total_plays, 2);
         assert_eq!(all_hist.recent.len(), 2);
         assert_eq!(all_hist.recent[0].source, "radio");
+        assert_eq!(
+            all_hist.recent[1].recording_mbid.as_deref(),
+            Some("11111111-1111-1111-1111-111111111111")
+        );
+        assert_eq!(
+            all_hist.recent[1].release_mbid.as_deref(),
+            Some("22222222-2222-2222-2222-222222222222")
+        );
+        assert_eq!(
+            all_hist.recent[1].artist_mbids.as_deref(),
+            Some("33333333-3333-3333-3333-333333333333;44444444-4444-4444-4444-444444444444")
+        );
+        assert_eq!(all_hist.recent[1].isrc.as_deref(), Some("GBBPW9800007"));
         assert_eq!(all_hist.top_genres[0].1, 1);
 
         let recent_only = db.summarize_play_history(Some(1_700_005_000), 10).unwrap();
@@ -177,6 +199,19 @@ mod tests {
             Some("[00:01.00]Test line")
         );
 
+        assert_eq!(db.load_track_fingerprint(tid).unwrap(), None);
+        db.save_track_fingerprint(tid, Some("AQADtEmyJJKS")).unwrap();
+        assert_eq!(
+            db.load_track_fingerprint(tid).unwrap().as_deref(),
+            Some("AQADtEmyJJKS")
+        );
+        // Re-upserting track without AcoustID tag preserves stored fingerprint:
+        db.upsert_single_track(&reloaded[0]).unwrap();
+        assert_eq!(
+            db.load_track_fingerprint(tid).unwrap().as_deref(),
+            Some("AQADtEmyJJKS")
+        );
+
         // Track deletion preserves remaining linked history via ON DELETE SET NULL:
         let ev2 = PlayHistoryRecord {
             track_id: Some(tid),
@@ -189,6 +224,7 @@ mod tests {
             played_at_unix: 1_700_020_000,
             source: "local".into(),
             increment_track: true,
+            ..Default::default()
         };
         db.record_play_event(&ev2).unwrap();
         db.conn
@@ -511,10 +547,354 @@ mod tests {
     fn add_column_if_missing_is_idempotent() {
         let db = LibraryDb::open_in_memory().unwrap();
         assert!(
-            db::add_column_if_missing(&db.conn, "tracks", "isrc", "TEXT").unwrap()
+            db::add_column_if_missing(&db.conn, "tracks", "custom_sync_id", "TEXT").unwrap()
         );
         assert!(
-            !db::add_column_if_missing(&db.conn, "tracks", "ISRC", "TEXT").unwrap()
+            !db::add_column_if_missing(&db.conn, "tracks", "CUSTOM_SYNC_ID", "TEXT").unwrap()
         );
+        assert_eq!(db.load_track_fingerprint(TrackId(999)).unwrap(), None);
+    }
+
+    #[test]
+    fn v1_db_migrates_to_v2_with_identifier_columns_preserving_history() {
+        let tmp = TempDbFile::new("v1_to_v2");
+        let db_path = &tmp.0;
+
+        {
+            let conn = rusqlite::Connection::open(db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE tracks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL,
+                    subsong_index INTEGER NOT NULL DEFAULT 0,
+                    start_ms INTEGER,
+                    end_ms INTEGER,
+                    file_size INTEGER NOT NULL,
+                    modified_unix INTEGER NOT NULL,
+                    sample_rate INTEGER NOT NULL,
+                    channels INTEGER NOT NULL,
+                    bit_depth INTEGER,
+                    bitrate_kbps INTEGER,
+                    duration_ms INTEGER NOT NULL,
+                    codec TEXT NOT NULL,
+                    rg_track_gain REAL,
+                    rg_track_peak REAL,
+                    rg_album_gain REAL,
+                    rg_album_peak REAL,
+                    rating INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    added_unix INTEGER NOT NULL DEFAULT 0,
+                    last_played_unix INTEGER,
+                    in_library INTEGER NOT NULL DEFAULT 1,
+                    UNIQUE(path, subsong_index)
+                );
+                CREATE TABLE play_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+                    artist TEXT NOT NULL,
+                    album_artist TEXT,
+                    title TEXT NOT NULL,
+                    album TEXT,
+                    genre TEXT,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    played_at_unix INTEGER NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'local',
+                    UNIQUE(played_at_unix, artist, title)
+                );
+                INSERT INTO play_history (artist, title, duration_ms, played_at_unix, source)
+                VALUES ('Legacy Artist', 'Legacy Song', 180000, 1700000000, 'local');
+                PRAGMA user_version = 1;
+                ",
+            )
+            .unwrap();
+        }
+
+        let db = LibraryDb::open(db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let summary = db.summarize_play_history(None, 10).unwrap();
+        assert_eq!(summary.total_plays, 1);
+        assert_eq!(summary.total_skips, 0);
+        assert_eq!(summary.recent[0].artist, "Legacy Artist");
+        assert_eq!(summary.recent[0].recording_mbid, None);
+        assert_eq!(summary.recent[0].isrc, None);
+        assert_eq!(summary.recent[0].event_uid.len(), 36);
+        assert_eq!(summary.recent[0].sync_state, PLAY_SYNC_PENDING);
+        assert_eq!(summary.recent[0].updated_at_unix, Some(1_700_000_000));
+        assert_eq!(summary.recent[0].deleted_at_unix, None);
+        assert_eq!(summary.recent[0].outcome, PLAY_OUTCOME_COMPLETED);
+        assert_eq!(summary.recent[0].listened_ms, 180_000);
+        assert_eq!(summary.recent[0].track_duration_ms, 180_000);
+    }
+
+    #[test]
+    fn play_history_sync_tombstones_and_rating_lww_behave_cleanly() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let mut tags = TagMap::new();
+        tags.add("ARTIST", "Artist");
+        tags.add("TITLE", "Song");
+        let track = Track {
+            id: TrackId(0),
+            path: PathBuf::from("/music/song.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 100,
+            added_unix_secs: 100,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: Some(3),
+            play_count: 0,
+            in_library: true,
+        };
+        let tid = db.upsert_single_track(&track).unwrap();
+        assert!(db.load_track_rating_updated_unix(tid).unwrap().is_some());
+
+        // Last-write-wins rating updates:
+        assert!(db.set_track_rating_if_newer(tid, Some(5), 2_000_000_000).unwrap());
+        assert_eq!(
+            db.load_track_rating_updated_unix(tid).unwrap(),
+            Some(2_000_000_000)
+        );
+        // Stale remote rating does not overwrite newer local rating:
+        assert!(!db.set_track_rating_if_newer(tid, Some(1), 1_500_000_000).unwrap());
+        assert_eq!(db.load_all_tracks().unwrap()[0].rating, Some(5));
+
+        // Record two plays, sync one, soft-delete the other -> tombstone re-queues for sync:
+        let ev1 = PlayHistoryRecord {
+            track_id: Some(tid),
+            artist: "Artist".into(),
+            title: "Song A".into(),
+            duration_ms: 120_000,
+            played_at_unix: 1_700_000_001,
+            source: "local".into(),
+            ..Default::default()
+        };
+        let ev2 = PlayHistoryRecord {
+            event_uid: Some("custom-uid-2".into()),
+            track_id: Some(tid),
+            artist: "Artist".into(),
+            title: "Song B".into(),
+            duration_ms: 140_000,
+            played_at_unix: 1_700_000_002,
+            source: "local".into(),
+            ..Default::default()
+        };
+        db.record_play_event(&ev1).unwrap();
+        db.record_play_event(&ev2).unwrap();
+
+        let pending = db.load_pending_play_history_sync(50).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].event_uid.len(), 36);
+        assert_eq!(pending[1].event_uid, "custom-uid-2");
+
+        let synced_uids: Vec<String> = pending.iter().map(|e| e.event_uid.clone()).collect();
+        assert_eq!(db.mark_play_history_synced(&synced_uids).unwrap(), 2);
+        assert!(db.load_pending_play_history_sync(50).unwrap().is_empty());
+
+        // Soft delete hides from insights while staging tombstone with sync_state = 0:
+        assert!(db.soft_delete_play_event("custom-uid-2", 1_700_000_500).unwrap());
+        assert!(!db.soft_delete_play_event("custom-uid-2", 1_700_000_600).unwrap());
+
+        let after_del = db.summarize_play_history(None, 10).unwrap();
+        assert_eq!(after_del.total_plays, 1);
+        assert_eq!(after_del.recent[0].title, "Song A");
+
+        let tombstones = db.load_pending_play_history_sync(50).unwrap();
+        assert_eq!(tombstones.len(), 1);
+        assert_eq!(tombstones[0].event_uid, "custom-uid-2");
+        assert_eq!(tombstones[0].sync_state, PLAY_SYNC_PENDING);
+        assert_eq!(tombstones[0].deleted_at_unix, Some(1_700_000_500));
+        assert_eq!(tombstones[0].updated_at_unix, Some(1_700_000_500));
+    }
+
+    #[test]
+    fn play_history_tracks_quality_context_outcome_upgrades_and_skips() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+
+        // 1. Initial partial play at 50% threshold in FLAC 24/96:
+        db.record_play_event(&PlayHistoryRecord {
+            event_uid: Some("uid-upgrade".into()),
+            artist: "Boards of Canada".into(),
+            title: "Music Is Math".into(),
+            duration_ms: 320_000,
+            listened_ms: 160_000,
+            track_duration_ms: 320_000,
+            outcome: PLAY_OUTCOME_PARTIAL.into(),
+            codec: Some("FLAC".into()),
+            sample_rate: Some(96_000),
+            bit_depth: Some(24),
+            played_at_unix: 1_700_001_000,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // 2. Finalizing same event_uid at song completion updates listened_ms & outcome:
+        db.record_play_event(&PlayHistoryRecord {
+            event_uid: Some("uid-upgrade".into()),
+            artist: "Boards of Canada".into(),
+            title: "Music Is Math".into(),
+            duration_ms: 320_000,
+            listened_ms: 318_000,
+            track_duration_ms: 320_000,
+            outcome: PLAY_OUTCOME_COMPLETED.into(),
+            codec: Some("FLAC".into()),
+            sample_rate: Some(96_000),
+            bit_depth: Some(24),
+            played_at_unix: 1_700_001_160,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // 3. Recording an early skip does not inflate total_plays or recent plays:
+        db.record_play_event(&PlayHistoryRecord {
+            event_uid: Some("uid-skip".into()),
+            artist: "Skip Artist".into(),
+            title: "Skipped Track".into(),
+            duration_ms: 200_000,
+            listened_ms: 4_500,
+            track_duration_ms: 200_000,
+            outcome: PLAY_OUTCOME_SKIPPED.into(),
+            codec: Some("MP3".into()),
+            sample_rate: Some(44_100),
+            bit_depth: None,
+            played_at_unix: 1_700_002_000,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let summary = db.summarize_play_history(None, 10).unwrap();
+        assert_eq!(summary.total_plays, 1);
+        assert_eq!(summary.completed_plays, 1);
+        assert_eq!(summary.partial_plays, 0);
+        assert_eq!(summary.total_skips, 1);
+        assert_eq!(summary.identified_plays, 0);
+        assert_eq!(summary.total_listened_ms, 318_000);
+        assert_eq!(
+            summary.quality_buckets,
+            vec![("FLAC 24/96".to_string(), 1, 318_000)]
+        );
+        assert_eq!(
+            summary.most_skipped,
+            vec![("Skip Artist".to_string(), "Skipped Track".to_string(), 1, None)]
+        );
+        assert_eq!(summary.recent.len(), 1);
+        assert_eq!(summary.recent[0].outcome, PLAY_OUTCOME_COMPLETED);
+        assert_eq!(summary.recent[0].listened_ms, 318_000);
+        assert_eq!(summary.recent[0].track_duration_ms, 320_000);
+        assert_eq!(summary.recent[0].codec.as_deref(), Some("FLAC"));
+        assert_eq!(summary.recent[0].sample_rate, Some(96_000));
+        assert_eq!(summary.recent[0].bit_depth, Some(24));
+
+        // Sync queue carries both completed and skipped events with full context:
+        let pending = db.load_pending_play_history_sync(20).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].outcome, PLAY_OUTCOME_SKIPPED);
+        assert_eq!(pending[1].codec.as_deref(), Some("MP3"));
+        assert_eq!(pending[1].sample_rate, Some(44_100));
+    }
+
+    #[test]
+    fn track_entity_links_resolve_untagged_plays_and_cascade_cleanly() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let make_untagged = |path: &str| Track {
+            id: TrackId(0),
+            path: PathBuf::from(path),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 1000,
+            modified_unix_secs: 100,
+            added_unix_secs: 100,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags: TagMap::new(),
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        let tid_seed = db.upsert_single_track(&make_untagged("/seed/01.flac")).unwrap();
+        let tid_override = db
+            .upsert_single_track(&make_untagged("/seed/02.flac"))
+            .unwrap();
+
+        let seed_link = TrackEntityLink {
+            track_id: tid_seed,
+            canonical_recording_id: Some("rec-canon-1".into()),
+            canonical_artist_ids: Some("art-canon-1;art-canon-2".into()),
+            canonical_release_id: Some("rel-canon-1".into()),
+            matched_by: ENTITY_MATCH_FINGERPRINT.into(),
+            verified_at_unix: 1_700_005_000,
+        };
+        let override_link = TrackEntityLink {
+            track_id: tid_override,
+            canonical_recording_id: Some("rec-manual-2".into()),
+            canonical_artist_ids: Some("art-manual-2".into()),
+            canonical_release_id: Some("rel-manual-2".into()),
+            matched_by: ENTITY_MATCH_MANUAL.into(),
+            verified_at_unix: 1_700_005_100,
+        };
+        db.upsert_track_entity_links_batch(&[seed_link.clone(), override_link])
+            .unwrap();
+
+        let loaded = db.load_track_entity_link(tid_seed).unwrap().unwrap();
+        assert_eq!(loaded, seed_link);
+        assert_eq!(db.load_all_track_entity_links().unwrap().len(), 2);
+        assert_eq!(db.load_linked_track_ids().unwrap().len(), 2);
+
+        // Untagged archive FLAC inherits canonical IDs in play_history without touching the file:
+        db.record_play_event(&PlayHistoryRecord {
+            track_id: Some(tid_seed),
+            artist: "Unknown".into(),
+            title: "Track 01".into(),
+            duration_ms: 210_000,
+            played_at_unix: 1_700_006_000,
+            source: "local".into(),
+            increment_track: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Manual link overrides tag MBIDs when present:
+        db.record_play_event(&PlayHistoryRecord {
+            track_id: Some(tid_override),
+            artist: "Artist".into(),
+            title: "Track 02".into(),
+            recording_mbid: Some("stale-tag-rec".into()),
+            release_mbid: Some("stale-tag-rel".into()),
+            duration_ms: 190_000,
+            played_at_unix: 1_700_006_100,
+            source: "local".into(),
+            increment_track: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let hist = db.summarize_play_history(None, 10).unwrap();
+        assert_eq!(hist.total_plays, 2);
+        assert_eq!(hist.recent[0].recording_mbid.as_deref(), Some("rec-manual-2"));
+        assert_eq!(hist.recent[0].release_mbid.as_deref(), Some("rel-manual-2"));
+        assert_eq!(hist.recent[0].artist_mbids.as_deref(), Some("art-manual-2"));
+        assert_eq!(hist.recent[1].recording_mbid.as_deref(), Some("rec-canon-1"));
+        assert_eq!(
+            hist.recent[1].artist_mbids.as_deref(),
+            Some("art-canon-1;art-canon-2")
+        );
+        assert_eq!(hist.recent[1].release_mbid.as_deref(), Some("rel-canon-1"));
+
+        // Deleting link removes only the link; deleting track cascades link while keeping history:
+        assert!(db.delete_track_entity_link(tid_override).unwrap());
+        assert_eq!(db.load_track_entity_link(tid_override).unwrap(), None);
+        db.conn
+            .execute("DELETE FROM tracks WHERE id = ?1", rusqlite::params![tid_seed.0])
+            .unwrap();
+        assert_eq!(db.load_track_entity_link(tid_seed).unwrap(), None);
     }
 }

@@ -22,8 +22,8 @@ pub(crate) use library::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
 pub(crate) use online::{
-    spawn_fetch_artist_art, spawn_load_local_lyrics, spawn_lyrics_fetch, spawn_mb_apply,
-    spawn_mb_detail, spawn_mb_search, spawn_radio_search, spawn_save_artist_images,
+    spawn_acoustid_identify, spawn_fetch_artist_art, spawn_load_local_lyrics, spawn_lyrics_fetch,
+    spawn_mb_apply, spawn_mb_detail, spawn_mb_search, spawn_radio_search, spawn_save_artist_images,
 };
 pub(crate) use runtime::send_bg;
 pub(crate) use scrobble::{ScrobbleCmd, spawn_scrobble_worker};
@@ -133,6 +133,14 @@ pub(crate) enum BgJobMsg {
     MbDetailDone(Result<(MbReleaseCandidate, Option<Vec<u8>>), String>),
     MbApplyDone {
         updated_tracks: Vec<Track>,
+        linked_count: usize,
+        link_only: bool,
+        errors: Vec<String>,
+    },
+    AcoustIdDone {
+        fingerprinted: usize,
+        linked: usize,
+        skipped: usize,
         errors: Vec<String>,
     },
     ImportPathsDone {

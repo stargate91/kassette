@@ -62,10 +62,19 @@ pub(crate) fn spawn_rebuild_insights(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let since = range.since_unix(now_unix);
-        let hist = rb_library::LibraryDb::open(&db_path)
-            .ok()
-            .and_then(|db| db.summarize_play_history(since, 35).ok());
-        let insights = Arc::new(compute_listening_insights(&tracks, hist.as_ref(), range));
+        let (hist, linked_ids) = match rb_library::LibraryDb::open(&db_path) {
+            Ok(db) => (
+                db.summarize_play_history(since, 35).ok(),
+                db.load_linked_track_ids().ok(),
+            ),
+            Err(_) => (None, None),
+        };
+        let insights = Arc::new(compute_listening_insights(
+            &tracks,
+            hist.as_ref(),
+            linked_ids.as_ref(),
+            range,
+        ));
         send_bg(tx, BgJobMsg::InsightsReady { gen_id, insights });
     });
 }

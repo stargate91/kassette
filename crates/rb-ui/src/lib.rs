@@ -1,4 +1,5 @@
 mod abx;
+mod acoustid;
 mod actions;
 mod album_cards;
 mod app_lifecycle;
@@ -184,6 +185,7 @@ pub struct KassetteApp {
     pub(crate) db_writer_join: Option<JoinHandle<()>>,
     pub(crate) lastfm: LastfmConfig,
     pub(crate) lastfm_status: LastfmUiStatus,
+    pub(crate) acoustid: acoustid::AcoustIdConfig,
     pub(crate) scrobble_tracker: ScrobbleTracker,
     pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
     pub(crate) scrobble_join: Option<JoinHandle<()>>,
@@ -366,19 +368,30 @@ impl KassetteApp {
             .unwrap_or(0);
         let inc_tid = play.increment_track.then_some(play.track_id).flatten();
         let event = rb_library::PlayHistoryRecord {
+            event_uid: play.event_uid,
             track_id: play.track_id,
             artist: play.artist,
             album_artist: play.album_artist,
             title: play.title,
             album: play.album,
             genre: play.genre,
+            recording_mbid: play.recording_mbid,
+            release_mbid: play.release_mbid,
+            artist_mbids: play.artist_mbids,
+            isrc: play.isrc,
             duration_ms: play.duration_ms,
+            listened_ms: play.listened_ms,
+            track_duration_ms: play.track_duration_ms,
+            outcome: play.outcome.to_string(),
+            codec: play.codec,
+            sample_rate: play.sample_rate,
+            bit_depth: play.bit_depth,
             played_at_unix: now_unix,
             source: play.source.to_string(),
             increment_track: play.increment_track,
         };
         let queued = self.enqueue_db_write(
-            DbWriteMsg::RecordPlay(event.clone()),
+            DbWriteMsg::RecordPlay(Box::new(event.clone())),
             "play history record",
         );
         if !queued && let Err(e) = self.db.record_play_event(&event) {

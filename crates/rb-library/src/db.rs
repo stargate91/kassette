@@ -267,11 +267,37 @@ impl LibraryDb {
 
     pub fn increment_play_count(&self, track_id: TrackId) -> Result<i64, LibraryError> {
         let now = now_unix_secs();
+        self.increment_play_count_at(track_id, now)?;
+        Ok(now)
+    }
+
+    pub fn increment_play_count_at(
+        &self,
+        track_id: TrackId,
+        played_at_unix: i64,
+    ) -> Result<(), LibraryError> {
         self.conn.execute(
             "UPDATE tracks SET play_count = play_count + 1, last_played_unix = ?2 WHERE id = ?1",
-            params![track_id.0, now],
+            params![track_id.0, played_at_unix],
         )?;
-        Ok(now)
+        Ok(())
+    }
+
+    pub fn reset_tracks_play_count_batch(&mut self, ids: &[TrackId]) -> Result<(), LibraryError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE tracks SET play_count = 0, last_played_unix = NULL WHERE id = ?1",
+            )?;
+            for &tid in ids {
+                stmt.execute(params![tid.0])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_track_rating(&self, track_id: TrackId, rating: Option<u8>) -> Result<(), LibraryError> {

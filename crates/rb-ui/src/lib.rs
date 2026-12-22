@@ -308,6 +308,67 @@ impl KassetteApp {
         }
     }
 
+    fn enqueue_db_write(&self, msg: DbWriteMsg, op: &str) -> bool {
+        let Some(tx) = self.db_writer_tx.as_ref() else {
+            return false;
+        };
+        match tx.send(msg) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    "DB background writer channel closed during {op}; falling back to synchronous write: {e}"
+                );
+                false
+            }
+        }
+    }
+
+    pub(crate) fn record_track_play(&mut self, tid: TrackId) {
+        if !self.catalog.contains(tid) {
+            return;
+        }
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let queued = self.enqueue_db_write(
+            DbWriteMsg::IncrementPlayCount {
+                track_id: tid,
+                played_at_unix: now_unix,
+            },
+            "play count increment",
+        );
+        if !queued && let Err(e) = self.db.increment_play_count_at(tid, now_unix) {
+            tracing::warn!("Failed to increment play_count for track {}: {e}", tid.0);
+            return;
+        }
+        self.catalog.increment_play_count_in_memory(tid, now_unix);
+        self.playlist.mark_all_autoplaylists_stale();
+    }
+
+    pub(crate) fn reset_tracks_play_count(&mut self, ids: &[TrackId]) {
+        let valid_ids: Vec<TrackId> = ids
+            .iter()
+            .copied()
+            .filter(|tid| self.catalog.contains(*tid))
+            .collect();
+        if valid_ids.is_empty() {
+            return;
+        }
+        let queued = self.enqueue_db_write(
+            DbWriteMsg::ResetTracksPlayCount(valid_ids.clone()),
+            "play count reset",
+        );
+        if !queued && let Err(e) = self.db.reset_tracks_play_count_batch(&valid_ids) {
+            tracing::error!("Failed to reset play_count for {} track(s): {e}", valid_ids.len());
+            self.log(format!("DB error resetting play count: {e}"));
+            return;
+        }
+        self.catalog.reset_play_count_in_memory(&valid_ids);
+        self.refresh_autoplaylists();
+        self.rebuild_visible_rows();
+    }
+
     pub(crate) fn set_tracks_rating(&mut self, ids: &[TrackId], rating: Option<u8>) {
         let clamped = rating.map(|r| r.clamp(1, 5));
         let valid_ids: Vec<TrackId> = ids
@@ -318,19 +379,10 @@ impl KassetteApp {
         if valid_ids.is_empty() {
             return;
         }
-        let queued = if let Some(tx) = self.db_writer_tx.as_ref() {
-            match tx.send(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped)) {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(
-                        "DB background writer channel closed during rating update; falling back to synchronous write: {e}"
-                    );
-                    false
-                }
-            }
-        } else {
-            false
-        };
+        let queued = self.enqueue_db_write(
+            DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped),
+            "rating update",
+        );
         if !queued && let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
             tracing::error!("Failed to update rating for {} track(s): {e}", valid_ids.len());
             self.log(format!("DB error updating rating: {e}"));

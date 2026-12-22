@@ -110,6 +110,16 @@ mod tests {
         assert_eq!(reloaded[0].added_unix_secs, 1700000100);
         assert_eq!(reloaded[0].last_played_unix_secs, Some(played_ts));
 
+        db.increment_play_count_at(tid, 1700002222).unwrap();
+        let reloaded2 = db.load_all_tracks().unwrap();
+        assert_eq!(reloaded2[0].play_count, 5);
+        assert_eq!(reloaded2[0].last_played_unix_secs, Some(1700002222));
+
+        db.reset_tracks_play_count_batch(&[tid]).unwrap();
+        let reset = db.load_all_tracks().unwrap();
+        assert_eq!(reset[0].play_count, 0);
+        assert_eq!(reset[0].last_played_unix_secs, None);
+
         assert_eq!(db.load_lyrics_cache(tid).unwrap(), None);
         db.save_lyrics_cache(tid, "[00:01.00]Test line").unwrap();
         assert_eq!(

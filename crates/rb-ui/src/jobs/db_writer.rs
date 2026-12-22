@@ -8,7 +8,11 @@ use tracing::{error, warn};
 
 pub(crate) enum DbWriteMsg {
     SavePlaylist(Playlist),
-    IncrementPlayCount(TrackId),
+    IncrementPlayCount {
+        track_id: TrackId,
+        played_at_unix: i64,
+    },
+    ResetTracksPlayCount(Vec<TrackId>),
     SetTracksRating(Vec<TrackId>, Option<u8>),
     RemoveLibraryRoot {
         root: PathBuf,
@@ -60,9 +64,26 @@ pub(crate) fn spawn_playlist_writer(
                                 )));
                             }
                         }
-                        DbWriteMsg::IncrementPlayCount(tid) => {
-                            if let Err(e) = db.increment_play_count(tid) {
-                                warn!("Failed to increment play_count for track {}: {e}", tid.0);
+                        DbWriteMsg::IncrementPlayCount {
+                            track_id,
+                            played_at_unix,
+                        } => {
+                            if let Err(e) = db.increment_play_count_at(track_id, played_at_unix) {
+                                warn!(
+                                    "Failed to increment play_count for track {}: {e}",
+                                    track_id.0
+                                );
+                            }
+                        }
+                        DbWriteMsg::ResetTracksPlayCount(ids) => {
+                            if let Err(e) = db.reset_tracks_play_count_batch(&ids) {
+                                error!(
+                                    "Failed to reset play_count for {} track(s): {e}",
+                                    ids.len()
+                                );
+                                let _ = bg_tx.send(BgJobMsg::Warning(format!(
+                                    "Failed to reset play count: {e}"
+                                )));
                             }
                         }
                         DbWriteMsg::SetTracksRating(ids, rating) => {

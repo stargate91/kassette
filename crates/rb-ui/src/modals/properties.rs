@@ -447,7 +447,12 @@ fn draw_properties_contents(
 
         if track_count == 1 {
             draw_tech_row(ui, "Play Count", &mut |ui| {
-                ui.label(first_track.play_count.to_string());
+                ui.horizontal(|ui| {
+                    ui.label(first_track.play_count.to_string());
+                    if first_track.play_count > 0 && ui.small_button("Reset").clicked() {
+                        action.tools.reset_play_count = Some(vec![first_track.id]);
+                    }
+                });
             });
             draw_tech_row(ui, "Path", &mut |ui| {
                 ui.add(wrapped_prop_label(

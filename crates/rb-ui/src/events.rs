@@ -7,7 +7,7 @@ use rb_core::PlaybackState;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::path::PathBuf;
 use std::time::Instant;
-use tracing::{error, warn};
+use tracing::error;
 
 /// Polls single-instance IPC, system tray, OS media keys, audio engine events, and FS watcher.
 pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
@@ -17,6 +17,16 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     poll_audio_events(app, ctx);
 
     let st = app.audio.metrics.state();
+    if st == PlaybackState::Stopped {
+        app.playback.play_tracker.on_stop_or_clear();
+        app.refresh_active_autoplaylist_if_stale();
+    } else if let Some(tid) = app
+        .playback
+        .play_tracker
+        .tick(st, app.playback.abx_playback_active)
+    {
+        app.record_track_play(tid);
+    }
     app.scrobble_tracker.tick(
         st,
         app.playback.abx_playback_active,
@@ -114,6 +124,7 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if app.playback.abx_playback_active {
                     continue;
                 }
+                app.refresh_active_autoplaylist_if_stale();
                 app.playback
                     .on_track_started(tid, &app.playlist.visible_track_ids);
                 if app.playback.cursor_follows_playback
@@ -123,37 +134,14 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                     app.playlist.scroll_to_row = Some((row, None));
                 }
                 app.lyrics.last_scrolled = None;
-                let now_unix = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let persisted = if let Some(ref tx) = app.db_writer_tx {
-                    match tx.send(crate::jobs::DbWriteMsg::IncrementPlayCount(tid)) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            warn!(
-                                "DB background writer channel closed during play count increment; falling back to synchronous write: {e}"
-                            );
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-                let ok_db = persisted
-                    || match app.db.increment_play_count(tid) {
-                        Ok(_) => true,
-                        Err(e) => {
-                            warn!("Failed to increment play_count for track {}: {e}", tid.0);
-                            false
-                        }
-                    };
-                if ok_db {
-                    app.catalog.increment_play_count_in_memory(tid, now_unix);
-                }
                 app.ensure_waveform(tid);
                 app.ensure_dock_artwork(tid);
                 if let Some(t) = app.get_track(tid).cloned() {
+                    app.playback.play_tracker.on_track_started(
+                        tid,
+                        t.effective_duration_ms(),
+                        t.is_stream(),
+                    );
                     app.scrobble_tracker.on_track_started(
                         &t,
                         &app.lastfm,
@@ -204,6 +192,7 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if app.playback.on_track_finished_stop_check() {
                     app.scrobble_tracker
                         .on_stop_or_clear(&app.lastfm, app.scrobble_tx.as_ref());
+                    app.refresh_active_autoplaylist_if_stale();
                     app.log("Stopped playback (Stop After Current).");
                 }
             }

@@ -1,15 +1,92 @@
 use crate::KassetteApp;
 use crate::playback_order::{build_shuffle_order, mix_seed, next_index_for_order};
 use rb_audio::AudioCommand;
-use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
+use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track, TrackId};
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::time::Instant;
+
+const PLAY_COUNT_THRESHOLD_PCT: u64 = 50;
+const MIN_PLAY_COUNT_WAIT_MS: u64 = 3_000;
+const MAX_PLAY_COUNT_WAIT_MS: u64 = 240_000;
+const STREAM_PLAY_COUNT_WAIT_MS: u64 = 30_000;
+
+pub(crate) fn compute_play_count_threshold_ms(duration_ms: u64, is_stream: bool) -> u64 {
+    if is_stream || duration_ms == 0 {
+        return STREAM_PLAY_COUNT_WAIT_MS;
+    }
+    let half = duration_ms.saturating_mul(PLAY_COUNT_THRESHOLD_PCT) / 100;
+    half.clamp(MIN_PLAY_COUNT_WAIT_MS.min(duration_ms), MAX_PLAY_COUNT_WAIT_MS)
+}
+
+#[derive(Debug, Clone)]
+struct ActivePlaySession {
+    track_id: TrackId,
+    listened_ms: u64,
+    threshold_ms: u64,
+    counted: bool,
+}
+
+/// Tracks active listening time so `play_count` increments after a real listening threshold
+/// instead of on instant track start/skip.
+#[derive(Default)]
+pub(crate) struct PlayCountTracker {
+    active: Option<ActivePlaySession>,
+    last_tick: Option<Instant>,
+}
+
+impl PlayCountTracker {
+    pub(crate) fn on_track_started(&mut self, track_id: TrackId, duration_ms: u64, is_stream: bool) {
+        self.last_tick = Some(Instant::now());
+        self.active = Some(ActivePlaySession {
+            track_id,
+            listened_ms: 0,
+            threshold_ms: compute_play_count_threshold_ms(duration_ms, is_stream),
+            counted: false,
+        });
+    }
+
+    pub(crate) fn tick(&mut self, state: PlaybackState, abx_active: bool) -> Option<TrackId> {
+        let now = Instant::now();
+        let dt_ms = self
+            .last_tick
+            .replace(now)
+            .map(|prev| now.saturating_duration_since(prev).as_millis() as u64)
+            .unwrap_or(0)
+            .min(1000);
+        self.advance_ms(state, abx_active, dt_ms)
+    }
+
+    pub(crate) fn advance_ms(
+        &mut self,
+        state: PlaybackState,
+        abx_active: bool,
+        dt_ms: u64,
+    ) -> Option<TrackId> {
+        if state != PlaybackState::Playing || abx_active {
+            return None;
+        }
+        let sess = self.active.as_mut()?;
+        sess.listened_ms = sess.listened_ms.saturating_add(dt_ms);
+        if sess.counted || sess.listened_ms < sess.threshold_ms {
+            return None;
+        }
+        sess.counted = true;
+        Some(sess.track_id)
+    }
+
+    pub(crate) fn on_stop_or_clear(&mut self) {
+        self.active = None;
+        self.last_tick = None;
+    }
+}
 
 /// Owns playback transport state, queue, history, shuffle deck, volume, and ReplayGain settings.
 pub(crate) struct PlaybackController {
     pub(crate) playing_track_id: Option<TrackId>,
     pub(crate) playing_row_idx: Option<usize>,
     pub(crate) abx_playback_active: bool,
+    pub(crate) play_tracker: PlayCountTracker,
     pub(crate) play_history: Vec<TrackId>,
     pub(crate) queue: Vec<TrackId>,
     pub(crate) queue_labels: HashMap<TrackId, String>,
@@ -45,6 +122,7 @@ impl PlaybackController {
             playing_track_id: None,
             playing_row_idx: None,
             abx_playback_active: false,
+            play_tracker: PlayCountTracker::default(),
             play_history: Vec::new(),
             queue: Vec::new(),
             queue_labels: HashMap::new(),
@@ -94,6 +172,7 @@ impl PlaybackController {
         self.stop_after_current = false;
         self.playing_track_id = None;
         self.playing_row_idx = None;
+        self.play_tracker.on_stop_or_clear();
     }
 
     pub(crate) fn sync_playing_row(&mut self, visible_track_ids: &[TrackId]) {
@@ -445,6 +524,7 @@ impl KassetteApp {
             .on_stop_or_clear(&self.lastfm, self.scrobble_tx.as_ref());
         self.playback.clear_playing();
         self.audio.send(AudioCommand::Stop);
+        self.refresh_active_autoplaylist_if_stale();
     }
 
     pub(crate) fn toggle_mute(&mut self) {
@@ -621,6 +701,36 @@ mod tests {
         assert_eq!(pc.resolve_next_track_candidate(&visible, None, &index), None);
         assert!(pc.on_track_finished_stop_check());
         assert_eq!(pc.playing_track_id, None);
+    }
+
+    #[test]
+    fn play_count_tracker_requires_threshold_and_ignores_pauses_and_skips() {
+        assert_eq!(compute_play_count_threshold_ms(180_000, false), 90_000);
+        assert_eq!(compute_play_count_threshold_ms(900_000, false), 240_000);
+        assert_eq!(compute_play_count_threshold_ms(4_000, false), 3_000);
+        assert_eq!(compute_play_count_threshold_ms(2_000, false), 2_000);
+        assert_eq!(compute_play_count_threshold_ms(0, true), 30_000);
+
+        let mut tracker = PlayCountTracker::default();
+        tracker.on_track_started(TrackId(1), 10_000, false); // 5s threshold
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 3_000), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Paused, false, 10_000), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, true, 10_000), None);
+        // Skipping early discards without counting:
+        tracker.on_track_started(TrackId(2), 10_000, false);
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 4_000), None);
+        assert_eq!(
+            tracker.advance_ms(PlaybackState::Playing, false, 1_500),
+            Some(TrackId(2))
+        );
+        // Only counts once per session:
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 5_000), None);
+        // Repeating the same track starts a fresh session:
+        tracker.on_track_started(TrackId(2), 10_000, false);
+        assert_eq!(
+            tracker.advance_ms(PlaybackState::Playing, false, 5_000),
+            Some(TrackId(2))
+        );
     }
 
     #[test]

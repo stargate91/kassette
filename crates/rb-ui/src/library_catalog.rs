@@ -341,6 +341,20 @@ impl LibraryCatalog {
             trk.last_played_unix_secs = Some(now_unix);
             self.invalidate_cell_cache_for(tid);
         }
+        self.invalidate_album_cards();
+        self.invalidate_insights();
+    }
+
+    pub(crate) fn reset_play_count_in_memory(&mut self, ids: &[TrackId]) {
+        for &tid in ids {
+            if let Some(&idx) = self.track_index.get(&tid) {
+                let trk = Arc::make_mut(&mut self.tracks[idx]);
+                trk.play_count = 0;
+                trk.last_played_unix_secs = None;
+                self.invalidate_cell_cache_for(tid);
+            }
+        }
+        self.invalidate_album_cards();
         self.invalidate_insights();
     }
 

@@ -16,6 +16,7 @@ pub(crate) struct ToolActions {
     pub(crate) analyze_dr_tracks: Option<(String, Vec<Track>)>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
+    pub(crate) reset_play_count: Option<Vec<TrackId>>,
     pub(crate) save_tags: Option<TagEditDraft>,
     pub(crate) open_file_ops: Option<Vec<Track>>,
     pub(crate) open_converter: Option<Vec<Track>>,
@@ -60,6 +61,9 @@ impl ToolActions {
         }
         if let Some((ids, rating)) = self.set_rating {
             app.set_tracks_rating(&ids, rating);
+        }
+        if let Some(ids) = self.reset_play_count {
+            app.reset_tracks_play_count(&ids);
         }
         if let Some(draft) = self.save_tags {
             let updated: Vec<Track> = draft

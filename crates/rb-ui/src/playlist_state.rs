@@ -178,6 +178,19 @@ impl PlaylistWorkspace {
         self.display_row_offsets = compute_display_row_offsets(&self.display_rows, row_height);
     }
 
+    pub(crate) fn mark_all_autoplaylists_stale(&mut self) {
+        for pl in &self.playlists {
+            if pl.auto_query.is_some() {
+                self.stale_autoplaylists.insert(pl.id);
+            }
+        }
+    }
+
+    pub(crate) fn has_stale_active_autoplaylist(&self) -> bool {
+        self.active_playlist()
+            .is_some_and(|pl| pl.auto_query.is_some() && self.stale_autoplaylists.contains(&pl.id))
+    }
+
     pub(crate) fn refresh_autoplaylists(&mut self, catalog: &LibraryCatalog) {
         self.stale_autoplaylists.clear();
         let active = self.active_idx;
@@ -827,6 +840,12 @@ impl KassetteApp {
 
     pub(crate) fn refresh_autoplaylists(&mut self) {
         self.playlist.refresh_autoplaylists(&self.catalog);
+    }
+
+    pub(crate) fn refresh_active_autoplaylist_if_stale(&mut self) {
+        if self.playlist.has_stale_active_autoplaylist() {
+            self.rebuild_visible_rows();
+        }
     }
 
     pub(crate) fn ensure_autoplaylist_fresh(&mut self, pl_idx: usize) {

@@ -233,6 +233,16 @@ pub(super) fn draw_track_context_menu(
             }
         }
     });
+    let any_played = sel_ids
+        .iter()
+        .any(|id| app.get_track(*id).is_some_and(|t| t.play_count > 0));
+    if ui
+        .add_enabled(any_played, egui::Button::new("Reset Play Count"))
+        .clicked()
+    {
+        action.tools.reset_play_count = Some(sel_ids.clone());
+        ui.close();
+    }
     ui.separator();
     if ui
         .add_enabled(can_reorder, egui::Button::new("Move Up (Alt+Up)"))

@@ -152,7 +152,12 @@ impl KassetteApp {
                 .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
             && let Some(&tid) = self.catalog.path_index.get(p)
         {
-            self.apply_imported_track_ids(vec![tid], target_playlist_idx, "Imported Files");
+            let label = p
+                .file_stem()
+                .or_else(|| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("Imported Files");
+            self.apply_imported_track_ids(vec![tid], target_playlist_idx, label);
             if auto_play_first && !self.playlist.visible_track_ids.is_empty() {
                 self.play_visible_row(0);
             }

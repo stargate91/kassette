@@ -89,12 +89,18 @@ pub(crate) fn show_themed_window(
     }
 
     let title_str = title.into();
+    let max_win = (ctx.content_rect().size() - egui::vec2(32.0, 32.0)).max(egui::vec2(320.0, 240.0));
     let mut win = egui::Window::new(&title_str)
         .title_bar(false)
         .collapsible(false)
         .resizable(resizable)
         .constrain(true)
-        .default_size(default_size)
+        .default_size([
+            default_size[0].min(max_win.x),
+            default_size[1].min(max_win.y),
+        ])
+        .min_size([260.0, 110.0])
+        .max_size(max_win)
         .frame(themed_window_frame(ctx, tokens));
     if let Some(salt) = id_salt {
         win = win.id(egui::Id::unique(salt));
@@ -120,8 +126,8 @@ pub(crate) fn show_themed_window(
                 bottom: 5,
             })
             .show(ui, |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 22.0),
+                ui.set_min_height(22.0);
+                ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         if icon_button(
@@ -156,9 +162,13 @@ pub(crate) fn show_themed_window(
                 );
             });
 
-        let (sep_rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter().rect_filled(sep_rect, 0.0, tokens.border_subtle);
+        let sep_x = ui.max_rect().x_range();
+        let (_, sep_rect) = ui.allocate_space(egui::vec2(0.0, 1.0));
+        ui.painter().hline(
+            sep_x,
+            sep_rect.center().y,
+            egui::Stroke::new(1.0, tokens.border_subtle),
+        );
 
         ui.spacing_mut().item_spacing = prev_spacing;
         egui::Frame::NONE

@@ -11,8 +11,10 @@ use crate::panes::{DragTracksPayload, PendingAction};
 use crate::state::PlaylistDisplayRow;
 use crate::theme::ThemeTokens;
 use eframe::egui;
+use egui::{Color32, Sense};
 use egui_table::{Column, HeaderRow, Table, TableState};
-use table::PlaylistTableDelegate;
+use rb_core::format_duration_ms;
+use table::{PlaylistTableDelegate, format_col0_into};
 
 pub(crate) fn show_playlist_view(
     app: &mut KassetteApp,
@@ -44,7 +46,7 @@ pub(crate) fn show_playlist_view(
     let pointer_in_table = ui.rect_contains_pointer(table_drop_rect);
 
     if pointer_in_table
-        && active_is_manual
+        && action.playlist.drop_tracks_to_playlist.is_none()
         && let Some(payload) = egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
         && payload.source_playlist_idx != Some(app.playlist.active_idx)
     {
@@ -57,8 +59,8 @@ pub(crate) fn show_playlist_view(
         if ui.input(|i| i.pointer.any_released())
             && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
         {
-            action.playlist.drop_tracks_to_playlist =
-                Some((Some(app.playlist.active_idx), taken.track_ids.clone()));
+            let target = active_is_manual.then_some(app.playlist.active_idx);
+            action.playlist.drop_tracks_to_playlist = Some((target, taken.track_ids.clone()));
         }
     }
     if pointer_in_table {
@@ -108,7 +110,7 @@ pub(crate) fn show_playlist_view(
             Column::new(range.clamp(c.width))
                 .range(range)
                 .id(playlist_col_id(i))
-                .resizable(true)
+                .resizable(false)
         })
         .collect();
 
@@ -144,6 +146,7 @@ pub(crate) fn show_playlist_view(
         table_x_range: (table_drop_rect.left(), table_drop_rect.right()),
         last_eval_row: None,
         col0_buf: String::with_capacity(16),
+        header_dividers: Vec::with_capacity(app.columns.len()),
     };
 
     let mut table = Table::new()
@@ -160,22 +163,54 @@ pub(crate) fn show_playlist_view(
     table.show(ui, &mut delegate);
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
-    // Sync user column resizing back into ColumnSpec only when pointer interacted near the table.
-    let pointer_interacted = ui.input(|i| {
-        i.pointer.any_released() || (pointer_in_table && i.pointer.any_down())
-    });
-    if pointer_interacted && let Some(tstate) = TableState::load(ui.ctx(), table_id) {
-        let mut updates = Vec::new();
-        for (idx, spec) in app.columns.iter().enumerate() {
-            if let Some(cs) = tstate.columns.get(&playlist_col_id(idx))
-                && (cs.width - spec.width).abs() > 0.5
-            {
-                updates.push((idx, cs.width));
+    // Column resizing is restricted exclusively to the top header row dividers;
+    // double-clicking a header divider auto-fits the column to its widest element.
+    let grab_r = ui.style().interaction.resize_grab_radius_side.max(4.0);
+    let mut updates = Vec::new();
+    for &(col_nr, mut x, yrange) in &delegate.header_dividers {
+        let Some(spec) = app.columns.get(col_nr) else {
+            continue;
+        };
+        let range = playlist_col_range(col_nr);
+        let line_rect =
+            egui::Rect::from_x_y_ranges(x..=x, yrange).expand2(egui::Vec2::new(grab_r, 0.0));
+        let resize_id = table_id.with(playlist_col_id(col_nr)).with("hdr_resize");
+        let resize_resp = ui.interact(line_rect, resize_id, Sense::click_and_drag());
+
+        if resize_resp.double_clicked() {
+            let fit_w = compute_auto_fit_column_width(app, ui, col_nr);
+            if (fit_w - spec.width).abs() > 0.25 {
+                updates.push((col_nr, fit_w));
+                x += fit_w - spec.width;
+            }
+        } else if resize_resp.dragged()
+            && let Some(pointer) = ui.pointer_latest_pos()
+        {
+            let new_w = range.clamp(spec.width + pointer.x - x);
+            if (new_w - spec.width).abs() > 0.25 {
+                updates.push((col_nr, new_w));
+                x += new_w - spec.width;
             }
         }
-        if !updates.is_empty() {
-            action.playlist.sync_col_widths = Some(updates);
+
+        let dragging_something_else = app.playlist.dragging_col.is_some()
+            || (!resize_resp.is_pointer_button_down_on()
+                && ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed()));
+        let resize_hover = resize_resp.hovered() && !dragging_something_else;
+        if resize_hover || resize_resp.is_pointer_button_down_on() {
+            ui.set_cursor_icon(egui::CursorIcon::ResizeColumn);
         }
+        let stroke = if resize_resp.is_pointer_button_down_on() {
+            egui::Stroke::new(2.0, tokens.accent)
+        } else if resize_hover {
+            egui::Stroke::new(1.5, tokens.accent.gamma_multiply(0.8))
+        } else {
+            egui::Stroke::new(1.0, tokens.border_subtle)
+        };
+        ui.painter().vline(x, yrange, stroke);
+    }
+    if !updates.is_empty() {
+        action.playlist.sync_col_widths = Some(updates);
     }
 
     if app.playlist.dragging_row.is_some()
@@ -204,6 +239,199 @@ pub(crate) fn playlist_col_range(col_idx: usize) -> egui::Rangef {
     }
 }
 
+fn approx_text_weight(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            'i' | 'l' | 'I' | '1' | '.' | ',' | ':' | ';' | '|' | '!' | '\'' | ' ' | '-' => 1,
+            'W' | 'M' | 'w' | 'm' | '@' | '%' | '#' => 3,
+            c if !c.is_ascii() => 3,
+            _ => 2,
+        })
+        .sum()
+}
+
+pub(crate) fn compute_auto_fit_column_width(
+    app: &KassetteApp,
+    ui: &egui::Ui,
+    col_nr: usize,
+) -> f32 {
+    let Some(col) = app.columns.get(col_nr) else {
+        return playlist_col_range(col_nr).min;
+    };
+
+    let item_spacing = ui.spacing().item_spacing.x;
+    let header_font = egui::TextStyle::Small.resolve(ui.style());
+    let body_font = egui::FontSelection::Default.resolve(ui.style());
+    let mono_small_font = egui::FontId::new(header_font.size, egui::FontFamily::Monospace);
+
+    measure_auto_fit_column_width(
+        col_nr,
+        col,
+        app.compiled_cols.get(col_nr).and_then(|o| o.as_ref()),
+        &app.playlist,
+        &app.catalog,
+        &app.playback,
+        ui,
+        item_spacing,
+        header_font,
+        body_font,
+        mono_small_font,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_auto_fit_column_width(
+    col_nr: usize,
+    col: &crate::ColumnSpec,
+    compiled_tf: Option<&rb_titlefmt::TitleFormat>,
+    playlist: &crate::playlist_state::PlaylistWorkspace,
+    catalog: &crate::library_catalog::LibraryCatalog,
+    playback: &crate::playback::PlaybackController,
+    ui: &egui::Ui,
+    item_spacing: f32,
+    header_font: egui::FontId,
+    body_font: egui::FontId,
+    mono_small_font: egui::FontId,
+) -> f32 {
+    const CELL_H_PAD: f32 = 14.0;
+    let range = playlist_col_range(col_nr);
+
+    let mut max_w = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(col.title.clone(), header_font.clone(), Color32::WHITE)
+            .size()
+            .x
+    }) + CELL_H_PAD;
+    if playlist.sort_col.is_some_and(|(c, _)| c == col_nr) {
+        max_w += 11.0 + item_spacing;
+    }
+
+    if col_nr == 0 {
+        let mut buf = String::with_capacity(16);
+        let mut best_text = String::new();
+        let mut best_weight = 0_usize;
+        let mut playing_text: Option<String> = None;
+
+        for (row_idx, &tid) in playlist.visible_track_ids.iter().enumerate() {
+            let is_playing = playback.playing_track_id == Some(tid);
+            let txt = format_col0_into(playback, row_idx, tid, is_playing, &mut buf);
+            if is_playing {
+                playing_text = Some(txt.to_string());
+            } else {
+                let w = approx_text_weight(txt);
+                if w >= best_weight {
+                    best_weight = w;
+                    best_text.clear();
+                    best_text.push_str(txt);
+                }
+            }
+        }
+        ui.fonts_mut(|fonts| {
+            if !best_text.is_empty() {
+                let tw = fonts
+                    .layout_no_wrap(best_text, mono_small_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                max_w = max_w.max(tw + CELL_H_PAD);
+            }
+            if let Some(pt) = playing_text {
+                let mut pw = 11.0 + CELL_H_PAD;
+                if !pt.is_empty() {
+                    pw += item_spacing
+                        + fonts
+                            .layout_no_wrap(pt, mono_small_font, Color32::WHITE)
+                            .size()
+                            .x;
+                }
+                max_w = max_w.max(pw);
+            }
+        });
+        return range.clamp(max_w.ceil());
+    }
+
+    if col.pattern.trim().eq_ignore_ascii_case("%rating_stars%") {
+        return range.clamp(max_w.max(82.0).ceil());
+    }
+
+    if let Some(tf) = compiled_tf {
+        let mut eval_buf = String::with_capacity(128);
+        let mut candidates: Vec<(usize, String)> = Vec::new();
+        let mut min_cand_weight = 0_usize;
+
+        for &tid in &playlist.visible_track_ids {
+            let Some(track) = catalog.get(tid) else {
+                continue;
+            };
+            tf.evaluate_into(track, &mut eval_buf);
+            if eval_buf.is_empty() {
+                continue;
+            }
+            let w = approx_text_weight(&eval_buf);
+            if (candidates.len() < 64 || w >= min_cand_weight)
+                && !candidates.iter().any(|(_, s)| s == &eval_buf)
+            {
+                candidates.push((w, eval_buf.clone()));
+                if candidates.len() > 96 {
+                    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+                    candidates.truncate(64);
+                    min_cand_weight = candidates.last().map(|x| x.0).unwrap_or(0);
+                }
+            }
+        }
+
+        ui.fonts_mut(|fonts| {
+            for (_, text) in candidates {
+                let tw = fonts
+                    .layout_no_wrap(text, body_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                max_w = max_w.max(tw + CELL_H_PAD);
+            }
+            if col_nr == 1 && playlist.group_by_album {
+                for row in &playlist.display_rows {
+                    if let PlaylistDisplayRow::GroupHeader {
+                        artist,
+                        album,
+                        date,
+                        codec,
+                        track_rows,
+                        total_ms,
+                        ..
+                    } = row
+                    {
+                        let title_line = if date.is_empty() {
+                            format!("{artist} — {album}")
+                        } else {
+                            format!("{artist} — {album} [{date}]")
+                        };
+                        let title_w = fonts
+                            .layout_no_wrap(title_line, body_font.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                            + 16.0
+                            + item_spacing
+                            + CELL_H_PAD;
+                        let sub_line = format!(
+                            "{} tracks · {} · {}",
+                            track_rows.len(),
+                            format_duration_ms(*total_ms),
+                            codec
+                        );
+                        let sub_w = fonts
+                            .layout_no_wrap(sub_line, header_font.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                            + CELL_H_PAD;
+                        max_w = max_w.max(title_w).max(sub_w);
+                    }
+                }
+            }
+        });
+    }
+
+    range.clamp(max_w.ceil())
+}
+
 /// Writes `columns` widths directly into `egui_table::TableState` with `needs_refit = false`
 /// so adding/reordering/resetting columns preserves their configured widths instead of triggering
 /// an `auto_size` pass.
@@ -230,6 +458,33 @@ pub(crate) fn sync_playlist_table_state(
 mod tests {
     use super::*;
     use crate::ColumnSpec;
+    use crate::library_catalog::LibraryCatalog;
+    use crate::playback::PlaybackController;
+    use crate::playlist_state::PlaylistWorkspace;
+    use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
+    use std::path::PathBuf;
+
+    fn make_track(id: i64, title: &str) -> Track {
+        let mut tags = TagMap::new();
+        tags.set_single("TITLE", title.to_string());
+        Track {
+            id: TrackId(id),
+            path: PathBuf::from(format!("/music/{id}.flac")),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        }
+    }
 
     #[test]
     fn sync_playlist_table_state_preserves_widths_without_refit() {
@@ -248,6 +503,108 @@ mod tests {
             assert!((cs.width - col.width).abs() < 0.01);
             assert!(!cs.needs_refit);
         }
+    }
+
+    #[test]
+    fn auto_fit_column_width_fits_longest_track_value_and_clamps() {
+        let t_short = make_track(1, "Hi");
+        let t_long = make_track(
+            2,
+            "An Exceptionally Long Track Title For Auto Fit Width Measurement",
+        );
+        let catalog = LibraryCatalog::new(vec![t_short, t_long], vec![PathBuf::from("/music")]);
+        let mut pl_ws = PlaylistWorkspace::new(
+            vec![Playlist {
+                id: PlaylistId(1),
+                name: "Main".into(),
+                tracks: vec![TrackId(1), TrackId(2)],
+                active_index: None,
+                auto_query: None,
+            }],
+            false,
+            Default::default(),
+        );
+        pl_ws.visible_track_ids = vec![TrackId(1), TrackId(2)];
+        let playback = PlaybackController::new(
+            rb_core::ReplayGainMode::Off,
+            0.0,
+            false,
+            rb_core::PlaybackOrder::Default,
+            1.0,
+            false,
+            false,
+        );
+
+        let col_title = ColumnSpec {
+            title: "Title".into(),
+            pattern: "%title%".into(),
+            width: 80.0,
+        };
+        let col_rating = ColumnSpec {
+            title: "Rating".into(),
+            pattern: "%rating_stars%".into(),
+            width: 50.0,
+        };
+        let tf_title = rb_titlefmt::TitleFormat::compile(&col_title.pattern).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut measured_long = 0.0_f32;
+        let mut measured_short = 0.0_f32;
+        let mut measured_rating = 0.0_f32;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let item_spacing = ui.spacing().item_spacing.x;
+            let header_font = egui::TextStyle::Small.resolve(ui.style());
+            let body_font = egui::FontSelection::Default.resolve(ui.style());
+            let mono_small_font =
+                egui::FontId::new(header_font.size, egui::FontFamily::Monospace);
+
+            measured_long = measure_auto_fit_column_width(
+                1,
+                &col_title,
+                Some(&tf_title),
+                &pl_ws,
+                &catalog,
+                &playback,
+                ui,
+                item_spacing,
+                header_font.clone(),
+                body_font.clone(),
+                mono_small_font.clone(),
+            );
+            measured_rating = measure_auto_fit_column_width(
+                2,
+                &col_rating,
+                None,
+                &pl_ws,
+                &catalog,
+                &playback,
+                ui,
+                item_spacing,
+                header_font.clone(),
+                body_font.clone(),
+                mono_small_font.clone(),
+            );
+
+            pl_ws.visible_track_ids = vec![TrackId(1)];
+            measured_short = measure_auto_fit_column_width(
+                1,
+                &col_title,
+                Some(&tf_title),
+                &pl_ws,
+                &catalog,
+                &playback,
+                ui,
+                item_spacing,
+                header_font,
+                body_font,
+                mono_small_font,
+            );
+        });
+        out.textures_delta.clear();
+
+        assert!(measured_long > measured_short + 150.0);
+        assert!(measured_short >= playlist_col_range(1).min);
+        assert!(measured_rating >= 82.0);
     }
 }
 

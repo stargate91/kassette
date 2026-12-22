@@ -113,6 +113,10 @@ impl PlaylistActions {
                     col.width = w;
                 }
             }
+            if let Some(tid) = app.playlist_table_id {
+                crate::panes::playlist::sync_playlist_table_state(ctx, tid, &app.columns);
+            }
+            ctx.request_repaint();
         }
         if let Some(idx) = self.delete_playlist
             && app.playlist.playlists.len() > 1

@@ -48,6 +48,7 @@ pub(crate) fn show_album_grid(
         let search_resp = ui.add_sized(
             [filter_w, 22.0],
             egui::TextEdit::singleline(&mut app.browser.search_query)
+                .id(egui::Id::unique("album_grid_filter"))
                 .hint_text("Filter albums / artists..."),
         );
         if search_resp.changed() {

@@ -60,9 +60,9 @@ pub(crate) fn show_properties_window(
         title,
         &mut is_open,
         tokens,
-        [560.0, 560.0],
+        [580.0, 560.0],
         true,
-        Some("kassette_properties_modal"),
+        Some("kassette_properties_dialog"),
         |ui| {
             close_after = draw_properties_contents(app, &mut action, *tokens, ui, &target_ids);
         },
@@ -160,7 +160,9 @@ fn draw_properties_contents(
     }
     ui.separator();
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
         let content_w = ui.available_width();
         let meta_rev = app.catalog.metadata_rev();
         let art_rev = app.artwork_cache.borrow().loaded_rev();
@@ -227,7 +229,7 @@ fn draw_properties_contents(
         let label_w = summary.label_w;
 
         if let Some(ref mut draft) = app.tag_draft {
-            let field_w = (content_w - label_w - 48.0).max(180.0);
+            let field_w = (content_w - label_w - 48.0).max(160.0);
 
             egui::Grid::new("tag_edit_grid")
                 .num_columns(3)
@@ -283,17 +285,22 @@ fn draw_properties_contents(
                     [label_w, 20.0],
                     egui::TextEdit::singleline(&mut draft.new_key).hint_text("CUSTOM_KEY"),
                 );
-                let val_w = (ui.available_width() - 68.0).max(120.0);
-                ui.add_sized(
-                    [val_w, 20.0],
-                    egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
-                );
-                if ui
-                    .add_enabled(!draft.new_key.trim().is_empty(), egui::Button::new("+ Field"))
-                    .clicked()
-                {
-                    draft.add_custom_field();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            !draft.new_key.trim().is_empty(),
+                            egui::Button::new("+ Field"),
+                        )
+                        .clicked()
+                    {
+                        draft.add_custom_field();
+                    }
+                    let val_w = (ui.available_width() - ui.spacing().item_spacing.x).max(100.0);
+                    ui.add_sized(
+                        [val_w, 20.0],
+                        egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
+                    );
+                });
             });
         }
 
@@ -402,9 +409,11 @@ fn draw_properties_contents(
         ui.separator();
         let total_ms = summary.total_ms;
         let common_rating = summary.common_rating;
+        let prop_val_max_w = (content_w - 140.0).max(160.0);
         egui::Grid::new("tech_props_grid")
             .num_columns(2)
             .striped(true)
+            .max_col_width(prop_val_max_w)
             .show(ui, |ui| {
                 ui.strong("Rating");
                 if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
@@ -422,12 +431,18 @@ fn draw_properties_contents(
                     ui.end_row();
 
                     ui.strong("Path");
-                    ui.add(egui::Label::new(first_track.path.to_string_lossy().as_ref()).wrap());
+                    ui.add(wrapped_prop_label(
+                        ui,
+                        first_track.path.to_string_lossy().as_ref(),
+                        prop_val_max_w,
+                        tokens.text_primary,
+                    ));
                     ui.end_row();
 
                     ui.strong("Audio");
-                    ui.add(
-                        egui::Label::new(format!(
+                    ui.add(wrapped_prop_label(
+                        ui,
+                        &format!(
                             "{} | {} Hz | {} ch{}",
                             first_track.audio.codec,
                             first_track.audio.sample_rate,
@@ -437,9 +452,10 @@ fn draw_properties_contents(
                                 .bitrate_kbps
                                 .map(|b| format!(" | {b} kbps"))
                                 .unwrap_or_default()
-                        ))
-                        .wrap(),
-                    );
+                        ),
+                        prop_val_max_w,
+                        tokens.text_primary,
+                    ));
                     ui.end_row();
 
                     if let Some(g) = first_track.replay_gain.track_gain_db {
@@ -470,5 +486,24 @@ fn draw_properties_contents(
             });
     });
     close_modal
+}
+
+fn wrapped_prop_label(
+    ui: &egui::Ui,
+    text: &str,
+    max_width: f32,
+    color: egui::Color32,
+) -> egui::Label {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_string(),
+        egui::TextFormat {
+            font_id: egui::TextStyle::Body.resolve(ui.style()),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = max_width;
+    job.wrap.break_anywhere = true;
+    egui::Label::new(job).wrap()
 }
 

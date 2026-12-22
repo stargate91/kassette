@@ -345,6 +345,7 @@ pub(crate) fn show_album_list(
             .add_sized(
                 [(ui.available_width() - 32.0).max(60.0), 22.0],
                 egui::TextEdit::singleline(&mut app.browser.search_query)
+                    .id(egui::Id::unique("library_tree_filter"))
                     .hint_text("Filter library..."),
             )
             .on_hover_text("Filter by text or titleformat query (e.g. %artist% HAS ...)");

@@ -16,7 +16,11 @@ pub(super) fn draw_playlist_tab_bar(
     os_hovered: bool,
     os_dropped: &[PathBuf],
 ) {
-    ui.horizontal_wrapped(|ui| {
+    let bar_full_left = ui.cursor().left();
+    let bar_full_right = ui.max_rect().right();
+    let mut manual_tab_hit = false;
+    let mut plus_hovered = false;
+    let bar_resp = ui.horizontal_wrapped(|ui| {
         let pl_count = app.playlist.playlists.len();
         for (idx, pl) in app.playlist.playlists.iter().enumerate() {
             let is_auto = pl.auto_query.is_some();
@@ -58,8 +62,12 @@ pub(super) fn draw_playlist_tab_bar(
                 }
             }
 
-            // Internal DragTracksPayload drop onto manual playlist tabs (or OS file drop onto any tab)
+            // Internal DragTracksPayload drop onto manual playlist tabs (or OS file drop)
+            let over_tab = ui.rect_contains_pointer(resp.rect);
             if !is_auto {
+                if over_tab {
+                    manual_tab_hit = true;
+                }
                 if let Some(payload) = resp.dnd_hover_payload::<DragTracksPayload>()
                     && payload.source_playlist_idx != Some(idx)
                 {
@@ -76,19 +84,19 @@ pub(super) fn draw_playlist_tab_bar(
                     action.playlist.drop_tracks_to_playlist =
                         Some((Some(idx), payload.track_ids.clone()));
                 }
-            }
-            if ui.rect_contains_pointer(resp.rect) {
-                if os_hovered {
-                    ui.painter().rect_stroke(
-                        resp.rect,
-                        4.0,
-                        egui::Stroke::new(2.0, tokens.accent),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-                if !os_dropped.is_empty() {
-                    let target = (!is_auto).then_some(idx);
-                    action.playlist.drop_os_paths_to_playlist = Some((target, os_dropped.to_vec()));
+                if over_tab {
+                    if os_hovered {
+                        ui.painter().rect_stroke(
+                            resp.rect,
+                            4.0,
+                            egui::Stroke::new(2.0, tokens.accent),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    if !os_dropped.is_empty() {
+                        action.playlist.drop_os_paths_to_playlist =
+                            Some((Some(idx), os_dropped.to_vec()));
+                    }
                 }
             }
             resp.context_menu(|ui| {
@@ -145,8 +153,9 @@ pub(super) fn draw_playlist_tab_bar(
         if plus_resp.clicked() {
             action.playlist.new_playlist = true;
         }
+        plus_hovered = ui.rect_contains_pointer(plus_resp.rect);
         if plus_resp.dnd_hover_payload::<DragTracksPayload>().is_some()
-            || (os_hovered && ui.rect_contains_pointer(plus_resp.rect))
+            || (os_hovered && plus_hovered)
         {
             ui.painter().rect_stroke(
                 plus_resp.rect,
@@ -157,7 +166,7 @@ pub(super) fn draw_playlist_tab_bar(
         }
         if let Some(payload) = plus_resp.dnd_release_payload::<DragTracksPayload>() {
             action.playlist.drop_tracks_to_playlist = Some((None, payload.track_ids.clone()));
-        } else if !os_dropped.is_empty() && ui.rect_contains_pointer(plus_resp.rect) {
+        } else if !os_dropped.is_empty() && plus_hovered {
             action.playlist.drop_os_paths_to_playlist = Some((None, os_dropped.to_vec()));
         }
 
@@ -188,6 +197,7 @@ pub(super) fn draw_playlist_tab_bar(
             let search_resp = ui.add_sized(
                 [filter_w, 22.0],
                 egui::TextEdit::singleline(&mut app.playlist.search_query)
+                    .id(egui::Id::unique("playlist_quick_filter"))
                     .hint_text("Filter playlist (Ctrl+F)..."),
             );
             if app.browser.focus_search_requested {
@@ -205,5 +215,33 @@ pub(super) fn draw_playlist_tab_bar(
             paint_icon(ui.painter(), ico_r, IconKind::Search, tokens.text_muted);
         });
     });
+
+    // Dropping tracks/files anywhere on the playlist tab row outside a manual playlist tab
+    // automatically creates a new playlist for them.
+    let bar_rect = egui::Rect::from_min_max(
+        Pos2::new(bar_full_left, bar_resp.response.rect.top()),
+        Pos2::new(bar_full_right, bar_resp.response.rect.bottom()),
+    );
+    if !manual_tab_hit && ui.rect_contains_pointer(bar_rect) {
+        let drag_active = egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx()).is_some();
+        if !plus_hovered && (drag_active || os_hovered) {
+            ui.painter().rect_stroke(
+                bar_rect.shrink(1.0),
+                4.0,
+                egui::Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if action.playlist.drop_tracks_to_playlist.is_none()
+            && drag_active
+            && ui.input(|i| i.pointer.any_released())
+            && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
+        {
+            action.playlist.drop_tracks_to_playlist = Some((None, taken.track_ids.clone()));
+        }
+        if action.playlist.drop_os_paths_to_playlist.is_none() && !os_dropped.is_empty() {
+            action.playlist.drop_os_paths_to_playlist = Some((None, os_dropped.to_vec()));
+        }
+    }
 }
 

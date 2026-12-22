@@ -22,6 +22,7 @@ pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) table_x_range: (f32, f32),
     pub(super) last_eval_row: Option<(TrackId, Arc<Vec<Vec<StyledSpan>>>)>,
     pub(super) col0_buf: String,
+    pub(super) header_dividers: Vec<(usize, f32, egui::Rangef)>,
 }
 
 impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
@@ -46,13 +47,20 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         );
         // Leave the column edge resize grab zone unobstructed while letting the header body
         // be clicked to sort or dragged to reposition columns.
-        let edge_pad = ui.style().interaction.resize_grab_radius_side + 1.0;
+        let edge_pad = ui.style().interaction.resize_grab_radius_side.max(4.0) + 1.0;
         let drag_left = if col_nr > 0 {
             (rect.left() + edge_pad).min(rect.center().x)
         } else {
             rect.left()
         };
         let drag_right = (rect.right() - edge_pad).max(rect.center().x);
+        if !ui.is_sizing_pass() {
+            let clip = ui.clip_rect();
+            if rect.right() >= clip.left() - 0.5 && rect.right() <= clip.right() + 0.5 {
+                self.header_dividers
+                    .push((col_nr, rect.right(), rect.y_range()));
+            }
+        }
         let drag_rect = Rect::from_min_max(
             Pos2::new(drag_left, rect.top()),
             Pos2::new(drag_right, rect.bottom()),
@@ -204,7 +212,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         });
 
         let col0_text: &str = if cell.col_nr == 0 {
-            format_col0_into(self.app, row_idx, tid, is_playing, &mut self.col0_buf)
+            format_col0_into(&self.app.playback, row_idx, tid, is_playing, &mut self.col0_buf)
         } else {
             ""
         };
@@ -274,14 +282,14 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     }
 }
 
-fn format_col0_into<'a>(
-    app: &'a KassetteApp,
+pub(super) fn format_col0_into<'a>(
+    playback: &'a crate::playback::PlaybackController,
     row_idx: usize,
     tid: TrackId,
     is_playing: bool,
     buf: &'a mut String,
 ) -> &'a str {
-    if let Some(q_lbl) = app.playback.queue_label(tid) {
+    if let Some(q_lbl) = playback.queue_label(tid) {
         q_lbl
     } else if is_playing {
         ""

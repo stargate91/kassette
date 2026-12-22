@@ -29,7 +29,7 @@ fn apply_track_batch_context(
         }
         AlbumContextAction::SendToCurrent | AlbumContextAction::AddToCurrent => {
             let replace = matches!(kind, AlbumContextAction::SendToCurrent);
-            if !app.add_tracks_to_playlist_idx(app.active_playlist_idx, ids.clone(), replace) {
+            if !app.add_tracks_to_playlist_idx(app.playlist.active_idx, ids.clone(), replace) {
                 app.create_playlist_with_tracks(label, ids);
             }
         }
@@ -61,11 +61,10 @@ impl LibraryActions {
             app.log("Library folders can only be added in Preferences -> Media Library.");
         }
         if let Some(mode) = self.library_view_mode
-            && mode != app.library_view_mode
+            && mode != app.browser.view_mode
         {
-            app.library_view_mode = mode;
-            app.library_node_filter = None;
-            app.album_filter = None;
+            app.browser.view_mode = mode;
+            app.playlist.clear_browse_filters();
             app.catalog.invalidate_album_tree();
             app.rebuild_visible_rows();
         }
@@ -74,22 +73,22 @@ impl LibraryActions {
             if filter.is_some() {
                 app.clear_library_browse_filters();
             }
-            app.album_filter = filter;
-            app.pending_playlist_filter_at = None;
+            app.playlist.album_filter = filter;
+            app.playlist.pending_filter_at = None;
             app.rebuild_visible_rows();
             filter_rebuilt = true;
         } else if let Some(node_filter) = self.library_node_filter {
             if node_filter.is_some() {
                 app.clear_library_browse_filters();
             }
-            app.library_node_filter = node_filter;
-            app.pending_playlist_filter_at = None;
+            app.playlist.library_node_filter = node_filter;
+            app.playlist.pending_filter_at = None;
             app.rebuild_visible_rows();
             filter_rebuilt = true;
         }
         if let Some((key, tid)) = self.select_library_node {
-            app.selected_library_key = key;
-            app.selected_library_track_id = tid;
+            app.browser.selected_key = key;
+            app.browser.selected_track_id = tid;
             app.clear_playlist_selection();
             if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 app.tag_draft = None;
@@ -127,8 +126,7 @@ impl LibraryActions {
             && col_idx < app.facets.selected.len()
         {
             if val_opt.is_some() {
-                app.album_filter = None;
-                app.library_node_filter = None;
+                app.playlist.clear_browse_filters();
             }
             app.facets.selected[col_idx] = val_opt;
             app.facets.selected[(col_idx + 1)..].fill(None);
@@ -138,8 +136,7 @@ impl LibraryActions {
         if let Some((col_idx, val)) = self.facet_play
             && col_idx < app.facets.selected.len()
         {
-            app.album_filter = None;
-            app.library_node_filter = None;
+            app.playlist.clear_browse_filters();
             app.facets.selected[col_idx] = Some(val.clone());
             app.facets.selected[(col_idx + 1)..].fill(None);
             app.rebuild_facets();

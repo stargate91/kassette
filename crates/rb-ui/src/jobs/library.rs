@@ -1,7 +1,7 @@
 use super::BgJobMsg;
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
-use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
+use rb_core::Track;
 use rb_library::LibraryDb;
 use rb_library::m3u::load_playlist_file;
 use std::path::PathBuf;
@@ -144,33 +144,7 @@ pub(crate) fn spawn_import_paths(
                     }
                     for entry in stream_entries {
                         let path_str = entry.path.to_string_lossy().into_owned();
-                        let mut tags = TagMap::new();
-                        let title = entry
-                            .title
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(&path_str);
-                        tags.set_single("TITLE", title);
-                        let mut track = Track {
-                            id: TrackId(0),
-                            path: entry.path,
-                            subsong_index: None,
-                            start_ms: None,
-                            end_ms: None,
-                            file_size: 0,
-                            modified_unix_secs: 0,
-                            added_unix_secs: 0,
-                            last_played_unix_secs: None,
-                            audio: AudioProperties {
-                                codec: "HTTP Stream".into(),
-                                ..Default::default()
-                            },
-                            replay_gain: ReplayGainInfo::default(),
-                            tags,
-                            rating: None,
-                            play_count: 0,
-                            in_library: false,
-                        };
+                        let mut track = Track::new_stream(entry.path, entry.title.as_deref());
                         match db.upsert_single_track(&track) {
                             Ok(tid) => {
                                 track.id = tid;

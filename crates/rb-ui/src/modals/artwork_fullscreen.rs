@@ -34,7 +34,7 @@ pub(crate) fn show_artwork_fullscreen(
     let mut request_close = false;
     let is_playing = app.audio.metrics.state() == PlaybackState::Playing;
     let bass_aura = if app.theme.audio_reactive_glow && is_playing {
-        app.spectrum_visual.bass_energy
+        app.visualizers.spectrum_visual.bass_energy
     } else {
         0.0
     };
@@ -261,7 +261,7 @@ pub(crate) fn show_artwork_fullscreen(
                         let peaks = app
                             .playback
                             .playing_track_id
-                            .and_then(|tid| app.waveform_cache.get(&tid))
+                            .and_then(|tid| app.caches.waveform.get(&tid))
                             .map(Vec::as_slice);
                         if let Some((new_ms, committed)) = draw_timed_waveform_seekbar(
                             ui,

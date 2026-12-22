@@ -234,16 +234,16 @@ pub fn capture_pressed_combo(input: &egui::InputState) -> Option<ShortcutCombo> 
 }
 
 pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
-    if app.prefs_state.capturing_shortcut.is_some() {
+    if app.modals.prefs.capturing_shortcut.is_some() {
         return;
     }
     if let Some(cp_combo) = app.shortcuts.get(&ShortcutAction::CommandPalette)
         && ctx.input(|i| cp_combo.matches(i))
     {
-        app.command_palette.toggle();
+        app.modals.command_palette.toggle();
         return;
     }
-    if app.command_palette.open || ctx.egui_wants_keyboard_input() {
+    if app.modals.command_palette.open || ctx.egui_wants_keyboard_input() {
         return;
     }
     let any_focused = ctx.memory(|m| m.focused().is_some());
@@ -298,49 +298,16 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
     });
 
     for act in fired {
-        match act {
-            ShortcutAction::FocusSearch => app.focus_search_requested = true,
-            ShortcutAction::CommandPalette => app.command_palette.toggle(),
-            ShortcutAction::NewPlaylist => app.create_manual_playlist(),
-            ShortcutAction::Undo => app.undo_playlist_edit(),
-            ShortcutAction::Redo => app.redo_playlist_edit(),
-            ShortcutAction::OpenPrefs => app.prefs_state.open = true,
-            ShortcutAction::ToggleMute => app.toggle_mute(),
-            ShortcutAction::StopPlayback => app.stop_playback(),
-            ShortcutAction::StopAfterCurrent => {
-                app.playback.stop_after_current = !app.playback.stop_after_current;
-                app.queue_next_track();
-            }
-            ShortcutAction::NextTrack => app.play_next(),
-            ShortcutAction::PrevTrack => app.play_prev(),
-            ShortcutAction::JumpToPlaying => {
-                if let Some(row) = app.playback.playing_row_idx {
-                    app.select_single_row(row);
-                    app.scroll_to_row = Some((row, Some(egui::Align::Center)));
-                }
-            }
-            ShortcutAction::SelectAll => {
-                app.selection_anchor = None;
-                app.selected_rows.replace((0..app.visible_track_ids.len()).collect());
-            }
-            ShortcutAction::PlayPause => app.toggle_play_pause(),
-            ShortcutAction::PlaySelected => {
-                if let Some(row) = app.primary_row {
-                    app.play_visible_row(row);
-                }
-            }
-            ShortcutAction::RemoveSelected => app.remove_selected_from_playlist(),
-            ShortcutAction::EditTags => app.open_properties_modal(None),
-        }
+        execute_shortcut_action(app, act);
     }
     if clear_filter_or_sel {
         if app.artwork_fullscreen {
             app.close_artwork_fullscreen(ctx);
-        } else if app.properties_modal_open {
-            app.properties_modal_open = false;
-            app.properties_modal_ids.clear();
-        } else if !app.search_query.is_empty() || app.has_library_browse_filter() {
-            app.search_query.clear();
+        } else if app.modals.properties_open {
+            app.modals.properties_open = false;
+            app.modals.properties_ids.clear();
+        } else if !app.playlist.search_query.is_empty() || app.has_library_browse_filter() {
+            app.playlist.search_query.clear();
             app.clear_library_browse_filters();
             app.rebuild_visible_rows();
         } else {
@@ -359,9 +326,9 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
     }
     if reorder_delta != 0 {
         app.move_selected_rows(reorder_delta);
-    } else if move_delta != 0 && !app.visible_track_ids.is_empty() {
-        let len = app.visible_track_ids.len();
-        let next = match app.primary_row {
+    } else if move_delta != 0 && !app.playlist.visible_track_ids.is_empty() {
+        let len = app.playlist.visible_track_ids.len();
+        let next = match app.playlist.primary_row {
             Some(cur) => (cur as isize + move_delta).clamp(0, len as isize - 1) as usize,
             None if move_delta > 0 => 0,
             None => len - 1,
@@ -371,13 +338,52 @@ pub(crate) fn handle_shortcuts(app: &mut RustbarApp, ctx: &egui::Context) {
         } else {
             app.select_single_row(next);
         }
-        app.scroll_to_row = Some((next, None));
+        app.playlist.scroll_to_row = Some((next, None));
         if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
             app.tag_draft = None;
         }
         if app.playback.follows_cursor {
             app.queue_next_track();
         }
+    }
+}
+
+pub(crate) fn execute_shortcut_action(app: &mut RustbarApp, act: ShortcutAction) {
+    match act {
+        ShortcutAction::FocusSearch => app.browser.focus_search_requested = true,
+        ShortcutAction::CommandPalette => app.modals.command_palette.toggle(),
+        ShortcutAction::NewPlaylist => app.create_manual_playlist(),
+        ShortcutAction::Undo => app.undo_playlist_edit(),
+        ShortcutAction::Redo => app.redo_playlist_edit(),
+        ShortcutAction::OpenPrefs => app.modals.prefs.open = true,
+        ShortcutAction::ToggleMute => app.toggle_mute(),
+        ShortcutAction::StopPlayback => app.stop_playback(),
+        ShortcutAction::StopAfterCurrent => {
+            app.playback.stop_after_current = !app.playback.stop_after_current;
+            app.queue_next_track();
+        }
+        ShortcutAction::NextTrack => app.play_next(),
+        ShortcutAction::PrevTrack => app.play_prev(),
+        ShortcutAction::JumpToPlaying => {
+            if let Some(row) = app.playback.playing_row_idx {
+                app.select_single_row(row);
+                app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
+            }
+        }
+        ShortcutAction::SelectAll => {
+            app.playlist.selection_anchor = None;
+            app.playlist
+                .selected_rows
+                .replace((0..app.playlist.visible_track_ids.len()).collect());
+        }
+        ShortcutAction::PlayPause => app.toggle_play_pause(),
+        ShortcutAction::PlaySelected => {
+            if let Some(row) = app.playlist.primary_row {
+                app.play_visible_row(row);
+            }
+        }
+        ShortcutAction::RemoveSelected => app.remove_selected_from_playlist(),
+        ShortcutAction::EditTags => app.open_properties_modal(None),
     }
 }
 

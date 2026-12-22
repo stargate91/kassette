@@ -1,129 +1,125 @@
 use crate::RustbarApp;
 use crate::album_cards::track_matches_album_filter;
-use crate::playback_order::{PlaylistSnapshot, mix_seed, reorder_selected_indices};
+use crate::facets_state::FacetState;
+use crate::library_catalog::LibraryCatalog;
+use crate::playback_order::{
+    PlaylistSnapshot, mix_seed, reorder_manual_selection, reorder_selected_indices,
+};
 pub(crate) use crate::playlist_view::{
     PlaylistDisplayRow, PlaylistSortField, apply_range_selection, build_display_rows,
     compute_display_row_offsets, push_undo_snapshot_to, reorder_tab_with_active,
 };
+use crate::state::{ColumnSpec, TrackedSelection};
+use eframe::egui;
 use rayon::prelude::*;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
-use rb_titlefmt::QueryExpr;
+use rb_titlefmt::{QueryExpr, TitleFormat};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
+use std::time::Instant;
 use tracing::error;
 
-impl RustbarApp {
-    pub(crate) fn toggle_album_group(&mut self, key: &str) {
-        if !self.collapsed_album_groups.remove(key) {
-            self.collapsed_album_groups.insert(key.to_string());
+/// Owns playlist tabs, visible/filtered/sorted track rows, selection, undo history, and grouping state.
+pub(crate) struct PlaylistWorkspace {
+    pub(crate) playlists: Vec<Playlist>,
+    pub(crate) active_idx: usize,
+    pub(crate) visible_track_ids: Vec<TrackId>,
+
+    pub(crate) selected_rows: TrackedSelection,
+    pub(crate) primary_row: Option<usize>,
+    pub(crate) selection_anchor: Option<usize>,
+    pub(crate) sel_duration_cache: Cell<(u64, u64, u64)>,
+    pub(crate) stale_autoplaylists: HashSet<PlaylistId>,
+    pub(crate) undo_stack: Vec<PlaylistSnapshot>,
+    pub(crate) redo_stack: Vec<PlaylistSnapshot>,
+
+    pub(crate) sort_col: Option<(usize, bool)>,
+    pub(crate) scroll_to_row: Option<(usize, Option<egui::Align>)>,
+    pub(crate) dragging_row: Option<usize>,
+    pub(crate) dragging_tab: Option<usize>,
+    pub(crate) dragging_col: Option<usize>,
+    pub(crate) search_query: String,
+    pub(crate) cached_search_query: Option<(String, Option<QueryExpr>)>,
+    pub(crate) pending_filter_at: Option<Instant>,
+    pub(crate) album_filter: Option<(String, Option<String>)>,
+    pub(crate) library_node_filter: Option<(String, Vec<TrackId>)>,
+
+    pub(crate) group_by_album: bool,
+    pub(crate) collapsed_album_groups: BTreeSet<String>,
+    pub(crate) display_rows: Vec<PlaylistDisplayRow>,
+    pub(crate) display_row_offsets: Vec<f32>,
+}
+
+impl PlaylistWorkspace {
+    pub(crate) fn new(
+        playlists: Vec<Playlist>,
+        group_by_album: bool,
+        collapsed_album_groups: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            playlists,
+            active_idx: 0,
+            visible_track_ids: Vec::new(),
+            selected_rows: TrackedSelection::default(),
+            primary_row: None,
+            selection_anchor: None,
+            sel_duration_cache: Cell::new((0, 0, 0)),
+            stale_autoplaylists: HashSet::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            sort_col: None,
+            scroll_to_row: None,
+            dragging_row: None,
+            dragging_tab: None,
+            dragging_col: None,
+            search_query: String::new(),
+            cached_search_query: None,
+            pending_filter_at: None,
+            album_filter: None,
+            library_node_filter: None,
+            group_by_album,
+            collapsed_album_groups,
+            display_rows: Vec::new(),
+            display_row_offsets: Vec::new(),
         }
-        self.rebuild_display_rows();
     }
 
-    pub(crate) fn rebuild_display_rows(&mut self) {
-        self.display_rows.clear();
-        self.display_row_offsets.clear();
-        if !self.group_by_album {
-            return;
-        }
-        let tracks = &self.catalog.tracks;
-        let track_index = &self.catalog.track_index;
-        self.display_rows = build_display_rows(
-            &self.visible_track_ids,
-            &self.collapsed_album_groups,
-            |tid| track_index.get(&tid).and_then(|&i| tracks.get(i)).map(std::sync::Arc::as_ref),
-        );
-        self.display_row_offsets =
-            compute_display_row_offsets(&self.display_rows, self.theme.row_height);
+    pub(crate) fn active_playlist(&self) -> Option<&Playlist> {
+        self.playlists.get(self.active_idx)
     }
 
-    pub(crate) fn save_playlist_persist(&mut self, pl_idx: usize) {
-        let Some(pl) = self.playlists.get_mut(pl_idx) else {
-            return;
-        };
-        if pl.id.0 > 0
-            && let Some(ref tx) = self.db_writer_tx
-        {
-            if let Err(e) = tx.send(crate::jobs::DbWriteMsg::SavePlaylist(pl.clone())) {
-                error!("Playlist writer channel closed: {e}");
-                self.console_log
-                    .push(format!("Warning: failed to queue playlist save: {e}"));
-            } else {
-                return;
-            }
-        }
-        match self.db.save_playlist(pl) {
-            Ok(pid) => pl.id = pid,
-            Err(e) => {
-                error!("Failed to save playlist '{}': {e}", pl.name);
-                self.console_log
-                    .push(format!("Failed to save playlist '{}': {e}", pl.name));
-            }
-        }
+    pub(crate) fn active_is_manual(&self) -> bool {
+        self.active_playlist()
+            .is_some_and(|pl| pl.auto_query.is_none())
     }
 
-    pub(crate) fn has_library_browse_filter(&self) -> bool {
-        self.album_filter.is_some()
-            || self.library_node_filter.is_some()
-            || self.facets.has_active_filter()
+    pub(crate) fn has_browse_filter(&self) -> bool {
+        self.album_filter.is_some() || self.library_node_filter.is_some()
     }
 
-    pub(crate) fn clear_library_browse_filters(&mut self) {
+    pub(crate) fn clear_browse_filters(&mut self) {
         self.album_filter = None;
         self.library_node_filter = None;
-        if self.facets.has_active_filter() {
-            self.facets.selected.fill(None);
-            self.rebuild_facets();
-        }
     }
 
-    pub(crate) fn manual_reorder_allowed(&self) -> bool {
+    pub(crate) fn manual_reorder_allowed(&self, facets: &FacetState) -> bool {
         !self.group_by_album
-            && !self.has_library_browse_filter()
+            && !self.has_browse_filter()
+            && !facets.has_active_filter()
             && self.sort_col.is_none()
             && self.search_query.trim().is_empty()
             && self
-                .playlists
-                .get(self.active_playlist_idx)
+                .active_playlist()
                 .is_some_and(|pl| pl.auto_query.is_none() && pl.tracks.len() >= 2)
     }
 
-    pub(crate) fn can_remove_from_active_playlist(&self) -> bool {
-        !self.has_library_browse_filter()
-            && self
-                .playlists
-                .get(self.active_playlist_idx)
-                .is_some_and(|pl| pl.auto_query.is_none())
+    pub(crate) fn can_remove_from_active(&self, facets: &FacetState) -> bool {
+        !self.has_browse_filter()
+            && !facets.has_active_filter()
+            && self.active_is_manual()
     }
 
-    pub(crate) fn create_manual_playlist(&mut self) {
-        let idx = self.playlists.len() + 1;
-        self.create_playlist_with_tracks(format!("Playlist {idx}"), Vec::new());
-    }
-
-    pub(crate) fn create_playlist_with_tracks(&mut self, name: String, tracks: Vec<TrackId>) {
-        self.clear_library_browse_filters();
-        let mut pl = Playlist {
-            id: PlaylistId(0),
-            name,
-            tracks,
-            active_index: None,
-            auto_query: None,
-        };
-        match self.db.save_playlist(&pl) {
-            Ok(pid) => pl.id = pid,
-            Err(e) => {
-                error!("Failed to persist new playlist '{}': {e}", pl.name);
-                self.console_log
-                    .push(format!("Failed to save playlist '{}': {e}", pl.name));
-            }
-        }
-        self.playlists.push(pl);
-        self.active_playlist_idx = self.playlists.len() - 1;
-        self.clear_playlist_selection();
-        self.rebuild_visible_rows();
-    }
-
-    pub(crate) fn clear_playlist_selection(&mut self) {
+    pub(crate) fn clear_selection(&mut self) {
         self.selected_rows.clear();
         self.primary_row = None;
         self.selection_anchor = None;
@@ -146,46 +142,42 @@ impl RustbarApp {
         );
     }
 
-    pub(crate) fn add_tracks_to_playlist_idx(
+    pub(crate) fn toggle_album_group(
         &mut self,
-        target_pl_idx: usize,
-        ids: Vec<TrackId>,
-        replace: bool,
-    ) -> bool {
-        if ids.is_empty()
-            || !self
-                .playlists
-                .get(target_pl_idx)
-                .is_some_and(|pl| pl.auto_query.is_none())
-        {
-            return false;
+        key: &str,
+        catalog: &LibraryCatalog,
+        row_height: f32,
+    ) {
+        if !self.collapsed_album_groups.remove(key) {
+            self.collapsed_album_groups.insert(key.to_string());
         }
-        self.push_undo_snapshot_for(target_pl_idx);
-        let count = ids.len();
-        let pl_name = self.playlists[target_pl_idx].name.clone();
-        if replace {
-            self.playlists[target_pl_idx].tracks = ids;
-        } else {
-            self.playlists[target_pl_idx].tracks.extend(ids);
-        }
-        self.save_playlist_persist(target_pl_idx);
-        if target_pl_idx == self.active_playlist_idx {
-            self.clear_library_browse_filters();
-            self.clear_playlist_selection();
-            self.rebuild_visible_rows();
-            self.queue_next_track();
-        }
-        self.log(if replace {
-            format!("Sent {count} track(s) to playlist '{pl_name}'.")
-        } else {
-            format!("Added {count} track(s) to playlist '{pl_name}'.")
-        });
-        true
+        self.rebuild_display_rows(catalog, row_height);
     }
 
-    pub(crate) fn refresh_autoplaylists(&mut self) {
+    pub(crate) fn rebuild_display_rows(&mut self, catalog: &LibraryCatalog, row_height: f32) {
+        self.display_rows.clear();
+        self.display_row_offsets.clear();
+        if !self.group_by_album {
+            return;
+        }
+        let tracks = &catalog.tracks;
+        let track_index = &catalog.track_index;
+        self.display_rows = build_display_rows(
+            &self.visible_track_ids,
+            &self.collapsed_album_groups,
+            |tid| {
+                track_index
+                    .get(&tid)
+                    .and_then(|&i| tracks.get(i))
+                    .map(std::sync::Arc::as_ref)
+            },
+        );
+        self.display_row_offsets = compute_display_row_offsets(&self.display_rows, row_height);
+    }
+
+    pub(crate) fn refresh_autoplaylists(&mut self, catalog: &LibraryCatalog) {
         self.stale_autoplaylists.clear();
-        let active = self.active_playlist_idx;
+        let active = self.active_idx;
         for (idx, pl) in self.playlists.iter_mut().enumerate() {
             let Some(ref q) = pl.auto_query else {
                 continue;
@@ -193,8 +185,7 @@ impl RustbarApp {
             if idx == active {
                 match QueryExpr::parse(q) {
                     Ok(Some(expr)) => {
-                        pl.tracks = self
-                            .catalog
+                        pl.tracks = catalog
                             .tracks
                             .iter()
                             .filter(|t| t.in_library && expr.matches(t))
@@ -212,7 +203,7 @@ impl RustbarApp {
         }
     }
 
-    pub(crate) fn ensure_autoplaylist_fresh(&mut self, pl_idx: usize) {
+    pub(crate) fn ensure_autoplaylist_fresh(&mut self, pl_idx: usize, catalog: &LibraryCatalog) {
         let Some(pl) = self.playlists.get_mut(pl_idx) else {
             return;
         };
@@ -222,8 +213,7 @@ impl RustbarApp {
         if let Some(ref q) = pl.auto_query {
             match QueryExpr::parse(q) {
                 Ok(Some(expr)) => {
-                    pl.tracks = self
-                        .catalog
+                    pl.tracks = catalog
                         .tracks
                         .iter()
                         .filter(|t| t.in_library && expr.matches(t))
@@ -238,12 +228,16 @@ impl RustbarApp {
         }
     }
 
-    pub(crate) fn rebuild_visible_rows(&mut self) {
-        self.ensure_autoplaylist_fresh(self.active_playlist_idx);
-        if self.catalog.facets_dirty && self.facets.has_active_filter() {
-            self.ensure_facets();
-        }
-        let browsing_library = self.has_library_browse_filter();
+    pub(crate) fn rebuild_visible_rows(
+        &mut self,
+        catalog: &LibraryCatalog,
+        facets: &FacetState,
+        columns: &[ColumnSpec],
+        compiled_cols: &[Option<TitleFormat>],
+        row_height: f32,
+    ) {
+        self.ensure_autoplaylist_fresh(self.active_idx, catalog);
+        let browsing_library = self.has_browse_filter() || facets.has_active_filter();
         let node_filter_set: Option<HashSet<TrackId>> = self
             .library_node_filter
             .as_ref()
@@ -265,7 +259,7 @@ impl RustbarApp {
                 .as_ref()
                 .and_then(|(_, expr)| expr.as_ref())
         };
-        let facet_allow = self.facets.matching_ids.as_ref();
+        let facet_allow = facets.matching_ids.as_ref();
 
         let matches_filters = |t: &Track| -> bool {
             if let Some(ref allow) = node_filter_set
@@ -290,65 +284,69 @@ impl RustbarApp {
         };
 
         if browsing_library {
-            self.visible_track_ids = self
-                .catalog
+            self.visible_track_ids = catalog
                 .tracks
                 .iter()
                 .filter(|t| t.in_library && matches_filters(t))
                 .map(|t| t.id)
                 .collect();
         } else {
-            let Some(pl) = self.playlists.get(self.active_playlist_idx) else {
+            let Some(pl) = self.playlists.get(self.active_idx) else {
                 self.visible_track_ids.clear();
-                self.catalog.bump_metadata_rev();
+                catalog.bump_metadata_rev();
                 return;
             };
             self.visible_track_ids = pl
                 .tracks
                 .iter()
                 .copied()
-                .filter(|tid| self.get_track(*tid).is_some_and(matches_filters))
+                .filter(|tid| catalog.get(*tid).is_some_and(matches_filters))
                 .collect();
         }
 
         if let Some((col_nr, asc)) = self.sort_col {
-            self.apply_sort(col_nr, asc);
+            self.apply_sort(col_nr, asc, catalog, columns, compiled_cols, row_height);
+        } else {
+            self.rebuild_display_rows(catalog, row_height);
         }
-        self.catalog.bump_metadata_rev();
-        self.rebuild_display_rows();
-        self.sync_playing_row_idx();
-        self.rebuild_shuffle_deck();
+        catalog.bump_metadata_rev();
     }
 
-    pub(crate) fn apply_sort(&mut self, col_nr: usize, asc: bool) {
+    pub(crate) fn apply_sort(
+        &mut self,
+        col_nr: usize,
+        asc: bool,
+        catalog: &LibraryCatalog,
+        columns: &[ColumnSpec],
+        compiled_cols: &[Option<TitleFormat>],
+        row_height: f32,
+    ) {
         if col_nr == 0 {
             return;
         }
-        let is_rating_stars = self
-            .columns
+        let is_rating_stars = columns
             .get(col_nr)
             .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
         if is_rating_stars {
             let mut keyed: Vec<(TrackId, u8)> = self
                 .visible_track_ids
                 .iter()
-                .filter_map(|&tid| self.get_track(tid).map(|t| (tid, t.rating.unwrap_or(0))))
+                .filter_map(|&tid| catalog.get(tid).map(|t| (tid, t.rating.unwrap_or(0))))
                 .collect();
             keyed.sort_by(|a, b| {
                 let ord = a.1.cmp(&b.1);
                 if asc { ord } else { ord.reverse() }
             });
             self.visible_track_ids = keyed.into_iter().map(|(id, _)| id).collect();
-            self.rebuild_display_rows();
-            self.sync_playing_row_idx();
+            self.rebuild_display_rows(catalog, row_height);
             return;
         }
-        let Some(Some(tf)) = self.compiled_cols.get(col_nr) else {
+        let Some(Some(tf)) = compiled_cols.get(col_nr) else {
             return;
         };
         let keyed: Vec<(TrackId, String)> = if self.visible_track_ids.len() >= 1500 {
-            let tracks = &self.catalog.tracks;
-            let track_index = &self.catalog.track_index;
+            let tracks = &catalog.tracks;
+            let track_index = &catalog.track_index;
             let mut pairs: Vec<(TrackId, String)> = self
                 .visible_track_ids
                 .par_iter()
@@ -373,12 +371,12 @@ impl RustbarApp {
             pairs
         } else {
             let mut pairs: Vec<(TrackId, String)> = {
-                let mut cell_cache = self.catalog.cell_cache.borrow_mut();
+                let mut cell_cache = catalog.cell_cache.borrow_mut();
                 let mut buf = String::with_capacity(48);
                 self.visible_track_ids
                     .iter()
                     .filter_map(|&tid| {
-                        let t = self.get_track(tid)?;
+                        let t = catalog.get(tid)?;
                         if let Some(cached) = cell_cache.get(&tid)
                             && let Some(col_spans) = cached.get(col_nr)
                         {
@@ -405,34 +403,40 @@ impl RustbarApp {
             pairs
         };
         self.visible_track_ids = keyed.into_iter().map(|(id, _)| id).collect();
-        self.rebuild_display_rows();
-        self.sync_playing_row_idx();
+        self.rebuild_display_rows(catalog, row_height);
     }
 
-    pub(crate) fn duplicate_playlist(&mut self, idx: usize) {
-        self.ensure_autoplaylist_fresh(idx);
-        let Some(src) = self.playlists.get(idx) else {
+    pub(crate) fn reorder_tab(&mut self, from: usize, to: usize) {
+        reorder_tab_with_active(&mut self.playlists, &mut self.active_idx, from, to);
+    }
+
+    pub(crate) fn push_undo_snapshot_for(&mut self, pl_idx: usize) {
+        let Some(pl) = self.playlists.get(pl_idx) else {
             return;
         };
-        let tracks = if idx == self.active_playlist_idx && !self.visible_track_ids.is_empty() {
-            self.visible_track_ids.clone()
-        } else {
-            src.tracks.clone()
-        };
-        let name = format!("{} (Copy)", src.name);
-        self.create_playlist_with_tracks(name, tracks);
+        if pl.auto_query.is_some() {
+            return;
+        }
+        push_undo_snapshot_to(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            pl_idx,
+            pl.tracks.clone(),
+        );
     }
 
-    pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
-        reorder_tab_with_active(&mut self.playlists, &mut self.active_playlist_idx, from, to);
-    }
-
-    pub(crate) fn sort_manual_playlist(&mut self, idx: usize, field: PlaylistSortField) {
+    pub(crate) fn sort_manual_playlist(
+        &mut self,
+        idx: usize,
+        field: PlaylistSortField,
+        random_seed: &mut u64,
+        catalog: &LibraryCatalog,
+    ) -> bool {
         let Some(pl) = self.playlists.get(idx) else {
-            return;
+            return false;
         };
         if pl.auto_query.is_some() || pl.tracks.len() < 2 {
-            return;
+            return false;
         }
         let mut new_tracks = pl.tracks.clone();
         push_undo_snapshot_to(
@@ -443,15 +447,15 @@ impl RustbarApp {
         );
         match field {
             PlaylistSortField::Randomize => {
-                self.playback.random_seed = mix_seed(self.playback.random_seed ^ (idx as u64 + 1));
-                crate::playback_order::fisher_yates(&mut new_tracks, self.playback.random_seed);
+                *random_seed = mix_seed(*random_seed ^ (idx as u64 + 1));
+                crate::playback_order::fisher_yates(&mut new_tracks, *random_seed);
             }
             PlaylistSortField::Artist | PlaylistSortField::Album | PlaylistSortField::Title => {
                 let mut keyed: Vec<(TrackId, String, String, u32)> = new_tracks
                     .iter()
                     .map(|&tid| {
-                        let (k1, k2, trk) = self
-                            .get_track(tid)
+                        let (k1, k2, trk) = catalog
+                            .get(tid)
                             .map(|t| {
                                 let art = rb_titlefmt::resolve_field("album artist", t)
                                     .text
@@ -479,99 +483,69 @@ impl RustbarApp {
                         (tid, k1, k2, trk)
                     })
                     .collect();
-                keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.3.cmp(&b.3)));
+                keyed.sort_by(|a, b| {
+                    a.1.cmp(&b.1)
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.3.cmp(&b.3))
+                });
                 new_tracks = keyed.into_iter().map(|(id, _, _, _)| id).collect();
             }
         }
         if let Some(pl) = self.playlists.get_mut(idx) {
             pl.tracks = new_tracks;
-        }
-        self.save_playlist_persist(idx);
-        if idx == self.active_playlist_idx {
-            self.rebuild_visible_rows();
-            self.queue_next_track();
+            true
+        } else {
+            false
         }
     }
 
-    pub(crate) fn push_undo_snapshot(&mut self) {
-        self.push_undo_snapshot_for(self.active_playlist_idx);
-    }
-
-    pub(crate) fn push_undo_snapshot_for(&mut self, pl_idx: usize) {
-        let Some(pl) = self.playlists.get(pl_idx) else {
-            return;
-        };
-        if pl.auto_query.is_some() {
-            return;
-        }
-        push_undo_snapshot_to(
-            &mut self.undo_stack,
-            &mut self.redo_stack,
-            pl_idx,
-            pl.tracks.clone(),
-        );
-    }
-
-    pub(crate) fn undo_playlist_edit(&mut self) {
-        let Some(snap) = self.undo_stack.pop() else {
-            return;
-        };
-        let Some(pl) = self.playlists.get_mut(snap.playlist_idx) else {
-            return;
-        };
+    pub(crate) fn undo(&mut self) -> Option<usize> {
+        let snap = self.undo_stack.pop()?;
+        let pl = self.playlists.get_mut(snap.playlist_idx)?;
         self.redo_stack.push(PlaylistSnapshot {
             playlist_idx: snap.playlist_idx,
             tracks: std::mem::replace(&mut pl.tracks, snap.tracks),
         });
-        self.active_playlist_idx = snap.playlist_idx;
-        self.save_playlist_persist(snap.playlist_idx);
-        self.clear_playlist_selection();
-        self.rebuild_visible_rows();
-        self.queue_next_track();
-        self.log("Undid playlist edit.");
+        self.active_idx = snap.playlist_idx;
+        self.clear_selection();
+        Some(snap.playlist_idx)
     }
 
-    pub(crate) fn redo_playlist_edit(&mut self) {
-        let Some(snap) = self.redo_stack.pop() else {
-            return;
-        };
-        let Some(pl) = self.playlists.get_mut(snap.playlist_idx) else {
-            return;
-        };
+    pub(crate) fn redo(&mut self) -> Option<usize> {
+        let snap = self.redo_stack.pop()?;
+        let pl = self.playlists.get_mut(snap.playlist_idx)?;
         self.undo_stack.push(PlaylistSnapshot {
             playlist_idx: snap.playlist_idx,
             tracks: std::mem::replace(&mut pl.tracks, snap.tracks),
         });
-        self.active_playlist_idx = snap.playlist_idx;
-        self.save_playlist_persist(snap.playlist_idx);
-        self.clear_playlist_selection();
-        self.rebuild_visible_rows();
-        self.queue_next_track();
-        self.log("Redid playlist edit.");
+        self.active_idx = snap.playlist_idx;
+        self.clear_selection();
+        Some(snap.playlist_idx)
     }
 
-    pub(crate) fn remove_selected_from_playlist(&mut self) {
-        if self.selected_rows.is_empty() || !self.can_remove_from_active_playlist() {
-            return;
+    pub(crate) fn remove_selected(&mut self, facets: &FacetState) -> Option<usize> {
+        if self.selected_rows.is_empty() || !self.can_remove_from_active(facets) {
+            return None;
         }
         let remove_ids: BTreeSet<TrackId> = self
             .selected_rows
             .iter()
             .filter_map(|&r| self.visible_track_ids.get(r).copied())
             .collect();
-        self.push_undo_snapshot();
-        if let Some(pl) = self.playlists.get_mut(self.active_playlist_idx) {
-            pl.tracks.retain(|id| !remove_ids.contains(id));
-            self.save_playlist_persist(self.active_playlist_idx);
-            self.clear_playlist_selection();
-            self.rebuild_visible_rows();
-            self.queue_next_track();
-        }
+        self.push_undo_snapshot_for(self.active_idx);
+        let pl = self.playlists.get_mut(self.active_idx)?;
+        pl.tracks.retain(|id| !remove_ids.contains(id));
+        self.clear_selection();
+        Some(self.active_idx)
     }
 
-    pub(crate) fn move_selected_rows(&mut self, delta: isize) {
-        if !self.manual_reorder_allowed() {
-            return;
+    pub(crate) fn move_selected_rows(
+        &mut self,
+        delta: isize,
+        facets: &FacetState,
+    ) -> Option<usize> {
+        if !self.manual_reorder_allowed(facets) {
+            return None;
         }
         let mut sel = (*self.selected_rows).clone();
         if sel.is_empty()
@@ -579,16 +553,15 @@ impl RustbarApp {
         {
             sel.insert(r);
         }
-        self.push_undo_snapshot();
-        let Some(pl) = self.playlists.get_mut(self.active_playlist_idx) else {
+        self.push_undo_snapshot_for(self.active_idx);
+        let Some(pl) = self.playlists.get_mut(self.active_idx) else {
             self.undo_stack.pop();
-            return;
+            return None;
         };
         let Some(new_sel) = reorder_selected_indices(&mut pl.tracks, &sel, delta) else {
             self.undo_stack.pop();
-            return;
+            return None;
         };
-        self.save_playlist_persist(self.active_playlist_idx);
         let new_primary = if delta < 0 {
             new_sel.iter().next().copied()
         } else {
@@ -600,13 +573,37 @@ impl RustbarApp {
         if let Some(p) = new_primary {
             self.scroll_to_row = Some((p, None));
         }
-        self.rebuild_visible_rows();
-        self.queue_next_track();
+        Some(self.active_idx)
     }
 
-    pub(crate) fn selected_total_duration_ms(&self) -> u64 {
+    pub(crate) fn drag_drop_reorder(
+        &mut self,
+        from: usize,
+        to: usize,
+        facets: &FacetState,
+    ) -> Option<usize> {
+        if !self.manual_reorder_allowed(facets) {
+            return None;
+        }
+        self.push_undo_snapshot_for(self.active_idx);
+        let Some(pl) = self.playlists.get_mut(self.active_idx) else {
+            self.undo_stack.pop();
+            return None;
+        };
+        let Some(new_sel) = reorder_manual_selection(&mut pl.tracks, &self.selected_rows, from, to)
+        else {
+            self.undo_stack.pop();
+            return None;
+        };
+        self.primary_row = new_sel.iter().next().copied();
+        self.selection_anchor = None;
+        self.selected_rows.replace(new_sel);
+        Some(self.active_idx)
+    }
+
+    pub(crate) fn selected_total_duration_ms(&self, catalog: &LibraryCatalog) -> u64 {
         let sel_rev = self.selected_rows.rev();
-        let meta_rev = self.catalog.metadata_rev();
+        let meta_rev = catalog.metadata_rev();
         let (cached_sel, cached_meta, cached_ms) = self.sel_duration_cache.get();
         if cached_sel == sel_rev && cached_meta == meta_rev && meta_rev != 0 {
             return cached_ms;
@@ -615,22 +612,284 @@ impl RustbarApp {
             .selected_rows
             .iter()
             .filter_map(|&r| self.visible_track_ids.get(r).copied())
-            .filter_map(|tid| self.get_track(tid))
+            .filter_map(|tid| catalog.get(tid))
             .map(Track::effective_duration_ms)
             .sum();
         self.sel_duration_cache.set((sel_rev, meta_rev, sum));
         sum
     }
 
-    pub(crate) fn selected_track_ids(&self) -> Vec<TrackId> {
-        let mut out: Vec<TrackId> = self
-            .selected_rows
+    pub(crate) fn selected_playlist_track_ids(&self, catalog: &LibraryCatalog) -> Vec<TrackId> {
+        self.selected_rows
             .iter()
             .filter_map(|&r| self.visible_track_ids.get(r).copied())
-            .filter(|tid| self.catalog.contains(*tid))
-            .collect();
+            .filter(|tid| catalog.contains(*tid))
+            .collect()
+    }
+
+    pub(crate) fn selected_playlist_tracks(&self, catalog: &LibraryCatalog) -> Vec<Track> {
+        self.selected_rows
+            .iter()
+            .filter_map(|&r| self.visible_track_ids.get(r).copied())
+            .filter_map(|tid| catalog.get(tid).cloned())
+            .collect()
+    }
+}
+
+impl RustbarApp {
+    pub(crate) fn toggle_album_group(&mut self, key: &str) {
+        self.playlist
+            .toggle_album_group(key, &self.catalog, self.theme.row_height);
+    }
+
+    pub(crate) fn rebuild_display_rows(&mut self) {
+        self.playlist
+            .rebuild_display_rows(&self.catalog, self.theme.row_height);
+    }
+
+    pub(crate) fn save_playlist_persist(&mut self, pl_idx: usize) {
+        let Some(pl) = self.playlist.playlists.get_mut(pl_idx) else {
+            return;
+        };
+        if pl.id.0 > 0
+            && let Some(ref tx) = self.db_writer_tx
+        {
+            if let Err(e) = tx.send(crate::jobs::DbWriteMsg::SavePlaylist(pl.clone())) {
+                error!("Playlist writer channel closed: {e}");
+                self.console_log
+                    .push(format!("Warning: failed to queue playlist save: {e}"));
+            } else {
+                return;
+            }
+        }
+        match self.db.save_playlist(pl) {
+            Ok(pid) => pl.id = pid,
+            Err(e) => {
+                error!("Failed to save playlist '{}': {e}", pl.name);
+                self.console_log
+                    .push(format!("Failed to save playlist '{}': {e}", pl.name));
+            }
+        }
+    }
+
+    pub(crate) fn has_library_browse_filter(&self) -> bool {
+        self.playlist.has_browse_filter() || self.facets.has_active_filter()
+    }
+
+    pub(crate) fn clear_library_browse_filters(&mut self) {
+        self.playlist.clear_browse_filters();
+        if self.facets.has_active_filter() {
+            self.facets.selected.fill(None);
+            self.rebuild_facets();
+        }
+    }
+
+    pub(crate) fn manual_reorder_allowed(&self) -> bool {
+        self.playlist.manual_reorder_allowed(&self.facets)
+    }
+
+    pub(crate) fn can_remove_from_active_playlist(&self) -> bool {
+        self.playlist.can_remove_from_active(&self.facets)
+    }
+
+    pub(crate) fn create_manual_playlist(&mut self) {
+        let idx = self.playlist.playlists.len() + 1;
+        self.create_playlist_with_tracks(format!("Playlist {idx}"), Vec::new());
+    }
+
+    pub(crate) fn create_playlist_with_tracks(&mut self, name: String, tracks: Vec<TrackId>) {
+        self.clear_library_browse_filters();
+        let mut pl = Playlist {
+            id: PlaylistId(0),
+            name,
+            tracks,
+            active_index: None,
+            auto_query: None,
+        };
+        match self.db.save_playlist(&pl) {
+            Ok(pid) => pl.id = pid,
+            Err(e) => {
+                error!("Failed to persist new playlist '{}': {e}", pl.name);
+                self.console_log
+                    .push(format!("Failed to save playlist '{}': {e}", pl.name));
+            }
+        }
+        self.playlist.playlists.push(pl);
+        self.playlist.active_idx = self.playlist.playlists.len() - 1;
+        self.clear_playlist_selection();
+        self.rebuild_visible_rows();
+    }
+
+    pub(crate) fn clear_playlist_selection(&mut self) {
+        self.playlist.clear_selection();
+    }
+
+    pub(crate) fn select_single_row(&mut self, row: usize) {
+        self.playlist.select_single_row(row);
+    }
+
+    pub(crate) fn extend_selection_to_row(&mut self, target: usize, clear_existing: bool) {
+        self.playlist.extend_selection_to_row(target, clear_existing);
+    }
+
+    pub(crate) fn add_tracks_to_playlist_idx(
+        &mut self,
+        target_pl_idx: usize,
+        ids: Vec<TrackId>,
+        replace: bool,
+    ) -> bool {
+        if ids.is_empty()
+            || !self
+                .playlist
+                .playlists
+                .get(target_pl_idx)
+                .is_some_and(|pl| pl.auto_query.is_none())
+        {
+            return false;
+        }
+        self.push_undo_snapshot_for(target_pl_idx);
+        let count = ids.len();
+        let pl_name = self.playlist.playlists[target_pl_idx].name.clone();
+        if replace {
+            self.playlist.playlists[target_pl_idx].tracks = ids;
+        } else {
+            self.playlist.playlists[target_pl_idx].tracks.extend(ids);
+        }
+        self.save_playlist_persist(target_pl_idx);
+        if target_pl_idx == self.playlist.active_idx {
+            self.clear_library_browse_filters();
+            self.clear_playlist_selection();
+            self.rebuild_visible_rows();
+            self.queue_next_track();
+        }
+        self.log(if replace {
+            format!("Sent {count} track(s) to playlist '{pl_name}'.")
+        } else {
+            format!("Added {count} track(s) to playlist '{pl_name}'.")
+        });
+        true
+    }
+
+    pub(crate) fn refresh_autoplaylists(&mut self) {
+        self.playlist.refresh_autoplaylists(&self.catalog);
+    }
+
+    pub(crate) fn ensure_autoplaylist_fresh(&mut self, pl_idx: usize) {
+        self.playlist.ensure_autoplaylist_fresh(pl_idx, &self.catalog);
+    }
+
+    pub(crate) fn rebuild_visible_rows(&mut self) {
+        self.playlist.ensure_autoplaylist_fresh(self.playlist.active_idx, &self.catalog);
+        if self.catalog.facets_dirty && self.facets.has_active_filter() {
+            self.ensure_facets();
+        }
+        self.playlist.rebuild_visible_rows(
+            &self.catalog,
+            &self.facets,
+            &self.columns,
+            &self.compiled_cols,
+            self.theme.row_height,
+        );
+        self.sync_playing_row_idx();
+        self.rebuild_shuffle_deck();
+    }
+
+    pub(crate) fn apply_sort(&mut self, col_nr: usize, asc: bool) {
+        self.playlist.apply_sort(
+            col_nr,
+            asc,
+            &self.catalog,
+            &self.columns,
+            &self.compiled_cols,
+            self.theme.row_height,
+        );
+        self.sync_playing_row_idx();
+    }
+
+    pub(crate) fn duplicate_playlist(&mut self, idx: usize) {
+        self.ensure_autoplaylist_fresh(idx);
+        let Some(src) = self.playlist.playlists.get(idx) else {
+            return;
+        };
+        let tracks =
+            if idx == self.playlist.active_idx && !self.playlist.visible_track_ids.is_empty() {
+                self.playlist.visible_track_ids.clone()
+            } else {
+                src.tracks.clone()
+            };
+        let name = format!("{} (Copy)", src.name);
+        self.create_playlist_with_tracks(name, tracks);
+    }
+
+    pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
+        self.playlist.reorder_tab(from, to);
+    }
+
+    pub(crate) fn sort_manual_playlist(&mut self, idx: usize, field: PlaylistSortField) {
+        if self.playlist.sort_manual_playlist(
+            idx,
+            field,
+            &mut self.playback.random_seed,
+            &self.catalog,
+        ) {
+            self.save_playlist_persist(idx);
+            if idx == self.playlist.active_idx {
+                self.rebuild_visible_rows();
+                self.queue_next_track();
+            }
+        }
+    }
+
+    pub(crate) fn push_undo_snapshot_for(&mut self, pl_idx: usize) {
+        self.playlist.push_undo_snapshot_for(pl_idx);
+    }
+
+    pub(crate) fn undo_playlist_edit(&mut self) {
+        let Some(pl_idx) = self.playlist.undo() else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+        self.log("Undid playlist edit.");
+    }
+
+    pub(crate) fn redo_playlist_edit(&mut self) {
+        let Some(pl_idx) = self.playlist.redo() else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+        self.log("Redid playlist edit.");
+    }
+
+    pub(crate) fn remove_selected_from_playlist(&mut self) {
+        let Some(pl_idx) = self.playlist.remove_selected(&self.facets) else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+    }
+
+    pub(crate) fn move_selected_rows(&mut self, delta: isize) {
+        let Some(pl_idx) = self.playlist.move_selected_rows(delta, &self.facets) else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+    }
+
+    pub(crate) fn selected_total_duration_ms(&self) -> u64 {
+        self.playlist.selected_total_duration_ms(&self.catalog)
+    }
+
+    pub(crate) fn selected_track_ids(&self) -> Vec<TrackId> {
+        let mut out = self.playlist.selected_playlist_track_ids(&self.catalog);
         if out.is_empty()
-            && let Some(tid) = self.selected_library_track_id
+            && let Some(tid) = self.browser.selected_track_id
             && self.catalog.contains(tid)
         {
             out.push(tid);
@@ -645,14 +904,9 @@ impl RustbarApp {
     }
 
     pub(crate) fn selected_tracks(&self) -> Vec<Track> {
-        let mut out: Vec<Track> = self
-            .selected_rows
-            .iter()
-            .filter_map(|&r| self.visible_track_ids.get(r).copied())
-            .filter_map(|tid| self.get_track(tid).cloned())
-            .collect();
+        let mut out = self.playlist.selected_playlist_tracks(&self.catalog);
         if out.is_empty()
-            && let Some(tid) = self.selected_library_track_id
+            && let Some(tid) = self.browser.selected_track_id
             && let Some(t) = self.get_track(tid)
         {
             out.push(t.clone());
@@ -667,3 +921,106 @@ impl RustbarApp {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facets_state::default_facet_patterns;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap};
+    use std::path::PathBuf;
+
+    fn make_track(id: i64, artist: &str, album: &str, title: &str) -> Track {
+        let mut tags = TagMap::new();
+        tags.set_single("ARTIST", artist);
+        tags.set_single("ALBUM", album);
+        tags.set_single("TITLE", title);
+        Track {
+            id: TrackId(id),
+            path: PathBuf::from(format!("/music/{id}.flac")),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        }
+    }
+
+    #[test]
+    fn workspace_filters_sorts_and_undoes_without_db_or_ui() {
+        let tracks = vec![
+            make_track(1, "Burial", "Untrue", "Archangel"),
+            make_track(2, "Autechre", "Amber", "Foil"),
+            make_track(3, "Autechre", "Amber", "Montreal"),
+        ];
+        let catalog = LibraryCatalog::new(tracks, vec![PathBuf::from("/music")]);
+        let facets = FacetState::new(default_facet_patterns());
+        let cols = ColumnSpec::defaults();
+        let compiled = crate::state::compile_columns(&cols);
+
+        let pl = Playlist {
+            id: PlaylistId(1),
+            name: "Main".into(),
+            tracks: vec![TrackId(1), TrackId(2), TrackId(3)],
+            active_index: None,
+            auto_query: None,
+        };
+        let mut ws = PlaylistWorkspace::new(vec![pl], false, BTreeSet::new());
+        ws.rebuild_visible_rows(&catalog, &facets, &cols, &compiled, 22.0);
+        assert_eq!(ws.visible_track_ids, vec![TrackId(1), TrackId(2), TrackId(3)]);
+
+        // Filter by search query
+        ws.search_query = "Autechre".into();
+        ws.rebuild_visible_rows(&catalog, &facets, &cols, &compiled, 22.0);
+        assert_eq!(ws.visible_track_ids, vec![TrackId(2), TrackId(3)]);
+
+        // Clear filter and test remove + undo/redo
+        ws.search_query.clear();
+        ws.rebuild_visible_rows(&catalog, &facets, &cols, &compiled, 22.0);
+        ws.select_single_row(1);
+        assert_eq!(ws.remove_selected(&facets), Some(0));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1), TrackId(3)]);
+        assert_eq!(ws.undo(), Some(0));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1), TrackId(2), TrackId(3)]);
+        assert_eq!(ws.redo(), Some(0));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1), TrackId(3)]);
+    }
+
+    #[test]
+    fn workspace_refreshes_active_autoplaylist_and_marks_inactive_stale() {
+        let tracks = vec![
+            make_track(1, "Burial", "Untrue", "Archangel"),
+            make_track(2, "Autechre", "Amber", "Foil"),
+        ];
+        let catalog = LibraryCatalog::new(tracks, vec![PathBuf::from("/music")]);
+        let manual = Playlist {
+            id: PlaylistId(1),
+            name: "Manual".into(),
+            tracks: vec![TrackId(1)],
+            active_index: None,
+            auto_query: None,
+        };
+        let auto = Playlist {
+            id: PlaylistId(2),
+            name: "Auto".into(),
+            tracks: Vec::new(),
+            active_index: None,
+            auto_query: Some("%artist% IS Autechre".into()),
+        };
+        let mut ws = PlaylistWorkspace::new(vec![manual, auto], false, BTreeSet::new());
+        ws.refresh_autoplaylists(&catalog);
+        assert!(ws.stale_autoplaylists.contains(&PlaylistId(2)));
+        assert!(ws.playlists[1].tracks.is_empty());
+
+        ws.active_idx = 1;
+        ws.ensure_autoplaylist_fresh(1, &catalog);
+        assert!(!ws.stale_autoplaylists.contains(&PlaylistId(2)));
+        assert_eq!(ws.playlists[1].tracks, vec![TrackId(2)]);
+    }
+}

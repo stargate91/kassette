@@ -1,9 +1,8 @@
 use crate::RustbarApp;
 use crate::jobs::{
-    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan, spawn_load_waveform,
-    spawn_tag_updates,
+    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
-use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
+use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
@@ -39,7 +38,7 @@ impl RustbarApp {
             self.log("No library folders configured.");
             return;
         }
-        self.watcher = match LibraryWatcher::watch(&roots) {
+        let watcher = match LibraryWatcher::watch(&roots) {
             Ok(w) => Some(w),
             Err(e) => {
                 warn!("Failed to start library watcher: {e}");
@@ -47,6 +46,7 @@ impl RustbarApp {
                 None
             }
         };
+        self.watcher_state.set_watcher(watcher);
         self.scanning = true;
         self.log(format!("Scanning {} root folder(s)...", roots.len()));
         spawn_directory_scan(self.db_path.clone(), roots, self.bg_tx.clone());
@@ -70,29 +70,7 @@ impl RustbarApp {
         }
         let path_str = path.to_string_lossy();
         let track_res = if path_str.starts_with("http://") || path_str.starts_with("https://") {
-            let mut tags = TagMap::new();
-            let title = stream_title.filter(|s| !s.is_empty()).unwrap_or(&path_str);
-            tags.set_single("TITLE", title);
-            Ok(Track {
-                id: TrackId(0),
-                path: path.to_path_buf(),
-                subsong_index: None,
-                start_ms: None,
-                end_ms: None,
-                file_size: 0,
-                modified_unix_secs: 0,
-                added_unix_secs: 0,
-                last_played_unix_secs: None,
-                audio: AudioProperties {
-                    codec: "HTTP Stream".into(),
-                    ..Default::default()
-                },
-                replay_gain: ReplayGainInfo::default(),
-                tags,
-                rating: None,
-                play_count: 0,
-                in_library: false,
-            })
+            Ok(Track::new_stream(path.to_path_buf(), stream_title))
         } else {
             read_track_metadata(path)
         };
@@ -120,12 +98,8 @@ impl RustbarApp {
     }
 
     pub(crate) fn import_files_with_autoplay(&mut self, paths: Vec<PathBuf>, auto_play_first: bool) {
-        let target = if self
-            .playlists
-            .get(self.active_playlist_idx)
-            .is_some_and(|pl| pl.auto_query.is_none())
-        {
-            Some(self.active_playlist_idx)
+        let target = if self.playlist.active_is_manual() {
+            Some(self.playlist.active_idx)
         } else {
             None
         };
@@ -172,7 +146,7 @@ impl RustbarApp {
             && let Some(&tid) = self.catalog.path_index.get(p)
         {
             self.apply_imported_track_ids(vec![tid], target_playlist_idx, "Imported Files");
-            if auto_play_first && !self.visible_track_ids.is_empty() {
+            if auto_play_first && !self.playlist.visible_track_ids.is_empty() {
                 self.play_visible_row(0);
             }
             return;
@@ -222,28 +196,6 @@ impl RustbarApp {
         }
     }
 
-    pub(crate) fn ensure_waveform(&mut self, tid: TrackId) {
-        if self.waveform_cache.contains_key(&tid) || self.waveform_pending.contains(&tid) {
-            return;
-        }
-        let Some(track) = self.get_track(tid).cloned() else {
-            return;
-        };
-        self.waveform_pending.insert(tid);
-        spawn_load_waveform(self.db_path.clone(), track, self.bg_tx.clone());
-    }
-
-    pub(crate) fn ensure_dock_artwork(&mut self, tid: TrackId) {
-        if let Some(t) = self.get_track(tid) {
-            let dom = self
-                .artwork_cache
-                .borrow_mut()
-                .get_or_request_thumb_for_track(t)
-                .and_then(|(_, d)| d);
-            self.adaptive_accent_rgb = dom;
-        }
-    }
-
     pub(crate) fn add_or_insert_stream_track(
         &mut self,
         url: &str,
@@ -253,17 +205,16 @@ impl RustbarApp {
         let Some(tid) = self.upsert_imported_track(Path::new(url), name) else {
             return;
         };
-        let target_idx = if self
-            .playlists
-            .get(self.active_playlist_idx)
-            .is_some_and(|pl| pl.auto_query.is_none())
-        {
-            Some(self.active_playlist_idx)
+        let target_idx = if self.playlist.active_is_manual() {
+            Some(self.playlist.active_idx)
         } else {
-            self.playlists.iter().position(|pl| pl.auto_query.is_none())
+            self.playlist
+                .playlists
+                .iter()
+                .position(|pl| pl.auto_query.is_none())
         };
         if let Some(idx) = target_idx {
-            let pl = &mut self.playlists[idx];
+            let pl = &mut self.playlist.playlists[idx];
             if !pl.tracks.contains(&tid) {
                 pl.tracks.push(tid);
                 self.save_playlist_persist(idx);
@@ -279,8 +230,8 @@ impl RustbarApp {
             if let Ok(pid) = self.db.save_playlist(&pl) {
                 pl.id = pid;
             }
-            self.playlists.push(pl);
-            self.active_playlist_idx = self.playlists.len() - 1;
+            self.playlist.playlists.push(pl);
+            self.playlist.active_idx = self.playlist.playlists.len() - 1;
         }
         self.rebuild_visible_rows();
         if play_now {
@@ -288,32 +239,5 @@ impl RustbarApp {
         } else if let Some(lbl) = name {
             self.log(format!("Added radio station '{lbl}' to playlist."));
         }
-    }
-
-    pub(crate) fn persist_tag_updates(
-        &mut self,
-        updated_tracks: Vec<Track>,
-        context_label: &str,
-    ) {
-        let filtered: Vec<Track> = updated_tracks
-            .into_iter()
-            .filter(|t| self.catalog.contains(t.id))
-            .collect();
-        if filtered.is_empty() {
-            return;
-        }
-        self.active_bg_jobs += 1;
-        self.suppress_fs_watcher_until =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
-        self.log(format!(
-            "{context_label}: saving tags for {} file(s)...",
-            filtered.len()
-        ));
-        spawn_tag_updates(
-            self.db_path.clone(),
-            filtered,
-            context_label.to_string(),
-            self.bg_tx.clone(),
-        );
     }
 }

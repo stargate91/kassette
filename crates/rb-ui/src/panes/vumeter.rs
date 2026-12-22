@@ -1,51 +1,9 @@
 use crate::RustbarApp;
 use crate::theme::ThemeTokens;
+use crate::visualizers::VuMeterStyle;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use serde::{Deserialize, Serialize};
 use std::time::Instant;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum VuMeterStyle {
-    #[default]
-    DigitalAndScope,
-    AnalogNeedles,
-}
-
-impl VuMeterStyle {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::DigitalAndScope => "Digital + Scope",
-            Self::AnalogNeedles => "Analog VU",
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct VuBallistics {
-    pub(crate) needle_l: f32,
-    pub(crate) needle_r: f32,
-    pub(crate) last_update: Option<Instant>,
-}
-
-impl VuBallistics {
-    pub(crate) fn step(&mut self, rms_l: f32, rms_r: f32, dt: f32) {
-        let dt = dt.clamp(0.001, 0.1);
-        let to_vu_norm = |rms: f32| -> f32 {
-            let db = if rms <= 1e-5 { -40.0 } else { 20.0 * rms.log10() };
-            // VU scale: -20 dB..+3 dB mapped onto 0.0..1.0 (with 0 dBFS near 0.87)
-            ((db + 23.0) / 23.0).clamp(0.0, 1.0)
-        };
-        let target_l = to_vu_norm(rms_l);
-        let target_r = to_vu_norm(rms_r);
-        let alpha_up = 1.0 - (-dt * 16.0).exp();
-        let alpha_dn = 1.0 - (-dt * 7.5).exp();
-        self.needle_l +=
-            (target_l - self.needle_l) * if target_l >= self.needle_l { alpha_up } else { alpha_dn };
-        self.needle_r +=
-            (target_r - self.needle_r) * if target_r >= self.needle_r { alpha_up } else { alpha_dn };
-    }
-}
 
 pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let (pk_l, pk_r) = app.audio.metrics.peaks();
@@ -54,40 +12,65 @@ pub(crate) fn show_vumeter_pane(app: &mut RustbarApp, tokens: ThemeTokens, ui: &
 
     let now = Instant::now();
     let dt = app
+        .visualizers
         .vu_ballistics
         .last_update
         .map(|prev| (now - prev).as_secs_f32())
         .unwrap_or(1.0 / 60.0);
-    app.vu_ballistics.last_update = Some(now);
-    app.vu_ballistics.step(rms_l, rms_r, dt);
+    app.visualizers.vu_ballistics.last_update = Some(now);
+    app.visualizers.vu_ballistics.step(rms_l, rms_r, dt);
 
     ui.horizontal(|ui| {
         for mode in [VuMeterStyle::DigitalAndScope, VuMeterStyle::AnalogNeedles] {
             if ui
-                .selectable_label(app.vu_meter_style == mode, mode.label())
+                .selectable_label(app.visualizers.vu_meter_style == mode, mode.label())
                 .clicked()
             {
-                app.vu_meter_style = mode;
+                app.visualizers.vu_meter_style = mode;
             }
         }
     });
     ui.separator();
 
-    if app.vu_meter_style == VuMeterStyle::AnalogNeedles {
+    if app.visualizers.vu_meter_style == VuMeterStyle::AnalogNeedles {
         let avail = ui.available_size().max(Vec2::new(140.0, 90.0));
         if avail.x >= 260.0 {
             ui.columns(2, |cols| {
-                draw_analog_vu_gauge(&mut cols[0], "L", app.vu_ballistics.needle_l, None, tokens);
-                draw_analog_vu_gauge(&mut cols[1], "R", app.vu_ballistics.needle_r, None, tokens);
+                draw_analog_vu_gauge(
+                    &mut cols[0],
+                    "L",
+                    app.visualizers.vu_ballistics.needle_l,
+                    None,
+                    tokens,
+                );
+                draw_analog_vu_gauge(
+                    &mut cols[1],
+                    "R",
+                    app.visualizers.vu_ballistics.needle_r,
+                    None,
+                    tokens,
+                );
             });
         } else {
             let each_h = ((avail.y - 6.0) * 0.5).max(70.0);
             egui::ScrollArea::vertical()
                 .id_salt("vu_stacked_scroll")
                 .show(ui, |ui| {
-                    draw_analog_vu_gauge(ui, "L", app.vu_ballistics.needle_l, Some(each_h), tokens);
+                    draw_analog_vu_gauge(
+                        ui,
+                        "L",
+                        app.visualizers.vu_ballistics.needle_l,
+                        Some(each_h),
+                        tokens,
+                    );
                     ui.add_space(4.0);
-                    draw_analog_vu_gauge(ui, "R", app.vu_ballistics.needle_r, Some(each_h), tokens);
+                    draw_analog_vu_gauge(
+                        ui,
+                        "R",
+                        app.visualizers.vu_ballistics.needle_r,
+                        Some(each_h),
+                        tokens,
+                    );
                 });
         }
         return;

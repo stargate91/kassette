@@ -1,14 +1,5 @@
+use crate::color_utils::mix_rgb;
 use eframe::egui;
-
-pub(crate) fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let t = t.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    [
-        (a[0] as f32 * inv + b[0] as f32 * t).round() as u8,
-        (a[1] as f32 * inv + b[1] as f32 * t).round() as u8,
-        (a[2] as f32 * inv + b[2] as f32 * t).round() as u8,
-    ]
-}
 
 pub(crate) fn cassette_contrast_ink(accent: [u8; 3]) -> [u8; 3] {
     let luma = 0.2126 * accent[0] as f32 + 0.7152 * accent[1] as f32 + 0.0722 * accent[2] as f32;

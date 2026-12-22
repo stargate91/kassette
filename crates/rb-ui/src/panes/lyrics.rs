@@ -41,8 +41,9 @@ pub(crate) fn show_lyrics_pane(
     ui: &mut egui::Ui,
 ) {
     let sel_tid = app
+        .playlist
         .primary_row
-        .and_then(|r| app.visible_track_ids.get(r).copied());
+        .and_then(|r| app.playlist.visible_track_ids.get(r).copied());
     let target_tid = if app.lyrics.follow_selection {
         sel_tid.or(app.playback.playing_track_id)
     } else {

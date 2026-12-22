@@ -1,16 +1,35 @@
 use crate::RustbarApp;
+use crate::library_watcher::WatcherAction;
 use crate::tray::TrayAction;
 use eframe::egui;
 use rb_audio::{AudioCommand, AudioEvent};
 use rb_core::PlaybackState;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tracing::{error, warn};
 
 /// Polls single-instance IPC, system tray, OS media keys, audio engine events, and FS watcher.
 pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
-    // Poll Single-Instance IPC channel
+    poll_ipc(app, ctx);
+    poll_tray(app, ctx);
+    poll_media_keys(app);
+    poll_audio_events(app, ctx);
+
+    app.os_media
+        .sync_playback(app.audio.metrics.state(), app.audio.metrics.position_ms());
+
+    tick_filter_debounces(app, ctx);
+
+    if let Some(action) = app.watcher_state.poll() {
+        match action {
+            WatcherAction::FullRescan => app.trigger_rescan(Vec::new()),
+            WatcherAction::Incremental(paths) => app.trigger_incremental_library_scan(paths),
+        }
+    }
+}
+
+fn poll_ipc(app: &mut RustbarApp, ctx: &egui::Context) {
     let mut incoming_batches: Vec<Vec<PathBuf>> = Vec::new();
     if let Some(ref rx) = app.ipc_rx {
         while let Ok(paths) = rx.try_recv() {
@@ -28,8 +47,9 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
             app.import_files_with_autoplay(paths, true);
         }
     }
+}
 
-    // Poll System Tray actions
+fn poll_tray(app: &mut RustbarApp, ctx: &egui::Context) {
     for ta in app.tray.poll_actions() {
         match ta {
             TrayAction::PlayPause => app.toggle_play_pause(),
@@ -47,15 +67,16 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
             }
         }
     }
+}
 
-    // Poll OS media key events (souvlaki)
+fn poll_media_keys(app: &mut RustbarApp) {
     let media_events: Vec<MediaControlEvent> = app.os_media.events.try_iter().collect();
     for ev in media_events {
         match ev {
             MediaControlEvent::Play => match app.audio.metrics.state() {
                 PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
                 PlaybackState::Stopped => {
-                    let row = app.primary_row.unwrap_or(0);
+                    let row = app.playlist.primary_row.unwrap_or(0);
                     app.play_visible_row(row);
                 }
                 PlaybackState::Playing => {}
@@ -77,15 +98,17 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
             _ => {}
         }
     }
+}
 
-    // Poll AudioEngine events
+fn poll_audio_events(app: &mut RustbarApp, ctx: &egui::Context) {
     while let Ok(evt) = app.audio.events.try_recv() {
         match evt {
             AudioEvent::TrackStarted(tid) => {
                 if app.playback.abx_playback_active {
                     continue;
                 }
-                app.playback.on_track_started(tid, &app.visible_track_ids);
+                app.playback
+                    .on_track_started(tid, &app.playlist.visible_track_ids);
                 app.lyrics.last_scrolled = None;
                 let now_unix = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -96,13 +119,14 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                 } else {
                     false
                 };
-                let ok_db = persisted || match app.db.increment_play_count(tid) {
-                    Ok(_) => true,
-                    Err(e) => {
-                        warn!("Failed to increment play_count for track {}: {e}", tid.0);
-                        false
-                    }
-                };
+                let ok_db = persisted
+                    || match app.db.increment_play_count(tid) {
+                        Ok(_) => true,
+                        Err(e) => {
+                            warn!("Failed to increment play_count for track {}: {e}", tid.0);
+                            false
+                        }
+                    };
                 if ok_db {
                     app.catalog.increment_play_count_in_memory(tid, now_unix);
                 }
@@ -115,16 +139,12 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
                     let title = rb_titlefmt::resolve_field("title", &t).text;
                     let artist = rb_titlefmt::resolve_field("artist", &t).text;
                     let album = rb_titlefmt::resolve_field("album", &t).text;
-                    app.os_media.set_metadata(
+                    app.os_media.notify_track_started(
                         Some(&title),
                         Some(&artist),
                         (!album.is_empty()).then_some(album.as_str()),
                         t.effective_duration_ms(),
                     );
-                    app.os_media.set_playing(true, 0);
-                    app.last_os_media_state = Some(PlaybackState::Playing);
-                    app.last_os_media_pos_ms = 0;
-                    app.last_os_media_sync = Instant::now();
                 }
                 app.queue_next_track();
             }
@@ -162,119 +182,24 @@ pub(crate) fn poll_external_events(app: &mut RustbarApp, ctx: &egui::Context) {
             }
         }
     }
+}
 
-    // Sync OS playback state only on transitions, seeks, or 1 Hz intervals (never every 120Hz frame).
-    let cur_state = app.audio.metrics.state();
-    let cur_pos = app.audio.metrics.position_ms();
-    let state_changed = app.last_os_media_state != Some(cur_state);
-    let pos_jumped = cur_pos.abs_diff(app.last_os_media_pos_ms) >= 1500;
-    let tick_due = cur_state == PlaybackState::Playing
-        && app.last_os_media_sync.elapsed() >= Duration::from_secs(1);
-    if state_changed || pos_jumped || tick_due {
-        match cur_state {
-            PlaybackState::Playing => app.os_media.set_playing(true, cur_pos),
-            PlaybackState::Paused => app.os_media.set_playing(false, cur_pos),
-            PlaybackState::Stopped => app.os_media.set_stopped(),
-        }
-        app.last_os_media_state = Some(cur_state);
-        app.last_os_media_pos_ms = cur_pos;
-        app.last_os_media_sync = Instant::now();
-    }
-
-    // Tick debounced playlist / library search filters
+fn tick_filter_debounces(app: &mut RustbarApp, ctx: &egui::Context) {
     let now = Instant::now();
-    if let Some(due) = app.pending_playlist_filter_at {
+    if let Some(due) = app.playlist.pending_filter_at {
         if now >= due {
-            app.pending_playlist_filter_at = None;
+            app.playlist.pending_filter_at = None;
             app.rebuild_visible_rows();
         } else {
             ctx.request_repaint_after(due.saturating_duration_since(now));
         }
     }
-    if let Some(due) = app.pending_library_filter_at {
+    if let Some(due) = app.browser.pending_filter_at {
         if now >= due {
-            app.pending_library_filter_at = None;
-            app.applied_library_search_query = app.library_search_query.clone();
+            app.browser.pending_filter_at = None;
+            app.browser.applied_search_query = app.browser.search_query.clone();
         } else {
             ctx.request_repaint_after(due.saturating_duration_since(now));
-        }
-    }
-
-    // Poll filesystem watcher with 1.5s debounce and incremental path filtering
-    let mut watcher_disconnected = false;
-    if let Some(ref watcher) = app.watcher {
-        let suppressed = app
-            .suppress_fs_watcher_until
-            .is_some_and(|until| Instant::now() < until);
-        loop {
-            match watcher.events.try_recv() {
-                Ok(Ok(ev)) => {
-                    if suppressed {
-                        continue;
-                    }
-                    let mut relevant = false;
-                    if rb_library::is_fs_remove_or_rename(&ev) {
-                        for p in &ev.paths {
-                            let is_cue = p
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-                            if rb_library::is_audio_file(p) || is_cue || p.extension().is_none() {
-                                relevant = true;
-                                app.fs_full_rescan_needed = true;
-                            }
-                        }
-                    } else {
-                        for p in ev.paths {
-                            let is_cue = p
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-                            if is_cue {
-                                relevant = true;
-                                app.fs_full_rescan_needed = true;
-                            } else if rb_library::is_audio_file(&p) {
-                                relevant = true;
-                                if app.pending_fs_paths.len() < 32 {
-                                    app.pending_fs_paths.insert(p);
-                                } else {
-                                    app.fs_full_rescan_needed = true;
-                                }
-                            } else if p.is_dir() {
-                                relevant = true;
-                                app.fs_full_rescan_needed = true;
-                            }
-                        }
-                    }
-                    if relevant {
-                        app.last_fs_event = Some(Instant::now());
-                    }
-                }
-                Ok(Err(e)) => {
-                    warn!("Filesystem watcher reported an error: {e}");
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    warn!("Filesystem watcher channel disconnected");
-                    watcher_disconnected = true;
-                    break;
-                }
-            }
-        }
-    }
-    if watcher_disconnected {
-        app.watcher = None;
-    }
-    if let Some(t0) = app.last_fs_event
-        && t0.elapsed() >= Duration::from_millis(1500)
-    {
-        app.last_fs_event = None;
-        let need_full = std::mem::take(&mut app.fs_full_rescan_needed);
-        let paths: Vec<PathBuf> = app.pending_fs_paths.drain().collect();
-        if need_full || paths.is_empty() || paths.len() > 32 {
-            app.trigger_rescan(Vec::new());
-        } else {
-            app.trigger_incremental_library_scan(paths);
         }
     }
 }

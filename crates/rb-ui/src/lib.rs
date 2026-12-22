@@ -7,6 +7,7 @@ mod audio_config;
 mod backdrop;
 mod cassette_icon;
 mod cell_cache;
+mod color_utils;
 mod command_palette;
 mod events;
 mod facets_state;
@@ -18,6 +19,7 @@ mod jobs;
 mod library_catalog;
 mod library_import;
 mod library_tree;
+mod library_watcher;
 mod lyrics;
 mod lyrics_fetch;
 mod media_keys;
@@ -38,6 +40,7 @@ mod status_bar;
 mod tag_draft;
 mod theme;
 mod tray;
+mod visualizers;
 mod widgets;
 mod window_chrome;
 
@@ -46,52 +49,42 @@ pub use state::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
 
-use abx::AbxState;
 use actions::PendingAction;
 use artwork_cache::ArtworkCache;
 use audio_config::AudioChainConfig;
 use backdrop::BackdropState;
-use command_palette::{CommandPaletteState, show_command_palette};
+use command_palette::show_command_palette;
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use egui_tiles::{TileId, Tiles, Tree};
 use jobs::{BgJobMsg, DbWriteMsg};
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
-use mini_deck::draw_mini_deck;
-use modals::{
-    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MusicBrainzDialog,
-    OpenLocationDialog, PreferencesState, RenamePlaylistDialog, handle_modals_and_dialogs,
-};
+use mini_deck::{MiniDeckState, draw_mini_deck};
+use modals::{ModalState, handle_modals_and_dialogs};
 use crate::library_catalog::LibraryCatalog;
+use library_watcher::LibraryWatcherState;
 use panes::RustbarTileBehavior;
 use panes::lyrics::LyricsState;
-use panes::playlist::HeroBannerCache;
-use modals::properties::PropertiesSummaryCache;
 use panes::radio::RadioState;
-use panes::spectrum::{SpectrumStyle, SpectrumVisualState};
-use panes::vumeter::{VuBallistics, VuMeterStyle};
 use playback::PlaybackController;
-use playback_order::PlaylistSnapshot;
-use player_bar::DockTrackMeta;
-use playlist_state::PlaylistDisplayRow;
-use rb_audio::{AudioEngine, SpectrumAnalyzer};
-use rb_core::{PlaybackState, Playlist, PlaylistId, Track, TrackId};
-use rb_library::{LibraryDb, LibraryWatcher};
-use rb_titlefmt::{QueryExpr, StyledSpan, TitleFormat};
+use playlist_state::PlaylistWorkspace;
+use rb_audio::AudioEngine;
+use rb_core::{PlaybackState, Track, TrackId};
+use rb_library::LibraryDb;
+use rb_titlefmt::{StyledSpan, TitleFormat};
 use shortcuts::{ShortcutAction, ShortcutCombo};
-use state::{
-    AlbumSortMode, FacetState, LibraryViewMode, TagEditDraft, TrackedSelection,
-};
+use state::{FacetState, LibraryBrowserState, TagEditDraft, UiCaches};
 use status_bar::draw_status_bar;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use theme::{ThemeTokens, apply_theme};
 use tray::SystemTray;
+use visualizers::VisualizerState;
 use window_chrome::handle_window_resize_edges;
 
 pub struct RustbarApp {
@@ -101,53 +94,16 @@ pub struct RustbarApp {
     pub(crate) os_media: OsMediaControls,
     pub(crate) tray: SystemTray,
     pub(crate) window_hidden: bool,
-    pub(crate) watcher: Option<LibraryWatcher>,
-    pub(crate) last_fs_event: Option<std::time::Instant>,
-    pub(crate) pending_fs_paths: HashSet<PathBuf>,
-    pub(crate) fs_full_rescan_needed: bool,
-    pub(crate) suppress_fs_watcher_until: Option<std::time::Instant>,
+    pub(crate) watcher_state: LibraryWatcherState,
 
     pub(crate) catalog: LibraryCatalog,
-    pub(crate) playlists: Vec<Playlist>,
-    pub(crate) active_playlist_idx: usize,
-    pub(crate) visible_track_ids: Vec<TrackId>,
-
-    pub(crate) selected_rows: TrackedSelection,
-    pub(crate) primary_row: Option<usize>,
-    pub(crate) selection_anchor: Option<usize>,
-    pub(crate) sel_duration_cache: Cell<(u64, u64, u64)>,
-    pub(crate) stale_autoplaylists: HashSet<PlaylistId>,
+    pub(crate) playlist: PlaylistWorkspace,
     pub(crate) playback: PlaybackController,
-    pub(crate) undo_stack: Vec<PlaylistSnapshot>,
-    pub(crate) redo_stack: Vec<PlaylistSnapshot>,
     pub(crate) portable_mode: bool,
 
-    pub(crate) sort_col: Option<(usize, bool)>,
-    pub(crate) scroll_to_row: Option<(usize, Option<egui::Align>)>,
-    pub(crate) dragging_row: Option<usize>,
-    pub(crate) dragging_tab: Option<usize>,
-    pub(crate) dragging_col: Option<usize>,
-    pub(crate) search_query: String,
-    pub(crate) cached_search_query: Option<(String, Option<QueryExpr>)>,
-    pub(crate) pending_playlist_filter_at: Option<Instant>,
-    pub(crate) focus_search_requested: bool,
-    pub(crate) album_filter: Option<(String, Option<String>)>,
-    pub(crate) library_node_filter: Option<(String, Vec<TrackId>)>,
-    pub(crate) library_search_query: String,
-    pub(crate) applied_library_search_query: String,
-    pub(crate) pending_library_filter_at: Option<Instant>,
-    pub(crate) selected_library_key: Option<String>,
-    pub(crate) selected_library_track_id: Option<TrackId>,
+    pub(crate) browser: LibraryBrowserState,
     pub(crate) os_drop_consumed: bool,
-    pub(crate) album_grid_cache: panes::album_grid::AlbumGridCache,
-    pub(crate) library_tree_cache: panes::album_list::LibraryTreeCache,
-    pub(crate) album_grid_sort: AlbumSortMode,
-    pub(crate) library_view_mode: LibraryViewMode,
     pub(crate) facets: FacetState,
-    pub(crate) group_by_album: bool,
-    pub(crate) collapsed_album_groups: BTreeSet<String>,
-    pub(crate) display_rows: Vec<PlaylistDisplayRow>,
-    pub(crate) display_row_offsets: Vec<f32>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) layout_editing_mode: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
@@ -160,8 +116,6 @@ pub struct RustbarApp {
     pub(crate) current_window_title: String,
 
     pub(crate) audio_cfg: AudioChainConfig,
-    pub(crate) signal_path_open: bool,
-    pub(crate) queue_popover_open: bool,
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],
@@ -174,46 +128,18 @@ pub struct RustbarApp {
     pub(crate) last_live_seek: Instant,
     pub(crate) last_live_seek_ms: u64,
 
-    pub(crate) waveform_cache: HashMap<TrackId, Vec<f32>>,
-    pub(crate) waveform_pending: BTreeSet<TrackId>,
     pub(crate) artwork_cache: RefCell<ArtworkCache>,
     pub(crate) artwork_follow_selection: bool,
     pub(crate) artwork_fullscreen: bool,
     pub(crate) artwork_fullscreen_os: bool,
     pub(crate) artwork_fullscreen_prev_maximized: bool,
     pub(crate) lyrics: LyricsState,
-    pub(crate) spectrum_style: SpectrumStyle,
-    pub(crate) spectrum_visual: SpectrumVisualState,
-    pub(crate) spectrum_analyzer: SpectrumAnalyzer,
-    pub(crate) spectrum_cursor: u64,
-    pub(crate) spectrum_scratch: Vec<f32>,
-    pub(crate) vu_meter_style: VuMeterStyle,
-    pub(crate) vu_ballistics: VuBallistics,
-    pub(crate) mini_mode: bool,
-    pub(crate) normal_window_size: Option<egui::Vec2>,
-    pub(crate) normal_window_pos: Option<egui::Pos2>,
-    pub(crate) startup_window_clamped: bool,
-    pub(crate) reel_angle: f32,
-    pub(crate) mini_last_frame: Option<Instant>,
+    pub(crate) visualizers: VisualizerState,
+    pub(crate) mini_deck: MiniDeckState,
     pub(crate) tag_draft: Option<TagEditDraft>,
 
-    pub(crate) prefs_state: PreferencesState,
-    pub(crate) autoplaylist_dlg: AutoplaylistDialog,
-    pub(crate) rename_playlist_dlg: RenamePlaylistDialog,
-    pub(crate) file_ops_dlg: FileOpsDialog,
-    pub(crate) converter_dlg: ConverterDialog,
-    pub(crate) musicbrainz_dlg: MusicBrainzDialog,
-    pub(crate) open_location_dlg: OpenLocationDialog,
-    pub(crate) dr_report_dlg: DrReportDialog,
-    pub(crate) abx_state: AbxState,
-    pub(crate) command_palette: CommandPaletteState,
-    pub(crate) properties_modal_open: bool,
-    pub(crate) properties_modal_ids: Vec<TrackId>,
-    pub(crate) status_text_cache: Option<(TrackId, u64, Arc<str>)>,
-    pub(crate) dock_meta_cache: Option<Arc<DockTrackMeta>>,
-    pub(crate) hero_banner_cache: Option<HeroBannerCache>,
-    pub(crate) properties_cache: Option<PropertiesSummaryCache>,
-
+    pub(crate) modals: ModalState,
+    pub(crate) caches: UiCaches,
     pub(crate) radio: RadioState,
 
     pub(crate) console_log: Vec<String>,
@@ -222,10 +148,6 @@ pub struct RustbarApp {
     pub(crate) scanning: bool,
     pub(crate) active_bg_jobs: usize,
     pub(crate) converter_progress: Option<(usize, usize)>,
-
-    pub(crate) last_os_media_state: Option<PlaybackState>,
-    pub(crate) last_os_media_pos_ms: u64,
-    pub(crate) last_os_media_sync: Instant,
 
     pub(crate) db_writer_tx: Option<Sender<DbWriteMsg>>,
     pub(crate) db_writer_join: Option<JoinHandle<()>>,
@@ -279,9 +201,9 @@ impl RustbarApp {
         if let Some(rows) = rows_opt
             && !rows.is_empty()
         {
-            self.primary_row = rows.first().copied();
-            self.selection_anchor = self.primary_row;
-            self.selected_rows.replace(rows.into_iter().collect());
+            self.playlist.primary_row = rows.first().copied();
+            self.playlist.selection_anchor = self.playlist.primary_row;
+            self.playlist.selected_rows.replace(rows.into_iter().collect());
             if !self.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 self.tag_draft = None;
             }
@@ -290,8 +212,8 @@ impl RustbarApp {
         if ids.is_empty() {
             return;
         }
-        self.properties_modal_ids = ids;
-        self.properties_modal_open = true;
+        self.modals.properties_ids = ids;
+        self.modals.properties_open = true;
     }
 
     pub(crate) fn has_pane(&self, kind: PaneKind) -> bool {
@@ -350,7 +272,7 @@ impl RustbarApp {
 
     pub(crate) fn ensure_album_tree(&mut self) {
         self.catalog
-            .ensure_album_tree(self.library_view_mode, &self.bg_tx);
+            .ensure_album_tree(self.browser.view_mode, &self.bg_tx);
     }
 
     pub(crate) fn ensure_album_cards(&mut self) {
@@ -359,6 +281,28 @@ impl RustbarApp {
 
     pub(crate) fn ensure_insights(&mut self) {
         self.catalog.ensure_insights(&self.bg_tx);
+    }
+
+    pub(crate) fn ensure_waveform(&mut self, tid: TrackId) {
+        if self.caches.waveform.contains_key(&tid) || self.caches.waveform_pending.contains(&tid) {
+            return;
+        }
+        let Some(track) = self.get_track(tid).cloned() else {
+            return;
+        };
+        self.caches.waveform_pending.insert(tid);
+        jobs::spawn_load_waveform(self.db_path.clone(), track, self.bg_tx.clone());
+    }
+
+    pub(crate) fn ensure_dock_artwork(&mut self, tid: TrackId) {
+        if let Some(t) = self.get_track(tid) {
+            let dom = self
+                .artwork_cache
+                .borrow_mut()
+                .get_or_request_thumb_for_track(t)
+                .and_then(|(_, d)| d);
+            self.adaptive_accent_rgb = dom;
+        }
     }
 
     pub(crate) fn set_tracks_rating(&mut self, ids: &[TrackId], rating: Option<u8>) {
@@ -398,11 +342,11 @@ impl RustbarApp {
     pub(crate) fn toggle_queue_view(&mut self) {
         if self.is_pane_visible(PaneKind::Queue) {
             self.close_pane_kind(PaneKind::Queue);
-            self.queue_popover_open = false;
+            self.modals.queue_popover_open = false;
         } else if self.has_pane(PaneKind::Queue) {
             self.focus_or_open_pane(PaneKind::Queue);
         } else {
-            self.queue_popover_open = !self.queue_popover_open;
+            self.modals.queue_popover_open = !self.modals.queue_popover_open;
         }
     }
 }
@@ -451,7 +395,7 @@ impl eframe::App for RustbarApp {
             self.sync_spectrum_and_reactive_glow(is_playing, effective_accent);
         handle_window_resize_edges(&ctx, border_col);
 
-        if self.mini_mode {
+        if self.mini_deck.active {
             self.backdrop_rendered = false;
             draw_mini_deck(self, &ctx, ui, &tokens);
             show_command_palette(self, &ctx, &tokens);

@@ -17,15 +17,15 @@ pub(super) fn draw_playlist_tab_bar(
     os_dropped: &[PathBuf],
 ) {
     ui.horizontal_wrapped(|ui| {
-        let pl_count = app.playlists.len();
-        for (idx, pl) in app.playlists.iter().enumerate() {
+        let pl_count = app.playlist.playlists.len();
+        for (idx, pl) in app.playlist.playlists.iter().enumerate() {
             let is_auto = pl.auto_query.is_some();
             let label = if is_auto {
                 format!("* {}", pl.name)
             } else {
                 pl.name.clone()
             };
-            let tab_btn = egui::Button::selectable(idx == app.active_playlist_idx, label)
+            let tab_btn = egui::Button::selectable(idx == app.playlist.active_idx, label)
                 .sense(Sense::click_and_drag());
             let resp = ui.add(tab_btn);
             if resp.clicked() {
@@ -40,7 +40,7 @@ pub(super) fn draw_playlist_tab_bar(
             if resp.drag_started() {
                 action.playlist.set_dragging_tab = Some(Some(idx));
             }
-            if let Some(src_tab) = app.dragging_tab
+            if let Some(src_tab) = app.playlist.dragging_tab
                 && src_tab != idx
                 && ui.rect_contains_pointer(resp.rect)
             {
@@ -128,7 +128,7 @@ pub(super) fn draw_playlist_tab_bar(
                 }
             });
         }
-        if app.dragging_tab.is_some()
+        if app.playlist.dragging_tab.is_some()
             && ui.input(|i| i.pointer.any_released())
             && action.playlist.reorder_playlist_tab.is_none()
         {
@@ -163,35 +163,36 @@ pub(super) fn draw_playlist_tab_bar(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let grp_resp = ui
-                .selectable_label(app.group_by_album, "Group Albums")
+                .selectable_label(app.playlist.group_by_album, "Group Albums")
                 .on_hover_text("Show visual album group headers inside the playlist");
             if grp_resp.clicked() {
                 action.playlist.toggle_group_albums = true;
             }
 
             // Inline Quick Filter (works in all layouts, even when AlbumList is closed)
-            if !app.search_query.trim().is_empty() {
+            if !app.playlist.search_query.trim().is_empty() {
                 if ui
                     .small_button("+ Auto")
                     .on_hover_text("Save current filter as Autoplaylist")
                     .clicked()
                 {
-                    action.playlist.save_filter_as_autoplaylist = Some(app.search_query.clone());
+                    action.playlist.save_filter_as_autoplaylist =
+                        Some(app.playlist.search_query.clone());
                 }
                 if clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
-                    app.search_query.clear();
+                    app.playlist.search_query.clear();
                     action.playlist.rebuild_filter = true;
                 }
             }
             let filter_w = (ui.available_width() * 0.42).clamp(110.0, 230.0);
             let search_resp = ui.add_sized(
                 [filter_w, 22.0],
-                egui::TextEdit::singleline(&mut app.search_query)
+                egui::TextEdit::singleline(&mut app.playlist.search_query)
                     .hint_text("Filter playlist (Ctrl+F)..."),
             );
-            if app.focus_search_requested {
+            if app.browser.focus_search_requested {
                 search_resp.request_focus();
-                app.focus_search_requested = false;
+                app.browser.focus_search_requested = false;
             }
             if search_resp.changed() {
                 if app.catalog.tracks.len() > 1500 {

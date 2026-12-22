@@ -118,8 +118,8 @@ pub(crate) fn show_insights_pane(
                                             draw_library_playlist_menu(
                                                 ui,
                                                 action,
-                                                &app.playlists,
-                                                app.active_playlist_idx,
+                                                &app.playlist.playlists,
+                                                app.playlist.active_idx,
                                                 &format!("{} - {}", alb.artist, alb.album),
                                                 ids,
                                                 None,
@@ -180,8 +180,8 @@ pub(crate) fn show_insights_pane(
                             draw_library_playlist_menu(
                                 ui,
                                 action,
-                                &app.playlists,
-                                app.active_playlist_idx,
+                                &app.playlist.playlists,
+                                app.playlist.active_idx,
                                 art,
                                 ids,
                                 None,
@@ -241,8 +241,8 @@ pub(crate) fn show_insights_pane(
                                 draw_library_playlist_menu(
                                     ui,
                                     action,
-                                    &app.playlists,
-                                    app.active_playlist_idx,
+                                    &app.playlist.playlists,
+                                    app.playlist.active_idx,
                                     &lbl,
                                     vec![tid],
                                     Some(tid),

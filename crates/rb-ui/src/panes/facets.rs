@@ -184,8 +184,8 @@ pub(crate) fn show_facets_pane(
                                 draw_library_playlist_menu(
                                     ui,
                                     action,
-                                    &app.playlists,
-                                    app.active_playlist_idx,
+                                    &app.playlist.playlists,
+                                    app.playlist.active_idx,
                                     val,
                                     ids,
                                     None,

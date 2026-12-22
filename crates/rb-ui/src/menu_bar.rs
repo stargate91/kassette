@@ -46,7 +46,7 @@ pub(crate) fn draw_custom_titlebar(
                         }
                         if ui.button("Open URL...").clicked() {
                             ui.close();
-                            app.open_location_dlg.open = true;
+                            app.modals.open_location.open = true;
                         }
                         if ui.button("Rescan Library").clicked() {
                             ui.close();
@@ -59,10 +59,10 @@ pub(crate) fn draw_custom_titlebar(
                         }
                         if ui.button("New Autoplaylist...").clicked() {
                             ui.close();
-                            app.autoplaylist_dlg.editing_playlist_idx = None;
-                            app.autoplaylist_dlg.name.clear();
-                            app.autoplaylist_dlg.query.clear();
-                            app.autoplaylist_dlg.open = true;
+                            app.modals.autoplaylist.editing_playlist_idx = None;
+                            app.modals.autoplaylist.name.clear();
+                            app.modals.autoplaylist.query.clear();
+                            app.modals.autoplaylist.open = true;
                         }
                         if ui.button("Import Playlist (M3U/PLS)...").clicked() {
                             ui.close();
@@ -75,11 +75,12 @@ pub(crate) fn draw_custom_titlebar(
                         if ui.button("Export Active Playlist...").clicked() {
                             ui.close();
                             let raw_name = app
-                                .playlists
-                                .get(app.active_playlist_idx)
+                                .playlist
+                                .active_playlist()
                                 .map(|p| p.name.clone())
                                 .unwrap_or_else(|| "playlist".into());
                             let visible: Vec<Track> = app
+                                .playlist
                                 .visible_track_ids
                                 .iter()
                                 .filter_map(|tid| app.get_track(*tid).cloned())
@@ -105,7 +106,7 @@ pub(crate) fn draw_custom_titlebar(
                         }
                         if ui.button("Preferences...").clicked() {
                             ui.close();
-                            app.prefs_state.open = true;
+                            app.modals.prefs.open = true;
                         }
                     });
 
@@ -185,7 +186,7 @@ pub(crate) fn draw_custom_titlebar(
                         if ui.button(jump_lbl).clicked() {
                             if let Some(row) = app.playback.playing_row_idx {
                                 app.select_single_row(row);
-                                app.scroll_to_row = Some((row, Some(egui::Align::Center)));
+                                app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
                             }
                             ui.close();
                         }
@@ -214,16 +215,17 @@ pub(crate) fn draw_custom_titlebar(
                             format!("Command Palette ({pal_hint})")
                         };
                         if ui.button(pal_lbl).clicked() {
-                            app.command_palette.toggle();
+                            app.modals.command_palette.toggle();
                             ui.close();
                         }
                         if ui.button("ABX Blind Comparator...").clicked() {
                             let sel = app.selected_tracks();
                             if sel.len() >= 2 {
-                                app.abx_state
+                                app.modals
+                                    .abx
                                     .open_with_tracks(sel[0].clone(), sel[1].clone());
                             } else {
-                                app.abx_state.open = true;
+                                app.modals.abx.open = true;
                             }
                             ui.close();
                         }

@@ -1,11 +1,9 @@
-use crate::jobs::BgJobMsg;
-use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode, extract_dominant_accent};
+use crate::jobs::{BackdropSource, BgJobMsg, spawn_load_backdrop};
+use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode};
 use crossbeam_channel::Sender;
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use rb_core::{Track, TrackId};
-use rb_library::cover_art::extract_album_art;
 use std::path::PathBuf;
-use tracing::debug;
 
 #[derive(Clone, PartialEq, Eq)]
 struct BackdropSignature {
@@ -13,12 +11,6 @@ struct BackdropSignature {
     custom_path: Option<PathBuf>,
     track_id: Option<TrackId>,
     blur_half_px: u32,
-}
-
-#[derive(Clone)]
-pub(crate) enum BackdropSource {
-    File(PathBuf),
-    EmbeddedAudio(PathBuf),
 }
 
 #[derive(Default)]
@@ -182,88 +174,6 @@ pub(crate) fn compute_cover_uv(container_size: Vec2, image_size: [usize; 2]) -> 
         let frac = (image_aspect / container_aspect).clamp(0.01, 1.0);
         let pad = (1.0 - frac) * 0.5;
         Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
-    }
-}
-
-fn spawn_load_backdrop(
-    generation: u64,
-    source: BackdropSource,
-    blur_px: f32,
-    tx: Sender<BgJobMsg>,
-) {
-    if let Err(e) = std::thread::Builder::new()
-        .name("rb-backdrop".into())
-        .spawn(move || {
-            let (raw_bytes, warn_on_err) = match source {
-                BackdropSource::File(ref p) => match std::fs::read(p) {
-                    Ok(bytes) => (Some(bytes), None),
-                    Err(e) => (
-                        None,
-                        Some(format!("Failed to read background image {}: {e}", p.display())),
-                    ),
-                },
-                BackdropSource::EmbeddedAudio(ref p) => (extract_album_art(p), None),
-            };
-
-            let Some(bytes) = raw_bytes else {
-                let _ = tx.send(BgJobMsg::BackdropLoaded {
-                    generation,
-                    image: None,
-                    accent_rgb: None,
-                    error: warn_on_err,
-                });
-                return;
-            };
-
-            let decoded = match image::load_from_memory(&bytes) {
-                Ok(img) => img,
-                Err(e) => {
-                    debug!("Failed to decode backdrop image: {e}");
-                    let _ = tx.send(BgJobMsg::BackdropLoaded {
-                        generation,
-                        image: None,
-                        accent_rgb: None,
-                        error: Some(format!("Invalid background image format: {e}")),
-                    });
-                    return;
-                }
-            };
-
-            let sample = decoded.thumbnail(160, 160).to_rgba8();
-            let sample_color = ColorImage::from_rgba_unmultiplied(
-                [sample.width() as usize, sample.height() as usize],
-                sample.as_raw(),
-            );
-            let accent_rgb = extract_dominant_accent(&sample_color);
-
-            let blur = blur_px.clamp(0.0, 24.0);
-            let final_rgba = if blur > 0.25 {
-                let small = decoded.resize(420, 420, image::imageops::FilterType::Triangle);
-                let small_rgba = small.to_rgba8();
-                let sigma = (blur * 0.45).clamp(0.4, 12.0);
-                image::imageops::fast_blur(&small_rgba, sigma)
-            } else {
-                let capped = if decoded.width() > 1920 || decoded.height() > 1920 {
-                    decoded.resize(1920, 1920, image::imageops::FilterType::Triangle)
-                } else {
-                    decoded
-                };
-                capped.to_rgba8()
-            };
-
-            let color_img = ColorImage::from_rgba_unmultiplied(
-                [final_rgba.width() as usize, final_rgba.height() as usize],
-                final_rgba.as_raw(),
-            );
-            let _ = tx.send(BgJobMsg::BackdropLoaded {
-                generation,
-                image: Some(color_img),
-                accent_rgb,
-                error: None,
-            });
-        })
-    {
-        tracing::warn!("Failed to spawn backdrop loader thread: {e}");
     }
 }
 

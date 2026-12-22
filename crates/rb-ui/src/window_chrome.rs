@@ -1,4 +1,5 @@
-use crate::cassette_icon::{cassette_contrast_ink, mix_rgb};
+use crate::cassette_icon::cassette_contrast_ink;
+use crate::color_utils::mix_rgb;
 use eframe::egui;
 use egui::{Color32, CursorIcon, PointerButton, Pos2, Rect, ResizeDirection, Sense, Stroke, Vec2, ViewportCommand};
 

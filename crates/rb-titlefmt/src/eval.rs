@@ -108,23 +108,6 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
     };
 
     match name {
-        "if" => {
-            let cond = arg(0);
-            if cond.present { arg(1) } else { arg(2) }
-        }
-        "if2" => {
-            let first = arg(0);
-            if first.present { first } else { arg(1) }
-        }
-        "if3" => {
-            for i in 0..args.len() {
-                let v = arg(i);
-                if v.present {
-                    return v;
-                }
-            }
-            EvalValue::empty()
-        }
         "ifequal" => {
             let a = arg(0).text.trim().parse::<i64>().ok();
             let b = arg(1).text.trim().parse::<i64>().ok();
@@ -140,24 +123,6 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             let len = arg(1).text.trim().parse::<usize>().unwrap_or(0);
             if s.chars().count() > len { arg(2) } else { arg(3) }
         }
-        "and" => {
-            let all = !args.is_empty() && (0..args.len()).all(|i| arg(i).present);
-            EvalValue {
-                text: String::new(),
-                present: all,
-            }
-        }
-        "or" => {
-            let any = (0..args.len()).any(|i| arg(i).present);
-            EvalValue {
-                text: String::new(),
-                present: any,
-            }
-        }
-        "not" => EvalValue {
-            text: String::new(),
-            present: !arg(0).present,
-        },
         "num" => {
             let n = arg(0).text.trim().parse::<i64>().unwrap_or(0);
             let width = arg(1).text.trim().parse::<usize>().unwrap_or(1);

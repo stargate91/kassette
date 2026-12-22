@@ -1,32 +1,30 @@
 use crate::RustbarApp;
-use crate::abx::AbxState;
 use crate::artwork_cache::ArtworkCache;
 use crate::audio_config::AudioChainConfig;
 use crate::backdrop::BackdropState;
-use crate::command_palette::CommandPaletteState;
-use crate::jobs::spawn_playlist_writer;
+use crate::library_watcher::LibraryWatcherState;
+use crate::jobs::{spawn_artwork_workers, spawn_playlist_writer};
 use crate::library_catalog::LibraryCatalog;
 use crate::media_keys::OsMediaControls;
-use crate::modals::{
-    AutoplaylistDialog, ConverterDialog, DrReportDialog, FileOpsDialog, MusicBrainzDialog,
-    OpenLocationDialog, PreferencesState, RenamePlaylistDialog,
-};
+use crate::mini_deck::MiniDeckState;
+use crate::modals::ModalState;
 use crate::panes::lyrics::LyricsState;
 use crate::panes::radio::RadioState;
-use crate::panes::spectrum::SpectrumVisualState;
-use crate::panes::vumeter::VuBallistics;
 use crate::playback::PlaybackController;
+use crate::playlist_state::PlaylistWorkspace;
 use crate::shortcuts::default_shortcuts;
-use crate::state::{FacetState, PersistedUiState, TrackedSelection, compile_columns};
+use crate::state::{
+    FacetState, LibraryBrowserState, PersistedUiState, UiCaches, compile_columns,
+};
 use crate::theme::{apply_theme, install_fonts};
 use crate::tray::SystemTray;
+use crate::visualizers::VisualizerState;
 use crossbeam_channel::unbounded;
-use rb_audio::{AudioEngine, SpectrumAnalyzer};
+use rb_audio::AudioEngine;
 use rb_core::{Playlist, PlaylistId};
 use rb_library::{LibraryDb, LibraryWatcher};
 use rb_titlefmt::TitleFormat;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Instant;
 use tracing::{error, warn};
@@ -179,7 +177,8 @@ impl RustbarApp {
         };
 
         let (bg_tx, bg_rx) = unbounded();
-        let artwork_cache = RefCell::new(ArtworkCache::new(bg_tx.clone()));
+        let art_tx = spawn_artwork_workers(bg_tx.clone());
+        let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
         let (db_writer_tx, db_writer_join) =
             spawn_playlist_writer(db_path.clone(), bg_tx.clone());
         let compiled_cols = compile_columns(&p.columns);
@@ -192,51 +191,18 @@ impl RustbarApp {
             os_media,
             tray,
             window_hidden: false,
-            watcher,
-            last_fs_event: None,
-            pending_fs_paths: HashSet::new(),
-            fs_full_rescan_needed: false,
-            suppress_fs_watcher_until: None,
+            watcher_state: LibraryWatcherState::new(watcher),
             catalog: LibraryCatalog::new(tracks, roots),
-            playlists,
-            active_playlist_idx: 0,
-            visible_track_ids: Vec::new(),
-
-            selected_rows: TrackedSelection::default(),
-            primary_row: None,
-            selection_anchor: None,
-            sel_duration_cache: Cell::new((0, 0, 0)),
-            stale_autoplaylists: HashSet::new(),
+            playlist: PlaylistWorkspace::new(
+                playlists,
+                p.group_by_album,
+                p.collapsed_album_groups,
+            ),
             playback,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
             portable_mode,
-            sort_col: None,
-            scroll_to_row: None,
-            dragging_row: None,
-            dragging_tab: None,
-            dragging_col: None,
-            search_query: String::new(),
-            cached_search_query: None,
-            pending_playlist_filter_at: None,
-            focus_search_requested: false,
-            album_filter: None,
-            library_node_filter: None,
-            library_search_query: String::new(),
-            applied_library_search_query: String::new(),
-            pending_library_filter_at: None,
-            selected_library_key: None,
-            selected_library_track_id: None,
+            browser: LibraryBrowserState::new(p.album_grid_sort, p.library_view_mode),
             os_drop_consumed: false,
-            album_grid_cache: crate::panes::album_grid::AlbumGridCache::default(),
-            library_tree_cache: crate::panes::album_list::LibraryTreeCache::default(),
-            album_grid_sort: p.album_grid_sort,
-            library_view_mode: p.library_view_mode,
             facets: FacetState::new(p.facet_patterns),
-            group_by_album: p.group_by_album,
-            collapsed_album_groups: p.collapsed_album_groups,
-            display_rows: Vec::new(),
-            display_row_offsets: Vec::new(),
             shortcuts: p.shortcuts,
             layout_editing_mode: false,
             playlist_table_id: None,
@@ -253,8 +219,6 @@ impl RustbarApp {
             .unwrap(),
             current_window_title: String::new(),
             audio_cfg,
-            signal_path_open: false,
-            queue_popover_open: false,
             theme: p.theme,
             active_tokens,
             last_effective_accent,
@@ -266,44 +230,17 @@ impl RustbarApp {
             seeking_ms: None,
             last_live_seek: now,
             last_live_seek_ms: 0,
-            waveform_cache: HashMap::new(),
-            waveform_pending: BTreeSet::new(),
             artwork_cache,
             artwork_follow_selection: false,
             artwork_fullscreen: false,
             artwork_fullscreen_os: false,
             artwork_fullscreen_prev_maximized: false,
             lyrics: LyricsState::new(p.lyrics_backdrop),
-            spectrum_style: p.spectrum_style,
-            spectrum_visual: SpectrumVisualState::default(),
-            spectrum_analyzer: SpectrumAnalyzer::new(),
-            spectrum_cursor: 0,
-            spectrum_scratch: Vec::with_capacity(2048),
-            vu_meter_style: p.vu_meter_style,
-            vu_ballistics: VuBallistics::default(),
-            mini_mode: false,
-            normal_window_size: None,
-            normal_window_pos: None,
-            startup_window_clamped: false,
-            reel_angle: 0.0,
-            mini_last_frame: None,
+            visualizers: VisualizerState::new(p.spectrum_style, p.vu_meter_style),
+            mini_deck: MiniDeckState::default(),
             tag_draft: None,
-            prefs_state: PreferencesState::default(),
-            autoplaylist_dlg: AutoplaylistDialog::default(),
-            rename_playlist_dlg: RenamePlaylistDialog::default(),
-            file_ops_dlg: FileOpsDialog::default(),
-            converter_dlg: ConverterDialog::default(),
-            musicbrainz_dlg: MusicBrainzDialog::default(),
-            open_location_dlg: OpenLocationDialog::default(),
-            dr_report_dlg: DrReportDialog::default(),
-            abx_state: AbxState::default(),
-            command_palette: CommandPaletteState::default(),
-            properties_modal_open: false,
-            properties_modal_ids: Vec::new(),
-            status_text_cache: None,
-            dock_meta_cache: None,
-            hero_banner_cache: None,
-            properties_cache: None,
+            modals: ModalState::default(),
+            caches: UiCaches::default(),
             radio: RadioState::default(),
             console_log: startup_logs,
             bg_tx,
@@ -311,9 +248,6 @@ impl RustbarApp {
             scanning: false,
             active_bg_jobs: 0,
             converter_progress: None,
-            last_os_media_state: None,
-            last_os_media_pos_ms: 0,
-            last_os_media_sync: now,
             db_writer_tx: Some(db_writer_tx),
             db_writer_join: Some(db_writer_join),
             ipc_rx,
@@ -355,12 +289,12 @@ impl RustbarApp {
             output_mode: self.audio_cfg.output_mode,
             theme: self.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
-            group_by_album: self.group_by_album,
-            collapsed_album_groups: self.collapsed_album_groups.clone(),
-            album_grid_sort: self.album_grid_sort,
-            library_view_mode: self.library_view_mode,
-            spectrum_style: self.spectrum_style,
-            vu_meter_style: self.vu_meter_style,
+            group_by_album: self.playlist.group_by_album,
+            collapsed_album_groups: self.playlist.collapsed_album_groups.clone(),
+            album_grid_sort: self.browser.album_grid_sort,
+            library_view_mode: self.browser.view_mode,
+            spectrum_style: self.visualizers.spectrum_style,
+            vu_meter_style: self.visualizers.vu_meter_style,
             lyrics_backdrop: self.lyrics.backdrop,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),

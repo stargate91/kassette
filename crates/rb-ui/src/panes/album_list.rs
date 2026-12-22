@@ -92,12 +92,12 @@ fn node_context_menu(
                 ui.close();
             }
         }
-        let has_manual_targets = app.playlists.iter().any(|pl| pl.auto_query.is_none());
+        let has_manual_targets = app.playlist.playlists.iter().any(|pl| pl.auto_query.is_none());
         if has_manual_targets {
             ui.menu_button("Send to Playlist", |ui| {
-                for (p_idx, pl) in app.playlists.iter().enumerate() {
+                for (p_idx, pl) in app.playlist.playlists.iter().enumerate() {
                     if pl.auto_query.is_none() {
-                        let item_label = if p_idx == app.active_playlist_idx {
+                        let item_label = if p_idx == app.playlist.active_idx {
                             format!("{} (Current)", pl.name)
                         } else {
                             pl.name.clone()
@@ -173,8 +173,8 @@ fn draw_flat_library_row(
 ) {
     let indent = row.depth as f32 * 14.0;
     if let Some(tid) = node.track_id {
-        let is_selected = app.selected_library_key.as_deref() == Some(&node.key)
-            || app.selected_library_track_id == Some(tid);
+        let is_selected = app.browser.selected_key.as_deref() == Some(&node.key)
+            || app.browser.selected_track_id == Some(tid);
         let is_playing = app.playback.playing_track_id == Some(tid);
         let display = RichText::new(&node.label).color(if is_playing {
             tokens.accent
@@ -231,7 +231,7 @@ fn draw_flat_library_row(
         return;
     }
 
-    let is_selected = app.selected_library_key.as_deref() == Some(&node.key);
+    let is_selected = app.browser.selected_key.as_deref() == Some(&node.key);
     let row_label = format!("{} ({})", node.label, node.track_ids.len());
     let has_children = !node.children.is_empty();
     let resp = ui
@@ -292,7 +292,7 @@ pub(crate) fn show_album_list(
     block_library_os_drop(ui, action, pane_rect, tokens.danger);
     ui.horizontal(|ui| {
         ui.label("View:");
-        let mut selected_mode = app.library_view_mode;
+        let mut selected_mode = app.browser.view_mode;
         egui::ComboBox::from_id_salt("library_view_mode")
             .selected_text(selected_mode.label())
             .width((ui.available_width() - 8.0).clamp(110.0, 200.0))
@@ -313,47 +313,47 @@ pub(crate) fn show_album_list(
         let resp = ui
             .add_sized(
                 [(ui.available_width() - 32.0).max(60.0), 22.0],
-                egui::TextEdit::singleline(&mut app.library_search_query)
+                egui::TextEdit::singleline(&mut app.browser.search_query)
                     .hint_text("Filter library..."),
             )
             .on_hover_text("Filter by text or titleformat query (e.g. %artist% HAS ...)");
         if resp.changed() {
             if app.catalog.tracks.len() > 1500 {
-                app.pending_library_filter_at =
+                app.browser.pending_filter_at =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
             } else {
-                app.applied_library_search_query = app.library_search_query.clone();
-                app.pending_library_filter_at = None;
+                app.browser.applied_search_query = app.browser.search_query.clone();
+                app.browser.pending_filter_at = None;
             }
         }
         if clear_icon_button(ui, "Clear Library Filter").clicked() {
-            app.library_search_query.clear();
-            app.applied_library_search_query.clear();
-            app.pending_library_filter_at = None;
+            app.browser.search_query.clear();
+            app.browser.applied_search_query.clear();
+            app.browser.pending_filter_at = None;
         }
     });
     ui.separator();
 
     app.ensure_album_tree();
     let tree = Arc::clone(&app.catalog.cached_album_tree);
-    let q_trim = app.applied_library_search_query.trim();
+    let q_trim = app.browser.applied_search_query.trim();
     let filtering = !q_trim.is_empty();
     let nodes_arc: Arc<Vec<LibraryTreeNode>> = if filtering {
         let tree_ptr = Arc::as_ptr(&tree) as usize;
         let tree_len = tree.len();
-        if app.library_tree_cache.tree_ptr != tree_ptr
-            || app.library_tree_cache.tree_len != tree_len
-            || app.library_tree_cache.query != q_trim
+        if app.browser.tree_cache.tree_ptr != tree_ptr
+            || app.browser.tree_cache.tree_len != tree_len
+            || app.browser.tree_cache.query != q_trim
         {
             let filtered =
                 filter_library_tree(&tree, q_trim, &app.catalog.tracks, &app.catalog.track_index);
-            app.library_tree_cache.tree_ptr = tree_ptr;
-            app.library_tree_cache.tree_len = tree_len;
-            app.library_tree_cache.query = q_trim.to_string();
-            app.library_tree_cache.nodes = Arc::new(filtered);
-            app.library_tree_cache.flat_dirty = true;
+            app.browser.tree_cache.tree_ptr = tree_ptr;
+            app.browser.tree_cache.tree_len = tree_len;
+            app.browser.tree_cache.query = q_trim.to_string();
+            app.browser.tree_cache.nodes = Arc::new(filtered);
+            app.browser.tree_cache.flat_dirty = true;
         }
-        Arc::clone(&app.library_tree_cache.nodes)
+        Arc::clone(&app.browser.tree_cache.nodes)
     } else {
         tree
     };
@@ -361,30 +361,30 @@ pub(crate) fn show_album_list(
     let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
     let nodes_ptr = Arc::as_ptr(&nodes_arc) as usize;
     let nodes_len = nodes_arc.len();
-    if app.library_tree_cache.flat_dirty
-        || app.library_tree_cache.flat_tree_ptr != nodes_ptr
-        || app.library_tree_cache.flat_tree_len != nodes_len
-        || app.library_tree_cache.flat_force_open != filtering
+    if app.browser.tree_cache.flat_dirty
+        || app.browser.tree_cache.flat_tree_ptr != nodes_ptr
+        || app.browser.tree_cache.flat_tree_len != nodes_len
+        || app.browser.tree_cache.flat_force_open != filtering
     {
-        app.library_tree_cache.flat_rows.clear();
+        app.browser.tree_cache.flat_rows.clear();
         let mut prefix = Vec::with_capacity(6);
         flatten_nodes_into(
             &nodes_arc,
             0,
             &mut prefix,
             &all_ids,
-            &app.library_tree_cache.expanded_keys,
+            &app.browser.tree_cache.expanded_keys,
             filtering,
-            &mut app.library_tree_cache.flat_rows,
+            &mut app.browser.tree_cache.flat_rows,
         );
-        app.library_tree_cache.flat_tree_ptr = nodes_ptr;
-        app.library_tree_cache.flat_tree_len = nodes_len;
-        app.library_tree_cache.flat_force_open = filtering;
-        app.library_tree_cache.flat_dirty = false;
+        app.browser.tree_cache.flat_tree_ptr = nodes_ptr;
+        app.browser.tree_cache.flat_tree_len = nodes_len;
+        app.browser.tree_cache.flat_force_open = filtering;
+        app.browser.tree_cache.flat_dirty = false;
     }
 
     let row_h = ui.spacing().interact_size.y.max(18.0);
-    let total_rows = 1 + app.library_tree_cache.flat_rows.len();
+    let total_rows = 1 + app.browser.tree_cache.flat_rows.len();
     let mut toggled_key: Option<String> = None;
 
     egui::ScrollArea::vertical()
@@ -393,7 +393,7 @@ pub(crate) fn show_album_list(
         .show_rows(ui, row_h, total_rows, |ui, row_range| {
             for r in row_range {
                 if r == 0 {
-                    let all_selected = app.selected_library_key.is_none();
+                    let all_selected = app.browser.selected_key.is_none();
                     let all_resp = ui.add(
                         egui::Button::selectable(
                             all_selected,
@@ -419,18 +419,18 @@ pub(crate) fn show_album_list(
                         draw_library_playlist_menu(
                             ui,
                             action,
-                            &app.playlists,
-                            app.active_playlist_idx,
+                            &app.playlist.playlists,
+                            app.playlist.active_idx,
                             "All Music",
                             all_ids.as_ref().clone(),
                             None,
                         );
                     });
-                } else if let Some(flat_row) = app.library_tree_cache.flat_rows.get(r - 1)
+                } else if let Some(flat_row) = app.browser.tree_cache.flat_rows.get(r - 1)
                     && let Some(node) = resolve_node(&nodes_arc, &flat_row.indices)
                 {
                     let is_open =
-                        filtering || app.library_tree_cache.expanded_keys.contains(&node.key);
+                        filtering || app.browser.tree_cache.expanded_keys.contains(&node.key);
                     draw_flat_library_row(
                         app,
                         action,
@@ -447,9 +447,9 @@ pub(crate) fn show_album_list(
         });
 
     if let Some(key) = toggled_key {
-        if !app.library_tree_cache.expanded_keys.remove(&key) {
-            app.library_tree_cache.expanded_keys.insert(key);
+        if !app.browser.tree_cache.expanded_keys.remove(&key) {
+            app.browser.tree_cache.expanded_keys.insert(key);
         }
-        app.library_tree_cache.flat_dirty = true;
+        app.browser.tree_cache.flat_dirty = true;
     }
 }

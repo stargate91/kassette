@@ -407,7 +407,7 @@ impl RustbarApp {
             rb_core::PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
             rb_core::PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
             rb_core::PlaybackState::Stopped => {
-                let row = self.primary_row.unwrap_or(0);
+                let row = self.playlist.primary_row.unwrap_or(0);
                 self.play_visible_row(row);
             }
         }
@@ -452,19 +452,19 @@ impl RustbarApp {
     }
 
     pub(crate) fn sync_playing_row_idx(&mut self) {
-        self.playback.sync_playing_row(&self.visible_track_ids);
+        self.playback.sync_playing_row(&self.playlist.visible_track_ids);
     }
 
     pub(crate) fn rebuild_shuffle_deck(&mut self) {
         self.playback.rebuild_shuffle_deck(
-            &self.visible_track_ids,
+            &self.playlist.visible_track_ids,
             &self.catalog.track_index,
             &self.catalog.tracks,
         );
     }
 
     pub(crate) fn play_visible_row(&mut self, row_idx: usize) {
-        let Some(&tid) = self.visible_track_ids.get(row_idx) else {
+        let Some(&tid) = self.playlist.visible_track_ids.get(row_idx) else {
             return;
         };
         self.playback.library_play_tracks.clear();
@@ -502,15 +502,15 @@ impl RustbarApp {
         });
         self.playback.playing_track_id = Some(tid);
         self.playback.playing_row_idx = row_idx.or_else(|| {
-            self.visible_track_ids.iter().position(|&id| id == tid)
+            self.playlist.visible_track_ids.iter().position(|&id| id == tid)
         });
         self.queue_next_track();
     }
 
     pub(crate) fn queue_next_track(&mut self) {
         let Some((tid, from_queue)) = self.playback.resolve_next_track_candidate(
-            &self.visible_track_ids,
-            self.primary_row,
+            &self.playlist.visible_track_ids,
+            self.playlist.primary_row,
             &self.catalog.track_index,
         ) else {
             self.playback.queued_next_from_queue = None;
@@ -552,7 +552,7 @@ impl RustbarApp {
     pub(crate) fn play_next(&mut self) {
         if let Some((tid, row_opt)) = self
             .playback
-            .resolve_next_play_target(&self.visible_track_ids, self.primary_row)
+            .resolve_next_play_target(&self.playlist.visible_track_ids, self.playlist.primary_row)
         {
             if row_opt.is_some() {
                 self.playback.library_play_tracks.clear();
@@ -564,7 +564,7 @@ impl RustbarApp {
     pub(crate) fn play_prev(&mut self) {
         if let Some((tid, row_opt)) = self
             .playback
-            .resolve_prev_play_target(&self.visible_track_ids)
+            .resolve_prev_play_target(&self.playlist.visible_track_ids)
         {
             if row_opt.is_some() {
                 self.playback.library_play_tracks.clear();

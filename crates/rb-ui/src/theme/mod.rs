@@ -1,7 +1,10 @@
-use eframe::egui;
-use egui::{Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
+mod apply;
+
+pub use apply::{apply_theme, install_fonts};
+
+use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemePreset {
@@ -329,180 +332,6 @@ impl ThemeTokens {
     }
 }
 
-/// Registers crisp OS UI + monospace fonts (with egui's bundled fonts kept as fallback).
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-
-    let ui_candidates: &[&str] = &[
-        #[cfg(target_os = "windows")]
-        r"C:\Windows\Fonts\segoeui.ttf",
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/SFNS.ttf",
-        #[cfg(all(unix, not(target_os = "macos")))]
-        "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
-        #[cfg(all(unix, not(target_os = "macos")))]
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    ];
-    for p in ui_candidates {
-        if let Ok(bytes) = std::fs::read(Path::new(p)) {
-            fonts
-                .font_data
-                .insert("kassette_ui".to_owned(), FontData::from_owned(bytes).into());
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-                fam.insert(0, "kassette_ui".to_owned());
-            }
-            break;
-        }
-    }
-
-    let mono_candidates: &[&str] = &[
-        #[cfg(target_os = "windows")]
-        r"C:\Windows\Fonts\CascadiaMono.ttf",
-        #[cfg(target_os = "windows")]
-        r"C:\Windows\Fonts\consola.ttf",
-        #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/Menlo.ttc",
-        #[cfg(all(unix, not(target_os = "macos")))]
-        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
-        #[cfg(all(unix, not(target_os = "macos")))]
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ];
-    for p in mono_candidates {
-        if let Ok(bytes) = std::fs::read(Path::new(p)) {
-            fonts.font_data.insert(
-                "kassette_mono".to_owned(),
-                FontData::from_owned(bytes).into(),
-            );
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-                fam.insert(0, "kassette_mono".to_owned());
-            }
-            break;
-        }
-    }
-
-    ctx.set_fonts(fonts);
-}
-
-pub fn apply_theme(
-    ctx: &egui::Context,
-    cfg: &ThemeConfig,
-    effective_accent: Option<[u8; 3]>,
-) -> ThemeTokens {
-    let tokens = ThemeTokens::from_config(cfg, effective_accent);
-
-    let mut visuals = if tokens.is_dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-
-    visuals.panel_fill = tokens.bg_surface;
-    visuals.window_fill = tokens.bg_surface;
-    visuals.extreme_bg_color = tokens.bg_canvas;
-    visuals.faint_bg_color = tokens.row_alt;
-    visuals.override_text_color = Some(tokens.text_primary);
-    visuals.window_stroke = Stroke::new(1.0, tokens.border_subtle);
-    visuals.window_corner_radius = CornerRadius::same(8);
-    visuals.menu_corner_radius = CornerRadius::same(6);
-
-    visuals.widgets.noninteractive.bg_fill = tokens.bg_surface;
-    visuals.widgets.noninteractive.weak_bg_fill = tokens.bg_canvas;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, tokens.border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, tokens.text_muted);
-
-    visuals.widgets.inactive.bg_fill = tokens.bg_elevated;
-    visuals.widgets.inactive.weak_bg_fill = tokens.bg_elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, tokens.border_subtle);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text_primary);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
-
-    visuals.widgets.hovered.bg_fill = tokens.bg_elevated.gamma_multiply(if tokens.is_dark { 1.25 } else { 0.94 });
-    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, tokens.accent.gamma_multiply(0.75));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text_primary);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
-
-    visuals.widgets.active.bg_fill = tokens.accent.gamma_multiply(0.30);
-    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, tokens.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, tokens.text_primary);
-    visuals.widgets.active.corner_radius = CornerRadius::same(5);
-
-    visuals.selection.bg_fill = tokens.accent.gamma_multiply(if tokens.is_dark { 0.30 } else { 0.25 });
-    visuals.selection.stroke = Stroke::new(1.0, tokens.accent);
-    visuals.hyperlink_color = tokens.accent;
-
-    ctx.set_theme(if tokens.is_dark {
-        egui::Theme::Dark
-    } else {
-        egui::Theme::Light
-    });
-    ctx.set_visuals(visuals);
-
-    ctx.style_mut_of(
-        if tokens.is_dark {
-            egui::Theme::Dark
-        } else {
-            egui::Theme::Light
-        },
-        |style| {
-            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-            style.spacing.button_padding = egui::vec2(8.0, 4.0);
-            style.spacing.window_margin = egui::Margin::same(10);
-            style.spacing.scroll.bar_width = 7.0;
-        },
-    );
-
-    let zoom = cfg.font_scale.clamp(0.8, 1.5);
-    if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
-        ctx.set_zoom_factor(zoom);
-    }
-
-    tokens
-}
-
-/// Extracts a pleasant, saturated dominant accent color from cover art, avoiding muddy grays.
-pub fn extract_dominant_accent(img: &ColorImage) -> Option<[u8; 3]> {
-    let pixels = img.pixels();
-    if pixels.is_empty() {
-        return None;
-    }
-    let step = (pixels.len() / 600).max(1);
-    let mut best_score = 0.0_f32;
-    let mut best_rgb = None;
-
-    for px in pixels.iter().step_by(step) {
-        if px.a() < 180 {
-            continue;
-        }
-        let r = px.r() as f32 / 255.0;
-        let g = px.g() as f32 / 255.0;
-        let b = px.b() as f32 / 255.0;
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let delta = max - min;
-        if max < 0.22 || max > 0.96 || delta < 0.18 {
-            continue;
-        }
-        let sat = delta / max;
-        let luma: f32 = 0.299 * r + 0.587 * g + 0.114 * b;
-        // Prefer vibrant mid-high brightness accents that stay legible on dark & light UIs.
-        let luma_score: f32 = 1.0 - (luma - 0.62).abs() * 1.4;
-        let score = sat * luma_score.max(0.1);
-        if score > best_score {
-            best_score = score;
-            // Gently boost brightness into a readable UI range
-            let boost: f32 = if luma < 0.48 { 0.52 / luma.max(0.1) } else { 1.0 };
-            best_rgb = Some([
-                (r * boost * 255.0).clamp(40.0, 245.0) as u8,
-                (g * boost * 255.0).clamp(40.0, 245.0) as u8,
-                (b * boost * 255.0).clamp(40.0, 245.0) as u8,
-            ]);
-        }
-    }
-    best_rgb
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,18 +342,6 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed: ThemeConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, cfg);
-    }
-
-    #[test]
-    fn dominant_accent_ignores_grayscale_and_picks_vibrant_color() {
-        let pixels = vec![
-            Color32::from_rgb(12, 12, 14),
-            Color32::from_rgb(245, 245, 245),
-            Color32::from_rgb(40, 190, 235),
-        ];
-        let img = ColorImage::new([3, 1], pixels);
-        let accent = extract_dominant_accent(&img).expect("expected vibrant accent");
-        assert!(accent[2] > accent[0], "expected cyan-blue dominant channel: {accent:?}");
     }
 }
 

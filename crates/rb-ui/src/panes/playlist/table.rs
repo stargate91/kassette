@@ -35,7 +35,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .unwrap_or("");
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, self.tokens.bg_header);
-        if self.app.dragging_col == Some(col_nr) {
+        if self.app.playlist.dragging_col == Some(col_nr) {
             ui.painter()
                 .rect_filled(rect, 0.0, self.tokens.accent.gamma_multiply(0.18));
         }
@@ -73,7 +73,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             self.action.playlist.set_dragging_col = Some(Some(col_nr));
         }
         if col_nr > 0
-            && let Some(src_col) = self.app.dragging_col
+            && let Some(src_col) = self.app.playlist.dragging_col
             && src_col != col_nr
             && ui.rect_contains_pointer(rect)
         {
@@ -97,7 +97,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .inner_margin(egui::Margin::symmetric(6, 3))
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if let Some((c, asc)) = self.app.sort_col
+                    if let Some((c, asc)) = self.app.playlist.sort_col
                         && c == col_nr
                     {
                         let (ico_r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
@@ -126,7 +126,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &CellInfo) {
         let display_nr = cell.row_nr as usize;
         let row_idx = if self.grouped {
-            match self.app.display_rows.get(display_nr) {
+            match self.app.playlist.display_rows.get(display_nr) {
                 Some(header @ PlaylistDisplayRow::GroupHeader { .. }) => {
                     draw_group_header_cell(
                         self.app,
@@ -146,7 +146,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             display_nr
         };
 
-        let Some(&tid) = self.app.visible_track_ids.get(row_idx) else {
+        let Some(&tid) = self.app.playlist.visible_track_ids.get(row_idx) else {
             return;
         };
         let Some(track) = self.app.get_track(tid) else {
@@ -160,10 +160,10 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
 
         let is_drag_source = self.can_reorder
-            && self.app.dragging_row.is_some_and(|src| {
+            && self.app.playlist.dragging_row.is_some_and(|src| {
                 src == row_idx
-                    || (self.app.selected_rows.contains(&src)
-                        && self.app.selected_rows.contains(&row_idx))
+                    || (self.app.playlist.selected_rows.contains(&src)
+                        && self.app.playlist.selected_rows.contains(&row_idx))
             });
         let is_playing = self.app.playback.playing_track_id == Some(tid);
         if is_playing {
@@ -242,11 +242,11 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     fn row_top_offset(&self, _ctx: &egui::Context, _table_id: egui::Id, row_nr: u64) -> f32 {
         if self.grouped {
             let nr = row_nr as usize;
-            if let Some(&y) = self.app.display_row_offsets.get(nr) {
+            if let Some(&y) = self.app.playlist.display_row_offsets.get(nr) {
                 return y;
             }
-            let last_y = self.app.display_row_offsets.last().copied().unwrap_or(0.0);
-            let extra = nr.saturating_sub(self.app.display_row_offsets.len().saturating_sub(1));
+            let last_y = self.app.playlist.display_row_offsets.last().copied().unwrap_or(0.0);
+            let extra = nr.saturating_sub(self.app.playlist.display_row_offsets.len().saturating_sub(1));
             last_y + extra as f32 * self.default_row_height()
         } else {
             row_nr as f32 * self.default_row_height()
@@ -260,16 +260,16 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     fn is_row_selected(&self, row_nr: u64) -> bool {
         let nr = row_nr as usize;
         if self.grouped {
-            match self.app.display_rows.get(nr) {
-                Some(PlaylistDisplayRow::TrackRow(r)) => self.app.selected_rows.contains(r),
+            match self.app.playlist.display_rows.get(nr) {
+                Some(PlaylistDisplayRow::TrackRow(r)) => self.app.playlist.selected_rows.contains(r),
                 Some(PlaylistDisplayRow::GroupHeader { track_rows, .. }) => {
                     !track_rows.is_empty()
-                        && track_rows.clone().all(|r| self.app.selected_rows.contains(&r))
+                        && track_rows.clone().all(|r| self.app.playlist.selected_rows.contains(&r))
                 }
                 None => false,
             }
         } else {
-            self.app.selected_rows.contains(&nr)
+            self.app.playlist.selected_rows.contains(&nr)
         }
     }
 }
@@ -344,7 +344,7 @@ fn handle_track_cell_interactions(
     if resp.double_clicked() {
         action.playlist.play_row = Some(row_idx);
     }
-    if resp.secondary_clicked() && !app.selected_rows.contains(&row_idx) {
+    if resp.secondary_clicked() && !app.playlist.selected_rows.contains(&row_idx) {
         action.playlist.click_row = Some((row_idx, false, false));
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -352,23 +352,24 @@ fn handle_track_cell_interactions(
             action.playlist.set_dragging_row = Some(Some(row_idx));
         }
         let drag_ids: Vec<TrackId> =
-            if app.selected_rows.contains(&row_idx) && app.selected_rows.len() > 1 {
-                app.selected_rows
+            if app.playlist.selected_rows.contains(&row_idx) && app.playlist.selected_rows.len() > 1 {
+                app.playlist
+                    .selected_rows
                     .iter()
-                    .filter_map(|&r| app.visible_track_ids.get(r).copied())
+                    .filter_map(|&r| app.playlist.visible_track_ids.get(r).copied())
                     .collect()
             } else {
                 vec![tid]
             };
         let lbl = format!("{} track(s)", drag_ids.len());
         resp.dnd_set_drag_payload(DragTracksPayload {
-            source_playlist_idx: Some(app.active_playlist_idx),
+            source_playlist_idx: Some(app.playlist.active_idx),
             track_ids: drag_ids,
             label: lbl,
         });
     }
     if can_reorder
-        && let Some(src_row) = app.dragging_row
+        && let Some(src_row) = app.playlist.dragging_row
         && src_row != row_idx
         && let Some(pos) = ui
             .ctx()

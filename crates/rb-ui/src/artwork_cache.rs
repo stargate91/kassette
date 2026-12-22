@@ -1,13 +1,11 @@
-use crate::jobs::BgJobMsg;
-use crate::theme::extract_dominant_accent;
-use crossbeam_channel::{Sender, unbounded};
+use crate::jobs::ArtworkRequest;
+use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use rb_core::{Track, TrackId};
-use rb_library::cover_art::extract_album_art;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::{debug, error, warn};
+use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CoverSelectionState {
@@ -35,11 +33,6 @@ impl ArtworkKey {
     }
 }
 
-enum ArtworkRequest {
-    Thumb { key: Arc<ArtworkKey>, path: PathBuf },
-    Full { track_id: TrackId, path: PathBuf },
-}
-
 struct CachedEntry<T> {
     value: T,
     dominant_rgb: Option<[u8; 3]>,
@@ -60,54 +53,17 @@ pub(crate) struct ArtworkCache {
     loaded_rev: u64,
     max_thumbs: usize,
     max_full: usize,
-    req_tx: Sender<ArtworkRequest>,
+    req_tx: Option<Sender<ArtworkRequest>>,
+}
+
+impl Default for ArtworkCache {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 impl ArtworkCache {
-    pub(crate) fn new(bg_tx: Sender<BgJobMsg>) -> Self {
-        let (req_tx, req_rx) = unbounded::<ArtworkRequest>();
-        for idx in 0..2 {
-            let rx = req_rx.clone();
-            let tx = bg_tx.clone();
-            if let Err(e) = std::thread::Builder::new()
-                .name(format!("rb-art-worker-{idx}"))
-                .spawn(move || {
-                    while let Ok(req) = rx.recv() {
-                        match req {
-                            ArtworkRequest::Thumb { key, path } => {
-                                let decoded = decode_thumb(&path);
-                                let (image, dominant_rgb) = match decoded {
-                                    Some((img, dom)) => (Some(img), dom),
-                                    None => (None, None),
-                                };
-                                if tx
-                                    .send(BgJobMsg::ThumbArtworkDone {
-                                        key,
-                                        image,
-                                        dominant_rgb,
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            ArtworkRequest::Full { track_id, path } => {
-                                let image = decode_full(&path);
-                                if tx
-                                    .send(BgJobMsg::FullArtworkDone { track_id, image })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                })
-            {
-                error!("Failed to spawn artwork worker thread {idx}: {e}");
-            }
-        }
-
+    pub(crate) fn new(req_tx: Option<Sender<ArtworkRequest>>) -> Self {
         Self {
             thumbs: HashMap::with_capacity(256),
             thumb_order: VecDeque::with_capacity(256),
@@ -214,8 +170,11 @@ impl ArtworkCache {
             }
             return Some(res);
         }
-        if !self.pending_thumbs.contains(key) && !self.failed_thumbs.contains(key) {
-            if let Err(e) = self.req_tx.send(ArtworkRequest::Thumb {
+        if !self.pending_thumbs.contains(key)
+            && !self.failed_thumbs.contains(key)
+            && let Some(ref req_tx) = self.req_tx
+        {
+            if let Err(e) = req_tx.send(ArtworkRequest::Thumb {
                 key: Arc::clone(key),
                 path: path.to_path_buf(),
             }) {
@@ -248,8 +207,11 @@ impl ArtworkCache {
             }
             return Some(res);
         }
-        if !self.pending_full.contains(&track_id) && !self.failed_full.contains(&track_id) {
-            if let Err(e) = self.req_tx.send(ArtworkRequest::Full {
+        if !self.pending_full.contains(&track_id)
+            && !self.failed_full.contains(&track_id)
+            && let Some(ref req_tx) = self.req_tx
+        {
+            if let Err(e) = req_tx.send(ArtworkRequest::Full {
                 track_id,
                 path: path.to_path_buf(),
             }) {
@@ -375,44 +337,6 @@ fn compact_order<K: Eq + std::hash::Hash, V>(
     order.retain(|(k, gen_tick)| map.get(k).is_some_and(|e| e.last_used == *gen_tick));
 }
 
-fn decode_thumb(path: &Path) -> Option<(ColorImage, Option<[u8; 3]>)> {
-    let bytes = extract_album_art(path)?;
-    match image::load_from_memory(&bytes) {
-        Ok(img) => {
-            let thumb = img.thumbnail(144, 144);
-            let rgba = thumb.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-            let dom = extract_dominant_accent(&color_img);
-            Some((color_img, dom))
-        }
-        Err(e) => {
-            debug!("Failed to decode thumbnail cover art for {}: {e}", path.display());
-            None
-        }
-    }
-}
-
-fn decode_full(path: &Path) -> Option<ColorImage> {
-    let bytes = extract_album_art(path)?;
-    match image::load_from_memory(&bytes) {
-        Ok(img) => {
-            let scaled = if img.width() > 1024 || img.height() > 1024 {
-                img.thumbnail(1024, 1024)
-            } else {
-                img
-            };
-            let rgba = scaled.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
-        }
-        Err(e) => {
-            debug!("Failed to decode full cover art for {}: {e}", path.display());
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,8 +418,7 @@ mod tests {
 
     #[test]
     fn inspect_selection_cover_detects_single_multiple_and_all_empty() {
-        let (tx, _rx) = unbounded();
-        let mut cache = ArtworkCache::new(tx);
+        let mut cache = ArtworkCache::default();
         let a1 = make_track(1, "Artist A", "Album 1");
         let a2 = make_track(2, "Artist A", "Album 1");
         let b1 = make_track(3, "Artist B", "Album 2");

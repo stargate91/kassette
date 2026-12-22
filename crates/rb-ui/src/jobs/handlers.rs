@@ -3,9 +3,7 @@ use crate::RustbarApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
 use eframe::egui;
-use rb_audio::TrackReplayGainUpdate;
 use rb_core::{Track, TrackId};
-use rb_library::metadata::apply_replay_gain_to_track;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, warn};
@@ -31,28 +29,29 @@ impl RustbarApp {
                     ));
                 }
                 BgJobMsg::ReplayGainDone { track } => self.handle_replay_gain_done(track),
-                BgJobMsg::AlbumReplayGainDone { updates } => {
-                    self.handle_album_replay_gain_done(updates);
+                BgJobMsg::AlbumReplayGainDone { tracks } => {
+                    self.handle_album_replay_gain_done(tracks);
                 }
                 BgJobMsg::WaveformDone { track_id, peaks } => {
-                    self.waveform_pending.remove(&track_id);
-                    if self.waveform_cache.len() >= 128
-                        && !self.waveform_cache.contains_key(&track_id)
+                    self.caches.waveform_pending.remove(&track_id);
+                    if self.caches.waveform.len() >= 128
+                        && !self.caches.waveform.contains_key(&track_id)
                     {
                         let playing = self.playback.playing_track_id;
                         if let Some(evict_id) = self
-                            .waveform_cache
+                            .caches
+                            .waveform
                             .keys()
                             .copied()
                             .find(|&id| Some(id) != playing)
                         {
-                            self.waveform_cache.remove(&evict_id);
+                            self.caches.waveform.remove(&evict_id);
                         }
                     }
-                    self.waveform_cache.insert(track_id, peaks);
+                    self.caches.waveform.insert(track_id, peaks);
                 }
                 BgJobMsg::WaveformFailed { track_id } => {
-                    self.waveform_pending.remove(&track_id);
+                    self.caches.waveform_pending.remove(&track_id);
                 }
                 BgJobMsg::ThumbArtworkDone {
                     key,
@@ -121,9 +120,9 @@ impl RustbarApp {
                         summary.album_dr_exact,
                         summary.tracks.len()
                     ));
-                    self.dr_report_dlg.title = title;
-                    self.dr_report_dlg.summary = Some(summary);
-                    self.dr_report_dlg.open = true;
+                    self.modals.dr_report.title = title;
+                    self.modals.dr_report.summary = Some(summary);
+                    self.modals.dr_report.open = true;
                 }
                 BgJobMsg::RadioSearchDone(res) => self.handle_radio_search_done(res),
                 BgJobMsg::CoverEmbedded { track_ids, errors } => {
@@ -144,24 +143,24 @@ impl RustbarApp {
                 }
                 BgJobMsg::MbSearchDone(res) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.musicbrainz_dlg.searching = false;
+                    self.modals.musicbrainz.searching = false;
                     match res {
                         Ok(candidates) => {
-                            self.musicbrainz_dlg.error = None;
-                            self.musicbrainz_dlg.candidates = candidates;
+                            self.modals.musicbrainz.error = None;
+                            self.modals.musicbrainz.candidates = candidates;
                         }
-                        Err(e) => self.musicbrainz_dlg.error = Some(e),
+                        Err(e) => self.modals.musicbrainz.error = Some(e),
                     }
                 }
                 BgJobMsg::MbDetailDone(res) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.musicbrainz_dlg.fetching_detail = false;
+                    self.modals.musicbrainz.fetching_detail = false;
                     match res {
                         Ok(pair) => {
-                            self.musicbrainz_dlg.error = None;
-                            self.musicbrainz_dlg.detail = Some(pair);
+                            self.modals.musicbrainz.error = None;
+                            self.modals.musicbrainz.detail = Some(pair);
                         }
-                        Err(e) => self.musicbrainz_dlg.error = Some(e),
+                        Err(e) => self.modals.musicbrainz.error = Some(e),
                     }
                 }
                 BgJobMsg::MbApplyDone {
@@ -178,7 +177,7 @@ impl RustbarApp {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
                     self.merge_loaded_tracks(tracks);
                     self.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
-                    if auto_play_first && !self.visible_track_ids.is_empty() {
+                    if auto_play_first && !self.playlist.visible_track_ids.is_empty() {
                         self.play_visible_row(0);
                     }
                 }
@@ -191,7 +190,7 @@ impl RustbarApp {
                     self.merge_loaded_tracks(tracks);
                     self.create_playlist_with_tracks(name.clone(), track_ids);
                     self.log(format!("Imported playlist '{name}'."));
-                    if auto_play_first && !self.visible_track_ids.is_empty() {
+                    if auto_play_first && !self.playlist.visible_track_ids.is_empty() {
                         self.play_visible_row(0);
                     }
                 }
@@ -245,10 +244,10 @@ impl RustbarApp {
                 BgJobMsg::AutoEqImported(res) => match res {
                     Ok(parsed) => {
                         self.audio_cfg.set_parametric_eq(parsed, &self.audio);
-                        self.prefs_state.peq_import_error = None;
+                        self.modals.prefs.peq_import_error = None;
                     }
                     Err(e) => {
-                        self.prefs_state.peq_import_error = Some(e);
+                        self.modals.prefs.peq_import_error = Some(e);
                     }
                 },
                 BgJobMsg::CoverBytesPicked { tracks, img_bytes } => {
@@ -281,9 +280,9 @@ impl RustbarApp {
                     }
                 }
                 BgJobMsg::OutputDevicesLoaded(devices) => {
-                    self.prefs_state.available_devices = devices;
-                    self.prefs_state.devices_loaded = true;
-                    self.prefs_state.devices_loading = false;
+                    self.modals.prefs.available_devices = devices;
+                    self.modals.prefs.devices_loaded = true;
+                    self.modals.prefs.devices_loading = false;
                 }
                 BgJobMsg::IncrementalLibraryPathsDone { tracks } => {
                     self.handle_incremental_scan_done(tracks);
@@ -368,51 +367,25 @@ impl RustbarApp {
         self.log(format!("Incremental scan updated {count} track(s)."));
     }
 
-    fn handle_replay_gain_done(&mut self, mut track: Track) {
+    fn handle_replay_gain_done(&mut self, track: Track) {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-        match self.db.upsert_single_track(&track) {
-            Ok(tid) => {
-                track.id = tid;
-                if self.catalog.contains(tid) {
-                    self.catalog.upsert_track(track.clone(), false);
-                } else {
-                    self.catalog.invalidate_cell_cache_for(tid);
-                }
-                self.log(format!(
-                    "ReplayGain scanned: {:+.2} dB (peak {:.4})",
-                    track.replay_gain.track_gain_db.unwrap_or(0.0),
-                    track.replay_gain.track_peak.unwrap_or(0.0),
-                ));
-            }
-            Err(e) => {
-                error!("Failed to persist ReplayGain in DB: {e}");
-                self.log(format!("DB error saving ReplayGain: {e}"));
-            }
+        let tid = track.id;
+        let gain_db = track.replay_gain.track_gain_db.unwrap_or(0.0);
+        let peak = track.replay_gain.track_peak.unwrap_or(0.0);
+        if self.catalog.contains(tid) {
+            self.catalog.upsert_track(track, false);
+        } else {
+            self.catalog.invalidate_cell_cache_for(tid);
         }
+        self.log(format!(
+            "ReplayGain scanned: {gain_db:+.2} dB (peak {peak:.4})"
+        ));
     }
 
-    fn handle_album_replay_gain_done(&mut self, updates: Vec<TrackReplayGainUpdate>) {
+    fn handle_album_replay_gain_done(&mut self, tracks: Vec<Track>) {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-        let count = updates.len();
-        let mut updated_batch = Vec::with_capacity(count);
-        for u in updates {
-            if let Some(orig) = self.get_track(u.track_id) {
-                let mut t = orig.clone();
-                apply_replay_gain_to_track(
-                    &mut t,
-                    u.track_gain_db,
-                    u.track_peak,
-                    u.album_gain_db,
-                    u.album_peak,
-                );
-                updated_batch.push(t);
-            }
-        }
-        if let Err(e) = self.db.upsert_tracks_batch(&updated_batch) {
-            error!("Failed to persist Album ReplayGain batch: {e}");
-            self.log(format!("DB error saving ReplayGain: {e}"));
-        }
-        for t in updated_batch {
+        let count = tracks.len();
+        for t in tracks {
             if self.catalog.contains(t.id) {
                 self.catalog.upsert_track(t, false);
             }
@@ -427,19 +400,6 @@ impl RustbarApp {
         }
         match result {
             Ok(Some(raw)) => {
-                if let Err(e) = self.db.save_lyrics_cache(track_id, &raw) {
-                    warn!("Failed to cache lyrics in DB: {e}");
-                }
-                if let Some(t) = self.get_track(track_id)
-                    && !t.is_stream()
-                {
-                    let lrc_path = t.path.with_extension("lrc");
-                    if !lrc_path.exists()
-                        && let Err(e) = std::fs::write(&lrc_path, &raw)
-                    {
-                        warn!("Failed to write {}: {e}", lrc_path.display());
-                    }
-                }
                 if self.lyrics.track_id == Some(track_id) {
                     let (lines, synced) = crate::lyrics::parse_lyrics(&raw);
                     self.lyrics.lines = lines;
@@ -518,12 +478,12 @@ impl RustbarApp {
             }
             FileDialogTarget::FileOpsTargetDir => {
                 if let Some(dir) = paths.into_iter().next() {
-                    self.file_ops_dlg.target_dir = dir.to_string_lossy().into_owned();
+                    self.modals.file_ops.target_dir = dir.to_string_lossy().into_owned();
                 }
             }
             FileDialogTarget::ConverterOutputDir => {
                 if let Some(dir) = paths.into_iter().next() {
-                    self.converter_dlg.output_dir = dir.to_string_lossy().into_owned();
+                    self.modals.converter.output_dir = dir.to_string_lossy().into_owned();
                 }
             }
             FileDialogTarget::PickBackgroundImage => {

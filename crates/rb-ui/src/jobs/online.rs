@@ -9,7 +9,12 @@ use rb_library::metadata::write_track_tags;
 use std::path::PathBuf;
 use tracing::{error, warn};
 
-pub(crate) fn spawn_lyrics_fetch(tid: TrackId, track: Track, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_lyrics_fetch(
+    db_path: PathBuf,
+    tid: TrackId,
+    track: Track,
+    tx: Sender<BgJobMsg>,
+) {
     let artist = rb_titlefmt::resolve_field("artist", &track).text;
     let title = rb_titlefmt::resolve_field("title", &track).text;
     let album = rb_titlefmt::resolve_field("album", &track).text;
@@ -23,6 +28,24 @@ pub(crate) fn spawn_lyrics_fetch(tid: TrackId, track: Track, tx: Sender<BgJobMsg
         },
         move |tx| {
             let result = crate::lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
+            if let Ok(Some(ref raw)) = result {
+                match LibraryDb::open(&db_path) {
+                    Ok(db) => {
+                        if let Err(e) = db.save_lyrics_cache(tid, raw) {
+                            warn!("Failed to cache lyrics in DB: {e}");
+                        }
+                    }
+                    Err(e) => warn!("Failed to open library DB to cache lyrics: {e}"),
+                }
+                if !track.is_stream() {
+                    let lrc_path = track.path.with_extension("lrc");
+                    if !lrc_path.exists()
+                        && let Err(e) = std::fs::write(&lrc_path, raw)
+                    {
+                        warn!("Failed to write {}: {e}", lrc_path.display());
+                    }
+                }
+            }
             send_bg(
                 tx,
                 BgJobMsg::LyricsFetched {

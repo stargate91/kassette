@@ -9,6 +9,17 @@ use rb_core::{PlaybackState, Track, TrackId, format_duration_ms};
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Owns Mini-Deck mode flags, reel animation state, and normal-window geometry restore data.
+#[derive(Default)]
+pub(crate) struct MiniDeckState {
+    pub(crate) active: bool,
+    pub(crate) normal_window_size: Option<Vec2>,
+    pub(crate) normal_window_pos: Option<Pos2>,
+    pub(crate) startup_window_clamped: bool,
+    pub(crate) reel_angle: f32,
+    pub(crate) last_frame: Option<Instant>,
+}
+
 #[derive(Clone)]
 struct MiniDeckTrackMeta {
     track_id: TrackId,
@@ -64,16 +75,16 @@ pub(crate) fn compute_restored_window_rect(
 }
 
 pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
-    if !app.mini_mode {
+    if !app.mini_deck.active {
         let (inner_size, outer_pos) = ctx.input(|i| {
             (
                 i.viewport().inner_rect.map(|r| r.size()),
                 i.viewport().outer_rect.map(|r| r.min),
             )
         });
-        app.normal_window_size = inner_size;
-        app.normal_window_pos = outer_pos;
-        app.mini_mode = true;
+        app.mini_deck.normal_window_size = inner_size;
+        app.mini_deck.normal_window_pos = outer_pos;
+        app.mini_deck.active = true;
         let scale = app.theme.font_scale.max(1.0);
         ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
@@ -86,12 +97,12 @@ pub(crate) fn toggle_mini_mode(app: &mut RustbarApp, ctx: &egui::Context) {
         )));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
     } else {
-        app.mini_mode = false;
+        app.mini_deck.active = false;
         let (cur_outer, mon_size) =
             ctx.input(|i| (i.viewport().outer_rect.map(|r| r.min), i.viewport().monitor_size));
         let (restore_size, restore_pos) = compute_restored_window_rect(
-            app.normal_window_size,
-            app.normal_window_pos,
+            app.mini_deck.normal_window_size,
+            app.mini_deck.normal_window_pos,
             cur_outer,
             mon_size,
         );
@@ -120,14 +131,15 @@ pub(crate) fn draw_mini_deck(
 
     let st = app.audio.metrics.state();
     let now = Instant::now();
-    if let Some(prev) = app.mini_last_frame {
+    if let Some(prev) = app.mini_deck.last_frame {
         let dt = (now - prev).as_secs_f32().min(0.1);
         if st == PlaybackState::Playing {
             let rate_mult = if app.seeking_ms.is_some() { 5.5 } else { 1.8 };
-            app.reel_angle = (app.reel_angle + dt * rate_mult) % std::f32::consts::TAU;
+            app.mini_deck.reel_angle =
+                (app.mini_deck.reel_angle + dt * rate_mult) % std::f32::consts::TAU;
         }
     }
-    app.mini_last_frame = Some(now);
+    app.mini_deck.last_frame = Some(now);
 
     egui::CentralPanel::default()
         .frame(
@@ -219,7 +231,7 @@ pub(crate) fn draw_mini_deck(
                     let peaks = app
                         .playback
                         .playing_track_id
-                        .and_then(|tid| app.waveform_cache.get(&tid))
+                        .and_then(|tid| app.caches.waveform.get(&tid))
                         .map(Vec::as_slice);
                     let ts_budget =
                         (ui.text_style_height(&egui::TextStyle::Monospace) * 7.8).max(82.0);
@@ -383,7 +395,7 @@ fn draw_cassette_deck_graphic(app: &RustbarApp, ui: &mut egui::Ui, tokens: &Them
         fg_painter.circle_stroke(center, 6.2, Stroke::new(1.1, tokens.accent));
         // 3 spinning teeth
         for k in 0..3 {
-            let ang = app.reel_angle + (k as f32) * (std::f32::consts::TAU / 3.0);
+            let ang = app.mini_deck.reel_angle + (k as f32) * (std::f32::consts::TAU / 3.0);
             let dir = Vec2::new(ang.cos(), ang.sin());
             fg_painter.line_segment(
                 [center + dir * 1.8, center + dir * 5.6],

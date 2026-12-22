@@ -1,6 +1,5 @@
 use crate::{LibraryError, now_unix_secs};
 use rb_core::{AudioProperties, Playlist, PlaylistId, ReplayGainInfo, TagMap, Track, TrackId};
-use rb_titlefmt::QueryExpr;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -442,13 +441,6 @@ impl LibraryDb {
         }
         tx.commit()?;
         Ok(to_demote.len())
-    }
-
-    pub fn filter_tracks<'a>(tracks: &'a [Track], query: &str) -> Vec<&'a Track> {
-        match QueryExpr::parse(query) {
-            Ok(Some(expr)) => tracks.iter().filter(|t| expr.matches(t)).collect(),
-            _ => tracks.iter().collect(),
-        }
     }
 }
 

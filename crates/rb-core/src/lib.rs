@@ -240,6 +240,34 @@ pub struct Track {
 }
 
 impl Track {
+    /// Constructs a non-library `Track` entry representing a live HTTP/HTTPS audio stream.
+    pub fn new_stream(path: PathBuf, title: Option<&str>) -> Self {
+        let mut tags = TagMap::new();
+        let fallback = path.to_string_lossy();
+        let resolved_title = title.filter(|s| !s.is_empty()).unwrap_or(&fallback);
+        tags.set_single("TITLE", resolved_title);
+        Self {
+            id: TrackId(0),
+            path,
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 0,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties {
+                codec: "HTTP Stream".into(),
+                ..Default::default()
+            },
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: false,
+        }
+    }
+
     /// Effective duration of this track (respecting CUE boundaries if set).
     pub fn effective_duration_ms(&self) -> u64 {
         match (self.start_ms, self.end_ms) {
@@ -361,5 +389,17 @@ mod tests {
             tags.joined_cow("ARTIST", ", "),
             Some(Cow::Owned(ref s)) if s == "Aphex Twin, Squarepusher"
         ));
+    }
+
+    #[test]
+    fn new_stream_sets_non_library_http_stream_defaults() {
+        let with_title = Track::new_stream(PathBuf::from("https://ice.example.com/radio"), Some("SomaFM"));
+        assert!(with_title.is_stream());
+        assert!(!with_title.in_library);
+        assert_eq!(with_title.audio.codec, "HTTP Stream");
+        assert_eq!(with_title.tags.get_first("TITLE"), Some("SomaFM"));
+
+        let fallback = Track::new_stream(PathBuf::from("http://example.com/live"), Some(""));
+        assert_eq!(fallback.tags.get_first("TITLE"), Some("http://example.com/live"));
     }
 }

@@ -24,8 +24,8 @@ pub(super) fn draw_active_filter_banner(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    if let Some((filter_artist, filter_album_opt)) = app.album_filter.clone()
-        && !app.visible_track_ids.is_empty()
+    if let Some((filter_artist, filter_album_opt)) = app.playlist.album_filter.clone()
+        && !app.playlist.visible_track_ids.is_empty()
     {
         draw_album_hero_banner(
             app,
@@ -36,7 +36,7 @@ pub(super) fn draw_active_filter_banner(
             filter_album_opt.as_deref(),
         );
         ui.add_space(4.0);
-    } else if let Some((ref node_label, _)) = app.library_node_filter {
+    } else if let Some((ref node_label, _)) = app.playlist.library_node_filter {
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Show All").clicked() {
                 action.library.library_node_filter = Some(None);
@@ -46,7 +46,7 @@ pub(super) fn draw_active_filter_banner(
                     egui::Label::new(
                         RichText::new(format!(
                             "Library Filter: {node_label} ({} tracks)",
-                            app.visible_track_ids.len()
+                            app.playlist.visible_track_ids.len()
                         ))
                         .small()
                         .color(tokens.accent),
@@ -72,7 +72,7 @@ pub(super) fn draw_active_filter_banner(
                         RichText::new(format!(
                             "Facets Filter: {} ({} tracks)",
                             active_parts.join(" · "),
-                            app.visible_track_ids.len()
+                            app.playlist.visible_track_ids.len()
                         ))
                         .small()
                         .color(tokens.accent),
@@ -90,8 +90,8 @@ fn ensure_hero_banner_cache<'a>(
     filter_album: Option<&str>,
 ) -> Option<&'a HeroBannerCache> {
     let rev = app.catalog.metadata_rev();
-    let vis_len = app.visible_track_ids.len();
-    let hit = app.hero_banner_cache.as_ref().is_some_and(|c| {
+    let vis_len = app.playlist.visible_track_ids.len();
+    let hit = app.caches.hero_banner.as_ref().is_some_and(|c| {
         c.metadata_rev == rev
             && c.visible_len == vis_len
             && c.artist == filter_artist
@@ -101,7 +101,7 @@ fn ensure_hero_banner_cache<'a>(
         let mut track_count = 0_usize;
         let mut total_ms = 0_u64;
         let mut first_opt = None;
-        for &id in &app.visible_track_ids {
+        for &id in &app.playlist.visible_track_ids {
             if let Some(t) = app.get_track(id) {
                 if first_opt.is_none() {
                     first_opt = Some(t);
@@ -134,7 +134,7 @@ fn ensure_hero_banner_cache<'a>(
             "{track_count} tracks · {}",
             format_duration_ms(total_ms)
         ));
-        app.hero_banner_cache = Some(HeroBannerCache {
+        app.caches.hero_banner = Some(HeroBannerCache {
             artist: filter_artist.to_string(),
             album: filter_album.map(str::to_string),
             metadata_rev: rev,
@@ -145,7 +145,7 @@ fn ensure_hero_banner_cache<'a>(
             meta_summary: meta_parts.join(" · "),
         });
     }
-    app.hero_banner_cache.as_ref()
+    app.caches.hero_banner.as_ref()
 }
 
 fn draw_album_hero_banner(
@@ -224,13 +224,16 @@ fn draw_album_hero_banner(
                         )
                         .clicked()
                         {
-                            action.queue.play_tracks_ids = Some((app.visible_track_ids.clone(), false));
+                            action.queue.play_tracks_ids =
+                                Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui.small_button("Shuffle").clicked() {
-                            action.queue.play_tracks_ids = Some((app.visible_track_ids.clone(), true));
+                            action.queue.play_tracks_ids =
+                                Some((app.playlist.visible_track_ids.clone(), true));
                         }
                         if ui.small_button("+ Queue").clicked() {
-                            action.queue.queue_add = Some((app.visible_track_ids.clone(), false));
+                            action.queue.queue_add =
+                                Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui
                             .small_button("DR")
@@ -238,6 +241,7 @@ fn draw_album_hero_banner(
                             .clicked()
                         {
                             let tracks: Vec<_> = app
+                                .playlist
                                 .visible_track_ids
                                 .iter()
                                 .filter_map(|id| app.get_track(*id).cloned())

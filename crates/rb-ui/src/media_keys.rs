@@ -1,14 +1,18 @@
 use crossbeam_channel::{Receiver, unbounded};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rb_core::PlaybackState;
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 pub struct OsMediaControls {
     inner: Option<MediaControls>,
     pub events: Receiver<MediaControlEvent>,
+    last_state: Option<PlaybackState>,
+    last_pos_ms: u64,
+    last_sync: Instant,
 }
 
 impl OsMediaControls {
@@ -53,7 +57,13 @@ impl OsMediaControls {
             }
         };
 
-        Self { inner, events: rx }
+        Self {
+            inner,
+            events: rx,
+            last_state: None,
+            last_pos_ms: 0,
+            last_sync: Instant::now(),
+        }
     }
 
     pub fn set_metadata(
@@ -98,6 +108,38 @@ impl OsMediaControls {
         };
         if let Err(e) = mc.set_playback(MediaPlayback::Stopped) {
             warn!("Failed to update OS stopped state: {e:?}");
+        }
+    }
+
+    pub fn notify_track_started(
+        &mut self,
+        title: Option<&str>,
+        artist: Option<&str>,
+        album: Option<&str>,
+        duration_ms: u64,
+    ) {
+        self.set_metadata(title, artist, album, duration_ms);
+        self.set_playing(true, 0);
+        self.last_state = Some(PlaybackState::Playing);
+        self.last_pos_ms = 0;
+        self.last_sync = Instant::now();
+    }
+
+    /// Syncs OS playback state only on transitions, seeks, or 1 Hz intervals (never every 120 Hz frame).
+    pub fn sync_playback(&mut self, cur_state: PlaybackState, cur_pos_ms: u64) {
+        let state_changed = self.last_state != Some(cur_state);
+        let pos_jumped = cur_pos_ms.abs_diff(self.last_pos_ms) >= 1500;
+        let tick_due = cur_state == PlaybackState::Playing
+            && self.last_sync.elapsed() >= Duration::from_secs(1);
+        if state_changed || pos_jumped || tick_due {
+            match cur_state {
+                PlaybackState::Playing => self.set_playing(true, cur_pos_ms),
+                PlaybackState::Paused => self.set_playing(false, cur_pos_ms),
+                PlaybackState::Stopped => self.set_stopped(),
+            }
+            self.last_state = Some(cur_state);
+            self.last_pos_ms = cur_pos_ms;
+            self.last_sync = Instant::now();
         }
     }
 }

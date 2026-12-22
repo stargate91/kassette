@@ -10,7 +10,7 @@ fn cached_status_text(app: &mut RustbarApp) -> Arc<str> {
         return Arc::from("Ready");
     };
     let rev = app.catalog.metadata_rev();
-    if let Some((c_tid, c_rev, ref text)) = app.status_text_cache
+    if let Some((c_tid, c_rev, ref text)) = app.caches.status_text
         && c_tid == tid
         && c_rev == rev
     {
@@ -20,7 +20,7 @@ fn cached_status_text(app: &mut RustbarApp) -> Arc<str> {
         return Arc::from("Ready");
     };
     let text: Arc<str> = Arc::from(app.status_pattern.evaluate(t));
-    app.status_text_cache = Some((tid, rev, Arc::clone(&text)));
+    app.caches.status_text = Some((tid, rev, Arc::clone(&text)));
     text
 }
 
@@ -31,9 +31,9 @@ struct CachedTrackCountSummary {
 }
 
 fn cached_count_summary(app: &RustbarApp, ui: &egui::Ui) -> String {
-    let vis_len = app.visible_track_ids.len();
-    let sel_count = app.selected_rows.len();
-    let sel_rev = app.selected_rows.rev();
+    let vis_len = app.playlist.visible_track_ids.len();
+    let sel_count = app.playlist.selected_rows.len();
+    let sel_rev = app.playlist.selected_rows.rev();
     let meta_rev = app.catalog.metadata_rev();
     let sig = (vis_len, sel_count, sel_rev ^ meta_rev.rotate_left(17));
     let cache_id = egui::Id::unique("status_count_summary");
@@ -98,7 +98,7 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
                     .on_hover_text("Inspect active audio signal path")
                     .clicked()
                 {
-                    app.signal_path_open = !app.signal_path_open;
+                    app.modals.signal_path_open = !app.modals.signal_path_open;
                 }
                 ui.separator();
                 ui.label(RichText::new(count_summary).small().color(tokens.text_muted));
@@ -151,7 +151,7 @@ pub(crate) fn draw_status_bar(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &
                         && let Some(row) = app.playback.playing_row_idx
                     {
                         app.select_single_row(row);
-                        app.scroll_to_row = Some((row, Some(egui::Align::Center)));
+                        app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
                     }
                 });
             });

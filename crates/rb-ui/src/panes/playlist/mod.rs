@@ -40,16 +40,13 @@ pub(crate) fn show_playlist_view(
     hero_banner::draw_active_filter_banner(app, action, tokens, ui);
 
     let table_drop_rect = ui.available_rect_before_wrap();
-    let active_is_manual = app
-        .playlists
-        .get(app.active_playlist_idx)
-        .is_some_and(|p| p.auto_query.is_none());
+    let active_is_manual = app.playlist.active_is_manual();
     let pointer_in_table = ui.rect_contains_pointer(table_drop_rect);
 
     if pointer_in_table
         && active_is_manual
         && let Some(payload) = egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
-        && payload.source_playlist_idx != Some(app.active_playlist_idx)
+        && payload.source_playlist_idx != Some(app.playlist.active_idx)
     {
         ui.painter().rect_stroke(
             table_drop_rect.shrink(1.0),
@@ -61,7 +58,7 @@ pub(crate) fn show_playlist_view(
             && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
         {
             action.playlist.drop_tracks_to_playlist =
-                Some((Some(app.active_playlist_idx), taken.track_ids.clone()));
+                Some((Some(app.playlist.active_idx), taken.track_ids.clone()));
         }
     }
     if pointer_in_table {
@@ -74,7 +71,7 @@ pub(crate) fn show_playlist_view(
             );
         }
         if !os_dropped.is_empty() && action.playlist.drop_os_paths_to_playlist.is_none() {
-            let target = active_is_manual.then_some(app.active_playlist_idx);
+            let target = active_is_manual.then_some(app.playlist.active_idx);
             action.playlist.drop_os_paths_to_playlist = Some((target, os_dropped));
         }
     }
@@ -115,19 +112,20 @@ pub(crate) fn show_playlist_view(
         })
         .collect();
 
-    let grouped = app.group_by_album;
+    let grouped = app.playlist.group_by_album;
     let num_rows = if grouped {
-        app.display_rows.len() as u64
+        app.playlist.display_rows.len() as u64
     } else {
-        app.visible_track_ids.len() as u64
+        app.playlist.visible_track_ids.len() as u64
     };
-    let scroll_target = app.scroll_to_row.take().and_then(|(tr, align)| {
+    let scroll_target = app.playlist.scroll_to_row.take().and_then(|(tr, align)| {
         let disp = if grouped {
-            app.display_rows
+            app.playlist
+                .display_rows
                 .iter()
                 .position(|d| matches!(d, PlaylistDisplayRow::TrackRow(r) if *r == tr))
                 .or_else(|| {
-                    app.display_rows.iter().position(|d| {
+                    app.playlist.display_rows.iter().position(|d| {
                         matches!(d, PlaylistDisplayRow::GroupHeader { track_rows, .. } if track_rows.contains(&tr))
                     })
                 })
@@ -179,13 +177,13 @@ pub(crate) fn show_playlist_view(
         }
     }
 
-    if app.dragging_row.is_some()
+    if app.playlist.dragging_row.is_some()
         && ui.input(|i| i.pointer.any_released())
         && action.playlist.drag_drop_reorder.is_none()
     {
         action.playlist.set_dragging_row = Some(None);
     }
-    if app.dragging_col.is_some()
+    if app.playlist.dragging_col.is_some()
         && ui.input(|i| i.pointer.any_released())
         && action.playlist.reorder_column.is_none()
     {

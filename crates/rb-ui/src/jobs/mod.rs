@@ -1,3 +1,4 @@
+mod artwork;
 mod audio;
 mod db_writer;
 mod handlers;
@@ -7,6 +8,9 @@ mod runtime;
 mod tagging;
 mod ui_cache;
 
+pub(crate) use artwork::{
+    ArtworkRequest, BackdropSource, spawn_artwork_workers, spawn_load_backdrop,
+};
 pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
     spawn_load_waveform, spawn_track_rg_scan,
@@ -33,7 +37,6 @@ use crate::library_tree::LibraryTreeNode;
 use crate::lyrics::LyricLine;
 use crate::musicbrainz::MbReleaseCandidate;
 use egui::ColorImage;
-use rb_audio::TrackReplayGainUpdate;
 use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
 use std::path::PathBuf;
@@ -48,7 +51,7 @@ pub(crate) enum BgJobMsg {
         track: Track,
     },
     AlbumReplayGainDone {
-        updates: Vec<TrackReplayGainUpdate>,
+        tracks: Vec<Track>,
     },
     WaveformDone {
         track_id: TrackId,

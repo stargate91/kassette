@@ -4,9 +4,13 @@ pub(crate) use crate::facets_state::{FacetState, default_facet_patterns, eval_fa
 pub(crate) use crate::library_tree::{
     LibraryTreeNode, LibraryViewMode, filter_library_tree,
 };
-use crate::panes::spectrum::SpectrumStyle;
-use crate::panes::vumeter::VuMeterStyle;
+use crate::modals::properties::PropertiesSummaryCache;
+use crate::panes::album_grid::AlbumGridCache;
+use crate::panes::album_list::LibraryTreeCache;
+use crate::panes::playlist::HeroBannerCache;
+use crate::visualizers::{SpectrumStyle, VuMeterStyle};
 use crate::panes::{PaneKind, default_layout_tree};
+use crate::player_bar::DockTrackMeta;
 pub(crate) use crate::playlist_state::{PlaylistDisplayRow, PlaylistSortField};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 pub(crate) use crate::tag_draft::TagEditDraft;
@@ -17,11 +21,49 @@ use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
     TrackCrossfadeConfig,
 };
-use rb_core::{PlaybackOrder, ReplayGainMode};
+use rb_core::{PlaybackOrder, ReplayGainMode, TrackId};
 use rb_titlefmt::TitleFormat;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
 use tracing::warn;
+
+/// Owns library browser search/filter state, selection, view mode, and derived tree/grid caches.
+#[derive(Default)]
+pub(crate) struct LibraryBrowserState {
+    pub(crate) focus_search_requested: bool,
+    pub(crate) search_query: String,
+    pub(crate) applied_search_query: String,
+    pub(crate) pending_filter_at: Option<Instant>,
+    pub(crate) selected_key: Option<String>,
+    pub(crate) selected_track_id: Option<TrackId>,
+    pub(crate) album_grid_cache: AlbumGridCache,
+    pub(crate) tree_cache: LibraryTreeCache,
+    pub(crate) album_grid_sort: AlbumSortMode,
+    pub(crate) view_mode: LibraryViewMode,
+}
+
+impl LibraryBrowserState {
+    pub(crate) fn new(album_grid_sort: AlbumSortMode, view_mode: LibraryViewMode) -> Self {
+        Self {
+            album_grid_sort,
+            view_mode,
+            ..Self::default()
+        }
+    }
+}
+
+/// Owns derived UI text/summary/waveform caches invalidated by track or metadata revisions.
+#[derive(Default)]
+pub(crate) struct UiCaches {
+    pub(crate) waveform: HashMap<TrackId, Vec<f32>>,
+    pub(crate) waveform_pending: BTreeSet<TrackId>,
+    pub(crate) status_text: Option<(TrackId, u64, Arc<str>)>,
+    pub(crate) dock_meta: Option<Arc<DockTrackMeta>>,
+    pub(crate) hero_banner: Option<HeroBannerCache>,
+    pub(crate) properties: Option<PropertiesSummaryCache>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnSpec {

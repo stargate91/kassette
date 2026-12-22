@@ -31,15 +31,15 @@ pub(crate) fn show_album_grid(
     block_library_os_drop(ui, action, pane_rect, tokens.danger);
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("album_grid_sort")
-            .selected_text(app.album_grid_sort.label())
+            .selected_text(app.browser.album_grid_sort.label())
             .width(130.0)
             .show_ui(ui, |ui| {
                 for mode in AlbumSortMode::ALL {
                     if ui
-                        .selectable_label(app.album_grid_sort == mode, mode.label())
+                        .selectable_label(app.browser.album_grid_sort == mode, mode.label())
                         .clicked()
                     {
-                        app.album_grid_sort = mode;
+                        app.browser.album_grid_sort = mode;
                     }
                 }
             });
@@ -47,27 +47,27 @@ pub(crate) fn show_album_grid(
         let filter_w = (ui.available_width() * 0.35).clamp(90.0, 200.0);
         let search_resp = ui.add_sized(
             [filter_w, 22.0],
-            egui::TextEdit::singleline(&mut app.library_search_query)
+            egui::TextEdit::singleline(&mut app.browser.search_query)
                 .hint_text("Filter albums / artists..."),
         );
         if search_resp.changed() {
             if app.catalog.tracks.len() > 1500 {
-                app.pending_library_filter_at =
+                app.browser.pending_filter_at =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
             } else {
-                app.applied_library_search_query = app.library_search_query.clone();
-                app.pending_library_filter_at = None;
+                app.browser.applied_search_query = app.browser.search_query.clone();
+                app.browser.pending_filter_at = None;
             }
         }
-        if !app.library_search_query.trim().is_empty()
+        if !app.browser.search_query.trim().is_empty()
             && clear_icon_button(ui, "Clear Album Filter").clicked()
         {
-            app.library_search_query.clear();
-            app.applied_library_search_query.clear();
-            app.pending_library_filter_at = None;
+            app.browser.search_query.clear();
+            app.browser.applied_search_query.clear();
+            app.browser.pending_filter_at = None;
         }
 
-        if app.album_filter.is_some() && ui.small_button("Show All").clicked() {
+        if app.playlist.album_filter.is_some() && ui.small_button("Show All").clicked() {
             action.library.album_filter = Some(None);
         }
 
@@ -85,11 +85,11 @@ pub(crate) fn show_album_grid(
     let cards_arc = Arc::clone(&app.catalog.cached_album_cards);
     let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
     let cards_len = cards_arc.len();
-    let q_trimmed = app.applied_library_search_query.trim();
-    if app.album_grid_cache.cards_ptr != cards_ptr
-        || app.album_grid_cache.cards_len != cards_len
-        || app.album_grid_cache.sort_mode != app.album_grid_sort
-        || app.album_grid_cache.query != q_trimmed
+    let q_trimmed = app.browser.applied_search_query.trim();
+    if app.browser.album_grid_cache.cards_ptr != cards_ptr
+        || app.browser.album_grid_cache.cards_len != cards_len
+        || app.browser.album_grid_cache.sort_mode != app.browser.album_grid_sort
+        || app.browser.album_grid_cache.query != q_trimmed
     {
         let q = q_trimmed.to_ascii_lowercase();
         let mut built: Vec<usize> = cards_arc
@@ -105,14 +105,14 @@ pub(crate) fn show_album_grid(
             })
             .map(|(i, _)| i)
             .collect();
-        sort_album_indices(&cards_arc, &mut built, app.album_grid_sort);
-        app.album_grid_cache.cards_ptr = cards_ptr;
-        app.album_grid_cache.cards_len = cards_len;
-        app.album_grid_cache.sort_mode = app.album_grid_sort;
-        app.album_grid_cache.query = q_trimmed.to_string();
-        app.album_grid_cache.indices = Arc::new(built);
+        sort_album_indices(&cards_arc, &mut built, app.browser.album_grid_sort);
+        app.browser.album_grid_cache.cards_ptr = cards_ptr;
+        app.browser.album_grid_cache.cards_len = cards_len;
+        app.browser.album_grid_cache.sort_mode = app.browser.album_grid_sort;
+        app.browser.album_grid_cache.query = q_trimmed.to_string();
+        app.browser.album_grid_cache.indices = Arc::new(built);
     }
-    let indices = Arc::clone(&app.album_grid_cache.indices);
+    let indices = Arc::clone(&app.browser.album_grid_cache.indices);
 
     if indices.is_empty() {
         ui.centered_and_justified(|ui| {
@@ -190,7 +190,7 @@ fn draw_album_card(
     card_h: f32,
     art_side: f32,
 ) {
-    let is_selected = app.album_filter.as_ref().is_some_and(|(a, alb)| {
+    let is_selected = app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
         a.eq_ignore_ascii_case(&card.artist)
             && alb.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&card.album))
     });
@@ -369,8 +369,8 @@ fn draw_album_card(
         draw_library_playlist_menu(
             ui,
             action,
-            &app.playlists,
-            app.active_playlist_idx,
+            &app.playlist.playlists,
+            app.playlist.active_idx,
             &label,
             card.track_ids.clone(),
             None,

@@ -21,15 +21,15 @@ pub(crate) fn handle_modals_and_dialogs(
     tokens: &ThemeTokens,
 ) {
     if let Some((edit_idx, name, query)) =
-        show_autoplaylist_dialog(ctx, &mut app.autoplaylist_dlg, &app.catalog.tracks, tokens)
+        show_autoplaylist_dialog(ctx, &mut app.modals.autoplaylist, &app.catalog.tracks, tokens)
     {
         if let Some(idx) = edit_idx
-            && let Some(pl) = app.playlists.get_mut(idx)
+            && let Some(pl) = app.playlist.playlists.get_mut(idx)
         {
             pl.name = name;
             pl.auto_query = Some(query);
             app.save_playlist_persist(idx);
-            app.active_playlist_idx = idx;
+            app.playlist.active_idx = idx;
         } else {
             let mut pl = Playlist {
                 id: PlaylistId(0),
@@ -45,8 +45,8 @@ pub(crate) fn handle_modals_and_dialogs(
                     app.log(format!("DB error saving autoplaylist '{}': {e}", pl.name));
                 }
             }
-            app.playlists.push(pl);
-            app.active_playlist_idx = app.playlists.len() - 1;
+            app.playlist.playlists.push(pl);
+            app.playlist.active_idx = app.playlist.playlists.len() - 1;
         }
         app.clear_library_browse_filters();
         app.refresh_autoplaylists();
@@ -54,15 +54,15 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     if let Some((idx, new_name)) =
-        show_rename_playlist_dialog(ctx, &mut app.rename_playlist_dlg, tokens)
-        && let Some(pl) = app.playlists.get_mut(idx)
+        show_rename_playlist_dialog(ctx, &mut app.modals.rename_playlist, tokens)
+        && let Some(pl) = app.playlist.playlists.get_mut(idx)
     {
         pl.name = new_name;
         app.save_playlist_persist(idx);
     }
 
     if let Some((base_dir, pattern, tracks)) =
-        show_file_ops_dialog(ctx, &mut app.file_ops_dlg, &app.bg_tx, tokens)
+        show_file_ops_dialog(ctx, &mut app.modals.file_ops, &app.bg_tx, tokens)
     {
         app.active_bg_jobs += 1;
         app.log(format!("Running File Operations on {} track(s)...", tracks.len()));
@@ -76,7 +76,7 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     if let Some((out_dir, fmt, tracks)) =
-        show_converter_dialog(ctx, &mut app.converter_dlg, &app.bg_tx, tokens)
+        show_converter_dialog(ctx, &mut app.modals.converter, &app.bg_tx, tokens)
     {
         let total = tracks.len();
         app.active_bg_jobs += 1;
@@ -85,17 +85,17 @@ pub(crate) fn handle_modals_and_dialogs(
         spawn_converter(out_dir, fmt, tracks, app.bg_tx.clone());
     }
 
-    if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.musicbrainz_dlg, tokens) {
+    if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.modals.musicbrainz, tokens) {
         match mb_act {
             MbDialogAction::Search { artist, album } => {
-                app.musicbrainz_dlg.searching = true;
-                app.musicbrainz_dlg.error = None;
+                app.modals.musicbrainz.searching = true;
+                app.modals.musicbrainz.error = None;
                 app.active_bg_jobs += 1;
                 spawn_mb_search(artist, album, app.bg_tx.clone());
             }
             MbDialogAction::FetchDetail { mbid, fetch_cover } => {
-                app.musicbrainz_dlg.fetching_detail = true;
-                app.musicbrainz_dlg.error = None;
+                app.modals.musicbrainz.fetching_detail = true;
+                app.modals.musicbrainz.error = None;
                 app.active_bg_jobs += 1;
                 spawn_mb_detail(mbid, fetch_cover, app.bg_tx.clone());
             }
@@ -121,10 +121,10 @@ pub(crate) fn handle_modals_and_dialogs(
         }
     }
 
-    show_dr_report_dialog(ctx, &mut app.dr_report_dlg, &app.bg_tx, tokens);
+    show_dr_report_dialog(ctx, &mut app.modals.dr_report, &app.bg_tx, tokens);
 
-    if app.signal_path_open {
-        let mut sp_open = app.signal_path_open;
+    if app.modals.signal_path_open {
+        let mut sp_open = app.modals.signal_path_open;
         let playing_track = app.playback.playing_track_id.and_then(|id| app.get_track(id));
         let sp = app.audio.metrics.signal_path();
         let dev_label = app.audio_cfg.active_device_label();
@@ -137,16 +137,17 @@ pub(crate) fn handle_modals_and_dialogs(
             dev_label,
             tokens,
         );
-        app.signal_path_open = sp_open;
+        app.modals.signal_path_open = sp_open;
     }
 
-    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.open_location_dlg, tokens) {
+    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
+    {
         app.add_or_insert_stream_track(&url, title.as_deref(), true);
     }
 
     if let Some(abx_act) = show_abx_window(
         ctx,
-        &mut app.abx_state,
+        &mut app.modals.abx,
         app.audio.metrics.state(),
         app.audio.metrics.position_ms(),
         tokens,

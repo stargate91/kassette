@@ -32,7 +32,7 @@ pub(super) fn draw_column_header_context_menu(
             action.playlist.reorder_column = Some((col_nr, col_nr + 1));
             ui.close();
         }
-        if app.sort_col.is_some() && ui.button("Clear Sort (Manual Order)").clicked() {
+        if app.playlist.sort_col.is_some() && ui.button("Clear Sort (Manual Order)").clicked() {
             action.playlist.clear_sort_col = true;
             ui.close();
         }
@@ -70,13 +70,13 @@ pub(super) fn draw_group_context_menu(
     let collect_group_tids = || -> Vec<TrackId> {
         track_rows
             .clone()
-            .filter_map(|r| app.visible_track_ids.get(r).copied())
+            .filter_map(|r| app.playlist.visible_track_ids.get(r).copied())
             .collect()
     };
     let collect_album_tracks = || -> Vec<Track> {
         track_rows
             .clone()
-            .filter_map(|r| app.visible_track_ids.get(r).copied())
+            .filter_map(|r| app.playlist.visible_track_ids.get(r).copied())
             .filter_map(|id| app.get_track(id).cloned())
             .collect()
     };
@@ -133,7 +133,7 @@ pub(super) fn draw_track_context_menu(
         action.playlist.play_row = Some(row_idx);
         ui.close();
     }
-    let sel_ids: Vec<TrackId> = if app.selected_rows.contains(&row_idx) {
+    let sel_ids: Vec<TrackId> = if app.playlist.selected_rows.contains(&row_idx) {
         app.selected_track_ids()
     } else {
         vec![track.id]
@@ -192,7 +192,7 @@ pub(super) fn draw_track_context_menu(
         "Edit Tags / Properties (Alt+Enter)...".to_string()
     };
     if ui.button(edit_tags_lbl).clicked() {
-        let rows_override = if app.selected_rows.contains(&row_idx) {
+        let rows_override = if app.playlist.selected_rows.contains(&row_idx) {
             None
         } else {
             Some(vec![row_idx])
@@ -252,9 +252,9 @@ pub(super) fn draw_track_context_menu(
         ui.close();
     }
     ui.menu_button("Send to Playlist", |ui| {
-        for (p_idx, pl) in app.playlists.iter().enumerate() {
+        for (p_idx, pl) in app.playlist.playlists.iter().enumerate() {
             if pl.auto_query.is_none()
-                && p_idx != app.active_playlist_idx
+                && p_idx != app.playlist.active_idx
                 && ui.button(&pl.name).clicked()
             {
                 action.playlist.send_to_playlist = Some((p_idx, sel_ids.clone()));

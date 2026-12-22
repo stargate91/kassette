@@ -22,9 +22,31 @@ pub use prefs::{PrefTab, PreferencesState};
 pub(crate) use prefs::{PrefActions, show_preferences_window};
 pub(crate) use signal_path::draw_signal_path_popover;
 
+use crate::abx::AbxState;
+use crate::command_palette::CommandPaletteState;
 use crate::icons::{IconKind, icon_button};
 use crate::theme::ThemeTokens;
 use eframe::egui;
+use rb_core::TrackId;
+
+/// Owns visibility flags and transient state for all modal dialogs and popovers.
+#[derive(Default)]
+pub(crate) struct ModalState {
+    pub(crate) prefs: PreferencesState,
+    pub(crate) autoplaylist: AutoplaylistDialog,
+    pub(crate) rename_playlist: RenamePlaylistDialog,
+    pub(crate) file_ops: FileOpsDialog,
+    pub(crate) converter: ConverterDialog,
+    pub(crate) musicbrainz: MusicBrainzDialog,
+    pub(crate) open_location: OpenLocationDialog,
+    pub(crate) dr_report: DrReportDialog,
+    pub(crate) abx: AbxState,
+    pub(crate) command_palette: CommandPaletteState,
+    pub(crate) properties_open: bool,
+    pub(crate) properties_ids: Vec<TrackId>,
+    pub(crate) signal_path_open: bool,
+    pub(crate) queue_popover_open: bool,
+}
 
 fn themed_window_frame(ctx: &egui::Context, tokens: &ThemeTokens) -> egui::Frame {
     let shadow = if tokens.is_dark {

@@ -73,10 +73,10 @@ pub(crate) fn show_queue_window(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
-    if !app.queue_popover_open {
+    if !app.modals.queue_popover_open {
         return;
     }
-    let mut is_open = app.queue_popover_open;
+    let mut is_open = app.modals.queue_popover_open;
     let mut action = PendingAction::default();
     crate::modals::show_themed_window(
         ctx,
@@ -90,7 +90,7 @@ pub(crate) fn show_queue_window(
             draw_queue_contents(app, &mut action, *tokens, ui, false);
         },
     );
-    app.queue_popover_open = is_open;
+    app.modals.queue_popover_open = is_open;
     action.apply(app, ctx);
 }
 

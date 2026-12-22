@@ -158,7 +158,7 @@ pub(super) fn draw_group_header_cell(
                     {
                         let tids = track_rows
                             .clone()
-                            .filter_map(|r| app.visible_track_ids.get(r).copied())
+                            .filter_map(|r| app.playlist.visible_track_ids.get(r).copied())
                             .collect();
                         action.queue.queue_add = Some((tids, false));
                     }

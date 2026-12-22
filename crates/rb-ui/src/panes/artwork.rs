@@ -17,9 +17,10 @@ pub(crate) fn fit_size_preserving_aspect(bounds: Vec2, native: Vec2) -> Vec2 {
 
 pub(crate) fn resolve_artwork_target_tid(app: &RustbarApp) -> Option<TrackId> {
     let selected_tid = app
+        .playlist
         .primary_row
-        .and_then(|r| app.visible_track_ids.get(r).copied())
-        .or(app.selected_library_track_id);
+        .and_then(|r| app.playlist.visible_track_ids.get(r).copied())
+        .or(app.browser.selected_track_id);
     if app.artwork_follow_selection {
         selected_tid.or(app.playback.playing_track_id)
     } else {
@@ -77,7 +78,7 @@ pub(crate) fn show_artwork(app: &mut RustbarApp, tokens: ThemeTokens, ui: &mut e
     if let Some((tid, native_size)) = tex_info {
         let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
         let bass_aura = if app.theme.audio_reactive_glow && is_showing_playing {
-            app.spectrum_visual.bass_energy
+            app.visualizers.spectrum_visual.bass_energy
         } else {
             0.0
         };

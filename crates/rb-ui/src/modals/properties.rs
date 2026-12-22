@@ -28,17 +28,18 @@ pub(crate) fn show_properties_window(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
-    if !app.properties_modal_open {
+    if !app.modals.properties_open {
         return;
     }
     let target_ids: Vec<TrackId> = app
-        .properties_modal_ids
+        .modals
+        .properties_ids
         .iter()
         .copied()
         .filter(|tid| app.catalog.contains(*tid))
         .collect();
     if target_ids.is_empty() {
-        app.properties_modal_open = false;
+        app.modals.properties_open = false;
         return;
     }
     let title = if target_ids.len() == 1 {
@@ -51,7 +52,7 @@ pub(crate) fn show_properties_window(
         format!("Properties — {} tracks", target_ids.len())
     };
 
-    let mut is_open = app.properties_modal_open;
+    let mut is_open = app.modals.properties_open;
     let mut action = PendingAction::default();
     let mut close_after = false;
     crate::modals::show_themed_window(
@@ -69,9 +70,9 @@ pub(crate) fn show_properties_window(
     if close_after {
         is_open = false;
     }
-    app.properties_modal_open = is_open;
+    app.modals.properties_open = is_open;
     if !is_open {
-        app.properties_modal_ids.clear();
+        app.modals.properties_ids.clear();
     }
     action.apply(app, ctx);
 }
@@ -169,7 +170,7 @@ fn draw_properties_contents(
             .map(|d| (d.fields.len(), d.fields.iter().filter(|f| !f.removed).count()))
             .unwrap_or((0, 0));
 
-        let summary_hit = app.properties_cache.as_ref().is_some_and(|c| {
+        let summary_hit = app.caches.properties.as_ref().is_some_and(|c| {
             c.metadata_rev == meta_rev
                 && c.artwork_rev == art_rev
                 && c.fields_sig == fields_sig
@@ -210,7 +211,7 @@ fn draw_properties_contents(
                     }
                 }
             }
-            app.properties_cache = Some(PropertiesSummaryCache {
+            app.caches.properties = Some(PropertiesSummaryCache {
                 target_ids: target_ids.to_vec(),
                 metadata_rev: meta_rev,
                 artwork_rev: art_rev,
@@ -222,7 +223,7 @@ fn draw_properties_contents(
                 total_bytes,
             });
         }
-        let summary = app.properties_cache.clone().expect("populated");
+        let summary = app.caches.properties.clone().expect("populated");
         let label_w = summary.label_w;
 
         if let Some(ref mut draft) = app.tag_draft {

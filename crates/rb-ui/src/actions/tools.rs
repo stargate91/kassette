@@ -1,7 +1,7 @@
 use crate::RustbarApp;
 use crate::jobs::{
     spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch,
-    spawn_radio_search, spawn_track_rg_scan,
+    spawn_radio_search, spawn_tag_updates, spawn_track_rg_scan,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -31,8 +31,8 @@ pub(crate) struct ToolActions {
 impl ToolActions {
     pub(crate) fn apply(self, app: &mut RustbarApp) {
         if let Some(tab) = self.open_prefs_tab {
-            app.prefs_state.tab = tab;
-            app.prefs_state.open = true;
+            app.modals.prefs.tab = tab;
+            app.modals.prefs.open = true;
         }
         if let Some(album_tracks) = self.scan_album_rg_tracks {
             app.active_bg_jobs += 1;
@@ -40,12 +40,12 @@ impl ToolActions {
                 "Scanning Album ReplayGain for {} track(s)...",
                 album_tracks.len()
             ));
-            spawn_album_rg_scan(album_tracks, app.bg_tx.clone());
+            spawn_album_rg_scan(app.db_path.clone(), album_tracks, app.bg_tx.clone());
         }
         for track in self.scan_rg_tracks {
             app.active_bg_jobs += 1;
             app.log(format!("Scanning ReplayGain for {}...", track.path.display()));
-            spawn_track_rg_scan(track, app.bg_tx.clone());
+            spawn_track_rg_scan(app.db_path.clone(), track, app.bg_tx.clone());
         }
         if let Some((dr_title, dr_tracks)) = self.analyze_dr_tracks {
             app.active_bg_jobs += 1;
@@ -74,15 +74,29 @@ impl ToolActions {
             if let Some(ref mut d) = app.tag_draft {
                 d.dirty = false;
             }
-            app.persist_tag_updates(updated, "Tag Editor");
+            if !updated.is_empty() {
+                app.active_bg_jobs += 1;
+                app.watcher_state
+                    .suppress_for(std::time::Duration::from_secs(3));
+                app.log(format!(
+                    "Tag Editor: saving tags for {} file(s)...",
+                    updated.len()
+                ));
+                spawn_tag_updates(
+                    app.db_path.clone(),
+                    updated,
+                    "Tag Editor".to_string(),
+                    app.bg_tx.clone(),
+                );
+            }
         }
         if let Some(tracks) = self.open_file_ops {
-            app.file_ops_dlg.tracks = tracks;
-            app.file_ops_dlg.open = true;
+            app.modals.file_ops.tracks = tracks;
+            app.modals.file_ops.open = true;
         }
         if let Some(tracks) = self.open_converter {
-            app.converter_dlg.tracks = tracks;
-            app.converter_dlg.open = true;
+            app.modals.converter.tracks = tracks;
+            app.modals.converter.open = true;
         }
         if let Some(rows_opt) = self.open_properties {
             app.open_properties_modal(rows_opt);
@@ -91,20 +105,20 @@ impl ToolActions {
             && !tracks.is_empty()
         {
             let first = &tracks[0];
-            app.musicbrainz_dlg.artist_query = first
+            app.modals.musicbrainz.artist_query = first
                 .tags
                 .get_first("ALBUM ARTIST")
                 .or_else(|| first.tags.get_first("ARTIST"))
                 .unwrap_or("")
                 .to_string();
-            app.musicbrainz_dlg.album_query =
+            app.modals.musicbrainz.album_query =
                 first.tags.get_first("ALBUM").unwrap_or("").to_string();
-            app.musicbrainz_dlg.tracks = tracks;
-            app.musicbrainz_dlg.candidates.clear();
-            app.musicbrainz_dlg.selected_mbid = None;
-            app.musicbrainz_dlg.detail = None;
-            app.musicbrainz_dlg.error = None;
-            app.musicbrainz_dlg.open = true;
+            app.modals.musicbrainz.tracks = tracks;
+            app.modals.musicbrainz.candidates.clear();
+            app.modals.musicbrainz.selected_mbid = None;
+            app.modals.musicbrainz.detail = None;
+            app.modals.musicbrainz.error = None;
+            app.modals.musicbrainz.open = true;
         }
         if let Some((tracks, img_bytes)) = self.embed_cover
             && !tracks.is_empty()
@@ -114,7 +128,7 @@ impl ToolActions {
             spawn_cover_embed(tracks, img_bytes, app.bg_tx.clone());
         }
         if let Some((a, b)) = self.open_abx {
-            app.abx_state.open_with_tracks(a, b);
+            app.modals.abx.open_with_tracks(a, b);
         }
         if let Some(tid) = self.fetch_lyrics
             && app.lyrics.fetching != Some(tid)
@@ -126,7 +140,7 @@ impl ToolActions {
             let artist = rb_titlefmt::resolve_field("artist", &t).text;
             let title = rb_titlefmt::resolve_field("title", &t).text;
             app.log(format!("Looking up lyrics on LRCLIB for {artist} — {title}..."));
-            spawn_lyrics_fetch(tid, t, app.bg_tx.clone());
+            spawn_lyrics_fetch(app.db_path.clone(), tid, t, app.bg_tx.clone());
         }
         if let Some((query, tag)) = self.search_radio
             && !app.radio.searching

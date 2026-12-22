@@ -1,11 +1,12 @@
 use crate::RustbarApp;
+use crate::color_utils::mix_color;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::theme::{PlayerDockPosition, ThemeTokens};
 use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_audio::OutputMode;
 use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
 
@@ -15,7 +16,7 @@ pub(crate) fn draw_player_dock(
     tokens: &ThemeTokens,
 ) {
     let bass_glow = if app.theme.audio_reactive_glow {
-        app.spectrum_visual.bass_energy
+        app.visualizers.spectrum_visual.bass_energy
     } else {
         0.0
     };
@@ -119,17 +120,6 @@ pub(crate) fn draw_player_dock(
     }
 }
 
-fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    Color32::from_rgba_unmultiplied(
-        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
-        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
-        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
-        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
-    )
-}
-
 #[derive(Clone)]
 pub(crate) struct DockTrackMeta {
     pub(crate) track_id: rb_core::TrackId,
@@ -145,7 +135,7 @@ pub(crate) fn cached_dock_meta(
     tid: rb_core::TrackId,
 ) -> Option<std::sync::Arc<DockTrackMeta>> {
     let rev = app.catalog.metadata_rev();
-    if let Some(ref hit) = app.dock_meta_cache
+    if let Some(ref hit) = app.caches.dock_meta
         && hit.track_id == tid
         && hit.rev == rev
     {
@@ -174,7 +164,7 @@ pub(crate) fn cached_dock_meta(
         codec: t.audio.codec.clone(),
         bit_depth: t.audio.bit_depth,
     });
-    app.dock_meta_cache = Some(std::sync::Arc::clone(&meta));
+    app.caches.dock_meta = Some(std::sync::Arc::clone(&meta));
     Some(meta)
 }
 
@@ -218,7 +208,7 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
         && let Some(row) = app.playback.playing_row_idx
     {
         app.select_single_row(row);
-        app.scroll_to_row = Some((row, Some(egui::Align::Center)));
+        app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
     }
 
     ui.add_space(4.0);
@@ -242,7 +232,7 @@ fn draw_dock_track_info(app: &mut RustbarApp, ui: &mut egui::Ui, tokens: &ThemeT
                 && let Some(row) = app.playback.playing_row_idx
             {
                 app.select_single_row(row);
-                app.scroll_to_row = Some((row, Some(egui::Align::Center)));
+                app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
             }
 
             ui.add(
@@ -372,7 +362,7 @@ fn draw_signal_path_chips(
             .on_hover_text("Inspect active audio signal path")
             .clicked()
         {
-            app.signal_path_open = !app.signal_path_open;
+            app.modals.signal_path_open = !app.modals.signal_path_open;
         }
 
         for (active, tag) in [
@@ -402,8 +392,8 @@ fn draw_signal_path_chips(
                     .on_hover_text("DSP active (click to open Equalizer / DSP)")
                     .clicked()
             {
-                app.prefs_state.tab = PrefTab::Equalizer;
-                app.prefs_state.open = true;
+                app.modals.prefs.tab = PrefTab::Equalizer;
+                app.modals.prefs.open = true;
             }
         }
     });
@@ -552,7 +542,7 @@ fn draw_dock_transport_and_seek(
     let peaks = app
         .playback
         .playing_track_id
-        .and_then(|tid| app.waveform_cache.get(&tid))
+        .and_then(|tid| app.caches.waveform.get(&tid))
         .map(Vec::as_slice);
     if let Some((new_ms, committed)) =
         draw_timed_waveform_seekbar(ui, center_w, pos_ms, dur_ms, peaks, tokens)
@@ -613,12 +603,13 @@ fn draw_dock_right_controls(
     )
     .clicked()
     {
-        app.prefs_state.tab = PrefTab::Equalizer;
-        app.prefs_state.open = true;
+        app.modals.prefs.tab = PrefTab::Equalizer;
+        app.modals.prefs.open = true;
     }
 
     let q_len = app.playback.queue.len();
-    let q_active = q_len > 0 || app.queue_popover_open || app.is_pane_visible(PaneKind::Queue);
+    let q_active =
+        q_len > 0 || app.modals.queue_popover_open || app.is_pane_visible(PaneKind::Queue);
     let q_resp = icon_button(
         ui,
         IconKind::Queue,

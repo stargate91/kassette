@@ -8,12 +8,12 @@ use crate::state::compile_columns;
 use crate::theme::{ThemeTokens, WorkspaceBackdropMode, apply_theme};
 use eframe::egui;
 use egui::RichText;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::{error, warn};
 
 impl RustbarApp {
     pub(crate) fn clamp_startup_window(&mut self, ctx: &egui::Context) {
-        if self.startup_window_clamped || self.mini_mode {
+        if self.mini_deck.startup_window_clamped || self.mini_deck.active {
             return;
         }
         let (outer, mon, is_max) = ctx.input(|i| {
@@ -24,7 +24,7 @@ impl RustbarApp {
             )
         });
         if let (Some(out), Some(mon)) = (outer, mon) {
-            self.startup_window_clamped = true;
+            self.mini_deck.startup_window_clamped = true;
             if !is_max && (out.right() > mon.x || out.bottom() > mon.y) {
                 let (clamped_size, clamped_pos) =
                     compute_restored_window_rect(Some(out.size()), None, Some(out.min), Some(mon));
@@ -48,49 +48,34 @@ impl RustbarApp {
         let reactive_active = self.theme.audio_reactive_glow
             || (self.theme.audio_reactive_backdrop
                 && self.theme.background_mode != WorkspaceBackdropMode::None);
-        let (has_spec, has_vu) = if !self.window_hidden && !self.mini_mode {
+        let (has_spec, has_vu) = if !self.window_hidden && !self.mini_deck.active {
             active_visualizer_panes(&self.tree)
         } else {
             (false, false)
         };
         let needs_spectrum =
-            !self.window_hidden && (has_spec || (!self.mini_mode && reactive_active));
+            !self.window_hidden && (has_spec || (!self.mini_deck.active && reactive_active));
         let needs_scope = !self.window_hidden
-            && !self.mini_mode
+            && !self.mini_deck.active
             && has_vu
-            && self.vu_meter_style == crate::panes::vumeter::VuMeterStyle::DigitalAndScope;
+            && self.visualizers.vu_meter_style == crate::visualizers::VuMeterStyle::DigitalAndScope;
         self.audio.metrics.set_spectrum_active(needs_spectrum);
         self.audio.metrics.set_scope_active(needs_scope);
 
-        if needs_spectrum && !self.mini_mode {
-            let raw_spec = if is_playing {
-                self.audio
-                    .metrics
-                    .drain_spectrum_samples(&mut self.spectrum_cursor, &mut self.spectrum_scratch);
-                if self.spectrum_scratch.is_empty() {
-                    self.spectrum_visual.smoothed
-                } else {
-                    self.spectrum_analyzer.push_mono(
-                        &self.spectrum_scratch,
-                        self.audio.metrics.output_sample_rate(),
-                    )
-                }
-            } else {
-                [0.0; rb_audio::SPECTRUM_BANDS]
-            };
-            self.spectrum_visual.sync_frame(&raw_spec, Instant::now());
-        } else if self.spectrum_visual.bass_energy > 0.0 {
-            self.spectrum_visual
-                .sync_frame(&[0.0; rb_audio::SPECTRUM_BANDS], Instant::now());
-        }
+        self.visualizers.sync_spectrum(
+            &self.audio.metrics,
+            is_playing,
+            needs_spectrum,
+            self.mini_deck.active,
+        );
 
         let bass_glow = if self.theme.audio_reactive_glow {
-            self.spectrum_visual.bass_energy
+            self.visualizers.spectrum_visual.bass_energy
         } else {
             0.0
         };
         let bass_backdrop = if self.theme.audio_reactive_backdrop {
-            self.spectrum_visual.bass_energy
+            self.visualizers.spectrum_visual.bass_energy
         } else {
             0.0
         };
@@ -147,14 +132,14 @@ impl RustbarApp {
                                 .strong()
                                 .color(tokens.accent),
                             );
-                            if payload.source_playlist_idx == Some(self.active_playlist_idx)
+                            if payload.source_playlist_idx == Some(self.playlist.active_idx)
                                 && !self.manual_reorder_allowed()
                             {
-                                let reason = if self.sort_col.is_some() {
+                                let reason = if self.playlist.sort_col.is_some() {
                                     "Sorted by column — click header again to clear sort"
-                                } else if self.group_by_album {
+                                } else if self.playlist.group_by_album {
                                     "Grouped by album — ungroup to reorder tracks"
-                                } else if !self.search_query.trim().is_empty()
+                                } else if !self.playlist.search_query.trim().is_empty()
                                     || self.has_library_browse_filter()
                                 {
                                     "Filtered view — clear filter to reorder tracks"
@@ -169,8 +154,8 @@ impl RustbarApp {
     }
 
     pub(crate) fn process_preferences_window(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
-        let prev_sort_col = if self.prefs_state.open {
-            self.sort_col.and_then(|(idx, asc)| {
+        let prev_sort_col = if self.modals.prefs.open {
+            self.playlist.sort_col.and_then(|(idx, asc)| {
                 self.columns
                     .get(idx)
                     .map(|c| (c.title.clone(), c.pattern.clone(), asc))
@@ -180,7 +165,7 @@ impl RustbarApp {
         };
         let pref_actions = show_preferences_window(
             ctx,
-            &mut self.prefs_state,
+            &mut self.modals.prefs,
             &mut self.audio_cfg,
             &mut self.playback,
             &mut self.columns,
@@ -194,7 +179,7 @@ impl RustbarApp {
             jobs::spawn_list_output_devices(self.bg_tx.clone());
         }
         if pref_actions.columns_changed {
-            self.sort_col = prev_sort_col.and_then(|(t, p, asc)| {
+            self.playlist.sort_col = prev_sort_col.and_then(|(t, p, asc)| {
                 self.columns
                     .iter()
                     .position(|c| c.title == t && c.pattern == p)
@@ -278,9 +263,9 @@ impl RustbarApp {
             || has_vu
             || reactive_active
             || self.seeking_ms.is_some()
-            || self.spectrum_visual.bass_energy > 0.002;
+            || self.visualizers.spectrum_visual.bass_energy > 0.002;
         if (is_playing && high_fps_active)
-            || (!is_playing && self.spectrum_visual.bass_energy > 0.002)
+            || (!is_playing && self.visualizers.spectrum_visual.bass_energy > 0.002)
         {
             ctx.request_repaint();
         } else if is_playing {

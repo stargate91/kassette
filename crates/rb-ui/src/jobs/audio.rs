@@ -12,14 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{debug, warn};
 
-pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_album_rg_scan(
+    db_path: PathBuf,
+    album_tracks: Vec<Track>,
+    tx: Sender<BgJobMsg>,
+) {
     spawn_worker("rb-rg-album", tx, BgJobMsg::Error, move |tx| {
         match scan_album_replay_gain(&album_tracks) {
             Ok(updates) => {
+                let mut updated_tracks = Vec::with_capacity(updates.len());
                 for u in &updates {
-                    if let Some(orig) = album_tracks.iter().find(|t| t.id == u.track_id)
-                        && orig.subsong_index.is_none()
-                    {
+                    if let Some(orig) = album_tracks.iter().find(|t| t.id == u.track_id) {
                         let mut updated = orig.clone();
                         apply_replay_gain_to_track(
                             &mut updated,
@@ -28,7 +31,9 @@ pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>
                             u.album_gain_db,
                             u.album_peak,
                         );
-                        if let Err(e) = write_track_tags(&updated.path, &updated.tags) {
+                        if orig.subsong_index.is_none()
+                            && let Err(e) = write_track_tags(&updated.path, &updated.tags)
+                        {
                             warn!(
                                 "Failed to write ReplayGain tags to {}: {e}",
                                 updated.path.display()
@@ -41,9 +46,33 @@ pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>
                                 )),
                             );
                         }
+                        updated_tracks.push(updated);
                     }
                 }
-                send_bg(tx, BgJobMsg::AlbumReplayGainDone { updates });
+                match LibraryDb::open(&db_path) {
+                    Ok(mut db) => {
+                        if let Err(e) = db.upsert_tracks_batch(&updated_tracks) {
+                            warn!("Failed to persist Album ReplayGain batch in DB: {e}");
+                            send_bg(
+                                tx,
+                                BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        warn!("Failed to open library DB for Album ReplayGain: {e}");
+                        send_bg(
+                            tx,
+                            BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                        );
+                    }
+                }
+                send_bg(
+                    tx,
+                    BgJobMsg::AlbumReplayGainDone {
+                        tracks: updated_tracks,
+                    },
+                );
             }
             Err(e) => {
                 send_bg(tx, BgJobMsg::Error(e.to_string()));
@@ -52,7 +81,7 @@ pub(crate) fn spawn_album_rg_scan(album_tracks: Vec<Track>, tx: Sender<BgJobMsg>
     });
 }
 
-pub(crate) fn spawn_track_rg_scan(mut track: Track, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_track_rg_scan(db_path: PathBuf, mut track: Track, tx: Sender<BgJobMsg>) {
     spawn_worker("rb-rg-track", tx, BgJobMsg::Error, move |tx| {
         match scan_replay_gain(&track.path) {
             Ok((gain_db, peak)) => {
@@ -71,6 +100,25 @@ pub(crate) fn spawn_track_rg_scan(mut track: Track, tx: Sender<BgJobMsg>) {
                             track.path.display()
                         )),
                     );
+                }
+                match LibraryDb::open(&db_path) {
+                    Ok(mut db) => match db.upsert_single_track(&track) {
+                        Ok(tid) => track.id = tid,
+                        Err(e) => {
+                            warn!("Failed to persist ReplayGain in DB: {e}");
+                            send_bg(
+                                tx,
+                                BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                            );
+                        }
+                    },
+                    Err(e) => {
+                        warn!("Failed to open library DB for ReplayGain: {e}");
+                        send_bg(
+                            tx,
+                            BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                        );
+                    }
                 }
                 send_bg(tx, BgJobMsg::ReplayGainDone { track });
             }

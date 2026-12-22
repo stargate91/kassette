@@ -88,20 +88,23 @@ impl SpectrumVisualState {
             }
         }
 
-        // Low-frequency energy across the first 4 bands with soft noise-floor gating.
+        // Low-frequency energy across the first 4 bands with gentle noise-floor rolloff
+        // so reactive glow tracks bass smoothly without binary gating chatter.
         let weighted_low = 0.35 * self.smoothed[0]
             + 0.30 * self.smoothed[1]
             + 0.22 * self.smoothed[2]
             + 0.13 * self.smoothed[3];
-        let target_bass = ((weighted_low - 0.06) / 0.72).clamp(0.0, 1.0);
+        let target_bass = ((weighted_low - 0.015) / 0.62)
+            .clamp(0.0, 1.0)
+            .powf(0.85);
         let bass_alpha = if target_bass >= self.bass_energy {
-            1.0 - (-dt * 24.0).exp()
+            1.0 - (-dt * 18.0).exp()
         } else {
-            1.0 - (-dt * 7.5).exp()
+            1.0 - (-dt * 5.5).exp()
         };
         self.bass_energy = (self.bass_energy + (target_bass - self.bass_energy) * bass_alpha)
             .clamp(0.0, 1.0);
-        if self.bass_energy < 0.002 && target_bass == 0.0 {
+        if self.bass_energy < 0.001 && target_bass == 0.0 {
             self.bass_energy = 0.0;
         }
     }

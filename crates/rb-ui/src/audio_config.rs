@@ -3,7 +3,7 @@ use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
     TrackCrossfadeConfig,
 };
-use rb_audio::{AudioCommand, AudioEngine, OutputMode};
+use rb_audio::{AudioCommand, AudioEngine, DitherMode, OutputMode};
 
 /// Owns DSP rack parameters and audio output configuration, syncing changes to `AudioEngine`.
 #[derive(Clone)]
@@ -19,6 +19,7 @@ pub(crate) struct AudioChainConfig {
     pub(crate) output_device: Option<String>,
     pub(crate) active_output_device: Option<String>,
     pub(crate) output_mode: OutputMode,
+    pub(crate) dither_mode: DitherMode,
 }
 
 impl AudioChainConfig {
@@ -34,6 +35,7 @@ impl AudioChainConfig {
         track_crossfade: TrackCrossfadeConfig,
         output_device: Option<String>,
         output_mode: OutputMode,
+        dither_mode: DitherMode,
     ) -> Self {
         Self {
             eq_config,
@@ -47,6 +49,7 @@ impl AudioChainConfig {
             output_device,
             active_output_device: None,
             output_mode,
+            dither_mode,
         }
     }
 
@@ -58,6 +61,7 @@ impl AudioChainConfig {
         audio.send(AudioCommand::SetDownmix(self.downmix_mode));
         audio.send(AudioCommand::SetDspOrder(self.dsp_order.clone()));
         audio.send(AudioCommand::SetLimiter(self.limiter_enabled));
+        audio.send(AudioCommand::SetDither(self.dither_mode));
         audio.send(AudioCommand::SetTrackCrossfade(self.track_crossfade.clone()));
         if self.output_device.is_some() || self.output_mode != OutputMode::Shared {
             audio.send(AudioCommand::SetOutputConfig {
@@ -128,9 +132,21 @@ impl AudioChainConfig {
         if actions.limiter_changed {
             audio.send(AudioCommand::SetLimiter(self.limiter_enabled));
         }
+        if actions.dither_changed {
+            audio.send(AudioCommand::SetDither(self.dither_mode));
+        }
         if actions.track_crossfade_changed {
             audio.send(AudioCommand::SetTrackCrossfade(self.track_crossfade.clone()));
         }
+    }
+
+    pub(crate) fn any_dsp_active(&self) -> bool {
+        self.eq_config.enabled
+            || (self.parametric_eq.enabled && !self.parametric_eq.bands.is_empty())
+            || self.crossfeed.enabled
+            || self.skip_silence.enabled
+            || self.downmix_mode != DownmixMode::Off
+            || self.limiter_enabled
     }
 
     pub(crate) fn active_device_label(&self) -> &str {
@@ -158,6 +174,7 @@ mod tests {
             TrackCrossfadeConfig::default(),
             None,
             OutputMode::Shared,
+            DitherMode::Tpdf,
         );
         assert_eq!(cfg.active_device_label(), "Default Output Device");
 
@@ -166,6 +183,12 @@ mod tests {
 
         cfg.active_output_device = Some("Active WASAPI DAC".into());
         assert_eq!(cfg.active_device_label(), "Active WASAPI DAC");
+
+        assert!(!cfg.any_dsp_active());
+        cfg.parametric_eq.enabled = true;
+        assert!(!cfg.any_dsp_active()); // empty bands
+        cfg.eq_config.enabled = true;
+        assert!(cfg.any_dsp_active());
     }
 }
 

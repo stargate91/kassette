@@ -1,11 +1,10 @@
 use crate::AudioError;
-use crate::analysis::open_symphonia_track;
-use std::io::Write;
+use crate::analysis::open_analysis_track;
 use std::io::BufWriter;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use symphonia::core::errors::Error as SymphoniaError;
-use tracing::{debug, warn};
+use tracing::warn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConverterFormat {
@@ -40,7 +39,7 @@ impl ConverterFormat {
 
 /// Decodes an audio file and writes a standard 16-bit PCM WAV stream to `writer`.
 pub fn stream_as_wav(path: &Path, writer: &mut impl Write) -> Result<(u32, u16), AudioError> {
-    let mut opened = open_symphonia_track(path, None)?;
+    let mut opened = open_analysis_track(path, None)?;
     let channels = opened.channels as u16;
     let rate = opened.rate;
 
@@ -61,43 +60,26 @@ pub fn stream_as_wav(path: &Path, writer: &mut impl Write) -> Result<(u32, u16),
     writer.write_all(b"data")?;
     writer.write_all(&data_chunk_size.to_le_bytes())?;
 
-    let mut pcm: Vec<f32> = Vec::new();
     let mut bytes_buf = Vec::new();
-    loop {
-        let pkt = match opened.reader.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(SymphoniaError::ResetRequired) => {
-                opened.decoder.reset();
-                continue;
-            }
-            Err(e) => {
-                return Err(AudioError::Decode(format!(
-                    "WAV stream demux error for {}: {e}",
-                    path.display()
-                )));
-            }
-        };
-        if pkt.track_id != opened.track_idx {
-            continue;
+    let mut ditherer = crate::dither::Pcm16Ditherer::new();
+    let mut write_err: Option<std::io::Error> = None;
+    opened.decode_range(None, None, "WAV convert", |pcm| {
+        if write_err.is_some() {
+            return;
         }
-        match opened.decoder.decode(&pkt) {
-            Ok(decoded) => {
-                pcm.clear();
-                decoded.copy_to_vec_interleaved(&mut pcm);
-                bytes_buf.clear();
-                bytes_buf.reserve(pcm.len() * 2);
-                for &s in &pcm {
-                    let sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                    bytes_buf.extend_from_slice(&sample.to_le_bytes());
-                }
-                writer.write_all(&bytes_buf)?;
-            }
-            Err(SymphoniaError::DecodeError(msg)) => {
-                debug!("WAV converter skipping corrupted packet in {}: {msg}", path.display());
-            }
-            Err(e) => return Err(AudioError::Decode(e.to_string())),
+        bytes_buf.resize(pcm.len() * 2, 0);
+        ditherer.encode_le_bytes(
+            pcm,
+            channels as usize,
+            crate::dither::DitherMode::Tpdf,
+            &mut bytes_buf,
+        );
+        if let Err(e) = writer.write_all(&bytes_buf) {
+            write_err = Some(e);
         }
+    })?;
+    if let Some(e) = write_err {
+        return Err(AudioError::Io(e));
     }
     writer.flush()?;
     Ok((rate, channels))

@@ -39,10 +39,7 @@ pub(super) fn draw_column_header_context_menu(
     }
     ui.separator();
     for &(title, pattern, width) in ColumnSpec::PRESETS {
-        let enabled = app.columns.iter().any(|c| {
-            c.pattern.eq_ignore_ascii_case(pattern) || c.title.eq_ignore_ascii_case(title)
-        });
-        let mut checked = enabled;
+        let mut checked = app.columns.iter().any(|c| c.matches_preset(title, pattern));
         if ui.checkbox(&mut checked, title).changed() {
             action.playlist.toggle_preset_column = Some((title, pattern, width));
             ui.close();

@@ -62,7 +62,7 @@ pub(crate) fn show_properties_window(
         tokens,
         [580.0, 560.0],
         true,
-        Some("kassette_properties_dialog"),
+        Some("kassette_properties_v2"),
         |ui| {
             close_after = draw_properties_contents(app, &mut action, *tokens, ui, &target_ids);
         },
@@ -226,81 +226,86 @@ fn draw_properties_contents(
             });
         }
         let summary = app.caches.properties.clone().expect("populated");
-        let label_w = summary.label_w;
+        let label_w = summary.label_w.min((content_w * 0.34).max(64.0));
+        let spacing_x = ui.spacing().item_spacing.x;
 
         if let Some(ref mut draft) = app.tag_draft {
-            let field_w = (content_w - label_w - 48.0).max(100.0);
+            let remove_w = 18.0_f32;
+            let field_w = (content_w - label_w - remove_w - spacing_x * 2.0 - 4.0).max(60.0);
+            let mut row_idx = 0_usize;
 
-            egui::Grid::new("tag_edit_grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    for entry in &mut draft.fields {
-                        if entry.removed {
-                            continue;
-                        }
-                        ui.add_sized(
-                            [label_w, 20.0],
-                            egui::Label::new(RichText::new(&entry.label).strong()).truncate(),
-                        );
-                        let mut edit = egui::TextEdit::singleline(&mut entry.value);
-                        if entry.mixed && !entry.changed {
-                            edit = edit.hint_text("<multiple values>");
-                        }
-                        if ui.add_sized([field_w, 20.0], edit).changed() {
-                            entry.changed = true;
+            for entry in &mut draft.fields {
+                if entry.removed {
+                    continue;
+                }
+                let row_resp = ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [label_w, 20.0],
+                        egui::Label::new(RichText::new(&entry.label).strong()).truncate(),
+                    );
+                    let mut edit = egui::TextEdit::singleline(&mut entry.value);
+                    if entry.mixed && !entry.changed {
+                        edit = edit.hint_text("<multiple values>");
+                    }
+                    if ui.add_sized([field_w, 20.0], edit).changed() {
+                        entry.changed = true;
+                        entry.mixed = false;
+                        draft.dirty = true;
+                    }
+                    if entry.is_custom || (!entry.value.is_empty() || entry.mixed) {
+                        if icon_button(
+                            ui,
+                            IconKind::Close,
+                            egui::vec2(remove_w, 18.0),
+                            "Remove field",
+                            false,
+                            tokens.danger,
+                        )
+                        .clicked()
+                        {
+                            entry.value.clear();
                             entry.mixed = false;
+                            entry.changed = true;
+                            if entry.is_custom {
+                                entry.removed = true;
+                            }
                             draft.dirty = true;
                         }
-                        if entry.is_custom || (!entry.value.is_empty() || entry.mixed) {
-                            if icon_button(
-                                ui,
-                                IconKind::Close,
-                                egui::vec2(18.0, 18.0),
-                                "Remove field",
-                                false,
-                                tokens.danger,
-                            )
-                            .clicked()
-                            {
-                                entry.value.clear();
-                                entry.mixed = false;
-                                entry.changed = true;
-                                if entry.is_custom {
-                                    entry.removed = true;
-                                }
-                                draft.dirty = true;
-                            }
-                        } else {
-                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                        }
-                        ui.end_row();
+                    } else {
+                        ui.allocate_exact_size(egui::vec2(remove_w, 18.0), egui::Sense::hover());
                     }
                 });
+                if !row_idx.is_multiple_of(2) {
+                    ui.painter().rect_filled(
+                        row_resp.response.rect.expand2(egui::vec2(2.0, 1.0)),
+                        2.0,
+                        tokens.bg_elevated.gamma_multiply(0.35),
+                    );
+                }
+                row_idx += 1;
+            }
 
             ui.add_space(4.0);
+            let add_btn_w = 56.0_f32;
+            let val_w = (content_w - label_w - add_btn_w - spacing_x * 2.0 - 4.0).max(60.0);
             ui.horizontal(|ui| {
                 ui.add_sized(
                     [label_w, 20.0],
                     egui::TextEdit::singleline(&mut draft.new_key).hint_text("CUSTOM_KEY"),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(
-                            !draft.new_key.trim().is_empty(),
-                            egui::Button::new("+ Field"),
-                        )
-                        .clicked()
-                    {
-                        draft.add_custom_field();
-                    }
-                    let val_w = (ui.available_width() - ui.spacing().item_spacing.x).max(100.0);
-                    ui.add_sized(
-                        [val_w, 20.0],
-                        egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
-                    );
-                });
+                ui.add_sized(
+                    [val_w, 20.0],
+                    egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
+                );
+                if ui
+                    .add_enabled(
+                        !draft.new_key.trim().is_empty(),
+                        egui::Button::new("+ Field").min_size(egui::vec2(add_btn_w, 20.0)),
+                    )
+                    .clicked()
+                {
+                    draft.add_custom_field();
+                }
             });
         }
 
@@ -409,81 +414,92 @@ fn draw_properties_contents(
         ui.separator();
         let total_ms = summary.total_ms;
         let common_rating = summary.common_rating;
-        let prop_val_max_w = (content_w - 140.0).max(120.0);
-        egui::Grid::new("tech_props_grid")
-            .num_columns(2)
-            .striped(true)
-            .max_col_width(prop_val_max_w)
-            .show(ui, |ui| {
-                ui.strong("Rating");
-                if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
-                    action.tools.set_rating = Some((target_ids.to_vec(), new_rating));
-                }
-                ui.end_row();
+        let tech_label_w = (content_w * 0.34).clamp(72.0, 130.0);
+        let prop_val_max_w = (content_w - tech_label_w - ui.spacing().item_spacing.x - 8.0).max(80.0);
 
-                ui.strong("Duration");
-                ui.label(format_duration_ms(total_ms));
-                ui.end_row();
-
-                if track_count == 1 {
-                    ui.strong("Play Count");
-                    ui.label(first_track.play_count.to_string());
-                    ui.end_row();
-
-                    ui.strong("Path");
-                    ui.add(wrapped_prop_label(
-                        ui,
-                        first_track.path.to_string_lossy().as_ref(),
-                        prop_val_max_w,
-                        tokens.text_primary,
-                    ));
-                    ui.end_row();
-
-                    ui.strong("Audio");
-                    ui.add(wrapped_prop_label(
-                        ui,
-                        &format!(
-                            "{} | {} Hz | {} ch{}",
-                            first_track.audio.codec,
-                            first_track.audio.sample_rate,
-                            first_track.audio.channels,
-                            first_track
-                                .audio
-                                .bitrate_kbps
-                                .map(|b| format!(" | {b} kbps"))
-                                .unwrap_or_default()
-                        ),
-                        prop_val_max_w,
-                        tokens.text_primary,
-                    ));
-                    ui.end_row();
-
-                    if let Some(g) = first_track.replay_gain.track_gain_db {
-                        ui.strong("ReplayGain Track");
-                        ui.label(format!(
-                            "{g:+.2} dB (peak {:.4})",
-                            first_track.replay_gain.track_peak.unwrap_or(0.0)
-                        ));
-                        ui.end_row();
-                    }
-                    if let Some(ag) = first_track.replay_gain.album_gain_db {
-                        ui.strong("ReplayGain Album");
-                        ui.label(format!(
-                            "{ag:+.2} dB (peak {:.4})",
-                            first_track.replay_gain.album_peak.unwrap_or(0.0)
-                        ));
-                        ui.end_row();
-                    }
-                } else {
-                    let total_bytes = summary.total_bytes;
-                    ui.strong("Selected Files");
-                    ui.label(RichText::new(format!(
-                        "{track_count} tracks ({:.2} MB)",
-                        total_bytes as f64 / (1024.0 * 1024.0)
-                    )));
-                    ui.end_row();
-                }
+        let mut tech_row_idx = 0_usize;
+        let mut draw_tech_row = |ui: &mut egui::Ui, label: &str, add_val: &mut dyn FnMut(&mut egui::Ui)| {
+            let row_resp = ui.horizontal(|ui| {
+                ui.add_sized(
+                    [tech_label_w, 18.0],
+                    egui::Label::new(RichText::new(label).strong()).truncate(),
+                );
+                add_val(ui);
             });
+            if !tech_row_idx.is_multiple_of(2) {
+                ui.painter().rect_filled(
+                    row_resp.response.rect.expand2(egui::vec2(2.0, 1.0)),
+                    2.0,
+                    tokens.bg_elevated.gamma_multiply(0.35),
+                );
+            }
+            tech_row_idx += 1;
+        };
+
+        draw_tech_row(ui, "Rating", &mut |ui| {
+            if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
+                action.tools.set_rating = Some((target_ids.to_vec(), new_rating));
+            }
+        });
+        draw_tech_row(ui, "Duration", &mut |ui| {
+            ui.label(format_duration_ms(total_ms));
+        });
+
+        if track_count == 1 {
+            draw_tech_row(ui, "Play Count", &mut |ui| {
+                ui.label(first_track.play_count.to_string());
+            });
+            draw_tech_row(ui, "Path", &mut |ui| {
+                ui.add(wrapped_prop_label(
+                    ui,
+                    first_track.path.to_string_lossy().as_ref(),
+                    prop_val_max_w,
+                    tokens.text_primary,
+                ));
+            });
+            draw_tech_row(ui, "Audio", &mut |ui| {
+                ui.add(wrapped_prop_label(
+                    ui,
+                    &format!(
+                        "{} | {} Hz | {} ch{}",
+                        first_track.audio.codec,
+                        first_track.audio.sample_rate,
+                        first_track.audio.channels,
+                        first_track
+                            .audio
+                            .bitrate_kbps
+                            .map(|b| format!(" | {b} kbps"))
+                            .unwrap_or_default()
+                    ),
+                    prop_val_max_w,
+                    tokens.text_primary,
+                ));
+            });
+            if let Some(g) = first_track.replay_gain.track_gain_db {
+                draw_tech_row(ui, "ReplayGain Track", &mut |ui| {
+                    ui.label(format!(
+                        "{g:+.2} dB (peak {:.4})",
+                        first_track.replay_gain.track_peak.unwrap_or(0.0)
+                    ));
+                });
+            }
+            if let Some(ag) = first_track.replay_gain.album_gain_db {
+                draw_tech_row(ui, "ReplayGain Album", &mut |ui| {
+                    ui.label(format!(
+                        "{ag:+.2} dB (peak {:.4})",
+                        first_track.replay_gain.album_peak.unwrap_or(0.0)
+                    ));
+                });
+            }
+        } else {
+            let total_bytes = summary.total_bytes;
+            draw_tech_row(ui, "Selected Files", &mut |ui| {
+                ui.label(RichText::new(format!(
+                    "{track_count} tracks ({:.2} MB)",
+                    total_bytes as f64 / (1024.0 * 1024.0)
+                )));
+            });
+        }
     });
     close_modal
 }
@@ -505,5 +521,213 @@ fn wrapped_prop_label(
     job.wrap.max_width = max_width;
     job.wrap.break_anywhere = true;
     egui::Label::new(job).wrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrapped_prop_label;
+    use crate::modals::show_themed_window;
+    use crate::tag_draft::TagEditDraft;
+    use crate::theme::{ThemeConfig, ThemeTokens};
+    use eframe::egui;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
+    use std::path::PathBuf;
+
+    #[test]
+    fn properties_dialog_stays_compact_and_can_shrink_horizontally() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::from_config(&ThemeConfig::default(), None);
+        let mut tags = TagMap::new();
+        tags.set_single("TITLE", "Something Special");
+        tags.set_single("ARTIST", "Gioli & Assia");
+        let track = Track {
+            id: TrackId(1),
+            path: PathBuf::from(
+                "E:/Music/Collection/Electronic/2018/Very/Long/Nested/Path/Track_01_Something_Special.flac",
+            ),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 25_000_000,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties {
+                sample_rate: 44_100,
+                channels: 2,
+                bit_depth: Some(16),
+                bitrate_kbps: Some(897),
+                duration_ms: 163_000,
+                codec: "FLAC".into(),
+            },
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: Some(5),
+            play_count: 1,
+            in_library: true,
+        };
+        let mut draft = TagEditDraft::from_tracks(std::slice::from_ref(&track));
+        let mut open = true;
+        let mut body_rect = egui::Rect::NOTHING;
+
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1920.0, 1080.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_themed_window(
+                        ui.ctx(),
+                        "Properties — Something Special",
+                        &mut open,
+                        &tokens,
+                        [580.0, 560.0],
+                        true,
+                        Some("test_props_v2"),
+                        |ui| {
+                            body_rect = ui.max_rect();
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let content_w = ui.available_width();
+                                    let label_w = 88.0_f32.min((content_w * 0.34).max(64.0));
+                                    let spacing_x = ui.spacing().item_spacing.x;
+                                    let field_w =
+                                        (content_w - label_w - 18.0 - spacing_x * 2.0 - 4.0)
+                                            .max(60.0);
+                                    for entry in &mut draft.fields {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [label_w, 20.0],
+                                                egui::Label::new(&entry.label).truncate(),
+                                            );
+                                            ui.add_sized(
+                                                [field_w, 20.0],
+                                                egui::TextEdit::singleline(&mut entry.value),
+                                            );
+                                        });
+                                    }
+                                    let val_w =
+                                        (content_w - label_w - 56.0 - spacing_x * 2.0 - 4.0)
+                                            .max(60.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [label_w, 20.0],
+                                            egui::TextEdit::singleline(&mut draft.new_key),
+                                        );
+                                        ui.add_sized(
+                                            [val_w, 20.0],
+                                            egui::TextEdit::singleline(&mut draft.new_value),
+                                        );
+                                        let _ = ui.button("+ Field");
+                                    });
+                                    let tech_label_w = (content_w * 0.34).clamp(72.0, 130.0);
+                                    let prop_val_max_w =
+                                        (content_w - tech_label_w - spacing_x - 8.0).max(80.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [tech_label_w, 18.0],
+                                            egui::Label::new("Path").truncate(),
+                                        );
+                                        ui.add(wrapped_prop_label(
+                                            ui,
+                                            track.path.to_string_lossy().as_ref(),
+                                            prop_val_max_w,
+                                            tokens.text_primary,
+                                        ));
+                                    });
+                                });
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        assert!(
+            body_rect.width() <= 600.0,
+            "properties opened too wide: {}",
+            body_rect.width()
+        );
+
+        // Simulate dragging the right window edge inward to shrink horizontally by 180 px.
+        let right_edge = egui::pos2(body_rect.right() + 12.0, body_rect.center().y);
+        for step in 0..=4 {
+            let x = right_edge.x - (step as f32 * 45.0);
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(x, right_edge.y))];
+            if step == 0 {
+                events.push(egui::Event::PointerButton {
+                    pos: right_edge,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            if step == 4 {
+                events.push(egui::Event::PointerButton {
+                    pos: egui::pos2(x, right_edge.y),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1920.0, 1080.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show_themed_window(
+                        ui.ctx(),
+                        "Properties — Something Special",
+                        &mut open,
+                        &tokens,
+                        [580.0, 560.0],
+                        true,
+                        Some("test_props_v2"),
+                        |ui| {
+                            body_rect = ui.max_rect();
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let content_w = ui.available_width();
+                                    let label_w = 88.0_f32.min((content_w * 0.34).max(64.0));
+                                    let spacing_x = ui.spacing().item_spacing.x;
+                                    let field_w =
+                                        (content_w - label_w - 18.0 - spacing_x * 2.0 - 4.0)
+                                            .max(60.0);
+                                    for entry in &mut draft.fields {
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [label_w, 20.0],
+                                                egui::Label::new(&entry.label).truncate(),
+                                            );
+                                            ui.add_sized(
+                                                [field_w, 20.0],
+                                                egui::TextEdit::singleline(&mut entry.value),
+                                            );
+                                        });
+                                    }
+                                });
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            body_rect.width() <= 450.0,
+            "properties failed to shrink horizontally when dragged: {}",
+            body_rect.width()
+        );
+    }
 }
 

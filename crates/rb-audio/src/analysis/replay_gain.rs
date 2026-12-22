@@ -1,4 +1,4 @@
-use super::{decode_symphonia_range, open_symphonia_track};
+use super::open_analysis_track;
 use crate::AudioError;
 use ebur128::{EbuR128, Mode};
 use rayon::prelude::*;
@@ -20,23 +20,16 @@ fn analyze_track_ebu(
     start_ms: Option<u64>,
     end_ms: Option<u64>,
 ) -> Result<(EbuR128, f32, f32), AudioError> {
-    let mut opened = open_symphonia_track(path, start_ms)?;
+    let mut opened = open_analysis_track(path, start_ms)?;
     let channels_u32 = opened.channels as u32;
     let mut ebu = EbuR128::new(channels_u32, opened.rate, Mode::I | Mode::TRUE_PEAK)
         .map_err(|e| AudioError::Decode(e.to_string()))?;
 
-    decode_symphonia_range(
-        &mut opened,
-        path,
-        start_ms,
-        end_ms,
-        "ReplayGain",
-        |pcm| {
-            if let Err(e) = ebu.add_frames_f32(pcm) {
-                warn!("EBU R128 frame accumulation error for {}: {e}", path.display());
-            }
-        },
-    )?;
+    opened.decode_range(start_ms, end_ms, "ReplayGain", |pcm| {
+        if let Err(e) = ebu.add_frames_f32(pcm) {
+            warn!("EBU R128 frame accumulation error for {}: {e}", path.display());
+        }
+    })?;
 
     let lufs = ebu
         .loudness_global()

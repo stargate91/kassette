@@ -55,6 +55,7 @@ pub(crate) struct PrefActions {
     pub(crate) downmix_changed: bool,
     pub(crate) dsp_order_changed: bool,
     pub(crate) limiter_changed: bool,
+    pub(crate) dither_changed: bool,
     pub(crate) track_crossfade_changed: bool,
     pub(crate) columns_changed: bool,
     pub(crate) theme_changed: bool,

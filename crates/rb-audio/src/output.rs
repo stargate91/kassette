@@ -67,7 +67,13 @@ pub(crate) fn output_manager_loop(
             ) {
                 Ok(out) => {
                     wasapi_handle = Some(out.handle);
-                    Ok((out.rate, out.channels, out.label, OutputMode::WasapiExclusive))
+                    Ok((
+                        out.rate,
+                        out.channels,
+                        out.bits_per_sample,
+                        out.label,
+                        OutputMode::WasapiExclusive,
+                    ))
                 }
                 Err(boxed) => {
                     let (e, returned_consumer) = *boxed;
@@ -84,7 +90,7 @@ pub(crate) fn output_manager_loop(
         };
 
         #[cfg(not(target_os = "windows"))]
-        let exclusive_attempt: Result<(u32, usize, String, OutputMode), rtrb::Consumer<f32>> =
+        let exclusive_attempt: Result<(u32, usize, u8, String, OutputMode), rtrb::Consumer<f32>> =
             Err(consumer);
 
         let opened = match exclusive_attempt {
@@ -93,6 +99,11 @@ pub(crate) fn output_manager_loop(
                 Ok((device, config, sample_format, label)) => {
                     let r = config.sample_rate;
                     let ch = config.channels as usize;
+                    let bps = match sample_format {
+                        SampleFormat::I16 | SampleFormat::U16 => 16,
+                        SampleFormat::I32 | SampleFormat::F32 => 32,
+                        _ => 0,
+                    };
                     match build_cpal_stream(
                         &device,
                         &config,
@@ -105,7 +116,7 @@ pub(crate) fn output_manager_loop(
                             info!(
                                 "CPAL output started: {label} ({r} Hz, {ch} ch, {sample_format:?})"
                             );
-                            Some((r, ch, label, OutputMode::Shared))
+                            Some((r, ch, bps, label, OutputMode::Shared))
                         }
                         Err(e) => {
                             error!("Failed to start output stream ({e}); audio output disabled");
@@ -133,9 +144,12 @@ pub(crate) fn output_manager_loop(
         };
 
         let active_rate = match opened {
-            Some((rate, channels, dev_label, effective_mode)) => {
+            Some((rate, channels, bits_per_sample, dev_label, effective_mode)) => {
                 metrics.output_sample_rate.store(rate, Ordering::Relaxed);
                 metrics.output_channels.store(channels as u32, Ordering::Relaxed);
+                metrics
+                    .output_bits_per_sample
+                    .store(bits_per_sample, Ordering::Relaxed);
                 metrics.set_effective_output_mode(effective_mode);
 
                 if let Some(tx) = init_done_tx.take() {
@@ -161,6 +175,7 @@ pub(crate) fn output_manager_loop(
             None => {
                 metrics.output_sample_rate.store(0, Ordering::Relaxed);
                 metrics.output_channels.store(0, Ordering::Relaxed);
+                metrics.output_bits_per_sample.store(0, Ordering::Relaxed);
                 metrics.set_effective_output_mode(OutputMode::Shared);
 
                 if let Some(tx) = init_done_tx.take() {
@@ -241,7 +256,9 @@ fn build_cpal_stream(
     metrics: Arc<SharedPlaybackMetrics>,
 ) -> Result<Stream, AudioError> {
     let err_fn = |err| error!("cpal stream error: {err}");
-    let mut state = CpalRenderState::new(consumer, metrics, config.channels as usize);
+    let out_channels = config.channels as usize;
+    let dither_metrics = Arc::clone(&metrics);
+    let mut state = CpalRenderState::new(consumer, metrics, out_channels);
 
     let stream = match sample_format {
         SampleFormat::F32 => device.build_output_stream(
@@ -252,18 +269,20 @@ fn build_cpal_stream(
             err_fn,
             None,
         ),
-        SampleFormat::I16 => device.build_output_stream(
-            *config,
-            move |data: &mut [i16], _| {
-                let len = data.len();
-                state.render_into(len);
-                for (dst, &s) in data.iter_mut().zip(state.scratch[..len].iter()) {
-                    *dst = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                }
-            },
-            err_fn,
-            None,
-        ),
+        SampleFormat::I16 => {
+            let mut ditherer = crate::dither::Pcm16Ditherer::new();
+            device.build_output_stream(
+                *config,
+                move |data: &mut [i16], _| {
+                    let len = data.len();
+                    state.render_into(len);
+                    let mode = dither_metrics.active_16bit_dither_mode();
+                    ditherer.encode_i16_slice(&state.scratch[..len], out_channels, mode, data);
+                },
+                err_fn,
+                None,
+            )
+        }
         SampleFormat::I32 => device.build_output_stream(
             *config,
             move |data: &mut [i32], _| {

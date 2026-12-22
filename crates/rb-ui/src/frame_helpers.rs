@@ -80,28 +80,19 @@ impl KassetteApp {
             0.0
         };
 
-        let border_col = if bass_glow > 0.005 {
-            let boost = bass_glow * 0.25;
-            let mix = |c: u8| {
-                ((c as f32) + (255.0 - c as f32) * boost)
-                    .round()
-                    .clamp(0.0, 255.0) as u8
-            };
-            let alpha = (75.0 + bass_glow * 155.0).round().clamp(75.0, 230.0) as u8;
-            egui::Color32::from_rgba_unmultiplied(
-                mix(effective_accent[0]),
-                mix(effective_accent[1]),
-                mix(effective_accent[2]),
-                alpha,
-            )
-        } else {
-            egui::Color32::from_rgba_unmultiplied(
-                effective_accent[0],
-                effective_accent[1],
-                effective_accent[2],
-                75,
-            )
+        let boost = bass_glow * 0.25;
+        let mix = |c: u8| {
+            ((c as f32) + (255.0 - c as f32) * boost)
+                .round()
+                .clamp(0.0, 255.0) as u8
         };
+        let alpha = (75.0 + bass_glow * 155.0).round().clamp(75.0, 230.0) as u8;
+        let border_col = egui::Color32::from_rgba_unmultiplied(
+            mix(effective_accent[0]),
+            mix(effective_accent[1]),
+            mix(effective_accent[2]),
+            alpha,
+        );
 
         (has_spec, has_vu, reactive_active, bass_backdrop, border_col)
     }

@@ -1,11 +1,12 @@
 use crate::{AudioError, opus_codec};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 use tracing::{debug, warn};
@@ -16,10 +17,25 @@ pub(super) struct SymphoniaDecoder {
     decoder: Box<dyn AudioDecoder>,
     track_idx: u32,
     src_channels: usize,
+    total_frames: u64,
     pcm_scratch: Vec<f32>,
 }
 
 impl SymphoniaDecoder {
+    pub(super) fn open_path(
+        path: &Path,
+        start_offset_ms: u64,
+    ) -> Result<(Self, u32, usize), AudioError> {
+        let file = File::open(path)?;
+        let mss = MediaSourceStream::new(
+            Box::new(file) as Box<dyn MediaSource>,
+            MediaSourceStreamOptions {
+                buffer_len: 256 * 1024,
+            },
+        );
+        Self::open_source(mss, path, start_offset_ms)
+    }
+
     pub(super) fn open_source(
         mss: MediaSourceStream<'static>,
         path: &Path,
@@ -39,7 +55,7 @@ impl SymphoniaDecoder {
             )
             .map_err(|e| AudioError::Decode(e.to_string()))?;
 
-        let (track_idx, audio_params) = {
+        let (track_idx, audio_params, total_frames) = {
             let st = reader
                 .default_track(TrackType::Audio)
                 .ok_or_else(|| AudioError::Decode("no audio track found".into()))?;
@@ -47,7 +63,7 @@ impl SymphoniaDecoder {
                 Some(CodecParameters::Audio(p)) => p.clone(),
                 _ => return Err(AudioError::Decode("missing audio codec parameters".into())),
             };
-            (st.id, params)
+            (st.id, params, st.num_frames.unwrap_or(0))
         };
 
         let src_rate = audio_params
@@ -102,11 +118,16 @@ impl SymphoniaDecoder {
                 decoder,
                 track_idx,
                 src_channels,
+                total_frames,
                 pcm_scratch: Vec::new(),
             },
             src_rate,
             src_channels,
         ))
+    }
+
+    pub(super) fn total_frames(&self) -> u64 {
+        self.total_frames
     }
 
     pub(super) fn seek_ms(&mut self, abs_ms: u64) -> bool {
@@ -132,9 +153,9 @@ impl SymphoniaDecoder {
         }
     }
 
-    /// Decodes the next non-empty packet as interleaved stereo f32 frames into `dst`.
+    /// Decodes the next non-empty packet as interleaved native-channel f32 frames into `dst`.
     /// Returns `Ok(Some(frames))` when samples were decoded, or `Ok(None)` on EOF.
-    pub(super) fn read_stereo_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
+    pub(super) fn read_native_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(Some(pkt)) => pkt,
@@ -167,10 +188,34 @@ impl SymphoniaDecoder {
                 continue;
             }
 
-            self.pcm_scratch.clear();
-            decoded.copy_to_vec_interleaved(&mut self.pcm_scratch);
-            adapt_to_stereo(&self.pcm_scratch, self.src_channels, dst);
+            dst.clear();
+            decoded.copy_to_vec_interleaved(dst);
             return Ok(Some(frames as u64));
+        }
+    }
+
+    /// Decodes the next non-empty packet as interleaved stereo f32 frames into `dst`.
+    /// Returns `Ok(Some(frames))` when samples were decoded, or `Ok(None)` on EOF.
+    pub(super) fn read_stereo_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
+        if self.src_channels == 2 {
+            return self.read_native_into(dst);
+        }
+        let mut scratch = std::mem::take(&mut self.pcm_scratch);
+        let res = self.read_native_into(&mut scratch);
+        match res {
+            Ok(Some(frames)) => {
+                adapt_to_stereo(&scratch, self.src_channels, dst);
+                self.pcm_scratch = scratch;
+                Ok(Some(frames))
+            }
+            Ok(None) => {
+                self.pcm_scratch = scratch;
+                Ok(None)
+            }
+            Err(e) => {
+                self.pcm_scratch = scratch;
+                Err(e)
+            }
         }
     }
 }

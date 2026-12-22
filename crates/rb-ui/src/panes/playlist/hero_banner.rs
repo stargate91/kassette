@@ -37,24 +37,13 @@ pub(super) fn draw_active_filter_banner(
         );
         ui.add_space(4.0);
     } else if let Some((ref node_label, _)) = app.playlist.library_node_filter {
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button("Show All").clicked() {
-                action.library.library_node_filter = Some(None);
-            }
-            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "Library Filter: {node_label} ({} tracks)",
-                            app.playlist.visible_track_ids.len()
-                        ))
-                        .small()
-                        .color(tokens.accent),
-                    )
-                    .truncate(),
-                );
-            });
-        });
+        let text = format!(
+            "Library Filter: {node_label} ({} tracks)",
+            app.playlist.visible_track_ids.len()
+        );
+        if draw_filter_chip_bar(ui, &text, tokens.accent) {
+            action.library.library_node_filter = Some(None);
+        }
     } else if app.facets.has_active_filter() {
         let active_parts: Vec<&str> = app
             .facets
@@ -62,26 +51,34 @@ pub(super) fn draw_active_filter_banner(
             .iter()
             .filter_map(|s| s.as_deref())
             .collect();
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        let text = format!(
+            "Facets Filter: {} ({} tracks)",
+            active_parts.join(" · "),
+            app.playlist.visible_track_ids.len()
+        );
+        if draw_filter_chip_bar(ui, &text, tokens.accent) {
+            action.library.facet_reset = true;
+        }
+    }
+}
+
+/// Renders a single-row filter status bar bounded in height so the playlist table below retains its space.
+fn draw_filter_chip_bar(ui: &mut egui::Ui, label: &str, accent: Color32) -> bool {
+    let mut reset_clicked = false;
+    let w = ui.available_width().max(60.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(w, 22.0),
+        egui::Layout::right_to_left(Align::Center),
+        |ui| {
             if ui.small_button("Show All").clicked() {
-                action.library.facet_reset = true;
+                reset_clicked = true;
             }
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "Facets Filter: {} ({} tracks)",
-                            active_parts.join(" · "),
-                            app.playlist.visible_track_ids.len()
-                        ))
-                        .small()
-                        .color(tokens.accent),
-                    )
-                    .truncate(),
-                );
+                ui.add(egui::Label::new(RichText::new(label).small().color(accent)).truncate());
             });
-        });
-    }
+        },
+    );
+    reset_clicked
 }
 
 fn ensure_hero_banner_cache<'a>(
@@ -255,5 +252,40 @@ fn draw_album_hero_banner(
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_chip_bar_consumes_single_row_leaving_room_for_table() {
+        let ctx = egui::Context::default();
+        let mut remaining_h = 0.0_f32;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.allocate_ui(egui::vec2(500.0, 400.0), |ui| {
+                    let _ = draw_filter_chip_bar(
+                        ui,
+                        "Facets Filter: Acid Arab · Musique De France (2 tracks)",
+                        Color32::LIGHT_GREEN,
+                    );
+                    remaining_h = ui.available_height();
+                });
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            remaining_h > 300.0,
+            "filter chip bar swallowed vertical space: remaining_h={remaining_h}"
+        );
+    }
 }
 

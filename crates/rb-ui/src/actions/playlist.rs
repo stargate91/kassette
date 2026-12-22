@@ -71,22 +71,7 @@ impl PlaylistActions {
             app.sort_manual_playlist(idx, field);
         }
         if let Some((title, pattern, width)) = self.toggle_preset_column {
-            if let Some(pos) = app
-                .columns
-                .iter()
-                .position(|c| {
-                    c.pattern.eq_ignore_ascii_case(pattern) || c.title.eq_ignore_ascii_case(title)
-                })
-                && pos > 0
-            {
-                app.columns.remove(pos);
-            } else {
-                app.columns.push(ColumnSpec {
-                    title: title.into(),
-                    pattern: pattern.into(),
-                    width,
-                });
-            }
+            ColumnSpec::toggle_preset(&mut app.columns, title, pattern, width);
             app.compiled_cols = compile_columns(&app.columns);
             app.catalog.clear_cell_caches();
             if let Some(tid) = app.playlist_table_id {

@@ -2,7 +2,7 @@ use super::{PrefActions, PreferencesState};
 use crate::audio_config::AudioChainConfig;
 use crate::playback::PlaybackController;
 use eframe::egui;
-use rb_audio::OutputMode;
+use rb_audio::{DitherMode, OutputMode};
 use rb_core::{PlaybackOrder, ReplayGainMode};
 
 pub(super) fn show_playback_tab(
@@ -73,6 +73,19 @@ pub(super) fn show_playback_tab(
                 Some((audio_cfg.output_device.clone(), OutputMode::WasapiExclusive));
         }
     });
+    ui.horizontal(|ui| {
+        ui.label("16-bit Dither:");
+        for mode in DitherMode::ALL {
+            if ui
+                .radio_value(&mut audio_cfg.dither_mode, mode, mode.label())
+                .clicked()
+            {
+                actions.dither_changed = true;
+            }
+        }
+    })
+    .response
+    .on_hover_text("Applied when outputting 16-bit PCM (automatically bypassed for bit-perfect 16-bit tracks)");
 
     ui.add_space(12.0);
     ui.heading("ReplayGain");

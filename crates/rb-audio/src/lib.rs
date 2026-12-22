@@ -2,6 +2,7 @@ pub mod analysis;
 mod autoeq;
 pub mod convert;
 mod decoder;
+mod dither;
 pub mod dsp;
 mod engine;
 mod metrics;
@@ -21,6 +22,7 @@ pub use convert::{
     ConverterFormat, build_ffmpeg_convert_args, convert_track_range, stream_as_wav,
 };
 pub use autoeq::parse_autoeq_txt;
+pub use dither::DitherMode;
 pub use dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,
     ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig, TrackCrossfadeConfig,
@@ -83,6 +85,7 @@ pub enum AudioCommand {
     SetDownmix(DownmixMode),
     SetDspOrder(Vec<DspKind>),
     SetLimiter(bool),
+    SetDither(DitherMode),
     SetTrackCrossfade(TrackCrossfadeConfig),
     SetOutputConfig {
         device: Option<String>,

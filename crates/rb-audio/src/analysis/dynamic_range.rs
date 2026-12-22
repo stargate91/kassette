@@ -1,4 +1,4 @@
-use super::{decode_symphonia_range, open_symphonia_track};
+use super::open_analysis_track;
 use crate::AudioError;
 use rayon::prelude::*;
 use rb_core::{Track, TrackId};
@@ -142,16 +142,11 @@ pub fn compute_dr_from_samples(
 
 /// Computes Dynamic Range metrics for a single track (supporting optional CUE time bounds).
 pub fn compute_track_dr_range(track: &Track) -> Result<TrackDrResult, AudioError> {
-    let mut opened = open_symphonia_track(&track.path, track.start_ms)?;
+    let mut opened = open_analysis_track(&track.path, track.start_ms)?;
     let mut acc = DrAccumulator::new(opened.channels, opened.rate);
-    decode_symphonia_range(
-        &mut opened,
-        &track.path,
-        track.start_ms,
-        track.end_ms,
-        "DR",
-        |pcm| acc.push_interleaved(pcm),
-    )?;
+    opened.decode_range(track.start_ms, track.end_ms, "DR", |pcm| {
+        acc.push_interleaved(pcm);
+    })?;
 
     let (dr_score, dr_exact, rms_top20_dbfs, peak_dbfs) = acc
         .finish()

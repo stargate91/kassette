@@ -27,10 +27,11 @@ pub struct WasapiExclusiveOutput {
     pub handle: WasapiExclusiveHandle,
     pub rate: u32,
     pub channels: usize,
+    pub bits_per_sample: u8,
     pub label: String,
 }
 
-type WasapiInitResult = Result<(u32, usize, String), AudioError>;
+type WasapiInitResult = Result<(u32, usize, u8, String), AudioError>;
 
 /// Starts a Windows WASAPI Exclusive event-driven render stream on the default or named device.
 /// All COM initialization and client objects remain strictly inside the spawned MTA thread.
@@ -75,13 +76,14 @@ pub fn start_wasapi_exclusive(
     };
 
     match init_rx.recv() {
-        Ok(Ok((rate, channels, label))) => Ok(WasapiExclusiveOutput {
+        Ok(Ok((rate, channels, bits_per_sample, label))) => Ok(WasapiExclusiveOutput {
             handle: WasapiExclusiveHandle {
                 stop,
                 join: Some(join),
             },
             rate,
             channels,
+            bits_per_sample,
             label,
         }),
         Ok(Err(err)) => {
@@ -335,12 +337,14 @@ fn run_wasapi_thread(
     let _ = init_tx.send(Ok((
         out_rate,
         out_channels,
+        bits_per_sample as u8,
         format!("{label} [Exclusive]"),
     )));
 
     crate::boost_audio_thread_priority(true);
 
-    let mut sink = RingRenderSink::new(consumer, metrics, out_channels);
+    let mut sink = RingRenderSink::new(consumer, Arc::clone(&metrics), out_channels);
+    let mut ditherer = crate::dither::Pcm16Ditherer::new();
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
     let mut byte_buf = vec![0_u8; buffer_frames * blockalign];
 
@@ -361,7 +365,16 @@ fn run_wasapi_thread(
         }
 
         if sink.render_block(&mut float_buf) {
-            encode_wasapi_samples(&float_buf, sample_type, bits_per_sample, &mut byte_buf);
+            let dither_mode = metrics.active_16bit_dither_mode();
+            encode_wasapi_samples(
+                &float_buf,
+                sample_type,
+                bits_per_sample,
+                out_channels,
+                dither_mode,
+                &mut ditherer,
+                &mut byte_buf,
+            );
         } else {
             byte_buf.fill(0);
         }
@@ -380,6 +393,9 @@ fn encode_wasapi_samples(
     samples: &[f32],
     sample_type: SampleType,
     bits_per_sample: u16,
+    channels: usize,
+    dither_mode: crate::dither::DitherMode,
+    ditherer: &mut crate::dither::Pcm16Ditherer,
     dst: &mut [u8],
 ) {
     match (sample_type, bits_per_sample) {
@@ -395,10 +411,7 @@ fn encode_wasapi_samples(
             }
         }
         (SampleType::Int, 16) => {
-            for (chunk, &s) in dst.as_chunks_mut::<2>().0.iter_mut().zip(samples.iter()) {
-                let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                *chunk = v.to_le_bytes();
-            }
+            ditherer.encode_le_bytes(samples, channels, dither_mode, dst);
         }
         other => {
             unreachable!("unsupported WASAPI sample format negotiated: {other:?}");

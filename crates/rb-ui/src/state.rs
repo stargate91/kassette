@@ -16,7 +16,7 @@ use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 pub(crate) use crate::tag_draft::TagEditDraft;
 use crate::theme::ThemeConfig;
 use egui_tiles::Tree;
-use rb_audio::OutputMode;
+use rb_audio::{DitherMode, OutputMode};
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
     TrackCrossfadeConfig,
@@ -87,7 +87,26 @@ impl ColumnSpec {
         ("Play Count", "%play_count%", 72.0),
         ("Genre", "%genre%", 110.0),
         ("Year", "%date%", 58.0),
+        ("Path", "%path%", 320.0),
     ];
+
+    pub(crate) fn matches_preset(&self, title: &str, pattern: &str) -> bool {
+        self.pattern.eq_ignore_ascii_case(pattern) || self.title.eq_ignore_ascii_case(title)
+    }
+
+    pub(crate) fn toggle_preset(columns: &mut Vec<Self>, title: &str, pattern: &str, width: f32) {
+        if let Some(pos) = columns.iter().position(|c| c.matches_preset(title, pattern))
+            && pos > 0
+        {
+            columns.remove(pos);
+        } else {
+            columns.push(Self {
+                title: title.into(),
+                pattern: pattern.into(),
+                width,
+            });
+        }
+    }
 
     pub(crate) fn defaults() -> Vec<Self> {
         let mut cols = vec![Self {
@@ -126,8 +145,12 @@ pub(crate) struct PersistedUiState {
     pub(crate) track_crossfade: TrackCrossfadeConfig,
     pub(crate) output_device: Option<String>,
     pub(crate) output_mode: OutputMode,
+    #[serde(default)]
+    pub(crate) dither_mode: DitherMode,
     pub(crate) theme: ThemeConfig,
     pub(crate) playback_follows_cursor: bool,
+    #[serde(default = "default_true")]
+    pub(crate) cursor_follows_playback: bool,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
     pub(crate) album_grid_sort: AlbumSortMode,
@@ -162,8 +185,10 @@ impl Default for PersistedUiState {
             track_crossfade: TrackCrossfadeConfig::default(),
             output_device: None,
             output_mode: OutputMode::Shared,
+            dither_mode: DitherMode::Tpdf,
             theme: ThemeConfig::default(),
             playback_follows_cursor: false,
+            cursor_follows_playback: true,
             group_by_album: false,
             collapsed_album_groups: BTreeSet::new(),
             album_grid_sort: AlbumSortMode::Artist,
@@ -176,6 +201,10 @@ impl Default for PersistedUiState {
             lastfm: crate::lastfm::LastfmConfig::default(),
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub(crate) fn default_dsp_order() -> Vec<DspKind> {
@@ -198,4 +227,26 @@ pub(crate) fn compile_columns(cols: &[ColumnSpec]) -> Vec<Option<TitleFormat>> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_presets_include_path_and_toggle_cleanly() {
+        let mut cols = ColumnSpec::defaults();
+        let path_preset = ColumnSpec::PRESETS
+            .iter()
+            .find(|&&(t, _, _)| t == "Path")
+            .expect("Path preset present");
+        assert_eq!(path_preset.1, "%path%");
+        assert!(!cols.iter().any(|c| c.matches_preset(path_preset.0, path_preset.1)));
+
+        ColumnSpec::toggle_preset(&mut cols, path_preset.0, path_preset.1, path_preset.2);
+        assert!(cols.iter().any(|c| c.matches_preset(path_preset.0, path_preset.1)));
+
+        ColumnSpec::toggle_preset(&mut cols, path_preset.0, path_preset.1, path_preset.2);
+        assert!(!cols.iter().any(|c| c.matches_preset(path_preset.0, path_preset.1)));
+    }
 }

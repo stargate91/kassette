@@ -36,6 +36,9 @@ rayon = "1.12"
 # Audio & DSP
 symphonia = { version = "0.6", features = ["all"] }
 opus-decoder = "0.1"
+ape-decoder = "0.3"
+oxideav-wavpack = "0.0.6"
+musepack-rs = "0.2"
 wasapi = "0.28"
 cpal = "0.18"
 rtrb = "0.4"

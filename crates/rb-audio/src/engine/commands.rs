@@ -28,6 +28,9 @@ pub(crate) fn coalesce_commands(
             AudioCommand::SetLimiter(_) => {
                 out.retain(|c| !matches!(c, AudioCommand::SetLimiter(_)));
             }
+            AudioCommand::SetDither(_) => {
+                out.retain(|c| !matches!(c, AudioCommand::SetDither(_)));
+            }
             AudioCommand::QueueNext(_) => {
                 out.retain(|c| !matches!(c, AudioCommand::QueueNext(_)));
             }

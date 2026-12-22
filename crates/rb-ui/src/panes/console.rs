@@ -1,9 +1,17 @@
 use crate::KassetteApp;
+use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
 use tracing::warn;
 
-pub(crate) fn show_console(app: &mut KassetteApp, ui: &mut egui::Ui) {
+pub(crate) fn show_console(
+    app: &mut KassetteApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    let show_close = pane_count_in_tree(&app.tree) > 1;
     ui.horizontal(|ui| {
         if ui.small_button("Open Log Folder").clicked() {
             let log_dir = app
@@ -30,6 +38,9 @@ pub(crate) fn show_console(app: &mut KassetteApp, ui: &mut egui::Ui) {
         }
         if ui.small_button("Clear").clicked() {
             app.console_log.clear();
+        }
+        if show_close {
+            pane_close_button(ui, action, tokens, PaneKind::Console);
         }
     });
     ui.separator();

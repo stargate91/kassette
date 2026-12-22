@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button};
-use crate::panes::{PaneKind, PendingAction};
+use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Vec2};
@@ -127,21 +127,8 @@ fn draw_queue_contents(
         {
             action.queue.queue_flush = true;
         }
-        if show_close_button {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(
-                    ui,
-                    IconKind::Close,
-                    Vec2::splat(18.0),
-                    "Close Playback Queue",
-                    false,
-                    tokens.text_muted,
-                )
-                .clicked()
-                {
-                    action.tools.close_pane = Some(PaneKind::Queue);
-                }
-            });
+        if show_close_button && pane_count_in_tree(&app.tree) > 1 {
+            pane_close_button(ui, action, tokens, PaneKind::Queue);
         }
     });
     ui.separator();

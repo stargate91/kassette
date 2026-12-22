@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 
 const AUDIO_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "ogg", "oga", "m4a", "mp4", "aac", "alac", "wav", "aiff", "aif", "caf", "mkv",
-    "mka", "webm", "wv", "ape", "opus",
+    "mka", "webm", "wv", "ape", "mpc", "mp+", "mpp", "opus",
 ];
 
 pub fn is_audio_file(path: &Path) -> bool {

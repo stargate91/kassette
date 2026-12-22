@@ -1,3 +1,4 @@
+use crate::dither::DitherMode;
 use crate::spectrum::SPECTRUM_BANDS;
 use crate::{OutputMode, SCOPE_SAMPLES};
 use rb_core::PlaybackState;
@@ -11,11 +12,14 @@ pub struct SignalPathSnapshot {
     pub source_bit_depth: Option<u8>,
     pub output_sample_rate: u32,
     pub output_channels: u32,
+    pub output_bits_per_sample: u8,
     pub output_mode: OutputMode,
     pub resampling_active: bool,
     pub replay_gain_linear: f32,
     pub volume: f32,
     pub active_dsp_mask: u32,
+    pub dither_mode: DitherMode,
+    pub dither_active: bool,
     pub is_bit_perfect: bool,
     pub underruns: u64,
 }
@@ -39,12 +43,14 @@ pub struct SharedPlaybackMetrics {
     pub(crate) rms_right_bits: AtomicU32,
     pub(crate) output_sample_rate: AtomicU32,
     pub(crate) output_channels: AtomicU32,
+    pub(crate) output_bits_per_sample: AtomicU8,
     effective_output_mode: AtomicU8,
     pub(crate) source_sample_rate: AtomicU32,
     pub(crate) source_bit_depth: AtomicU8,
     pub(crate) resampler_active: AtomicBool,
     pub(crate) active_rg_linear_bits: AtomicU32,
     pub(crate) active_dsp_mask: AtomicU32,
+    dither_mode: AtomicU8,
     pub(crate) underrun_count: AtomicU64,
     pub(crate) spectrum: [AtomicU32; SPECTRUM_BANDS],
     pub(crate) scope: [AtomicU32; SCOPE_SAMPLES],
@@ -72,12 +78,14 @@ impl Default for SharedPlaybackMetrics {
             rms_right_bits: AtomicU32::new(0.0_f32.to_bits()),
             output_sample_rate: AtomicU32::new(44100),
             output_channels: AtomicU32::new(2),
+            output_bits_per_sample: AtomicU8::new(0),
             effective_output_mode: AtomicU8::new(0),
             source_sample_rate: AtomicU32::new(0),
             source_bit_depth: AtomicU8::new(0),
             resampler_active: AtomicBool::new(false),
             active_rg_linear_bits: AtomicU32::new(1.0_f32.to_bits()),
             active_dsp_mask: AtomicU32::new(0),
+            dither_mode: AtomicU8::new(DitherMode::Tpdf.as_u8()),
             underrun_count: AtomicU64::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -255,11 +263,57 @@ impl SharedPlaybackMetrics {
         (b > 0).then_some(b)
     }
 
+    pub fn dither_mode(&self) -> DitherMode {
+        DitherMode::from_u8(self.dither_mode.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn set_dither_mode(&self, mode: DitherMode) {
+        self.dither_mode.store(mode.as_u8(), Ordering::Relaxed);
+    }
+
+    fn compute_is_bit_perfect(
+        source_sample_rate: u32,
+        output_mode: OutputMode,
+        resampling_active: bool,
+        active_dsp_mask: u32,
+        replay_gain_linear: f32,
+        volume: f32,
+    ) -> bool {
+        source_sample_rate > 0
+            && output_mode == OutputMode::WasapiExclusive
+            && !resampling_active
+            && active_dsp_mask == 0
+            && (replay_gain_linear - 1.0).abs() < 1e-4
+            && (volume - 1.0).abs() < 1e-4
+    }
+
+    /// Returns the effective dither mode for 16-bit PCM hardware output (bypassing dither for bit-perfect 16-bit tracks).
+    pub(crate) fn active_16bit_dither_mode(&self) -> DitherMode {
+        let mode = self.dither_mode();
+        if mode == DitherMode::Off {
+            return DitherMode::Off;
+        }
+        let bit_perfect = Self::compute_is_bit_perfect(
+            self.source_sample_rate(),
+            self.effective_output_mode(),
+            self.resampler_active.load(Ordering::Relaxed),
+            self.active_dsp_mask.load(Ordering::Relaxed),
+            f32::from_bits(self.active_rg_linear_bits.load(Ordering::Relaxed)),
+            self.volume(),
+        );
+        if bit_perfect && self.source_bit_depth() == Some(16) {
+            DitherMode::Off
+        } else {
+            mode
+        }
+    }
+
     pub fn signal_path(&self) -> SignalPathSnapshot {
         let source_sample_rate = self.source_sample_rate();
         let source_bit_depth = self.source_bit_depth();
         let output_sample_rate = self.output_sample_rate();
         let output_channels = self.output_channels();
+        let output_bits_per_sample = self.output_bits_per_sample.load(Ordering::Relaxed);
         let output_mode = self.effective_output_mode();
         let resampling_active = self.resampler_active.load(Ordering::Relaxed);
         let replay_gain_linear =
@@ -267,22 +321,31 @@ impl SharedPlaybackMetrics {
         let volume = self.volume();
         let active_dsp_mask = self.active_dsp_mask.load(Ordering::Relaxed);
         let underruns = self.underrun_count.load(Ordering::Relaxed);
-        let is_bit_perfect = source_sample_rate > 0
-            && output_mode == OutputMode::WasapiExclusive
-            && !resampling_active
-            && active_dsp_mask == 0
-            && (replay_gain_linear - 1.0).abs() < 1e-4
-            && (volume - 1.0).abs() < 1e-4;
+        let is_bit_perfect = Self::compute_is_bit_perfect(
+            source_sample_rate,
+            output_mode,
+            resampling_active,
+            active_dsp_mask,
+            replay_gain_linear,
+            volume,
+        );
+        let dither_mode = self.dither_mode();
+        let dither_active = source_sample_rate > 0
+            && output_bits_per_sample == 16
+            && self.active_16bit_dither_mode() != DitherMode::Off;
         SignalPathSnapshot {
             source_sample_rate,
             source_bit_depth,
             output_sample_rate,
             output_channels,
+            output_bits_per_sample,
             output_mode,
             resampling_active,
             replay_gain_linear,
             volume,
             active_dsp_mask,
+            dither_mode,
+            dither_active,
             is_bit_perfect,
             underruns,
         }
@@ -353,8 +416,15 @@ mod tests {
         assert!(snap.is_bit_perfect);
         assert_eq!(snap.underruns, 0);
 
+        m.output_bits_per_sample.store(16, Ordering::Relaxed);
+        m.source_bit_depth.store(16, Ordering::Relaxed);
+        assert!(!m.signal_path().dither_active);
+
         m.active_dsp_mask.store(1 << 2, Ordering::Relaxed);
         assert!(!m.signal_path().is_bit_perfect);
+        assert!(m.signal_path().dither_active);
+        m.set_dither_mode(DitherMode::Shaped);
+        assert_eq!(m.signal_path().dither_mode, DitherMode::Shaped);
     }
 
     #[test]

@@ -533,6 +533,7 @@ mod tests {
             1.0,
             false,
             false,
+            true,
         );
 
         let col_title = ColumnSpec {

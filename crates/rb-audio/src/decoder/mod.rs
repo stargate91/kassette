@@ -1,22 +1,172 @@
+mod ape;
 mod ffmpeg;
+mod musepack;
 mod symphonia;
+mod wavpack;
 
 use crate::AudioError;
 use crate::dsp::DspRack;
+use ape::ApeFileDecoder;
 use ffmpeg::FfmpegDecoder;
+use musepack::MpcWorkerDecoder;
 use rb_core::Track;
 use rubato::audioadapter_buffers::owned::InterleavedOwned;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
-use std::fs::File;
+use std::path::{Path, PathBuf};
 use symphonia::SymphoniaDecoder;
-use symphonia_core_io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+#[cfg(test)]
+use ::symphonia::core::io::MediaSourceStream;
 use tracing::{info, warn};
-
-use ::symphonia::core::io as symphonia_core_io;
+use wavpack::WavPackFileDecoder;
 
 enum DecoderBackend {
     Symphonia(SymphoniaDecoder),
+    Ape(Box<ApeFileDecoder>),
+    WavPack(WavPackFileDecoder),
+    Musepack(MpcWorkerDecoder),
     Ffmpeg(FfmpegDecoder),
+}
+
+impl DecoderBackend {
+    fn open_native(path: &Path, start_offset_ms: u64) -> Result<(Self, u32, usize, u64), AudioError> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        match ext.as_deref() {
+            Some("ape") => {
+                let dec = ApeFileDecoder::open(path, start_offset_ms)?;
+                let rate = dec.sample_rate();
+                let ch = dec.channels();
+                let total = dec.total_frames();
+                Ok((Self::Ape(Box::new(dec)), rate, ch, total))
+            }
+            Some("wv") => {
+                let dec = WavPackFileDecoder::open(path, start_offset_ms)?;
+                let rate = dec.sample_rate();
+                let ch = dec.channels();
+                let total = dec.total_frames();
+                Ok((Self::WavPack(dec), rate, ch, total))
+            }
+            Some("mpc" | "mp+" | "mpp") => {
+                let dec = MpcWorkerDecoder::open(path, start_offset_ms)?;
+                let rate = dec.sample_rate();
+                let ch = dec.channels();
+                let total = dec.total_frames();
+                Ok((Self::Musepack(dec), rate, ch, total))
+            }
+            _ => {
+                let (sym, rate, ch) = SymphoniaDecoder::open_path(path, start_offset_ms)?;
+                let total = sym.total_frames();
+                Ok((Self::Symphonia(sym), rate, ch, total))
+            }
+        }
+    }
+
+    fn read_native_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
+        match self {
+            Self::Symphonia(s) => s.read_native_into(dst),
+            Self::Ape(a) => a.read_native_into(dst),
+            Self::WavPack(w) => w.read_native_into(dst),
+            Self::Musepack(m) => m.read_native_into(dst),
+            Self::Ffmpeg(f) => f.read_stereo_into(dst),
+        }
+    }
+
+    fn read_stereo_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
+        match self {
+            Self::Symphonia(s) => s.read_stereo_into(dst),
+            Self::Ape(a) => a.read_stereo_into(dst),
+            Self::WavPack(w) => w.read_stereo_into(dst),
+            Self::Musepack(m) => m.read_stereo_into(dst),
+            Self::Ffmpeg(f) => f.read_stereo_into(dst),
+        }
+    }
+
+    fn seek_ms(&mut self, abs_ms: u64) -> bool {
+        match self {
+            Self::Symphonia(s) => s.seek_ms(abs_ms),
+            Self::Ape(a) => a.seek_ms(abs_ms),
+            Self::WavPack(w) => w.seek_ms(abs_ms),
+            Self::Musepack(m) => m.seek_ms(abs_ms),
+            Self::Ffmpeg(f) => f.seek_ms(abs_ms),
+        }
+    }
+}
+
+pub(crate) struct TrackPcmStream {
+    path: PathBuf,
+    backend: DecoderBackend,
+    pub(crate) rate: u32,
+    pub(crate) channels: usize,
+    pub(crate) total_frames: u64,
+}
+
+impl TrackPcmStream {
+    pub(crate) fn open(path: &Path, start_ms: Option<u64>) -> Result<Self, AudioError> {
+        let start_offset_ms = start_ms.unwrap_or(0);
+        match DecoderBackend::open_native(path, start_offset_ms) {
+            Ok((backend, rate, channels, total_frames)) => Ok(Self {
+                path: path.to_path_buf(),
+                backend,
+                rate,
+                channels,
+                total_frames,
+            }),
+            Err(native_err) => {
+                info!(
+                    "Using FFmpeg fallback for {} analysis/conversion ({native_err})",
+                    path.display()
+                );
+                let rate = 44_100;
+                let ff = FfmpegDecoder::open(path, start_offset_ms, rate)
+                    .map_err(|ff_err| AudioError::Decode(format!("{native_err}; {ff_err}")))?;
+                Ok(Self {
+                    path: path.to_path_buf(),
+                    backend: DecoderBackend::Ffmpeg(ff),
+                    rate,
+                    channels: 2,
+                    total_frames: 0,
+                })
+            }
+        }
+    }
+
+    /// Decodes all frames within `[start_ms, end_ms)`, invoking `on_pcm` with each interleaved f32 buffer.
+    pub(crate) fn decode_range(
+        &mut self,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        context: &str,
+        mut on_pcm: impl FnMut(&[f32]),
+    ) -> Result<(), AudioError> {
+        let mut pcm = Vec::new();
+        let start_offset = start_ms.unwrap_or(0);
+        let mut frames_seen = (start_offset * self.rate as u64) / 1000;
+
+        loop {
+            if let Some(end) = end_ms
+                && (frames_seen * 1000) / self.rate.max(1) as u64 >= end
+            {
+                break;
+            }
+            match self.backend.read_native_into(&mut pcm) {
+                Ok(Some(frames)) => {
+                    frames_seen += frames;
+                    on_pcm(&pcm);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    if matches!(self.backend, DecoderBackend::Ffmpeg(_)) && frames_seen == 0 {
+                        return Err(e);
+                    }
+                    warn!("{context} decode error for {}: {e}", self.path.display());
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct OpenedDecoder {
@@ -48,27 +198,36 @@ impl OpenedDecoder {
                 AudioError::Decode("HTTP stream requires FFmpeg backend".into()),
             );
         }
-        let sym_err = match File::open(&track.path) {
-            Ok(file) => {
-                let mss = MediaSourceStream::new(
-                    Box::new(file) as Box<dyn MediaSource>,
-                    MediaSourceStreamOptions {
-                        buffer_len: 256 * 1024,
-                    },
-                );
-                match Self::open_source(mss, track.clone(), rg_linear, out_rate) {
-                    Ok(opened) => return Ok(opened),
-                    Err(e) => e,
-                }
+        let start_offset_ms = track.start_ms.unwrap_or(0);
+        let native_err = match DecoderBackend::open_native(&track.path, start_offset_ms) {
+            Ok((backend, src_rate, _, _)) => {
+                let resampler = build_resampler(src_rate, out_rate)?;
+                return Ok(Self {
+                    track,
+                    rg_linear,
+                    backend,
+                    src_rate,
+                    reported_src_rate: src_rate,
+                    resampler,
+                    resample_in: Vec::new(),
+                    resample_in_pos: 0,
+                    stereo_scratch: Vec::new(),
+                    resample_chunk_scratch: Vec::new(),
+                    resample_out_scratch: Vec::new(),
+                    out_pending: Vec::new(),
+                    out_pending_pos: 0,
+                    frames_decoded: (start_offset_ms * src_rate as u64) / 1000,
+                    start_offset_ms,
+                });
             }
-            Err(e) => return Err(AudioError::Io(e)),
+            Err(e) => e,
         };
 
         info!(
-            "Using FFmpeg fallback for {} (Symphonia: {sym_err})",
+            "Using FFmpeg fallback for {} ({native_err})",
             track.path.display()
         );
-        Self::open_ffmpeg(track, rg_linear, out_rate, sym_err)
+        Self::open_ffmpeg(track, rg_linear, out_rate, native_err)
     }
 
     fn open_ffmpeg(
@@ -113,6 +272,7 @@ impl OpenedDecoder {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn open_source(
         mss: MediaSourceStream<'static>,
         track: Track,
@@ -154,11 +314,7 @@ impl OpenedDecoder {
 
     pub(crate) fn seek_relative_ms(&mut self, rel_ms: u64) {
         let abs_ms = self.start_offset_ms + rel_ms;
-        let ok = match &mut self.backend {
-            DecoderBackend::Symphonia(sym) => sym.seek_ms(abs_ms),
-            DecoderBackend::Ffmpeg(ff) => ff.seek_ms(abs_ms),
-        };
-        if ok {
+        if self.backend.seek_ms(abs_ms) {
             if let Some(ref mut rs) = self.resampler {
                 rs.reset();
             }
@@ -192,7 +348,7 @@ impl OpenedDecoder {
     pub(crate) fn poll_stream_title(&mut self) -> Option<String> {
         match &mut self.backend {
             DecoderBackend::Ffmpeg(ff) => ff.poll_stream_title(),
-            DecoderBackend::Symphonia(_) => None,
+            _ => None,
         }
     }
 
@@ -310,10 +466,7 @@ impl OpenedDecoder {
         let gain = self.rg_linear;
 
         loop {
-            let decoded_frames = match &mut self.backend {
-                DecoderBackend::Symphonia(sym) => sym.read_stereo_into(&mut self.stereo_scratch)?,
-                DecoderBackend::Ffmpeg(ff) => ff.read_stereo_into(&mut self.stereo_scratch)?,
-            };
+            let decoded_frames = self.backend.read_stereo_into(&mut self.stereo_scratch)?;
 
             let Some(frames) = decoded_frames else {
                 return self.flush_resampler_tail(out_channels, gain, dsp);

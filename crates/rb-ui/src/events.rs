@@ -116,6 +116,12 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 }
                 app.playback
                     .on_track_started(tid, &app.playlist.visible_track_ids);
+                if app.playback.cursor_follows_playback
+                    && app.playback.library_play_tracks.is_empty()
+                    && let Some(row) = app.playback.playing_row_idx
+                {
+                    app.playlist.scroll_to_row = Some((row, None));
+                }
                 app.lyrics.last_scrolled = None;
                 let now_unix = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

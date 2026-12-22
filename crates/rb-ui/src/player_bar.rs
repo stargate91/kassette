@@ -7,8 +7,7 @@ use crate::theme::{PlayerDockPosition, ThemeTokens};
 use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use rb_audio::OutputMode;
-use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
+use rb_core::{PlaybackOrder, PlaybackState};
 
 pub(crate) fn draw_player_dock(
     app: &mut KassetteApp,
@@ -25,11 +24,7 @@ pub(crate) fn draw_player_dock(
         PlayerDockPosition::Bottom => egui::Panel::bottom("player_dock"),
     };
 
-    let stroke_col = if bass_glow > 0.005 {
-        mix_color(tokens.border_subtle, tokens.accent, bass_glow * 0.85)
-    } else {
-        tokens.border_subtle
-    };
+    let stroke_col = mix_color(tokens.border_subtle, tokens.accent, bass_glow * 0.85);
 
     let frame = egui::Frame::new()
         .fill(tokens.header_fill(app.backdrop_rendered))
@@ -125,9 +120,9 @@ pub(crate) struct DockTrackMeta {
     pub(crate) track_id: rb_core::TrackId,
     pub(crate) rev: u64,
     pub(crate) title: String,
+    pub(crate) album: String,
+    pub(crate) artist: String,
     pub(crate) sub: String,
-    pub(crate) codec: String,
-    pub(crate) bit_depth: Option<u8>,
 }
 
 pub(crate) fn cached_dock_meta(
@@ -147,8 +142,8 @@ pub(crate) fn cached_dock_meta(
     let album = rb_titlefmt::resolve_field("album", t).text;
     let sub = match (artist.is_empty(), album.is_empty()) {
         (false, false) => format!("{artist} — {album}"),
-        (false, true) => artist,
-        (true, false) => album,
+        (false, true) => artist.clone(),
+        (true, false) => album.clone(),
         (true, true) => t
             .path
             .file_name()
@@ -160,9 +155,9 @@ pub(crate) fn cached_dock_meta(
         track_id: tid,
         rev,
         title,
+        album,
+        artist,
         sub,
-        codec: t.audio.codec.clone(),
-        bit_depth: t.audio.bit_depth,
     });
     app.caches.dock_meta = Some(std::sync::Arc::clone(&meta));
     Some(meta)
@@ -218,6 +213,22 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
         if let Some(tid) = playing_tid
             && let Some(dock_meta) = cached_dock_meta(app, tid)
         {
+            let has_album = !dock_meta.album.is_empty();
+            let has_artist = !dock_meta.artist.is_empty();
+            let show_fallback_sub = !has_album && !has_artist && !dock_meta.sub.is_empty();
+            let line_count = 1
+                + usize::from(has_album)
+                + usize::from(has_artist)
+                + usize::from(show_fallback_sub);
+            let text_h = match line_count {
+                1 => 16.0,
+                2 => 33.0,
+                _ => 49.0,
+            };
+            let top_pad = ((art_size.y - text_h) * 0.5).max(0.0);
+            if top_pad > 0.0 {
+                ui.add_space(top_pad);
+            }
 
             let title_resp = ui.add(
                 egui::Label::new(
@@ -235,166 +246,46 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
                 app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
             }
 
-            ui.add(
-                egui::Label::new(
-                    RichText::new(dock_meta.sub.as_str())
-                        .small()
-                        .color(tokens.text_muted),
-                )
-                .truncate(),
-            );
-
-            draw_signal_path_chips(app, ui, tokens, &dock_meta.codec, dock_meta.bit_depth);
+            if has_album {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(dock_meta.album.as_str())
+                            .small()
+                            .color(tokens.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
+            if has_artist {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(dock_meta.artist.as_str())
+                            .small()
+                            .color(tokens.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
+            if show_fallback_sub {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(dock_meta.sub.as_str())
+                            .small()
+                            .color(tokens.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
         } else {
+            let top_pad = ((art_size.y - 16.0) * 0.5).max(0.0);
+            if top_pad > 0.0 {
+                ui.add_space(top_pad);
+            }
             ui.label(
                 RichText::new("Nothing playing")
                     .small()
                     .color(tokens.text_muted),
             );
-        }
-    });
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct SignalChipSig {
-    codec: String,
-    src_bits: Option<u8>,
-    out_rate: u32,
-    out_mode: OutputMode,
-}
-
-#[derive(Clone)]
-struct CachedSignalChip {
-    sig: SignalChipSig,
-    label: String,
-}
-
-fn cached_signal_path_label(
-    ui: &egui::Ui,
-    codec: &str,
-    src_bits: Option<u8>,
-    out_rate: u32,
-    out_mode: OutputMode,
-) -> String {
-    let cache_id = egui::Id::unique("dock_signal_chip_label");
-    if let Some(hit) = ui.ctx().data(|d| {
-        d.get_temp::<CachedSignalChip>(cache_id)
-            .filter(|c| {
-                c.sig.codec == codec
-                    && c.sig.src_bits == src_bits
-                    && c.sig.out_rate == out_rate
-                    && c.sig.out_mode == out_mode
-            })
-            .map(|c| c.label)
-    }) {
-        return hit;
-    }
-    let rate_khz = if out_rate.is_multiple_of(1000) {
-        format!("{}kHz", out_rate / 1000)
-    } else {
-        format!("{:.1}kHz", out_rate as f32 / 1000.0)
-    };
-    let bits_part = src_bits.map(|b| format!("{b}/")).unwrap_or_default();
-    let mode_tag = match out_mode {
-        OutputMode::WasapiExclusive => "WASAPI EXCL",
-        OutputMode::Shared => "SHARED",
-    };
-    let label = format!("{codec} {bits_part}{rate_khz} · {mode_tag}");
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(
-            cache_id,
-            CachedSignalChip {
-                sig: SignalChipSig {
-                    codec: codec.to_string(),
-                    src_bits,
-                    out_rate,
-                    out_mode,
-                },
-                label: label.clone(),
-            },
-        );
-    });
-    label
-}
-
-fn draw_signal_path_chips(
-    app: &mut KassetteApp,
-    ui: &mut egui::Ui,
-    tokens: &ThemeTokens,
-    codec: &str,
-    track_bit_depth: Option<u8>,
-) {
-    let sp = app.audio.metrics.signal_path();
-    let out_rate = sp.output_sample_rate;
-    let out_mode = sp.output_mode;
-    let src_bits = sp.source_bit_depth.or(track_bit_depth);
-    let bit_perfect = sp.is_bit_perfect;
-
-    let path_label = cached_signal_path_label(ui, codec, src_bits, out_rate, out_mode);
-    let badge_col = if bit_perfect {
-        tokens.success
-    } else {
-        tokens.text_muted
-    };
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let badge_resp = ui.add(
-            egui::Button::new(
-                RichText::new(path_label)
-                    .monospace()
-                    .size(10.0)
-                    .color(badge_col),
-            )
-            .fill(tokens.bg_elevated)
-            .stroke(Stroke::new(
-                1.0,
-                if bit_perfect {
-                    tokens.success.gamma_multiply(0.6)
-                } else {
-                    tokens.border_subtle
-                },
-            ))
-            .corner_radius(3.0)
-            .min_size(Vec2::new(0.0, 15.0)),
-        );
-        if badge_resp
-            .on_hover_text("Inspect active audio signal path")
-            .clicked()
-        {
-            app.modals.signal_path_open = !app.modals.signal_path_open;
-        }
-
-        for (active, tag) in [
-            (app.audio_cfg.eq_config.enabled, "EQ"),
-            (
-                app.audio_cfg.parametric_eq.enabled
-                    && !app.audio_cfg.parametric_eq.bands.is_empty(),
-                "PEQ",
-            ),
-            (app.audio_cfg.crossfeed.enabled, "BS2B"),
-            (app.playback.replay_gain_mode != ReplayGainMode::Off, "RG"),
-        ] {
-            if active
-                && ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(tag)
-                                .monospace()
-                                .size(9.5)
-                                .color(tokens.accent),
-                        )
-                        .fill(tokens.accent_soft)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(3.0)
-                        .min_size(Vec2::new(0.0, 15.0)),
-                    )
-                    .on_hover_text("DSP active (click to open Equalizer / DSP)")
-                    .clicked()
-            {
-                app.modals.prefs.tab = PrefTab::Equalizer;
-                app.modals.prefs.open = true;
-            }
         }
     });
 }
@@ -601,7 +492,7 @@ fn draw_dock_right_controls(
         IconKind::Equalizer,
         Vec2::new(24.0, 24.0),
         "Equalizer & DSP Chain",
-        app.audio_cfg.eq_config.enabled || app.audio_cfg.crossfeed.enabled,
+        app.audio_cfg.any_dsp_active(),
         tokens.accent,
     )
     .clicked()

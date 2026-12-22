@@ -131,6 +131,13 @@ pub(crate) fn draw_custom_titlebar(
                         {
                             app.queue_next_track();
                         }
+                        ui.checkbox(
+                            &mut app.playback.cursor_follows_playback,
+                            "Cursor Follows Playback",
+                        )
+                        .on_hover_text(
+                            "Automatically scroll the playlist when the playing track moves out of view",
+                        );
                         if ui
                             .add_enabled(
                                 !app.playback.queue.is_empty(),
@@ -157,10 +164,23 @@ pub(crate) fn draw_custom_titlebar(
 
                     ui.menu_button("View", |ui| {
                         ui.checkbox(&mut app.layout_editing_mode, "Layout Editing Mode");
+                        let mut show_spectrum = app.has_pane(PaneKind::Spectrum);
+                        if ui.checkbox(&mut show_spectrum, "Show Spectrum").changed() {
+                            app.toggle_pane_kind(PaneKind::Spectrum);
+                        }
+                        let mut show_console = app.has_pane(PaneKind::Console);
+                        if ui.checkbox(&mut show_console, "Show Console").changed() {
+                            app.toggle_pane_kind(PaneKind::Console);
+                        }
+                        ui.separator();
                         ui.menu_button("Add Pane", |ui| {
                             for kind in PaneKind::ALL {
                                 if ui.button(kind.label()).clicked() {
-                                    app.add_pane_to_tree(kind);
+                                    if kind.is_auxiliary() || !app.layout_editing_mode {
+                                        app.focus_or_open_pane(kind);
+                                    } else {
+                                        app.add_pane_to_tree(kind);
+                                    }
                                     ui.close();
                                 }
                             }

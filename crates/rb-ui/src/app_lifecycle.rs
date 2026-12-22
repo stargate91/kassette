@@ -119,6 +119,7 @@ impl KassetteApp {
             p.track_crossfade,
             p.output_device,
             p.output_mode,
+            p.dither_mode,
         );
         let playback = PlaybackController::new(
             p.replay_gain_mode,
@@ -128,6 +129,7 @@ impl KassetteApp {
             p.volume,
             p.muted,
             p.playback_follows_cursor,
+            p.cursor_follows_playback,
         );
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         audio_cfg.send_all(&audio);
@@ -295,8 +297,10 @@ impl KassetteApp {
             track_crossfade: self.audio_cfg.track_crossfade.clone(),
             output_device: self.audio_cfg.output_device.clone(),
             output_mode: self.audio_cfg.output_mode,
+            dither_mode: self.audio_cfg.dither_mode,
             theme: self.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
+            cursor_follows_playback: self.playback.cursor_follows_playback,
             group_by_album: self.playlist.group_by_album,
             collapsed_album_groups: self.playlist.collapsed_album_groups.clone(),
             album_grid_sort: self.browser.album_grid_sort,

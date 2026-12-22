@@ -13,10 +13,11 @@ pub mod vumeter;
 
 pub(crate) use crate::actions::{AlbumContextAction, PendingAction};
 use crate::KassetteApp;
+use crate::icons::{IconKind, icon_button};
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::WidgetText;
-use egui_tiles::{Behavior, Tile, TileId, Tiles, Tree, UiResponse};
+use egui::{Vec2, WidgetText};
+use egui_tiles::{Behavior, Container, LinearDir, Tile, TileId, Tiles, Tree, UiResponse};
 use facets::show_facets_pane;
 use insights::show_insights_pane;
 use lyrics::show_lyrics_pane;
@@ -158,6 +159,25 @@ impl PaneKind {
             Self::Insights => "Listening Insights",
         }
     }
+
+    /// Auxiliary/tool panes can be closed directly without entering Layout Editing Mode.
+    pub(crate) fn is_auxiliary(&self) -> bool {
+        matches!(
+            self,
+            Self::Spectrum
+                | Self::Console
+                | Self::Queue
+                | Self::Lyrics
+                | Self::VuMeter
+                | Self::RadioBrowser
+                | Self::Insights
+        )
+    }
+
+    /// Visualizers and Console dock below the playlist view and group together as tabs.
+    fn is_bottom_docked(&self) -> bool {
+        matches!(self, Self::Spectrum | Self::Console | Self::VuMeter)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -241,8 +261,7 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
             return false;
         }
         match tiles.get(tile_id) {
-            Some(Tile::Pane(PaneKind::Queue)) => true,
-            Some(Tile::Pane(_)) => self.app.layout_editing_mode,
+            Some(Tile::Pane(kind)) => kind.is_auxiliary() || self.app.layout_editing_mode,
             _ => false,
         }
     }
@@ -263,18 +282,169 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
                     playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
                 }
                 PaneKind::Artwork => artwork::show_artwork(self.app, self.tokens, ui),
-                PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.tokens, ui),
-                PaneKind::Console => console::show_console(self.app, ui),
+                PaneKind::Spectrum => {
+                    spectrum::show_spectrum(self.app, self.action, self.tokens, ui)
+                }
+                PaneKind::Console => console::show_console(self.app, self.action, self.tokens, ui),
                 PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::Facets => show_facets_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),
-                PaneKind::VuMeter => show_vumeter_pane(self.app, self.tokens, ui),
+                PaneKind::VuMeter => show_vumeter_pane(self.app, self.action, self.tokens, ui),
                 PaneKind::RadioBrowser => {
                     show_radio_browser_pane(self.app, self.action, self.tokens, ui)
                 }
                 PaneKind::Insights => show_insights_pane(self.app, self.action, self.tokens, ui),
             });
         UiResponse::None
+    }
+}
+
+/// Draws a right-aligned close icon button inside an auxiliary pane's header bar.
+pub(crate) fn pane_close_button(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    kind: PaneKind,
+) {
+    let tooltip = format!("Close {}", kind.label());
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if icon_button(
+            ui,
+            IconKind::Close,
+            Vec2::splat(18.0),
+            &tooltip,
+            false,
+            tokens.text_muted,
+        )
+        .clicked()
+        {
+            action.tools.close_pane = Some(kind);
+        }
+    });
+}
+
+pub(crate) fn pane_count_in_tree(tree: &Tree<PaneKind>) -> usize {
+    tree.tiles
+        .iter()
+        .filter(|(_, tile)| matches!(tile, Tile::Pane(_)))
+        .count()
+}
+
+fn find_pane_id(tree: &Tree<PaneKind>, predicate: impl Fn(&PaneKind) -> bool) -> Option<TileId> {
+    tree.tiles
+        .iter()
+        .find_map(|(&tid, tile)| match tile {
+            Tile::Pane(k) if predicate(k) => Some(tid),
+            _ => None,
+        })
+}
+
+fn replace_tile_in_parent(tree: &mut Tree<PaneKind>, old_id: TileId, new_id: TileId) {
+    if let Some(parent_id) = tree.tiles.parent_of(old_id)
+        && let Some(Tile::Container(container)) = tree.tiles.get_mut(parent_id)
+    {
+        match container {
+            Container::Linear(linear) => {
+                if let Some(pos) = linear.children.iter().position(|&id| id == old_id) {
+                    linear.children[pos] = new_id;
+                    linear.shares.replace_with(old_id, new_id);
+                    return;
+                }
+            }
+            Container::Tabs(tabs) => {
+                if let Some(pos) = tabs.children.iter().position(|&id| id == old_id) {
+                    tabs.children[pos] = new_id;
+                    if tabs.active == Some(old_id) {
+                        tabs.active = Some(new_id);
+                    }
+                    return;
+                }
+            }
+            Container::Grid(grid) => {
+                let pos_opt = grid.children().position(|&id| id == old_id);
+                if let Some(pos) = pos_opt {
+                    let _ = grid.replace_at(pos, new_id);
+                    return;
+                }
+            }
+        }
+    }
+    if tree.root == Some(old_id) {
+        tree.root = Some(new_id);
+    }
+}
+
+pub(crate) fn add_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) {
+    if kind.is_bottom_docked() {
+        // Tab alongside an existing bottom-docked pane (Spectrum / Console / VuMeter) if present.
+        if let Some(existing_id) = find_pane_id(tree, |k| k.is_bottom_docked()) {
+            let new_id = tree.tiles.insert_pane(kind);
+            if let Some(parent_id) = tree.tiles.parent_of(existing_id)
+                && let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(parent_id)
+            {
+                tabs.add_child(new_id);
+                tabs.set_active(new_id);
+                return;
+            }
+            // Create empty wrapper first so parent_of(existing_id) remains unambiguous during replacement.
+            let tabs_id = tree.tiles.insert_tab_tile(Vec::new());
+            replace_tile_in_parent(tree, existing_id, tabs_id);
+            if let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(tabs_id) {
+                tabs.add_child(existing_id);
+                tabs.add_child(new_id);
+                tabs.set_active(new_id);
+            }
+            return;
+        }
+
+        // Otherwise dock neatly below the PlaylistView pane instead of creating an extra column.
+        if let Some(playlist_id) = find_pane_id(tree, |k| *k == PaneKind::PlaylistView) {
+            let new_id = tree.tiles.insert_pane(kind);
+            if let Some(parent_id) = tree.tiles.parent_of(playlist_id)
+                && let Some(Tile::Container(Container::Linear(linear))) =
+                    tree.tiles.get_mut(parent_id)
+                && linear.dir == LinearDir::Vertical
+                && let Some(pos) = linear.children.iter().position(|&id| id == playlist_id)
+            {
+                let pl_share = linear.shares[playlist_id];
+                linear.children.insert(pos + 1, new_id);
+                linear.shares.set_share(playlist_id, pl_share * 0.78);
+                linear.shares.set_share(new_id, pl_share * 0.22);
+                return;
+            }
+            let vert_id = tree.tiles.insert_vertical_tile(Vec::new());
+            replace_tile_in_parent(tree, playlist_id, vert_id);
+            if let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get_mut(vert_id) {
+                linear.add_child(playlist_id);
+                linear.add_child(new_id);
+                linear.shares.set_share(playlist_id, 0.78);
+                linear.shares.set_share(new_id, 0.22);
+            }
+            return;
+        }
+    }
+
+    let new_id = tree.tiles.insert_pane(kind);
+    if let Some(root_id) = tree.root {
+        if let Some(Tile::Container(c)) = tree.tiles.get_mut(root_id) {
+            c.add_child(new_id);
+            return;
+        }
+        let tabs = tree.tiles.insert_tab_tile(vec![root_id, new_id]);
+        tree.root = Some(tabs);
+    } else {
+        tree.root = Some(new_id);
+    }
+}
+
+pub(crate) fn toggle_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) {
+    let exists = find_pane_id(tree, |k| *k == kind).is_some();
+    if exists {
+        if pane_count_in_tree(tree) > 1 {
+            close_pane_in_tree(tree, kind);
+        }
+    } else {
+        add_pane_in_tree(tree, kind);
     }
 }
 
@@ -315,12 +485,8 @@ pub(crate) fn default_layout_tree() -> Tree<PaneKind> {
     let left_col = tiles.insert_vertical_tile(vec![album_list, artwork]);
 
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
-    let spectrum = tiles.insert_pane(PaneKind::Spectrum);
-    let console = tiles.insert_pane(PaneKind::Console);
-    let right_bottom = tiles.insert_tab_tile(vec![spectrum, console]);
-    let right_col = tiles.insert_vertical_tile(vec![playlist, right_bottom]);
 
-    let root = tiles.insert_horizontal_tile(vec![left_col, right_col]);
+    let root = tiles.insert_horizontal_tile(vec![left_col, playlist]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
 }
 
@@ -343,12 +509,7 @@ pub(crate) fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
 pub(crate) fn preset_compact_tree() -> Tree<PaneKind> {
     let mut tiles = Tiles::default();
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
-    let spectrum = tiles.insert_pane(PaneKind::Spectrum);
-    let vu = tiles.insert_pane(PaneKind::VuMeter);
-    let queue = tiles.insert_pane(PaneKind::Queue);
-    let bottom = tiles.insert_tab_tile(vec![spectrum, vu, queue]);
-    let root = tiles.insert_vertical_tile(vec![playlist, bottom]);
-    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
+    Tree::new(egui::Id::unique("kassette_layout"), playlist, tiles)
 }
 
 pub(crate) fn preset_cover_grid_tree() -> Tree<PaneKind> {
@@ -372,10 +533,59 @@ mod tests {
 
     #[test]
     fn close_pane_in_tree_removes_queue_pane() {
-        let mut tree = preset_compact_tree();
+        let mut tree = preset_cover_grid_tree();
         assert!(tree.tiles.iter().any(|(_, t)| matches!(t, Tile::Pane(PaneKind::Queue))));
         assert!(close_pane_in_tree(&mut tree, PaneKind::Queue));
         assert!(!tree.tiles.iter().any(|(_, t)| matches!(t, Tile::Pane(PaneKind::Queue))));
         assert!(!close_pane_in_tree(&mut tree, PaneKind::Queue));
+    }
+
+    #[test]
+    fn default_and_compact_presets_make_spectrum_and_console_opt_in() {
+        let def = default_layout_tree();
+        assert!(find_pane_id(&def, |k| *k == PaneKind::Spectrum).is_none());
+        assert!(find_pane_id(&def, |k| *k == PaneKind::Console).is_none());
+        assert!(find_pane_id(&def, |k| *k == PaneKind::PlaylistView).is_some());
+
+        let compact = preset_compact_tree();
+        assert_eq!(pane_count_in_tree(&compact), 1);
+        assert!(find_pane_id(&compact, |k| *k == PaneKind::PlaylistView).is_some());
+        assert!(find_pane_id(&compact, |k| *k == PaneKind::Spectrum).is_none());
+        assert!(find_pane_id(&compact, |k| *k == PaneKind::Console).is_none());
+    }
+
+    #[test]
+    fn toggle_bottom_panes_docks_below_playlist_and_tabs_siblings() {
+        let mut tree = default_layout_tree();
+        toggle_pane_in_tree(&mut tree, PaneKind::Spectrum);
+        let spec_id = find_pane_id(&tree, |k| *k == PaneKind::Spectrum).expect("spectrum added");
+        let spec_parent = tree.tiles.parent_of(spec_id).expect("parent linear");
+        assert!(matches!(
+            tree.tiles.get(spec_parent),
+            Some(Tile::Container(Container::Linear(l))) if l.dir == LinearDir::Vertical
+        ));
+
+        toggle_pane_in_tree(&mut tree, PaneKind::Console);
+        let con_id = find_pane_id(&tree, |k| *k == PaneKind::Console).expect("console added");
+        let tabs_id = tree.tiles.parent_of(con_id).expect("tab container");
+        assert_eq!(tree.tiles.parent_of(spec_id), Some(tabs_id));
+        assert!(matches!(
+            tree.tiles.get(tabs_id),
+            Some(Tile::Container(Container::Tabs(_)))
+        ));
+
+        toggle_pane_in_tree(&mut tree, PaneKind::Console);
+        assert!(find_pane_id(&tree, |k| *k == PaneKind::Console).is_none());
+        assert!(find_pane_id(&tree, |k| *k == PaneKind::Spectrum).is_some());
+
+        toggle_pane_in_tree(&mut tree, PaneKind::Spectrum);
+        assert!(find_pane_id(&tree, |k| *k == PaneKind::Spectrum).is_none());
+    }
+
+    #[test]
+    fn toggle_does_not_close_sole_remaining_pane() {
+        let mut tree = preset_compact_tree();
+        toggle_pane_in_tree(&mut tree, PaneKind::PlaylistView);
+        assert_eq!(pane_count_in_tree(&tree), 1);
     }
 }

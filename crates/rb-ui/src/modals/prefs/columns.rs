@@ -19,7 +19,7 @@ pub(super) fn show_columns_tab(
     let mut remove_idx: Option<usize> = None;
     let mut swap_indices: Option<(usize, usize)> = None;
     let col_count = columns.len();
-    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
         for (i, col) in columns.iter_mut().enumerate().skip(1) {
             ui.horizontal(|ui| {
                 ui.label(
@@ -115,6 +115,21 @@ pub(super) fn show_columns_tab(
         columns.remove(idx);
         actions.columns_changed = true;
     }
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("Presets:")
+                .small()
+                .color(tokens.text_muted),
+        );
+        for &(title, pattern, width) in ColumnSpec::PRESETS {
+            let active = columns.iter().any(|c| c.matches_preset(title, pattern));
+            if ui.selectable_label(active, title).clicked() {
+                ColumnSpec::toggle_preset(columns, title, pattern, width);
+                actions.columns_changed = true;
+            }
+        }
+    });
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         let avail = ui.available_width();

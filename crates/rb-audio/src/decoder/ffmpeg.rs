@@ -226,10 +226,17 @@ fn spawn_ffmpeg_stream(
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| {
-        AudioError::Decode(format!(
-            "FFmpeg fallback unavailable for {}: {e}",
-            path.display()
-        ))
+        if e.kind() == std::io::ErrorKind::NotFound {
+            AudioError::Decode(format!(
+                "FFmpeg fallback unavailable (ffmpeg not found in PATH) for {}",
+                path.display()
+            ))
+        } else {
+            AudioError::Decode(format!(
+                "FFmpeg fallback unavailable for {}: {e}",
+                path.display()
+            ))
+        }
     })?;
     let stdout = child
         .stdout

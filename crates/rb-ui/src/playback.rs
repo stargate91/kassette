@@ -16,6 +16,7 @@ pub(crate) struct PlaybackController {
     pub(crate) queued_next_from_queue: Option<TrackId>,
     pub(crate) stop_after_current: bool,
     pub(crate) follows_cursor: bool,
+    pub(crate) cursor_follows_playback: bool,
     pub(crate) order: PlaybackOrder,
     pub(crate) random_seed: u64,
     pub(crate) shuffle_order: Vec<usize>,
@@ -29,6 +30,7 @@ pub(crate) struct PlaybackController {
 }
 
 impl PlaybackController {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         replay_gain_mode: ReplayGainMode,
         rg_preamp_db: f32,
@@ -37,6 +39,7 @@ impl PlaybackController {
         volume: f32,
         muted: bool,
         follows_cursor: bool,
+        cursor_follows_playback: bool,
     ) -> Self {
         Self {
             playing_track_id: None,
@@ -48,6 +51,7 @@ impl PlaybackController {
             queued_next_from_queue: None,
             stop_after_current: false,
             follows_cursor,
+            cursor_follows_playback,
             order,
             random_seed: 0x9e37_79b9_7f4a_7c15,
             shuffle_order: Vec::new(),
@@ -589,6 +593,7 @@ mod tests {
             0.8,
             false,
             false,
+            true,
         )
     }
 

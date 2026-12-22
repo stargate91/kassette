@@ -437,6 +437,9 @@ impl DecoderLoopState {
                 AudioCommand::SetLimiter(enabled) => {
                     self.update_dsp_racks(|r| r.limiter.enabled = enabled);
                 }
+                AudioCommand::SetDither(mode) => {
+                    self.metrics.set_dither_mode(mode);
+                }
                 AudioCommand::SetTrackCrossfade(cfg) => {
                     self.crossfade.config = cfg;
                 }

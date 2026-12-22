@@ -1,11 +1,18 @@
 use crate::KassetteApp;
+use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
 use crate::theme::ThemeTokens;
 use crate::visualizers::VuMeterStyle;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::Instant;
 
-pub(crate) fn show_vumeter_pane(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
+pub(crate) fn show_vumeter_pane(
+    app: &mut KassetteApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    let show_close = pane_count_in_tree(&app.tree) > 1;
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();
@@ -28,6 +35,9 @@ pub(crate) fn show_vumeter_pane(app: &mut KassetteApp, tokens: ThemeTokens, ui: 
             {
                 app.visualizers.vu_meter_style = mode;
             }
+        }
+        if show_close {
+            pane_close_button(ui, action, tokens, PaneKind::VuMeter);
         }
     });
     ui.separator();

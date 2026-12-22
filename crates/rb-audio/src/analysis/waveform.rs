@@ -1,4 +1,4 @@
-use super::{decode_symphonia_range, open_symphonia_track};
+use super::open_analysis_track;
 use crate::AudioError;
 use std::path::Path;
 
@@ -67,7 +67,7 @@ pub fn compute_waveform_peaks_range(
     buckets: usize,
 ) -> Result<Vec<f32>, AudioError> {
     let buckets = buckets.max(16);
-    let mut opened = open_symphonia_track(path, start_ms)?;
+    let mut opened = open_analysis_track(path, start_ms)?;
     let channels = opened.channels;
     let total_frames = opened.total_frames;
 
@@ -75,7 +75,7 @@ pub fn compute_waveform_peaks_range(
     let has_cue_bounds = start_ms.is_some() || end_ms.is_some();
     if !has_cue_bounds && let Some(tf) = std::num::NonZeroU64::new(total_frames) {
         let mut frame_idx = 0_u64;
-        decode_symphonia_range(&mut opened, path, start_ms, end_ms, "Waveform", |pcm| {
+        opened.decode_range(start_ms, end_ms, "Waveform", |pcm| {
             for frame in pcm.chunks_exact(channels) {
                 let amp = frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
                 let b = ((frame_idx * buckets as u64) / tf.get()) as usize;
@@ -87,7 +87,7 @@ pub fn compute_waveform_peaks_range(
         })?;
     } else {
         let mut collector = BoundedPeakCollector::new();
-        decode_symphonia_range(&mut opened, path, start_ms, end_ms, "Waveform", |pcm| {
+        opened.decode_range(start_ms, end_ms, "Waveform", |pcm| {
             for frame in pcm.chunks_exact(channels) {
                 collector.push(frame.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
             }

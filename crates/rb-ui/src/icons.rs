@@ -23,8 +23,6 @@ pub enum IconKind {
     Star,
     StarOutline,
     Note,
-    Dot,
-    DotOutline,
     Heart,
     Warning,
 }
@@ -235,12 +233,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
                 [Pos2::new(stem_x, stem_top), Pos2::new(stem_x + s * 0.36, stem_top + s * 0.22)],
                 stroke,
             );
-        }
-        IconKind::Dot => {
-            painter.circle_filled(c, (s * 0.44).max(2.5), color);
-        }
-        IconKind::DotOutline => {
-            painter.circle_stroke(c, (s * 0.42).max(2.5), stroke);
         }
         IconKind::Heart => {
             let r = (s * 0.28).max(1.8);

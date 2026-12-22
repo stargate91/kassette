@@ -2,7 +2,8 @@ use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
-use rb_core::format_duration_ms;
+use rb_audio::OutputMode;
+use rb_core::{ReplayGainMode, format_duration_ms};
 use std::sync::Arc;
 
 fn cached_status_text(app: &mut KassetteApp) -> Arc<str> {
@@ -68,6 +69,7 @@ fn cached_count_summary(app: &KassetteApp, ui: &egui::Ui) -> String {
 struct SignalPathStatusSig {
     src_rate: u32,
     out_rate: u32,
+    out_mode: OutputMode,
     is_bit_perfect: bool,
     resampling_active: bool,
 }
@@ -78,6 +80,14 @@ struct CachedSignalPathStatus {
     label: String,
 }
 
+fn format_khz(rate: u32) -> String {
+    if rate.is_multiple_of(1000) {
+        format!("{}kHz", rate / 1000)
+    } else {
+        format!("{:.1}kHz", rate as f32 / 1000.0)
+    }
+}
+
 fn cached_status_signal_label(
     ui: &egui::Ui,
     sp: &rb_audio::SignalPathSnapshot,
@@ -85,6 +95,7 @@ fn cached_status_signal_label(
     let sig = SignalPathStatusSig {
         src_rate: sp.source_sample_rate,
         out_rate: sp.output_sample_rate,
+        out_mode: sp.output_mode,
         is_bit_perfect: sp.is_bit_perfect,
         resampling_active: sp.resampling_active,
     };
@@ -96,14 +107,22 @@ fn cached_status_signal_label(
     }) {
         return hit;
     }
+    let mode_tag = match sp.output_mode {
+        OutputMode::WasapiExclusive => "WASAPI EXCL",
+        OutputMode::Shared => "SHARED",
+    };
     let label = if sp.source_sample_rate == 0 {
-        format!("Out: {} Hz", sp.output_sample_rate)
+        format!("{mode_tag} · {}", format_khz(sp.output_sample_rate))
     } else if sp.is_bit_perfect {
-        format!("Bit-Perfect {} Hz", sp.output_sample_rate)
+        format!("{mode_tag} · Bit-Perfect {}", format_khz(sp.output_sample_rate))
     } else if sp.resampling_active {
-        format!("{} -> {} Hz", sp.source_sample_rate, sp.output_sample_rate)
+        format!(
+            "{mode_tag} · {} -> {}",
+            format_khz(sp.source_sample_rate),
+            format_khz(sp.output_sample_rate)
+        )
     } else {
-        format!("{} Hz (DSP)", sp.output_sample_rate)
+        format!("{mode_tag} · {}", format_khz(sp.output_sample_rate))
     };
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -148,6 +167,40 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                     .clicked()
                 {
                     app.modals.signal_path_open = !app.modals.signal_path_open;
+                }
+                let active_tags: [(&str, &str, bool); 4] = [
+                    (
+                        "RG",
+                        "ReplayGain active in audio signal path",
+                        app.playback.replay_gain_mode != ReplayGainMode::Off,
+                    ),
+                    (
+                        "BS2B",
+                        "Crossfeed active in audio signal path",
+                        app.audio_cfg.crossfeed.enabled,
+                    ),
+                    (
+                        "PEQ",
+                        "Parametric EQ active in audio signal path",
+                        app.audio_cfg.parametric_eq.enabled
+                            && !app.audio_cfg.parametric_eq.bands.is_empty(),
+                    ),
+                    (
+                        "EQ",
+                        "10-band Equalizer active in audio signal path",
+                        app.audio_cfg.eq_config.enabled,
+                    ),
+                ];
+                let mut any_tag = false;
+                for (tag, tip, active) in active_tags {
+                    if active {
+                        if !any_tag {
+                            ui.separator();
+                            any_tag = true;
+                        }
+                        ui.label(RichText::new(tag).small().strong().color(accent))
+                            .on_hover_text(tip);
+                    }
                 }
                 if app.lastfm.enabled || app.lastfm.is_connected() || app.lastfm_status.pending_count > 0 {
                     ui.separator();

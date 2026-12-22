@@ -167,17 +167,11 @@ pub struct KassetteApp {
 impl KassetteApp {
 
     fn add_pane_to_tree(&mut self, kind: PaneKind) {
-        let new_id = self.tree.tiles.insert_pane(kind);
-        if let Some(root_id) = self.tree.root {
-            if let Some(egui_tiles::Tile::Container(c)) = self.tree.tiles.get_mut(root_id) {
-                c.add_child(new_id);
-                return;
-            }
-            let tabs = self.tree.tiles.insert_tab_tile(vec![root_id, new_id]);
-            self.tree.root = Some(tabs);
-        } else {
-            self.tree.root = Some(new_id);
-        }
+        panes::add_pane_in_tree(&mut self.tree, kind);
+    }
+
+    pub(crate) fn toggle_pane_kind(&mut self, kind: PaneKind) {
+        panes::toggle_pane_in_tree(&mut self.tree, kind);
     }
 
     pub(crate) fn focus_or_open_pane(&mut self, kind: PaneKind) {

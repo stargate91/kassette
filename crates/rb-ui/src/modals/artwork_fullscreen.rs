@@ -122,11 +122,11 @@ pub(crate) fn show_artwork_fullscreen(
                 }
                 let r = img_resp.rect;
                 let p = ui.painter();
-                if bass_aura > 0.005 {
+                if bass_aura > 0.001 {
                     p.rect_stroke(
-                        r.expand(4.0 + bass_aura * 5.0),
+                        r.expand(3.0 + bass_aura * 5.0),
                         13.0,
-                        Stroke::new(3.5, tokens.accent.gamma_multiply(0.18 + 0.30 * bass_aura)),
+                        Stroke::new(3.5, tokens.accent.gamma_multiply(0.45 * bass_aura)),
                         egui::StrokeKind::Outside,
                     );
                 }

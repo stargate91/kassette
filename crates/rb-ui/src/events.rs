@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::jobs::{ScrobbleCmd, send_scrobble_cmd, send_scrobble_transition};
 use crate::library_watcher::WatcherAction;
 use crate::tray::TrayAction;
 use eframe::egui;
@@ -29,12 +30,13 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     {
         app.record_completed_play(done);
     }
-    app.scrobble_tracker.tick(
+    if let Some(item) = app.scrobble_tracker.tick(
         st,
         app.playback.abx_playback_active,
         &app.lastfm,
-        app.scrobble_tx.as_ref(),
-    );
+    ) {
+        send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
+    }
     app.os_media
         .sync_playback(st, app.audio.metrics.position_ms());
 
@@ -142,11 +144,8 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                     if let Some(done) = app.playback.play_tracker.on_track_started(&t) {
                         app.record_completed_play(done);
                     }
-                    app.scrobble_tracker.on_track_started(
-                        &t,
-                        &app.lastfm,
-                        app.scrobble_tx.as_ref(),
-                    );
+                    let tr = app.scrobble_tracker.on_track_started(&t, &app.lastfm);
+                    send_scrobble_transition(app.scrobble_tx.as_ref(), tr);
                     if app.theme.auto_fetch_artist_art
                         && let Some(artist) = rb_library::artist_art::primary_artist_for_art(&t)
                         && app.artist_art.resolve(&artist, Some(&t)).is_empty()
@@ -176,11 +175,8 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                         if let Some(done) = app.playback.play_tracker.on_stream_metadata(&t) {
                             app.record_completed_play(done);
                         }
-                        app.scrobble_tracker.on_stream_metadata(
-                            &t,
-                            &app.lastfm,
-                            app.scrobble_tx.as_ref(),
-                        );
+                        let tr = app.scrobble_tracker.on_stream_metadata(&t, &app.lastfm);
+                        send_scrobble_transition(app.scrobble_tx.as_ref(), tr);
                         if app.theme.auto_fetch_artist_art
                             && let Some(artist) = rb_library::artist_art::primary_artist_for_art(&t)
                             && app.artist_art.resolve(&artist, Some(&t)).is_empty()
@@ -205,8 +201,9 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
             }
             AudioEvent::TrackFinished(_tid) => {
                 if app.playback.on_track_finished_stop_check() {
-                    app.scrobble_tracker
-                        .on_stop_or_clear(&app.lastfm, app.scrobble_tx.as_ref());
+                    if let Some(item) = app.scrobble_tracker.on_stop_or_clear(&app.lastfm) {
+                        send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
+                    }
                     if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
                         app.record_completed_play(done);
                     }

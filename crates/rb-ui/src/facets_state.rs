@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::jobs::spawn_rebuild_facets;
-use crate::library_tree::{push_unique_ci, resolve_library_artists};
+use crate::library_catalog::{push_unique_ci, resolve_library_artists};
 use rb_core::{TagMap, Track, TrackId};
 use rb_titlefmt::TitleFormat;
 use std::borrow::Borrow;

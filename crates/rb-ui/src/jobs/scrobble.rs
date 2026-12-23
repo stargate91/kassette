@@ -1,18 +1,17 @@
-use super::BgJobMsg;
+use super::{BgJobMsg, LastfmJobMsg};
 use super::runtime::send_bg;
 use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 use rb_core::TrackId;
 use rb_library::{LibraryDb, PendingScrobble};
 use rb_services::lastfm::{
     AuthSessionPoll, LastfmConfig, LastfmError, ScrobblePayload, auth_get_session, auth_get_token,
-    scrobble_batch, set_track_love, update_now_playing,
+    set_track_love, update_now_playing,
 };
+use rb_services::scrobble::{ScrobbleTransition, ScrobbleWorkerState, flush_pending_scrobbles};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
-
-const FOURTEEN_DAYS_SECS: i64 = 14 * 24 * 60 * 60;
 
 pub(crate) enum ScrobbleCmd {
     UpdateConfig(LastfmConfig),
@@ -34,31 +33,32 @@ pub(crate) enum ScrobbleCmd {
     Shutdown,
 }
 
+pub(crate) fn send_scrobble_cmd(tx: Option<&Sender<ScrobbleCmd>>, cmd: ScrobbleCmd) {
+    if let Some(tx) = tx
+        && let Err(e) = tx.send(cmd)
+    {
+        warn!("Last.fm worker command channel closed: {e}");
+    }
+}
+
+pub(crate) fn send_scrobble_transition(
+    tx: Option<&Sender<ScrobbleCmd>>,
+    tr: ScrobbleTransition,
+) {
+    if let Some(item) = tr.finalized {
+        send_scrobble_cmd(tx, ScrobbleCmd::EnqueueAndFlush(item));
+    }
+    if let Some(np) = tr.now_playing {
+        send_scrobble_cmd(tx, ScrobbleCmd::NowPlaying(np));
+    }
+}
+
 struct PendingAuth {
     api_key: String,
     api_secret: String,
     token: String,
     next_poll: Instant,
     expires_at: Instant,
-}
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn backoff_secs(attempts: u32) -> u64 {
-    match attempts {
-        0 => 0,
-        1 => 15,
-        2 => 30,
-        3 => 60,
-        4 => 180,
-        5 => 300,
-        _ => 900,
-    }
 }
 
 pub(crate) fn spawn_scrobble_worker(
@@ -76,7 +76,7 @@ pub(crate) fn spawn_scrobble_worker(
                     error!("Last.fm worker failed to open DB: {e}");
                     send_bg(
                         &bg_tx,
-                        BgJobMsg::LastfmStatus {
+                        LastfmJobMsg::Status {
                             pending_count: 0,
                             last_scrobbled: None,
                             last_error: Some(format!("Scrobble DB error: {e}")),
@@ -89,9 +89,7 @@ pub(crate) fn spawn_scrobble_worker(
 
             let mut cfg = initial_cfg;
             let mut pending_auth: Option<PendingAuth> = None;
-            let mut auth_invalid = false;
-            let mut last_scrobbled: Option<String> = None;
-            let mut last_error: Option<String> = None;
+            let mut worker_state = ScrobbleWorkerState::default();
             let mut next_flush_at = if cfg.enabled && cfg.is_connected() {
                 Some(Instant::now() + Duration::from_secs(2))
             } else {
@@ -102,7 +100,7 @@ pub(crate) fn spawn_scrobble_worker(
             if init_count > 0 {
                 send_bg(
                     &bg_tx,
-                    BgJobMsg::LastfmStatus {
+                    LastfmJobMsg::Status {
                         pending_count: init_count,
                         last_scrobbled: None,
                         last_error: None,
@@ -132,10 +130,10 @@ pub(crate) fn spawn_scrobble_worker(
                                 || new_cfg.custom_api_key != cfg.custom_api_key;
                             cfg = new_cfg;
                             if session_changed {
-                                auth_invalid = false;
-                                last_error = None;
+                                worker_state.auth_invalid = false;
+                                worker_state.last_error = None;
                             }
-                            if cfg.enabled && cfg.is_connected() && !auth_invalid {
+                            if cfg.enabled && cfg.is_connected() && !worker_state.auth_invalid {
                                 next_flush_at = Some(Instant::now());
                             } else {
                                 next_flush_at = None;
@@ -144,23 +142,17 @@ pub(crate) fn spawn_scrobble_worker(
                         ScrobbleCmd::NowPlaying(payload) => {
                             if cfg.enabled
                                 && cfg.send_now_playing
-                                && !auth_invalid
+                                && !worker_state.auth_invalid
                                 && let Some(creds) = cfg.resolve_session()
                             {
                                 match update_now_playing(&creds, &payload) {
                                     Ok(()) => {}
                                     Err(LastfmError::AuthInvalid(msg)) => {
                                         warn!("Last.fm session rejected on Now Playing: {msg}");
-                                        auth_invalid = true;
-                                        last_error = Some(msg.clone());
+                                        worker_state.auth_invalid = true;
+                                        worker_state.last_error = Some(msg);
                                         next_flush_at = None;
-                                        publish_status(
-                                            &db,
-                                            &bg_tx,
-                                            &last_scrobbled,
-                                            &last_error,
-                                            auth_invalid,
-                                        );
+                                        publish_status(&db, &bg_tx, &worker_state);
                                     }
                                     Err(e) => {
                                         warn!("Last.fm Now Playing failed: {e}");
@@ -168,38 +160,24 @@ pub(crate) fn spawn_scrobble_worker(
                                 }
                             }
                         }
-                        ScrobbleCmd::EnqueueAndFlush(item) => {
-                            match db.enqueue_scrobble(&item) {
-                                Ok(_) => {
-                                    if cfg.enabled && cfg.is_connected() && !auth_invalid {
-                                        next_flush_at = Some(Instant::now());
-                                    } else {
-                                        publish_status(
-                                            &db,
-                                            &bg_tx,
-                                            &last_scrobbled,
-                                            &last_error,
-                                            auth_invalid,
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    error!("Failed to enqueue pending scrobble: {e}");
-                                    last_error = Some(format!("Scrobble queue DB error: {e}"));
-                                    publish_status(
-                                        &db,
-                                        &bg_tx,
-                                        &last_scrobbled,
-                                        &last_error,
-                                        auth_invalid,
-                                    );
+                        ScrobbleCmd::EnqueueAndFlush(item) => match db.enqueue_scrobble(&item) {
+                            Ok(_) => {
+                                if cfg.enabled && cfg.is_connected() && !worker_state.auth_invalid {
+                                    next_flush_at = Some(Instant::now());
+                                } else {
+                                    publish_status(&db, &bg_tx, &worker_state);
                                 }
                             }
-                        }
+                            Err(e) => {
+                                error!("Failed to enqueue pending scrobble: {e}");
+                                worker_state.last_error = Some(format!("Scrobble queue DB error: {e}"));
+                                publish_status(&db, &bg_tx, &worker_state);
+                            }
+                        },
                         ScrobbleCmd::FlushNow => {
                             if cfg.is_connected() {
-                                auth_invalid = false;
-                                last_error = None;
+                                worker_state.auth_invalid = false;
+                                worker_state.last_error = None;
                                 next_flush_at = Some(Instant::now());
                             }
                         }
@@ -214,7 +192,7 @@ pub(crate) fn spawn_scrobble_worker(
                                     Ok(()) => {
                                         send_bg(
                                             &bg_tx,
-                                            BgJobMsg::LastfmLoveDone {
+                                            LastfmJobMsg::LoveDone {
                                                 track_id,
                                                 loved,
                                                 label: format!("{artist} — {track}"),
@@ -222,26 +200,14 @@ pub(crate) fn spawn_scrobble_worker(
                                         );
                                     }
                                     Err(LastfmError::AuthInvalid(msg)) => {
-                                        auth_invalid = true;
-                                        last_error = Some(msg);
-                                        publish_status(
-                                            &db,
-                                            &bg_tx,
-                                            &last_scrobbled,
-                                            &last_error,
-                                            auth_invalid,
-                                        );
+                                        worker_state.auth_invalid = true;
+                                        worker_state.last_error = Some(msg);
+                                        publish_status(&db, &bg_tx, &worker_state);
                                     }
                                     Err(e) => {
                                         warn!("Last.fm love failed: {e}");
-                                        last_error = Some(e.to_string());
-                                        publish_status(
-                                            &db,
-                                            &bg_tx,
-                                            &last_scrobbled,
-                                            &last_error,
-                                            auth_invalid,
-                                        );
+                                        worker_state.last_error = Some(e.to_string());
+                                        publish_status(&db, &bg_tx, &worker_state);
                                     }
                                 }
                             }
@@ -259,10 +225,10 @@ pub(crate) fn spawn_scrobble_worker(
                                     next_poll: now + Duration::from_secs(3),
                                     expires_at: now + Duration::from_secs(180),
                                 });
-                                send_bg(&bg_tx, BgJobMsg::LastfmAuthStarted { auth_url });
+                                send_bg(&bg_tx, LastfmJobMsg::AuthStarted { auth_url });
                             }
                             Err(e) => {
-                                send_bg(&bg_tx, BgJobMsg::LastfmAuthFailed(e));
+                                send_bg(&bg_tx, LastfmJobMsg::AuthFailed(e));
                             }
                         },
                         ScrobbleCmd::PollAuthOnce => {
@@ -277,7 +243,6 @@ pub(crate) fn spawn_scrobble_worker(
                     }
                 }
 
-                // Poll pending desktop auth token if due.
                 if let Some(pa) = pending_auth.as_mut()
                     && Instant::now() >= pa.next_poll
                 {
@@ -285,7 +250,7 @@ pub(crate) fn spawn_scrobble_worker(
                         pending_auth = None;
                         send_bg(
                             &bg_tx,
-                            BgJobMsg::LastfmAuthFailed(
+                            LastfmJobMsg::AuthFailed(
                                 "Last.fm authorization timed out after 3 minutes.".into(),
                             ),
                         );
@@ -297,11 +262,11 @@ pub(crate) fn spawn_scrobble_worker(
                             }) => {
                                 info!("Last.fm connected as '{username}'");
                                 pending_auth = None;
-                                auth_invalid = false;
-                                last_error = None;
+                                worker_state.auth_invalid = false;
+                                worker_state.last_error = None;
                                 send_bg(
                                     &bg_tx,
-                                    BgJobMsg::LastfmAuthCompleted {
+                                    LastfmJobMsg::AuthCompleted {
                                         username,
                                         session_key,
                                     },
@@ -312,24 +277,18 @@ pub(crate) fn spawn_scrobble_worker(
                             }
                             Err(e) => {
                                 pending_auth = None;
-                                send_bg(&bg_tx, BgJobMsg::LastfmAuthFailed(e.to_string()));
+                                send_bg(&bg_tx, LastfmJobMsg::AuthFailed(e.to_string()));
                             }
                         }
                     }
                 }
 
-                // Flush pending scrobbles if enabled, connected, and scheduled.
                 if let Some(due) = next_flush_at
                     && Instant::now() >= due
                 {
-                    next_flush_at = flush_pending_scrobbles(
-                        &mut db,
-                        &cfg,
-                        &bg_tx,
-                        &mut last_scrobbled,
-                        &mut last_error,
-                        &mut auth_invalid,
-                    );
+                    next_flush_at = flush_pending_scrobbles(&mut db, &cfg, &mut worker_state)
+                        .map(|delay| Instant::now() + delay);
+                    publish_status(&db, &bg_tx, &worker_state);
                 }
             }
         })
@@ -351,117 +310,19 @@ fn compute_next_wake(
     Some(target.saturating_duration_since(now))
 }
 
-fn flush_pending_scrobbles(
-    db: &mut LibraryDb,
-    cfg: &LastfmConfig,
-    bg_tx: &Sender<BgJobMsg>,
-    last_scrobbled: &mut Option<String>,
-    last_error: &mut Option<String>,
-    auth_invalid: &mut bool,
-) -> Option<Instant> {
-    if !cfg.enabled || *auth_invalid {
-        return None;
-    }
-    let creds = cfg.resolve_session()?;
-
-    let now_unix = now_unix_secs();
-    let rows = match db.load_pending_scrobbles(50) {
-        Ok(r) => r,
-        Err(e) => {
-            warn!("Failed to read pending scrobbles: {e}");
-            *last_error = Some(e.to_string());
-            publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-            return Some(Instant::now() + Duration::from_secs(30));
-        }
-    };
-    if rows.is_empty() {
-        publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-        return None;
-    }
-
-    // Prune items older than Last.fm's 14-day scrobble acceptance window.
-    let mut expired_ids = Vec::new();
-    let mut active_rows = Vec::new();
-    for item in rows {
-        if now_unix.saturating_sub(item.timestamp_unix) > FOURTEEN_DAYS_SECS {
-            expired_ids.push(item.id);
-        } else {
-            active_rows.push(item);
-        }
-    }
-    if !expired_ids.is_empty()
-        && let Err(e) = db.delete_scrobbles(&expired_ids)
-    {
-        warn!("Failed to delete expired scrobbles: {e}");
-    }
-    if active_rows.is_empty() {
-        publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-        return None;
-    }
-
-    let ids: Vec<i64> = active_rows.iter().map(|r| r.id).collect();
-    let max_attempts = active_rows.iter().map(|r| r.attempts).max().unwrap_or(0);
-
-    match scrobble_batch(&creds, &active_rows) {
-        Ok(report) => {
-            if let Some(last_lbl) = report.accepted_labels.last() {
-                *last_scrobbled = Some(last_lbl.clone());
-            }
-            *last_error = None;
-            if let Err(e) = db.delete_scrobbles(&report.accepted_ids) {
-                warn!("Failed to remove sent scrobbles from DB: {e}");
-            }
-            let remaining = db.pending_scrobble_count().unwrap_or(0);
-            publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-            if remaining > 0 {
-                Some(Instant::now() + Duration::from_secs(1))
-            } else {
-                None
-            }
-        }
-        Err(LastfmError::AuthInvalid(msg)) => {
-            warn!("Last.fm auth invalid during scrobble batch: {msg}");
-            *auth_invalid = true;
-            *last_error = Some(msg);
-            publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-            None
-        }
-        Err(LastfmError::Rejected(msg)) => {
-            warn!("Last.fm permanently rejected batch ({}): {msg}", ids.len());
-            *last_error = Some(msg);
-            if let Err(e) = db.delete_scrobbles(&ids) {
-                warn!("Failed to delete rejected scrobbles: {e}");
-            }
-            publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-            None
-        }
-        Err(LastfmError::Transient(msg)) => {
-            warn!("Last.fm temporary scrobble failure: {msg}");
-            *last_error = Some(msg.clone());
-            if let Err(e) = db.mark_scrobbles_failed(&ids, &msg, now_unix) {
-                warn!("Failed to update scrobble retry count: {e}");
-            }
-            publish_status(db, bg_tx, last_scrobbled, last_error, *auth_invalid);
-            Some(Instant::now() + Duration::from_secs(backoff_secs(max_attempts + 1)))
-        }
-    }
-}
-
 fn publish_status(
     db: &LibraryDb,
     bg_tx: &Sender<BgJobMsg>,
-    last_scrobbled: &Option<String>,
-    last_error: &Option<String>,
-    auth_invalid: bool,
+    state: &ScrobbleWorkerState,
 ) {
     let pending_count = db.pending_scrobble_count().unwrap_or(0);
     send_bg(
         bg_tx,
-        BgJobMsg::LastfmStatus {
+        LastfmJobMsg::Status {
             pending_count,
-            last_scrobbled: last_scrobbled.clone(),
-            last_error: last_error.clone(),
-            auth_invalid,
+            last_scrobbled: state.last_scrobbled.clone(),
+            last_error: state.last_error.clone(),
+            auth_invalid: state.auth_invalid,
         },
     );
 }

@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{ArtworkJobMsg, BgJobMsg, UiCacheJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crate::album_cards::build_album_cards;
 use crate::cassette_icon::build_cassette_icon_rgba;
@@ -18,7 +18,7 @@ pub(crate) fn spawn_build_accent_icons(accent: [u8; 3], tx: Sender<BgJobMsg>) {
         let rgba_32 = build_cassette_icon_rgba(accent, 32);
         send_bg(
             tx,
-            BgJobMsg::AccentIconsReady {
+            ArtworkJobMsg::AccentIconsReady {
                 accent,
                 rgba_64,
                 rgba_32,
@@ -36,7 +36,7 @@ pub(crate) fn spawn_rebuild_album_tree(
 ) {
     spawn_worker("rb-album-tree", tx, BgJobMsg::Error, move |tx| {
         let nodes = Arc::new(build_library_tree(&tracks, mode, &roots));
-        send_bg(tx, BgJobMsg::AlbumTreeReady { gen_id, nodes });
+        send_bg(tx, UiCacheJobMsg::AlbumTree { gen_id, nodes });
     });
 }
 
@@ -47,7 +47,7 @@ pub(crate) fn spawn_rebuild_album_cards(
 ) {
     spawn_worker("rb-album-cards", tx, BgJobMsg::Error, move |tx| {
         let cards = Arc::new(build_album_cards(&tracks));
-        send_bg(tx, BgJobMsg::AlbumCardsReady { gen_id, cards });
+        send_bg(tx, UiCacheJobMsg::AlbumCards { gen_id, cards });
     });
 }
 
@@ -63,7 +63,7 @@ pub(crate) fn spawn_rebuild_insights(
             Ok(db) => compute_listening_insights_from_db(&tracks, &db, range),
             Err(_) => compute_listening_insights(&tracks, None, None, range),
         });
-        send_bg(tx, BgJobMsg::InsightsReady { gen_id, insights });
+        send_bg(tx, UiCacheJobMsg::Insights { gen_id, insights });
     });
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn spawn_rebuild_facets(
         let (cols, matching_ids) = compute_facets_for_patterns(&tracks, &patterns, &selected);
         send_bg(
             tx,
-            BgJobMsg::FacetsReady {
+            UiCacheJobMsg::Facets {
                 gen_id,
                 cols,
                 matching_ids,

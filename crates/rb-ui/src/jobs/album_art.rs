@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{ArtworkJobMsg, BgJobMsg};
 use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_core::TrackId;
@@ -120,11 +120,14 @@ pub(crate) fn spawn_artwork_workers(
                                     None => (None, None),
                                 };
                             if tx
-                                .send(BgJobMsg::ThumbArtworkDone {
-                                    key,
-                                    image,
-                                    dominant_rgb,
-                                })
+                                .send(
+                                    ArtworkJobMsg::ThumbDone {
+                                        key,
+                                        image,
+                                        dominant_rgb,
+                                    }
+                                    .into(),
+                                )
                                 .is_err()
                             {
                                 break;
@@ -133,7 +136,7 @@ pub(crate) fn spawn_artwork_workers(
                         ArtworkRequest::Full { track_id, path } => {
                             let image = decode_full(&path);
                             if tx
-                                .send(BgJobMsg::FullArtworkDone { track_id, image })
+                                .send(ArtworkJobMsg::FullDone { track_id, image }.into())
                                 .is_err()
                             {
                                 break;

@@ -1,112 +1,122 @@
 # Kassette
 
-A fast, modular, foobar2000-inspired desktop audio player written in Rust. Built around a pure-Rust `egui` dockable workspace, a lock-free multi-threaded audio engine, SQLite library indexing, ReplayGain loudness management, and a foobar2000-compatible title formatting and query engine.
+A fast, bit-perfect desktop audio player and music library manager built in Rust.
+
+Kassette pairs the power-user depth of classic desktop players (title formatting, facets, autoplaylists, DSP chains, ABX blind testing, dynamic range analysis) with a modern, GPU-rendered dockable interface, adaptive theming, and lock-free real-time audio.
 
 ---
 
 ## Highlights
 
-### Audio Engine & Bit-Perfect Output
-- **Lock-free render pipeline**: Dedicated decoder and output manager threads communicating over an `rtrb` SPSC ring buffer (`f32` interleaved PCM) with atomic telemetry (`SharedPlaybackMetrics`) for zero-mutex UI metering.
-- **Broad codec coverage**: Native decoding via `symphonia` (FLAC, MP3, Vorbis, AAC/M4A, ALAC, WAV, AIFF) plus bundled `opus-decoder`, with automatic streaming `ffmpeg` CLI fallback for additional containers and codecs (such as `.wv`, `.ape`, `.wma`, `.dsf`).
-- **True gapless playback**: Next track is pre-opened and decoded ahead of end-of-stream for uninterrupted transitions, including sample-accurate CUE subsong start/end boundaries.
-- **WASAPI Exclusive (Windows)**: Event-driven exclusive-mode backend that probes the track's native sample rate first (`Float32`, `Int24`, `Int16`) before falling back, eliminating OS mixer resampling when hardware supports it.
-- **Cross-platform shared output**: `cpal` output host across Windows, Linux, and macOS with automatic silent fallback on headless hosts, plus `rubato` FFT resampling when device and source rates differ.
-
-### Audiophile DSP & Analysis
-- **BS2B Headphone Crossfeed**: Zero-coloration Bauer stereophonic-to-binaural filter (`CrossfeedDsp`) with adjustable cutoff frequency (200 - 1500 Hz), feed level (1.0 - 15.0 dB), and built-in Default / C.Moy / Jan Meier presets.
-- **10-Band Equalizer & Preamp**: Stereo biquad peaking filters (`31.25 Hz` to `16 kHz`) with real-time coefficient updates and built-in presets (Flat, Rock, Bass Boost, Vocal).
-- **Soft Peak Limiter**: Smooth `tanh`-knee limiter engaging above `-0.5 dBFS` to tame inter-sample and EQ/ReplayGain peaks without hard digital clipping.
-- **EBU R128 ReplayGain Scanner**: Multi-track and album loudness/true-peak scanning via `ebur128`, storing results in SQLite and writing `REPLAYGAIN_*` tags directly back to non-CUE audio files.
-- **ABX Blind Comparator**: Randomized A/B/X listening test window with p-value significance calculation and isolated playback state (does not alter active playlist selection, queue, or play counts).
-- **32-Band Real-Time Spectrum & Waveform Seekbar**: `realfft`-powered logarithmic FFT spectrum analyzer and background-computed waveform peak cache stored in SQLite.
-
-### Library, Playlists & Tag Tools
-- **Fast SQLite Library (`WAL` mode)**: Parallel `rayon` directory scanning with `lofty` metadata extraction, automatic CUE sheet parsing + audio-file deduplication, and live filesystem watching via `notify`.
-- **Track Statistics**: Persistent `play_count`, `added` timestamp (`%added%`), and `last_played` timestamp (`%last_played%`) with automatic idempotent SQLite schema migration.
-- **Flexible Playlists**: Multiple playlist tabs, Autoplaylists powered by live filter queries (editable via context menu), column sorting, `Alt+Up`/`Alt+Down` keyboard reordering, mouse drag-and-drop row reordering, and Album List right-click actions (*Play*, *Send to Current Playlist*, *Add to Current Playlist*, *Send to New Playlist*).
-- **Tagging & File Ops**: Inline Tag Properties editor, Masstagger (guess tags from filename patterns), File Operations (preview and rename/move files using Title Formatting patterns), and Batch Audio Converter (`ffmpeg` frontend for FLAC, WAV, MP3, Opus, AAC).
-
-### Dockable UI & OS Integration
-- **Modular Workspace (`egui_tiles` + `egui_table`)**: Dock, split, or tab panes (Album List, Playlist View, Track Properties, Artwork, Spectrum, Console), with persistent layout, column specs, DSP state, and theme presets (Dark, Light, Classic Foobar).
-- **Inline `$rgb(r,g,b)` Styling**: Cached cell evaluation supporting inline ANSI/RGB color spans in playlist columns while keeping column sorting plain-text clean.
-- **OS Media Controls & System Tray**: Native playback keys and metadata integration (SMTC / MPRIS / Now Playing via `souvlaki`) and minimize-to-tray support (`tray-icon`).
+- **Lock-free audio pipeline**: Decoders run off the audio callback thread and feed a lock-free `rtrb` ring buffer into hardware output.
+- **Bit-perfect WASAPI Exclusive (Windows) + CPAL Shared**: Automatic native sample-rate switching, zero unnecessary resampling, and automatic 16-bit dither bypass when the signal path is bit-perfect.
+- **Broad codec support**: Native decoding via Symphonia (FLAC, MP3, Ogg/Vorbis, AAC/ALAC/M4A, WAV, AIFF, MKV/MKA, WebM), Monkey's Audio (APE), WavPack (WV), Musepack (MPC), and Opus, plus FFmpeg fallback for exotic containers and live HTTP/HTTPS streams.
+- **Gapless + Equal-Power Crossfade**: Pre-opens the next track off-thread so track transitions never stall, with configurable crossfades that can automatically skip same-album transitions.
+- **Modular 6-stage DSP Rack**: Reorderable processing chain with a 10-band Graphic EQ, arbitrary-band Parametric EQ (with AutoEQ / Peace `.txt` import), BS2B headphone crossfeed, digital silence skipping, channel downmix/swap, and a `-0.5 dBFS` soft peak limiter.
+- **Title Formatting & Query Engine**: foobar2000-style formatting (`%artist%`, `[%album% - ]`, `$if2(...)`, `$swapprefix(...)`, `$rgb(...)`) and boolean query filters (`%artist% IS ...`, `HAS`) driving playlist columns, autoplaylists, facets, and library search.
+- **Dockable Workspace + Mini-Deck**: `egui_tiles` layout with 4 presets, 12 panes, Album/Artist Cover Grids, Facets, Theater/Fullscreen artwork mode with Ken Burns motion, and a compact spinning-reel Mini-Deck mode.
 
 ---
 
 ## Architecture
 
-The codebase is organized as a Cargo workspace (Rust 2024 edition, MSRV `1.95`):
+Kassette is organized as a Cargo workspace with strict boundaries between audio, storage, external integrations, and UI:
 
 ```text
-kassette/
-├── apps/
-│   └── kassette/        # Native eframe desktop binary entrypoint
-└── crates/
-    ├── rb-core/         # Shared domain models (Track, Playlist, TagMap, PlaybackState, ReplayGain)
-    ├── rb-titlefmt/     # foobar2000-style title formatting parser/evaluator & query engine
-    ├── rb-library/      # SQLite persistence, parallel scanner, CUE parser, watcher, tag/file ops
-    ├── rb-audio/        # Lock-free playback engine, WASAPI Exclusive, CPAL, FFmpeg fallback, DSP
-    └── rb-ui/           # egui workspace, virtualized playlist table, modals, ABX, tray & OS media
+apps/kassette      Desktop binary, single-instance IPC, portable mode, logging
+crates/rb-core     Domain types (Track, TagMap, Playlist, ReplayGain, PlaybackOrder)
+crates/rb-titlefmt Title formatting parser, evaluator, and query filter engine
+crates/rb-library  SQLite database, migrations, tag I/O, CUE/M3U, file ops, FS watcher
+crates/rb-audio    Decoder backends, lock-free engine, DSP rack, WASAPI/CPAL, DR & RG
+crates/rb-services Last.fm scrobbler, MusicBrainz, AcoustID, LRCLIB, Radio Browser, Insights
+crates/rb-ui       egui/eframe application, dockable panes, themes, visualizers, modals
 ```
 
 ---
 
-## Title Formatting & Query Syntax
+## Audio & DSP Features
 
-Playlist columns, status/title bars, and file-rename patterns support standard foobar2000 idioms:
+- **Signal Path Inspector**: Live view of source format, resampling state, ReplayGain, active DSP stages, dithering (TPDF / noise-shaped), output mode, and underrun count.
+- **ReplayGain**: Track and Album playback modes with preamp and peak-clipping protection, plus built-in EBU R128 loudness scanning that writes standard ReplayGain tags back to disk and SQLite.
+- **Audio Analysis & Tools**:
+  - **Dynamic Range (DR) Meter**: Computes per-track and album DR reports.
+  - **ABX Blind Comparator**: Randomized A/B/X switching with binomial p-value calculation.
+  - **Waveform Seekbar**: Background-computed peak waveforms cached in SQLite.
+  - **Visualizers**: 5 Spectrum modes (Segmented Bars, Smooth Curve, Mirrored Bars, Glow Bars, Radial Ring) plus Digital/Analog VU meters and oscilloscope.
+  - **Batch Format Converter**: Parallel track and CUE-range conversion.
 
-- **Fields**: `%title%`, `%artist%`, `%album artist%`, `%album%`, `%date%`, `%tracknumber%`, `%discnumber%`, `%length%`, `%length_seconds%`, `%codec%`, `%bitrate%`, `%samplerate%`, `%channels%`, `%filename%`, `%filename_ext%`, `%directoryname%`, `%path%`, `%filesize%`, `%rating%`, `%play_count%`, `%added%`, `%last_played%`, `%replaygain_track_gain%`, `%replaygain_album_gain%`
-- **Conditionals & Literals**: `[%album artist% - ]`, `'literal text'`
-- **Functions**: `$if`, `$if2`, `$if3`, `$ifequal`, `$ifgreater`, `$iflonger`, `$and`, `$or`, `$not`, `$num`, `$pad`, `$pad_right`, `$left`, `$right`, `$len`, `$lower`, `$upper`, `$trim`, `$replace`, `$strcmp`, `$stricmp`, `$strstr`, `$add`, `$sub`, `$mul`, `$div`, `$meta`, `$meta_sep`, `$swapprefix`, `$rgb(r,g,b)` / `$rgb()`
-- **Search / Autoplaylist Queries**: `%genre% HAS Rock AND %rating% GREATER 3`, `NOT %album% MISSING`, with `PRESENT`, `MISSING`, `IS`, `HAS`, `GREATER`, `LESS`, `EQUAL`, `AND`, `OR`, `NOT`
+---
 
-Example colored column pattern:
+## Library, Metadata & Services
 
-```text
-[%album artist% - ]$rgb(140,200,255)$if2(%title%,%filename%)$rgb()[ '('%date%')']
-```
+- **SQLite Library & Live Watcher**: Multi-value tags (`;` / null-separated), CUE sub-tracks, incremental filesystem watching, and non-destructive history preservation when library roots change.
+- **Batch Tag & Artwork Management**: Multi-track tag editing, custom tag fields, cover embedding/export, M3U/M3U8/PLS playlist import and export, and template-based file rename/move operations.
+- **MusicBrainz & AcoustID**: Release lookup with Cover Art Archive downloads, canonical MBID/ISRC linking, and Chromaprint (`fpcalc`) acoustic fingerprinting.
+- **Last.fm Scrobbling**: Browser-based auth flow, Now Playing updates, Love/Unlove toggle, path ignore patterns, live radio ICY segment scrobbling, and an offline SQLite queue with 14-day pruning and exponential backoff retries.
+- **Lyrics & Radio**: Embedded and `.lrc` lyrics loading, online LRCLIB lookup with click-to-seek synced lines, and Radio Browser station search.
+- **Listening Insights**: Time-windowed listening analytics (All Time, 7 Days, 30 Days, This Year) tracking completion rate, skips, audio quality distribution, top albums/artists/genres, and forgotten favorites.
+
+---
+
+## Themes, Layouts & Desktop Integration
+
+- **6 Built-in Themes**: Kassette Midnight, Nordic Slate, Warm Analog, Catppuccin Mocha, Paper Light, and Classic Foobar.
+- **Adaptive Visuals**: Accent colors extracted from the playing album art or backdrop, optional blurred workspace backdrops, artist portrait/fanart slideshows, and audio-reactive glow.
+- **Power-User Controls**: Command Palette (`Ctrl+K`), customizable keyboard shortcuts, system tray integration, OS media keys, and single-instance file/URL forwarding.
 
 ---
 
 ## Building & Running
 
 ### Prerequisites
-- Rust toolchain `1.95` or newer (2024 edition)
-- Optional: `ffmpeg` available on `PATH` for Batch Converter exports and fallback decoding of Symphonia-unsupported formats
 
-### Commands
+- **Rust**: `1.95` or newer (Edition `2024`, see [Cargo.toml](Cargo.toml))
+- **Optional external tools**:
+  - `ffmpeg` on `PATH` for fallback container decoding, live HTTP radio streams, and format conversion
+  - `fpcalc` (Chromaprint) on `PATH` or configured in Preferences for AcoustID fingerprinting
 
-```bash
-# Run in release mode
+### Build & Run
+
+```sh
 cargo run --release -p kassette
-
-# Build optimized binary
-cargo build --release -p kassette
-
-# Run strict workspace lints and unit tests
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 ```
 
----
+### Run Tests & Lints
 
-## Keyboard Shortcuts
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
 
-| Shortcut | Action |
-| --- | --- |
-| `Space` | Play / Pause |
-| `Enter` | Play selected track |
-| `Delete` | Remove selected tracks from manual playlist |
-| `Ctrl+F` | Focus filter / query input |
-| `Ctrl+J` | Jump to currently playing track |
-| `Ctrl+A` | Select all visible tracks |
-| `Up` / `Down` | Move selection |
-| `Alt+Up` / `Alt+Down` | Reorder selected track in manual playlist |
+### Portable Mode & CLI Usage
+
+Pass file or playlist paths on the command line to enqueue/play them (or forward them to an already running instance over local IPC):
+
+```sh
+kassette /path/to/album_or_track.flac
+```
+
+Run in Portable Mode (stores `library.db`, logs, and UI state next to the executable) either by passing `--portable` or placing an empty `portable` or `portable.txt` file beside the binary:
+
+```sh
+kassette --portable
+```
+
+### Optional Build-Time API Keys
+
+Default Last.fm API credentials can be baked in at compile time (users can also supply their own keys in Preferences):
+
+```sh
+KASSETTE_LASTFM_API_KEY="your_key" KASSETTE_LASTFM_API_SECRET="your_secret" cargo build --release -p kassette
+```
 
 ---
 
 ## License
 
-Dual-licensed under `MIT OR Apache-2.0`.
+Dual-licensed under either of:
 
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.

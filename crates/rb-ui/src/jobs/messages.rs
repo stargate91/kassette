@@ -1,0 +1,260 @@
+use crate::album_cards::AlbumCard;
+use crate::artist_art::ArtistImageKey;
+use crate::artwork_cache::ArtworkKey;
+use crate::file_dialogs::FileDialogTarget;
+use crate::library_tree::LibraryTreeNode;
+use egui::ColorImage;
+use rb_core::{Track, TrackId};
+use rb_library::ScanStats;
+use rb_library::artist_art::ArtistArtIndex;
+use rb_services::insights::ListeningInsights;
+use rb_services::lyrics::LyricLine;
+use rb_services::musicbrainz::MbReleaseCandidate;
+use rb_services::radio::RadioStation;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub(crate) enum LibraryJobMsg {
+    ScanDone {
+        stats: ScanStats,
+        tracks: Vec<Track>,
+    },
+    IncrementalLibraryPathsDone {
+        tracks: Vec<Track>,
+    },
+    ImportPathsDone {
+        target_playlist_idx: Option<usize>,
+        tracks: Vec<Track>,
+        added_ids: Vec<TrackId>,
+        label: String,
+        auto_play_first: bool,
+    },
+    ImportedPlaylistFile {
+        name: String,
+        tracks: Vec<Track>,
+        track_ids: Vec<TrackId>,
+        auto_play_first: bool,
+    },
+    ScanError(String),
+}
+
+pub(crate) enum ArtworkJobMsg {
+    ThumbDone {
+        key: Arc<ArtworkKey>,
+        image: Option<ColorImage>,
+        dominant_rgb: Option<[u8; 3]>,
+    },
+    FullDone {
+        track_id: TrackId,
+        image: Option<ColorImage>,
+    },
+    BackdropLoaded {
+        generation: u64,
+        image: Option<ColorImage>,
+        accent_rgb: Option<[u8; 3]>,
+        error: Option<String>,
+    },
+    ArtistImageLoaded {
+        key: ArtistImageKey,
+        image: Option<ColorImage>,
+    },
+    ArtistArtIndexReady {
+        gen_id: u64,
+        index: ArtistArtIndex,
+    },
+    ArtistArtSaved {
+        artist: String,
+        saved_paths: Vec<PathBuf>,
+        errors: Vec<String>,
+    },
+    ArtistArtFetched {
+        artist: String,
+        saved_path: Option<PathBuf>,
+        error: Option<String>,
+        auto: bool,
+    },
+    AccentIconsReady {
+        accent: [u8; 3],
+        rgba_64: Vec<u8>,
+        rgba_32: Vec<u8>,
+    },
+    CoverBytesPicked {
+        tracks: Vec<Track>,
+        img_bytes: Vec<u8>,
+    },
+    CoverEmbedded {
+        track_ids: Vec<TrackId>,
+        errors: Vec<String>,
+    },
+}
+
+pub(crate) enum TaggingJobMsg {
+    ReplayGain {
+        track: Track,
+    },
+    AlbumReplayGain {
+        tracks: Vec<Track>,
+    },
+    FileOps {
+        moved: usize,
+        errors: usize,
+        error_samples: Vec<String>,
+        tracks: Vec<Track>,
+    },
+    TagUpdates {
+        context_label: String,
+        saved_tracks: Vec<Track>,
+        errors: usize,
+        error_samples: Vec<String>,
+    },
+    MbSearch(Result<Vec<MbReleaseCandidate>, String>),
+    MbDetail(Result<(MbReleaseCandidate, Option<Vec<u8>>), String>),
+    MbApply {
+        updated_tracks: Vec<Track>,
+        linked_count: usize,
+        link_only: bool,
+        errors: Vec<String>,
+    },
+    AcoustId {
+        fingerprinted: usize,
+        linked: usize,
+        skipped: usize,
+        errors: Vec<String>,
+    },
+}
+
+pub(crate) enum AudioToolsJobMsg {
+    WaveformDone {
+        track_id: TrackId,
+        peaks: Vec<f32>,
+    },
+    WaveformFailed {
+        track_id: TrackId,
+    },
+    ConverterProgress {
+        done: usize,
+        total: usize,
+    },
+    ConverterDone {
+        converted: usize,
+        errors: usize,
+        error_samples: Vec<String>,
+    },
+    DrAnalysisDone {
+        title: String,
+        summary: rb_audio::AlbumDrSummary,
+    },
+    AutoEqImported(Result<rb_audio::ParametricEqConfig, String>),
+    OutputDevicesLoaded(Vec<String>),
+}
+
+pub(crate) enum UiCacheJobMsg {
+    AlbumTree {
+        gen_id: u64,
+        nodes: Arc<Vec<LibraryTreeNode>>,
+    },
+    AlbumCards {
+        gen_id: u64,
+        cards: Arc<Vec<AlbumCard>>,
+    },
+    Insights {
+        gen_id: u64,
+        insights: Arc<ListeningInsights>,
+    },
+    Facets {
+        gen_id: u64,
+        cols: Vec<Vec<(String, usize)>>,
+        matching_ids: Option<HashSet<TrackId>>,
+    },
+}
+
+pub(crate) enum LastfmJobMsg {
+    AuthStarted {
+        auth_url: String,
+    },
+    AuthCompleted {
+        username: String,
+        session_key: String,
+    },
+    AuthFailed(String),
+    LoveDone {
+        track_id: TrackId,
+        loved: bool,
+        label: String,
+    },
+    Status {
+        pending_count: usize,
+        last_scrobbled: Option<String>,
+        last_error: Option<String>,
+        auth_invalid: bool,
+    },
+}
+
+pub(crate) enum MediaJobMsg {
+    LyricsFetched {
+        track_id: TrackId,
+        result: Result<Option<String>, String>,
+    },
+    LocalLyricsLoaded {
+        track_id: TrackId,
+        lines: Vec<LyricLine>,
+        is_synced: bool,
+    },
+    RadioSearchDone(Result<Vec<RadioStation>, String>),
+}
+
+pub(crate) enum BgJobMsg {
+    Library(LibraryJobMsg),
+    Artwork(ArtworkJobMsg),
+    Tagging(TaggingJobMsg),
+    AudioTools(AudioToolsJobMsg),
+    UiCache(UiCacheJobMsg),
+    Lastfm(LastfmJobMsg),
+    Media(MediaJobMsg),
+    FileDialogPaths {
+        target: FileDialogTarget,
+        paths: Vec<PathBuf>,
+    },
+    Info(String),
+    Warning(String),
+    TrackedJobError(String),
+    Error(String),
+}
+
+impl From<LibraryJobMsg> for BgJobMsg {
+    fn from(v: LibraryJobMsg) -> Self {
+        Self::Library(v)
+    }
+}
+impl From<ArtworkJobMsg> for BgJobMsg {
+    fn from(v: ArtworkJobMsg) -> Self {
+        Self::Artwork(v)
+    }
+}
+impl From<TaggingJobMsg> for BgJobMsg {
+    fn from(v: TaggingJobMsg) -> Self {
+        Self::Tagging(v)
+    }
+}
+impl From<AudioToolsJobMsg> for BgJobMsg {
+    fn from(v: AudioToolsJobMsg) -> Self {
+        Self::AudioTools(v)
+    }
+}
+impl From<UiCacheJobMsg> for BgJobMsg {
+    fn from(v: UiCacheJobMsg) -> Self {
+        Self::UiCache(v)
+    }
+}
+impl From<LastfmJobMsg> for BgJobMsg {
+    fn from(v: LastfmJobMsg) -> Self {
+        Self::Lastfm(v)
+    }
+}
+impl From<MediaJobMsg> for BgJobMsg {
+    fn from(v: MediaJobMsg) -> Self {
+        Self::Media(v)
+    }
+}
+

@@ -1,4 +1,5 @@
 use super::PaneKind;
+use crate::KassetteApp;
 use eframe::egui;
 use egui_tiles::{Container, LinearDir, Tile, TileId, Tiles, Tree};
 
@@ -257,6 +258,54 @@ fn preset_cover_grid_tree() -> Tree<PaneKind> {
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
+}
+
+impl KassetteApp {
+    pub(crate) fn add_pane_to_tree(&mut self, kind: PaneKind) {
+        add_pane_in_tree(&mut self.tree, kind);
+    }
+
+    pub(crate) fn toggle_pane_kind(&mut self, kind: PaneKind) {
+        toggle_pane_in_tree(&mut self.tree, kind);
+    }
+
+    pub(crate) fn focus_or_open_pane(&mut self, kind: PaneKind) {
+        if !self
+            .tree
+            .make_active(|_, tile| matches!(tile, Tile::Pane(k) if *k == kind))
+        {
+            self.add_pane_to_tree(kind);
+        }
+    }
+
+    pub(crate) fn has_pane(&self, kind: PaneKind) -> bool {
+        self.tree
+            .tiles
+            .iter()
+            .any(|(_, tile)| matches!(tile, Tile::Pane(k) if *k == kind))
+    }
+
+    pub(crate) fn is_pane_visible(&self, kind: PaneKind) -> bool {
+        self.tree
+            .active_tiles()
+            .into_iter()
+            .any(|tid| matches!(self.tree.tiles.get(tid), Some(Tile::Pane(k)) if *k == kind))
+    }
+
+    pub(crate) fn close_pane_kind(&mut self, kind: PaneKind) -> bool {
+        close_pane_in_tree(&mut self.tree, kind)
+    }
+
+    pub(crate) fn toggle_queue_view(&mut self) {
+        if self.is_pane_visible(PaneKind::Queue) {
+            self.close_pane_kind(PaneKind::Queue);
+            self.modals.queue_popover_open = false;
+        } else if self.has_pane(PaneKind::Queue) {
+            self.focus_or_open_pane(PaneKind::Queue);
+        } else {
+            self.modals.queue_popover_open = !self.modals.queue_popover_open;
+        }
+    }
 }
 
 #[cfg(test)]

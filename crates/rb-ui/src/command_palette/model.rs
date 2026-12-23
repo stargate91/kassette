@@ -1,5 +1,6 @@
 use crate::album_cards::AlbumCard;
 use crate::audio_config::AudioChainConfig;
+use crate::library_catalog::{contains_icase, starts_with_icase};
 use crate::modals::PrefTab;
 use crate::panes::{LayoutPresetKind, PaneKind};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
@@ -65,31 +66,6 @@ pub(crate) struct PaletteQueryInput<'a> {
     pub(crate) playlists: &'a [Playlist],
     pub(crate) album_cards: &'a [AlbumCard],
     pub(crate) tracks: &'a [Arc<Track>],
-}
-
-fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if needle_lower.is_ascii() && haystack.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        if nb.len() > haystack.len() {
-            return false;
-        }
-        return haystack
-            .as_bytes()
-            .windows(nb.len())
-            .any(|w| w.eq_ignore_ascii_case(nb));
-    }
-    haystack.to_lowercase().contains(needle_lower)
-}
-
-fn starts_with_icase(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_ascii() && haystack.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return haystack.len() >= nb.len() && haystack.as_bytes()[..nb.len()].eq_ignore_ascii_case(nb);
-    }
-    haystack.to_lowercase().starts_with(needle_lower)
 }
 
 pub(crate) fn filter_palette_items(

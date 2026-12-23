@@ -1,6 +1,6 @@
 use crate::album_cards::tracks_matching_album;
 use crate::cell_cache::CellCache;
-use rb_core::{Track, TrackId};
+use rb_core::{TagMap, Track, TrackId};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
@@ -232,6 +232,75 @@ impl LibraryCatalog {
         self.invalidate_cell_cache_for(track_id);
         Some(Arc::clone(&self.tracks[idx]))
     }
+}
+
+pub(crate) fn push_unique_ci(out: &mut Vec<String>, val: &str) {
+    let trimmed = val.trim();
+    if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+        out.push(trimmed.to_string());
+    }
+}
+
+pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
+        for v in track.tags.get_all(key) {
+            for part in TagMap::split_multi_value_iter(v) {
+                push_unique_ci(&mut out, part);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    for v in track.tags.get_all("ARTIST") {
+        for part in TagMap::split_multi_value_iter(v) {
+            push_unique_ci(&mut out, part);
+        }
+    }
+    if out.is_empty() {
+        out.push(rb_titlefmt::resolve_field("album artist", track).text);
+    }
+    out
+}
+
+pub(crate) fn resolve_track_genres(track: &Track) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in track.tags.get_all("GENRE") {
+        for part in TagMap::split_multi_value_iter(v) {
+            push_unique_ci(&mut out, part);
+        }
+    }
+    if out.is_empty() {
+        out.push("[Unknown Genre]".to_string());
+    }
+    out
+}
+
+pub(crate) fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() && haystack.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        if nb.len() > haystack.len() {
+            return false;
+        }
+        return haystack
+            .as_bytes()
+            .windows(nb.len())
+            .any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+pub(crate) fn starts_with_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_ascii() && haystack.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return haystack.len() >= nb.len()
+            && haystack.as_bytes()[..nb.len()].eq_ignore_ascii_case(nb);
+    }
+    haystack.to_lowercase().starts_with(needle_lower)
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{BgJobMsg, LibraryJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rb_core::Track;
@@ -11,26 +11,26 @@ pub(crate) fn spawn_directory_scan(
     roots: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-dir-scan", tx, BgJobMsg::ScanError, move |tx| {
+    spawn_worker("rb-dir-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
         match LibraryDb::open(&db_path) {
             Ok(mut db) => match db.scan_directories(&roots) {
                 Ok(stats) => match db.load_all_tracks() {
                     Ok(tracks) => {
-                        send_bg(tx, BgJobMsg::ScanDone { stats, tracks });
+                        send_bg(tx, LibraryJobMsg::ScanDone { stats, tracks });
                     }
                     Err(e) => {
                         send_bg(
                             tx,
-                            BgJobMsg::ScanError(format!("Failed to reload tracks after scan: {e}")),
+                            LibraryJobMsg::ScanError(format!("Failed to reload tracks after scan: {e}")),
                         );
                     }
                 },
                 Err(e) => {
-                    send_bg(tx, BgJobMsg::ScanError(e.to_string()));
+                    send_bg(tx, LibraryJobMsg::ScanError(e.to_string()));
                 }
             },
             Err(e) => {
-                send_bg(tx, BgJobMsg::ScanError(e.to_string()));
+                send_bg(tx, LibraryJobMsg::ScanError(e.to_string()));
             }
         }
     });
@@ -41,31 +41,31 @@ pub(crate) fn spawn_incremental_library_scan(
     paths: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-inc-scan", tx, BgJobMsg::ScanError, move |tx| {
+    spawn_worker("rb-inc-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
         match LibraryDb::open(&db_path) {
             Ok(mut db) => match db.scan_library_paths_collecting_ids(&paths) {
                 Ok(ids) => match db.load_tracks_by_ids(&ids) {
                     Ok(tracks) => {
-                        send_bg(tx, BgJobMsg::IncrementalLibraryPathsDone { tracks });
+                        send_bg(tx, LibraryJobMsg::IncrementalLibraryPathsDone { tracks });
                     }
                     Err(e) => {
                         send_bg(
                             tx,
-                            BgJobMsg::ScanError(format!("Incremental reload failed: {e}")),
+                            LibraryJobMsg::ScanError(format!("Incremental reload failed: {e}")),
                         );
                     }
                 },
                 Err(e) => {
                     send_bg(
                         tx,
-                        BgJobMsg::ScanError(format!("Incremental scan failed: {e}")),
+                        LibraryJobMsg::ScanError(format!("Incremental scan failed: {e}")),
                     );
                 }
             },
             Err(e) => {
                 send_bg(
                     tx,
-                    BgJobMsg::ScanError(format!(
+                    LibraryJobMsg::ScanError(format!(
                         "Failed to open library DB for incremental scan: {e}"
                     )),
                 );
@@ -172,7 +172,7 @@ pub(crate) fn spawn_import_paths(
                             .to_string();
                         send_bg(
                             tx,
-                            BgJobMsg::ImportedPlaylistFile {
+                            LibraryJobMsg::ImportedPlaylistFile {
                                 name: pl_name,
                                 tracks: loaded_tracks,
                                 track_ids: pl_ids,
@@ -196,7 +196,7 @@ pub(crate) fn spawn_import_paths(
         if media_paths.is_empty() {
             send_bg(
                 tx,
-                BgJobMsg::ImportPathsDone {
+                LibraryJobMsg::ImportPathsDone {
                     target_playlist_idx,
                     tracks: Vec::new(),
                     added_ids: Vec::new(),
@@ -212,7 +212,7 @@ pub(crate) fn spawn_import_paths(
                 Ok(tracks) => {
                     send_bg(
                         tx,
-                        BgJobMsg::ImportPathsDone {
+                        LibraryJobMsg::ImportPathsDone {
                             target_playlist_idx,
                             tracks,
                             added_ids,

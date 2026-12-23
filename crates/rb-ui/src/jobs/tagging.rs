@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{ArtworkJobMsg, BgJobMsg, TaggingJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
@@ -26,7 +26,7 @@ pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Send
         }
         send_bg(
             tx,
-            BgJobMsg::CoverEmbedded {
+            ArtworkJobMsg::CoverEmbedded {
                 track_ids: embedded_ids,
                 errors,
             },
@@ -89,7 +89,7 @@ pub(crate) fn spawn_file_ops(
                 };
                 send_bg(
                     tx,
-                    BgJobMsg::FileOpsDone {
+                    TaggingJobMsg::FileOps {
                         moved,
                         errors,
                         error_samples,
@@ -172,7 +172,7 @@ pub(crate) fn spawn_tag_updates(
 
         send_bg(
             tx,
-            BgJobMsg::TagUpdatesDone {
+            TaggingJobMsg::TagUpdates {
                 context_label,
                 saved_tracks,
                 errors,

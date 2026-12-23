@@ -1,0 +1,145 @@
+use super::{AlbumContextAction, PaneKind, PendingAction};
+use crate::icons::{IconKind, icon_button};
+use crate::theme::ThemeTokens;
+use eframe::egui;
+use egui::Vec2;
+use rb_core::{Playlist, TrackId};
+
+#[derive(Clone)]
+pub(crate) struct DragTracksPayload {
+    pub(crate) source_playlist_idx: Option<usize>,
+    pub(crate) track_ids: Vec<TrackId>,
+    pub(crate) label: String,
+}
+
+/// Returns `(hovered_images, dropped_image_paths)` for OS file drags containing supported images.
+pub(crate) fn os_image_drop_state(ui: &egui::Ui) -> (bool, Vec<std::path::PathBuf>) {
+    ui.input(|i| {
+        let hovered = i.raw.hovered_files.iter().any(|f| {
+            f.path
+                .as_deref()
+                .is_some_and(rb_library::artist_art::is_supported_image)
+                || f.mime.starts_with("image/")
+        });
+        let dropped: Vec<std::path::PathBuf> = i
+            .raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .filter(|p| rb_library::artist_art::is_supported_image(p))
+            .collect();
+        (hovered, dropped)
+    })
+}
+
+/// Rejects external OS file drops onto library panes (folders are only added in Preferences).
+pub(crate) fn block_library_os_drop(
+    ui: &egui::Ui,
+    action: &mut PendingAction,
+    pane_rect: egui::Rect,
+    danger_col: egui::Color32,
+) {
+    if !ui.rect_contains_pointer(pane_rect) {
+        return;
+    }
+    let (hovered, dropped) = ui.input(|i| (!i.raw.hovered_files.is_empty(), !i.raw.dropped_files.is_empty()));
+    if hovered {
+        ui.painter().rect_stroke(
+            pane_rect.shrink(1.0),
+            4.0,
+            egui::Stroke::new(2.0, danger_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if dropped {
+        action.library.reject_library_os_drop = true;
+    }
+}
+
+/// Shared context-menu section for playing, queueing, and sending library tracks to playlists.
+pub(crate) fn draw_library_playlist_menu(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    playlists: &[Playlist],
+    active_playlist_idx: usize,
+    label: &str,
+    ids: Vec<TrackId>,
+    start_tid: Option<TrackId>,
+) {
+    if ui.button("Play").clicked() {
+        action.library.play_library_tracks = Some((ids.clone(), start_tid));
+        ui.close();
+    }
+    if ui.button("Add to Playback Queue").clicked() {
+        action.queue.queue_add = Some((ids.clone(), false));
+        ui.close();
+    }
+    if ui.button("Queue Next").clicked() {
+        action.queue.queue_add = Some((ids.clone(), true));
+        ui.close();
+    }
+    ui.separator();
+    for (kind, txt) in [
+        (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
+        (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
+        (AlbumContextAction::SendToNew, "Send to New Playlist"),
+    ] {
+        if ui.button(txt).clicked() {
+            action.library.library_node_context = Some((kind, label.to_string(), ids.clone()));
+            ui.close();
+        }
+    }
+    let has_manual_targets = playlists.iter().any(|pl| pl.auto_query.is_none());
+    if has_manual_targets {
+        ui.menu_button("Send to Playlist", |ui| {
+            for (p_idx, pl) in playlists.iter().enumerate() {
+                if pl.auto_query.is_none() {
+                    let item_label = if p_idx == active_playlist_idx {
+                        format!("{} (Current)", pl.name)
+                    } else {
+                        pl.name.clone()
+                    };
+                    if ui.button(item_label).clicked() {
+                        action.playlist.send_to_playlist = Some((p_idx, ids.clone()));
+                        ui.close();
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Renders the inline close icon button inside an existing header strip layout.
+pub(crate) fn pane_close_icon(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    kind: PaneKind,
+) {
+    let tooltip = format!("Close {}", kind.label());
+    if icon_button(
+        ui,
+        IconKind::Close,
+        Vec2::splat(18.0),
+        &tooltip,
+        false,
+        tokens.text_muted,
+    )
+    .clicked()
+    {
+        action.tools.close_pane = Some(kind);
+    }
+}
+
+/// Draws a right-aligned close icon button inside an auxiliary pane's header bar.
+pub(crate) fn pane_close_button(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    kind: PaneKind,
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        pane_close_icon(ui, action, tokens, kind);
+    });
+}
+

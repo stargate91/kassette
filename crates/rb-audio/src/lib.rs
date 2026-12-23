@@ -25,9 +25,9 @@ pub use autoeq::parse_autoeq_txt;
 pub use dither::DitherMode;
 pub use dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand,
-    ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig, TrackCrossfadeConfig,
-    equal_power_gains,
+    ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig,
 };
+pub use engine::{TrackCrossfadeConfig, equal_power_gains};
 pub use metrics::{SharedPlaybackMetrics, SignalPathSnapshot};
 pub use output::list_output_devices;
 pub use platform::lower_background_thread_priority;

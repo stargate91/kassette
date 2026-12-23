@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::jobs::{ScrobbleCmd, send_scrobble_cmd};
 use crate::playback_order::mix_seed;
 use rb_audio::AudioCommand;
 use rb_core::TrackId;
@@ -39,8 +40,9 @@ impl KassetteApp {
     }
 
     pub(crate) fn stop_playback(&mut self) {
-        self.scrobble_tracker
-            .on_stop_or_clear(&self.lastfm, self.scrobble_tx.as_ref());
+        if let Some(item) = self.scrobble_tracker.on_stop_or_clear(&self.lastfm) {
+            send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
+        }
         if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
             self.record_completed_play(done);
         }

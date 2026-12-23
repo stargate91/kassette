@@ -1,9 +1,34 @@
 use crate::decoder::OpenedDecoder;
-use crate::dsp::{DspRack, equal_power_gains};
-use crate::{AudioError, AudioEvent, TrackCrossfadeConfig};
+use crate::dsp::DspRack;
+use crate::{AudioError, AudioEvent};
 use crossbeam_channel::Sender;
 use rb_core::Track;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackCrossfadeConfig {
+    pub enabled: bool,
+    pub duration_ms: u32,
+    pub skip_same_album: bool,
+}
+
+impl Default for TrackCrossfadeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            duration_ms: 3000,
+            skip_same_album: true,
+        }
+    }
+}
+
+/// Equal-power crossfade gains `(fade_out, fade_in)` for normalized progress `t` in `[0, 1]`.
+pub fn equal_power_gains(t: f32) -> (f32, f32) {
+    let clamped = t.clamp(0.0, 1.0);
+    let angle = clamped * std::f32::consts::FRAC_PI_2;
+    (angle.cos(), angle.sin())
+}
 
 pub(crate) struct ActiveCrossfade {
     pub(crate) next: OpenedDecoder,
@@ -297,6 +322,26 @@ mod tests {
         assert!((out[2] - expected_mid).abs() < 1e-4);
         // Frame 2 (t=1.0): pure next (0.5)
         assert!((out[4] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn equal_power_crossfade_preserves_energy_and_bounds() {
+        let cfg = TrackCrossfadeConfig::default();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.duration_ms, 3000);
+        assert!(cfg.skip_same_album);
+
+        let (g_out0, g_in0) = equal_power_gains(0.0);
+        assert!((g_out0 - 1.0).abs() < 1e-6);
+        assert!(g_in0.abs() < 1e-6);
+
+        let (g_out_mid, g_in_mid) = equal_power_gains(0.5);
+        let energy = g_out_mid * g_out_mid + g_in_mid * g_in_mid;
+        assert!((energy - 1.0).abs() < 1e-5);
+
+        let (g_out1, g_in1) = equal_power_gains(1.0);
+        assert!(g_out1.abs() < 1e-6);
+        assert!((g_in1 - 1.0).abs() < 1e-6);
     }
 }
 

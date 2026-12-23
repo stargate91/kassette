@@ -2,8 +2,8 @@ use super::BgJobMsg;
 use crossbeam_channel::Sender;
 use tracing::{debug, error};
 
-pub(crate) fn send_bg(tx: &Sender<BgJobMsg>, msg: BgJobMsg) {
-    if let Err(e) = tx.send(msg) {
+pub(crate) fn send_bg(tx: &Sender<BgJobMsg>, msg: impl Into<BgJobMsg>) {
+    if let Err(e) = tx.send(msg.into()) {
         debug!("Background job message dropped (UI receiver closed): {e}");
     }
 }

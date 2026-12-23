@@ -2,6 +2,8 @@ mod commands;
 mod crossfade;
 mod opener;
 
+pub use crossfade::{TrackCrossfadeConfig, equal_power_gains};
+
 use crate::decoder::OpenedDecoder;
 use crate::dsp::DspRack;
 use crate::platform::{TimerPeriodGuard, boost_audio_thread_priority};

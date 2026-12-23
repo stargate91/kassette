@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{AudioToolsJobMsg, BgJobMsg, TaggingJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
@@ -69,7 +69,7 @@ pub(crate) fn spawn_album_rg_scan(
                 }
                 send_bg(
                     tx,
-                    BgJobMsg::AlbumReplayGainDone {
+                    TaggingJobMsg::AlbumReplayGain {
                         tracks: updated_tracks,
                     },
                 );
@@ -120,7 +120,7 @@ pub(crate) fn spawn_track_rg_scan(db_path: PathBuf, mut track: Track, tx: Sender
                         );
                     }
                 }
-                send_bg(tx, BgJobMsg::ReplayGainDone { track });
+                send_bg(tx, TaggingJobMsg::ReplayGain { track });
             }
             Err(e) => {
                 send_bg(tx, BgJobMsg::TrackedJobError(e.to_string()));
@@ -133,7 +133,7 @@ pub(crate) fn spawn_dr_analysis(title: String, tracks: Vec<Track>, tx: Sender<Bg
     spawn_worker("rb-dr-scan", tx, BgJobMsg::TrackedJobError, move |tx| {
         match rb_audio::analyze_album_dr(&tracks) {
             Ok(summary) => {
-                send_bg(tx, BgJobMsg::DrAnalysisDone { title, summary });
+                send_bg(tx, AudioToolsJobMsg::DrAnalysisDone { title, summary });
             }
             Err(e) => {
                 send_bg(
@@ -204,7 +204,7 @@ pub(crate) fn spawn_converter(
                 let res = convert_track_range(&t.path, t.start_ms, t.end_ms, dest, fmt)
                     .map_err(|e| e.to_string());
                 let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                send_bg(tx, BgJobMsg::ConverterProgress { done, total });
+                send_bg(tx, AudioToolsJobMsg::ConverterProgress { done, total });
                 let display_name = t
                     .tags
                     .get_first("TITLE")
@@ -231,7 +231,7 @@ pub(crate) fn spawn_converter(
         }
         send_bg(
             tx,
-            BgJobMsg::ConverterDone {
+            AudioToolsJobMsg::ConverterDone {
                 converted,
                 errors,
                 error_samples,
@@ -245,14 +245,14 @@ pub(crate) fn spawn_load_waveform(db_path: PathBuf, track: Track, tx: Sender<BgJ
     spawn_worker(
         "rb-waveform",
         tx,
-        move |_| BgJobMsg::WaveformFailed { track_id: tid },
+        move |_| AudioToolsJobMsg::WaveformFailed { track_id: tid }.into(),
         move |tx| {
             match LibraryDb::open(&db_path) {
                 Ok(db) => match db.load_waveform(tid) {
                     Ok(Some(cached)) => {
                         send_bg(
                             tx,
-                            BgJobMsg::WaveformDone {
+                            AudioToolsJobMsg::WaveformDone {
                                 track_id: tid,
                                 peaks: cached,
                             },
@@ -290,7 +290,7 @@ pub(crate) fn spawn_load_waveform(db_path: PathBuf, track: Track, tx: Sender<BgJ
                     }
                     send_bg(
                         tx,
-                        BgJobMsg::WaveformDone {
+                        AudioToolsJobMsg::WaveformDone {
                             track_id: tid,
                             peaks,
                         },
@@ -301,7 +301,7 @@ pub(crate) fn spawn_load_waveform(db_path: PathBuf, track: Track, tx: Sender<BgJ
                         "Waveform peak generation skipped for {}: {e}",
                         track.path.display()
                     );
-                    send_bg(tx, BgJobMsg::WaveformFailed { track_id: tid });
+                    send_bg(tx, AudioToolsJobMsg::WaveformFailed { track_id: tid });
                 }
             }
         },
@@ -311,7 +311,7 @@ pub(crate) fn spawn_load_waveform(db_path: PathBuf, track: Track, tx: Sender<BgJ
 pub(crate) fn spawn_list_output_devices(tx: Sender<BgJobMsg>) {
     spawn_worker("rb-list-devices", tx, BgJobMsg::Error, move |tx| {
         let devices = rb_audio::list_output_devices();
-        send_bg(tx, BgJobMsg::OutputDevicesLoaded(devices));
+        send_bg(tx, AudioToolsJobMsg::OutputDevicesLoaded(devices));
     });
 }
 

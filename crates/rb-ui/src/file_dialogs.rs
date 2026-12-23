@@ -1,4 +1,4 @@
-use crate::jobs::{BgJobMsg, send_bg};
+use crate::jobs::{ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, send_bg};
 use crossbeam_channel::Sender;
 use rb_core::Track;
 use rb_library::cover_art::export_album_art;
@@ -171,7 +171,7 @@ pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
             let res = std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|raw| rb_audio::parse_autoeq_txt(&raw));
-            send_bg(tx, BgJobMsg::AutoEqImported(res));
+            send_bg(tx, AudioToolsJobMsg::AutoEqImported(res));
         }
     });
 }
@@ -184,7 +184,7 @@ pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
         {
             match std::fs::read(&img_path) {
                 Ok(img_bytes) => {
-                    send_bg(tx, BgJobMsg::CoverBytesPicked { tracks, img_bytes });
+                    send_bg(tx, ArtworkJobMsg::CoverBytesPicked { tracks, img_bytes });
                 }
                 Err(e) => send_bg(
                     tx,

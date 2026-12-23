@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{BgJobMsg, MediaJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
@@ -21,9 +21,12 @@ pub(crate) fn spawn_lyrics_fetch(
     spawn_worker(
         "rb-lyrics-fetch",
         tx,
-        move |err| BgJobMsg::LyricsFetched {
-            track_id: tid,
-            result: Err(err),
+        move |err| {
+            MediaJobMsg::LyricsFetched {
+                track_id: tid,
+                result: Err(err),
+            }
+            .into()
         },
         move |tx| {
             let result = lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
@@ -47,7 +50,7 @@ pub(crate) fn spawn_lyrics_fetch(
             }
             send_bg(
                 tx,
-                BgJobMsg::LyricsFetched {
+                MediaJobMsg::LyricsFetched {
                     track_id: tid,
                     result,
                 },
@@ -78,7 +81,7 @@ pub(crate) fn spawn_load_local_lyrics(db_path: PathBuf, track: Track, tx: Sender
         }
         send_bg(
             tx,
-            BgJobMsg::LocalLyricsLoaded {
+            MediaJobMsg::LocalLyricsLoaded {
                 track_id: tid,
                 lines,
                 is_synced,

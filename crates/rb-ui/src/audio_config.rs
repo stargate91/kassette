@@ -1,57 +1,54 @@
 use crate::modals::PrefActions;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
-    TrackCrossfadeConfig,
 };
-use rb_audio::{AudioCommand, AudioEngine, DitherMode, OutputMode};
+use rb_audio::{AudioCommand, AudioEngine, DitherMode, OutputMode, TrackCrossfadeConfig};
+use serde::{Deserialize, Serialize};
+
+fn default_dsp_order() -> Vec<DspKind> {
+    DspKind::DEFAULT_ORDER.to_vec()
+}
 
 /// Owns DSP rack parameters and audio output configuration, syncing changes to `AudioEngine`.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct AudioChainConfig {
     pub(crate) eq_config: EqConfig,
     pub(crate) parametric_eq: ParametricEqConfig,
     pub(crate) crossfeed: CrossfeedConfig,
     pub(crate) skip_silence: SkipSilenceConfig,
     pub(crate) downmix_mode: DownmixMode,
+    #[serde(default = "default_dsp_order")]
     pub(crate) dsp_order: Vec<DspKind>,
     pub(crate) limiter_enabled: bool,
     pub(crate) track_crossfade: TrackCrossfadeConfig,
     pub(crate) output_device: Option<String>,
+    #[serde(skip)]
     pub(crate) active_output_device: Option<String>,
     pub(crate) output_mode: OutputMode,
     pub(crate) dither_mode: DitherMode,
 }
 
-impl AudioChainConfig {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        eq_config: EqConfig,
-        parametric_eq: ParametricEqConfig,
-        crossfeed: CrossfeedConfig,
-        skip_silence: SkipSilenceConfig,
-        downmix_mode: DownmixMode,
-        dsp_order: Vec<DspKind>,
-        limiter_enabled: bool,
-        track_crossfade: TrackCrossfadeConfig,
-        output_device: Option<String>,
-        output_mode: OutputMode,
-        dither_mode: DitherMode,
-    ) -> Self {
+impl Default for AudioChainConfig {
+    fn default() -> Self {
         Self {
-            eq_config,
-            parametric_eq,
-            crossfeed,
-            skip_silence,
-            downmix_mode,
-            dsp_order,
-            limiter_enabled,
-            track_crossfade,
-            output_device,
+            eq_config: EqConfig::default(),
+            parametric_eq: ParametricEqConfig::default(),
+            crossfeed: CrossfeedConfig::default(),
+            skip_silence: SkipSilenceConfig::default(),
+            downmix_mode: DownmixMode::Off,
+            dsp_order: default_dsp_order(),
+            limiter_enabled: false,
+            track_crossfade: TrackCrossfadeConfig::default(),
+            output_device: None,
             active_output_device: None,
-            output_mode,
-            dither_mode,
+            output_mode: OutputMode::Shared,
+            dither_mode: DitherMode::Tpdf,
         }
     }
+}
+
+impl AudioChainConfig {
 
     pub(crate) fn send_all(&self, audio: &AudioEngine) {
         audio.send(AudioCommand::SetEq(self.eq_config.clone()));
@@ -163,19 +160,10 @@ mod tests {
 
     #[test]
     fn new_resolves_active_and_configured_device_label() {
-        let mut cfg = AudioChainConfig::new(
-            EqConfig::default(),
-            ParametricEqConfig::default(),
-            CrossfeedConfig::default(),
-            SkipSilenceConfig::default(),
-            DownmixMode::Off,
-            vec![DspKind::Equalizer],
-            false,
-            TrackCrossfadeConfig::default(),
-            None,
-            OutputMode::Shared,
-            DitherMode::Tpdf,
-        );
+        let mut cfg = AudioChainConfig {
+            dsp_order: vec![DspKind::Equalizer],
+            ..AudioChainConfig::default()
+        };
         assert_eq!(cfg.active_device_label(), "Default Output Device");
 
         cfg.output_device = Some("Configured DAC".into());

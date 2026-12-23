@@ -1,4 +1,4 @@
-use super::BgJobMsg;
+use super::{ArtworkJobMsg, BgJobMsg};
 use super::runtime::send_bg;
 use crate::artist_art::ArtistImageKey;
 use crate::color_utils::extract_dominant_accent;
@@ -48,7 +48,7 @@ pub(crate) fn spawn_load_backdrop(
             let Some(bytes) = raw_bytes else {
                 send_bg(
                     &tx,
-                    BgJobMsg::BackdropLoaded {
+                    ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: None,
                         accent_rgb: None,
@@ -61,7 +61,7 @@ pub(crate) fn spawn_load_backdrop(
             match decode_backdrop_bytes(&bytes, blur_px, 1920) {
                 Ok((color_img, accent_rgb)) => send_bg(
                     &tx,
-                    BgJobMsg::BackdropLoaded {
+                    ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: Some(color_img),
                         accent_rgb,
@@ -70,7 +70,7 @@ pub(crate) fn spawn_load_backdrop(
                 ),
                 Err(msg) => send_bg(
                     &tx,
-                    BgJobMsg::BackdropLoaded {
+                    ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: None,
                         accent_rgb: None,
@@ -92,7 +92,7 @@ pub(crate) fn spawn_load_artist_image(key: ArtistImageKey, tx: Sender<BgJobMsg>)
                 .ok()
                 .and_then(|bytes| decode_backdrop_bytes(&bytes, 0.0, key.max_side).ok())
                 .map(|(img, _)| img);
-            send_bg(&tx, BgJobMsg::ArtistImageLoaded { key, image });
+            send_bg(&tx, ArtworkJobMsg::ArtistImageLoaded { key, image });
         })
     {
         warn!("Failed to spawn artist image loader thread: {e}");
@@ -108,7 +108,7 @@ pub(crate) fn spawn_scan_artist_art_folder(
         .name("rb-artist-scan".into())
         .spawn(move || {
             let index = ArtistArtIndex::build(&folder);
-            send_bg(&tx, BgJobMsg::ArtistArtIndexReady { gen_id, index });
+            send_bg(&tx, ArtworkJobMsg::ArtistArtIndexReady { gen_id, index });
         })
     {
         warn!("Failed to spawn artist art index scan thread: {e}");
@@ -125,10 +125,13 @@ pub(crate) fn spawn_save_artist_images(
     super::runtime::spawn_worker(
         "rb-artist-save",
         tx,
-        move |err| BgJobMsg::ArtistArtSaved {
-            artist: err_artist.clone(),
-            saved_paths: Vec::new(),
-            errors: vec![err],
+        move |err| {
+            ArtworkJobMsg::ArtistArtSaved {
+                artist: err_artist.clone(),
+                saved_paths: Vec::new(),
+                errors: vec![err],
+            }
+            .into()
         },
         move |tx| {
             let mut saved_paths = Vec::new();
@@ -141,7 +144,7 @@ pub(crate) fn spawn_save_artist_images(
             }
             send_bg(
                 tx,
-                BgJobMsg::ArtistArtSaved {
+                ArtworkJobMsg::ArtistArtSaved {
                     artist,
                     saved_paths,
                     errors,
@@ -161,11 +164,14 @@ pub(crate) fn spawn_fetch_artist_art(
     super::runtime::spawn_worker(
         "rb-artist-fetch",
         tx,
-        move |err| BgJobMsg::ArtistArtFetched {
-            artist: err_artist.clone(),
-            saved_path: None,
-            error: Some(err),
-            auto,
+        move |err| {
+            ArtworkJobMsg::ArtistArtFetched {
+                artist: err_artist.clone(),
+                saved_path: None,
+                error: Some(err),
+                auto,
+            }
+            .into()
         },
         move |tx| {
             let (saved_path, error) = match artist_fetch::fetch_artist_image(&artist) {
@@ -178,7 +184,7 @@ pub(crate) fn spawn_fetch_artist_art(
             };
             send_bg(
                 tx,
-                BgJobMsg::ArtistArtFetched {
+                ArtworkJobMsg::ArtistArtFetched {
                     artist,
                     saved_path,
                     error,

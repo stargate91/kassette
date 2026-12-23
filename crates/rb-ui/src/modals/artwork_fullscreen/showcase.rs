@@ -1,4 +1,4 @@
-use super::backdrop::{paint_cover_ambient_glow, paint_cover_drop_shadow};
+use super::backdrop::paint_cover_drop_shadow;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::artwork::fit_size_preserving_aspect;
 use crate::player_bar::DockTrackMeta;
@@ -60,46 +60,6 @@ pub(super) fn compute_center_art_rect(
     Rect::from_center_size(area.center(), fitted)
 }
 
-/// Formats a compact Hi-Fi audio quality badge (e.g. `FLAC · 24-bit / 96 kHz` or `MP3 · 320 kbps · 44.1 kHz`).
-pub(super) fn format_audio_badge(track: &Track) -> Option<String> {
-    let codec = track.audio.codec.trim();
-    let mut parts: Vec<String> = Vec::with_capacity(3);
-    if !codec.is_empty() {
-        parts.push(codec.to_ascii_uppercase());
-    }
-    if let Some(bits) = track.audio.bit_depth {
-        if track.audio.sample_rate > 0 {
-            let khz = track.audio.sample_rate as f32 / 1000.0;
-            if (khz.fract()).abs() < 0.01 {
-                parts.push(format!("{bits}-bit / {:.0} kHz", khz));
-            } else {
-                parts.push(format!("{bits}-bit / {:.1} kHz", khz));
-            }
-        } else {
-            parts.push(format!("{bits}-bit"));
-        }
-    } else {
-        if let Some(kbps) = track.audio.bitrate_kbps
-            && kbps > 0
-        {
-            parts.push(format!("{kbps} kbps"));
-        }
-        if track.audio.sample_rate > 0 {
-            let khz = track.audio.sample_rate as f32 / 1000.0;
-            if (khz.fract()).abs() < 0.01 {
-                parts.push(format!("{:.0} kHz", khz));
-            } else {
-                parts.push(format!("{:.1} kHz", khz));
-            }
-        }
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" · "))
-    }
-}
-
 fn format_showcase_subtitle(meta: &DockTrackMeta, track: Option<&Track>) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if !meta.artist.trim().is_empty() {
@@ -113,7 +73,10 @@ fn format_showcase_subtitle(meta: &DockTrackMeta, track: Option<&Track>) -> Stri
         .map(str::trim)
         .filter(|y| !y.is_empty())
     {
-        let short_year = year.get(..4).filter(|s| s.chars().all(|c| c.is_ascii_digit())).unwrap_or(year);
+        let short_year = year
+            .get(..4)
+            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(year);
         parts.push(short_year.to_string());
     }
     if parts.is_empty() {
@@ -123,7 +86,7 @@ fn format_showcase_subtitle(meta: &DockTrackMeta, track: Option<&Track>) -> Stri
     }
 }
 
-/// Renders Cinema Showcase mode: floating lower-left cover card + spacious typography + audio pill.
+/// Renders Cinema Showcase mode: floating lower-left cover card + clean typography.
 /// Returns `true` if the user double-clicked the cover to exit.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_showcase_stage(
@@ -133,17 +96,13 @@ pub(super) fn draw_showcase_stage(
     tex_info: Option<(TextureId, Vec2)>,
     meta: Option<&DockTrackMeta>,
     track: Option<&Track>,
-    glow_color: Color32,
-    bass_aura: f32,
     bottom_clearance: f32,
 ) -> bool {
     let native = tex_info.map(|(_, sz)| sz).unwrap_or_else(|| Vec2::splat(200.0));
     let layout = compute_showcase_layout(bg_rect, native, bottom_clearance);
     let corner_r = 10.0;
 
-    let painter = ui.painter();
-    paint_cover_ambient_glow(painter, layout.cover_rect, corner_r, glow_color, bass_aura);
-    paint_cover_drop_shadow(painter, layout.cover_rect, corner_r);
+    paint_cover_drop_shadow(ui.painter(), layout.cover_rect, corner_r);
 
     let mut double_clicked = false;
     let cover_resp = if let Some((tex_id, _)) = tex_info {
@@ -186,37 +145,14 @@ pub(super) fn draw_showcase_stage(
         double_clicked = true;
     }
 
-    // Right-hand spacious typography block aligned near the lower-center of the cover
+    // Right-hand spacious typography block anchored beside the lower corner of the cover
     let mut meta_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(layout.meta_rect)
             .layout(egui::Layout::bottom_up(egui::Align::LEFT)),
     );
     meta_ui.set_clip_rect(layout.meta_rect);
-    meta_ui.spacing_mut().item_spacing.y = 7.0;
-
-    if let Some(badge) = track.and_then(format_audio_badge) {
-        egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(glow_color.r(), glow_color.g(), glow_color.b(), 26))
-            .stroke(Stroke::new(
-                1.0,
-                Color32::from_rgba_unmultiplied(glow_color.r(), glow_color.g(), glow_color.b(), 90),
-            ))
-            .corner_radius(12.0)
-            .inner_margin(egui::Margin::symmetric(10, 3))
-            .show(&mut meta_ui, |ui| {
-                ui.label(
-                    RichText::new(badge)
-                        .size(11.0)
-                        .strong()
-                        .color(Color32::from_rgb(
-                            glow_color.r().saturating_add(55),
-                            glow_color.g().saturating_add(55),
-                            glow_color.b().saturating_add(55),
-                        )),
-                );
-            });
-    }
+    meta_ui.spacing_mut().item_spacing.y = 6.0;
 
     if let Some(m) = meta {
         let sub = format_showcase_subtitle(m, track);
@@ -254,16 +190,13 @@ pub(super) fn draw_showcase_stage(
     double_clicked
 }
 
-/// Renders traditional centered artwork mode with enhanced ambient glow & drop shadow.
+/// Renders traditional centered artwork mode with soft drop shadow.
 /// Returns `true` if the user double-clicked the cover to exit.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_center_stage(
     ui: &mut egui::Ui,
     bg_rect: Rect,
     tokens: &ThemeTokens,
     tex_info: Option<(TextureId, Vec2)>,
-    glow_color: Color32,
-    bass_aura: f32,
     bottom_clearance: f32,
 ) -> bool {
     let native = tex_info
@@ -272,9 +205,7 @@ pub(super) fn draw_center_stage(
     let art_rect = compute_center_art_rect(bg_rect, native, bottom_clearance);
     let corner_r = 10.0;
 
-    let painter = ui.painter();
-    paint_cover_ambient_glow(painter, art_rect, corner_r, glow_color, bass_aura);
-    paint_cover_drop_shadow(painter, art_rect, corner_r);
+    paint_cover_drop_shadow(ui.painter(), art_rect, corner_r);
 
     let resp = if let Some((tex_id, _)) = tex_info {
         let mut art_ui = ui.new_child(egui::UiBuilder::new().max_rect(art_rect));
@@ -314,4 +245,3 @@ pub(super) fn draw_center_stage(
     };
     resp.double_clicked()
 }
-

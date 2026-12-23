@@ -78,6 +78,19 @@ pub(crate) enum ArtworkJobMsg {
         error: Option<String>,
         auto: bool,
     },
+    ArtistArtBatchProgress {
+        gen_id: u64,
+        artist: String,
+        saved_path: Option<PathBuf>,
+        done: usize,
+        total: usize,
+    },
+    ArtistArtBatchDone {
+        gen_id: u64,
+        done: usize,
+        saved: usize,
+        cancelled: bool,
+    },
     AccentIconsReady {
         accent: [u8; 3],
         rgba_64: Vec<u8>,

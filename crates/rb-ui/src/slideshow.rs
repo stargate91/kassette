@@ -66,35 +66,50 @@ pub(crate) fn crossfade_alpha(started: Option<Instant>, duration_secs: f32) -> f
     linear * linear * (3.0 - 2.0 * linear)
 }
 
-/// Computes normalized Cover-fit UVs in `[0, 1]` so an image fills `container_size` without distortion.
+pub(crate) const PORTRAIT_FOCUS_Y: f32 = 0.14;
+
+/// Computes normalized Cover-fit UVs in `[0, 1]` centered on the image (`focus = 0.5, 0.5`).
 pub(crate) fn compute_cover_uv(container_size: Vec2, image_size: [usize; 2]) -> Rect {
+    compute_cover_uv_with_focus(container_size, image_size, 0.5, 0.5)
+}
+
+/// Computes normalized Cover-fit UVs in `[0, 1]` anchored by `(focus_x, focus_y)` in `[0.0, 1.0]`.
+/// Lower `focus_y` (e.g. `PORTRAIT_FOCUS_Y`) biases cropping away from the top so heads/faces stay framed.
+pub(crate) fn compute_cover_uv_with_focus(
+    container_size: Vec2,
+    image_size: [usize; 2],
+    focus_x: f32,
+    focus_y: f32,
+) -> Rect {
     let cw = container_size.x.max(1.0);
     let ch = container_size.y.max(1.0);
     let iw = image_size[0].max(1) as f32;
     let ih = image_size[1].max(1) as f32;
+    let fx = focus_x.clamp(0.0, 1.0);
+    let fy = focus_y.clamp(0.0, 1.0);
 
     let container_aspect = cw / ch;
     let image_aspect = iw / ih;
 
     if image_aspect > container_aspect {
         let frac = (container_aspect / image_aspect).clamp(0.01, 1.0);
-        let pad = (1.0 - frac) * 0.5;
-        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
+        let min_x = (1.0 - frac) * fx;
+        Rect::from_min_max(Pos2::new(min_x, 0.0), Pos2::new(min_x + frac, 1.0))
     } else {
         let frac = (image_aspect / container_aspect).clamp(0.01, 1.0);
-        let pad = (1.0 - frac) * 0.5;
-        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
+        let min_y = (1.0 - frac) * fy;
+        Rect::from_min_max(Pos2::new(0.0, min_y), Pos2::new(1.0, min_y + frac))
     }
 }
 
-/// Applies a gentle continuous zoom and pan to `compute_cover_uv` for Theater fullscreen backdrops.
+/// Applies a gentle continuous zoom and pan to upper-third portrait-aligned Cover UVs for Theater backdrops.
 /// Always stays strictly within `[0.0, 1.0]`.
 pub(crate) fn compute_ken_burns_uv(
     container_size: Vec2,
     image_size: [usize; 2],
     time_secs: f64,
 ) -> Rect {
-    let base = compute_cover_uv(container_size, image_size);
+    let base = compute_cover_uv_with_focus(container_size, image_size, 0.5, PORTRAIT_FOCUS_Y);
     let bw = base.width().max(0.02);
     let bh = base.height().max(0.02);
     let phase = time_secs * 0.22;
@@ -148,6 +163,14 @@ mod tests {
         assert_eq!(uv_tall.max.x, 1.0);
         assert!((uv_tall.min.y - 0.25).abs() < 1e-4);
         assert!((uv_tall.max.y - 0.75).abs() < 1e-4);
+
+        let uv_portrait =
+            compute_cover_uv_with_focus(Vec2::new(1920.0, 1080.0), [1000, 1000], 0.5, PORTRAIT_FOCUS_Y);
+        assert!(
+            uv_portrait.min.y < 0.08,
+            "portrait focus should keep upper head area intact, got min.y={}",
+            uv_portrait.min.y
+        );
     }
 
     #[test]

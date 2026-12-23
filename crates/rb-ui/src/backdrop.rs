@@ -1,9 +1,12 @@
 use crate::artist_art::ArtistArtState;
 use crate::jobs::{BackdropSource, BgJobMsg, spawn_load_backdrop};
-use crate::slideshow::{ArtistSlideshowTrack, compute_cover_uv, crossfade_alpha};
+use crate::slideshow::{
+    ArtistSlideshowTrack, PORTRAIT_FOCUS_Y, compute_cover_uv, compute_cover_uv_with_focus,
+    crossfade_alpha,
+};
 use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode};
 use crossbeam_channel::Sender;
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, Vec2};
 use rb_core::{Track, TrackId};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -210,6 +213,17 @@ impl BackdropState {
             dim.a()
         };
         let base_img_alpha = 255_u8.saturating_sub(dim_alpha);
+        let is_artist_mode = self
+            .active_sig
+            .as_ref()
+            .is_some_and(|s| s.mode == WorkspaceBackdropMode::ArtistArt);
+        let cover_uv = |size: Vec2, res: [usize; 2]| {
+            if is_artist_mode {
+                compute_cover_uv_with_focus(size, res, 0.5, PORTRAIT_FOCUS_Y)
+            } else {
+                compute_cover_uv(size, res)
+            }
+        };
 
         let fade_t = crossfade_alpha(self.crossfade_started, CROSSFADE_SECS);
         if fade_t < 1.0 {
@@ -217,7 +231,7 @@ impl BackdropState {
             if let Some(ref prev) = self.prev_texture {
                 let prev_a = ((base_img_alpha as f32) * (1.0 - fade_t)).round() as u8;
                 if prev_a > 0 {
-                    let prev_uv = compute_cover_uv(screen.size(), prev.resolution());
+                    let prev_uv = cover_uv(screen.size(), prev.resolution());
                     p.image(
                         prev.id(),
                         screen,
@@ -228,7 +242,7 @@ impl BackdropState {
             }
             let cur_a = ((base_img_alpha as f32) * fade_t).round() as u8;
             if cur_a > 0 {
-                let uv = compute_cover_uv(screen.size(), tex.resolution());
+                let uv = cover_uv(screen.size(), tex.resolution());
                 p.image(
                     tex.id(),
                     screen,
@@ -239,7 +253,7 @@ impl BackdropState {
         } else {
             self.prev_texture = None;
             self.crossfade_started = None;
-            let uv = compute_cover_uv(screen.size(), tex.resolution());
+            let uv = cover_uv(screen.size(), tex.resolution());
             p.image(
                 tex.id(),
                 screen,

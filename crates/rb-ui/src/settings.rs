@@ -2,7 +2,7 @@ use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::audio_config::AudioChainConfig;
 use crate::facets_state::default_facet_patterns;
 use crate::library_tree::LibraryViewMode;
-use crate::modals::artwork_fullscreen::TheaterLayoutMode;
+use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
 use crate::panes::{PaneKind, default_layout_tree};
 use crate::panes::playlist::ColumnSpec;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
@@ -44,6 +44,7 @@ pub(crate) struct PersistedUiState {
     pub(crate) vu_meter_style: VuMeterStyle,
     pub(crate) lyrics_backdrop: bool,
     pub(crate) theater_layout_mode: TheaterLayoutMode,
+    pub(crate) theater_fit_mode: TheaterFitMode,
     pub(crate) facet_patterns: Vec<String>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
@@ -75,6 +76,7 @@ impl Default for PersistedUiState {
             vu_meter_style: VuMeterStyle::default(),
             lyrics_backdrop: true,
             theater_layout_mode: TheaterLayoutMode::default(),
+            theater_fit_mode: TheaterFitMode::default(),
             facet_patterns: default_facet_patterns(),
             shortcuts: default_shortcuts(),
             lastfm: rb_services::lastfm::LastfmConfig::default(),

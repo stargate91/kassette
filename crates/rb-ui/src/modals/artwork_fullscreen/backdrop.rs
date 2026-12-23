@@ -1,16 +1,19 @@
+use super::TheaterFitMode;
+use crate::panes::artwork::fit_size_preserving_aspect;
 use crate::slideshow::compute_ken_burns_uv;
 use crate::theme::ThemeTokens;
-use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, TextureHandle, Vec2};
+use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, Vec2};
 use rb_audio::SPECTRUM_BANDS;
 
-/// Paints the fullscreen canvas, optional Ken Burns artist slideshow crossfade,
-/// multi-stop edge vignette, and bottom contrast scrim.
+/// Paints the fullscreen canvas, optional Ken Burns artist slideshow crossfade
+/// (`Fill` or ambient `Fit`), and smooth hardware-interpolated vignette + bottom scrim.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_backdrop_and_atmosphere(
     ui: &egui::Ui,
     bg_rect: Rect,
     tokens: &ThemeTokens,
     has_theater_bg: bool,
+    fit_mode: TheaterFitMode,
     theater_cur: Option<&TextureHandle>,
     theater_prev: Option<&TextureHandle>,
     theater_alpha: f32,
@@ -19,7 +22,7 @@ pub(super) fn paint_backdrop_and_atmosphere(
     is_showcase: bool,
 ) {
     let painter = ui.painter();
-    let solid_alpha = if has_theater_bg { 255 } else { 244 };
+    let solid_alpha = if has_theater_bg { 255 } else { 240 };
     painter.rect_filled(
         bg_rect,
         0.0,
@@ -37,34 +40,65 @@ pub(super) fn paint_backdrop_and_atmosphere(
                 && let Some(prev) = theater_prev
             {
                 let prev_a = ((235.0 * (1.0 - theater_alpha)).round() as u8).max(1);
-                let prev_uv = compute_ken_burns_uv(bg_rect.size(), prev.resolution(), time_secs);
-                painter.image(
-                    prev.id(),
-                    bg_rect,
-                    prev_uv,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, prev_a),
-                );
+                paint_theater_texture(painter, bg_rect, prev, time_secs, fit_mode, prev_a);
             }
             let cur_a = ((235.0 * theater_alpha).round() as u8).max(1);
-            let cur_uv = compute_ken_burns_uv(bg_rect.size(), cur.resolution(), time_secs);
-            painter.image(
-                cur.id(),
-                bg_rect,
-                cur_uv,
-                Color32::from_rgba_unmultiplied(255, 255, 255, cur_a),
-            );
+            paint_theater_texture(painter, bg_rect, cur, time_secs, fit_mode, cur_a);
         } else if let Some(fb) = theater_fallback {
-            let fb_uv = compute_ken_burns_uv(bg_rect.size(), fb.resolution(), time_secs);
-            painter.image(
-                fb.id(),
-                bg_rect,
-                fb_uv,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 200),
-            );
+            paint_theater_texture(painter, bg_rect, fb, time_secs, fit_mode, 200);
         }
     }
 
     paint_vignette_and_bottom_scrim(painter, bg_rect, tokens.bg_canvas, has_theater_bg, is_showcase);
+}
+
+fn paint_theater_texture(
+    painter: &egui::Painter,
+    bg_rect: Rect,
+    tex: &TextureHandle,
+    time_secs: f64,
+    fit_mode: TheaterFitMode,
+    alpha: u8,
+) {
+    let cover_uv = compute_ken_burns_uv(bg_rect.size(), tex.resolution(), time_secs);
+    match fit_mode {
+        TheaterFitMode::Fill => {
+            painter.image(
+                tex.id(),
+                bg_rect,
+                cover_uv,
+                Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
+            );
+        }
+        TheaterFitMode::Fit => {
+            // Soft ambient cover fill on the sides, then sharp uncropped photo centered slightly upward
+            let ambient_a = ((alpha as f32) * 0.28).round().clamp(8.0, 90.0) as u8;
+            painter.image(
+                tex.id(),
+                bg_rect,
+                cover_uv,
+                Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
+            );
+            let native = tex.resolution_vec2();
+            let fitted = fit_size_preserving_aspect(bg_rect.size(), native);
+            let top_slack = (bg_rect.height() - fitted.y).max(0.0);
+            let left_slack = (bg_rect.width() - fitted.x).max(0.0);
+            let dest = Rect::from_min_size(
+                Pos2::new(
+                    bg_rect.min.x + left_slack * 0.5,
+                    bg_rect.min.y + top_slack * 0.25,
+                ),
+                fitted,
+            );
+            painter.rect_filled(dest.expand(10.0), 8.0, Color32::from_black_alpha(64));
+            painter.image(
+                tex.id(),
+                dest,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
+            );
+        }
+    }
 }
 
 fn paint_vignette_and_bottom_scrim(
@@ -83,106 +117,121 @@ fn paint_vignette_and_bottom_scrim(
     let g = base_tint.g();
     let b = base_tint.b();
 
-    // Subtle overall film tint so bright backdrops never blow out highlights
-    let center_alpha = if !has_theater_bg {
+    let center_alpha: u8 = if !has_theater_bg {
         0
     } else if is_showcase {
-        54
+        48
     } else {
-        86
+        80
     };
-    if center_alpha > 0 {
-        painter.rect_filled(bg_rect, 0.0, Color32::from_rgba_unmultiplied(r, g, b, center_alpha));
-    }
+    let edge_alpha: u8 = if has_theater_bg { 145 } else { 36 };
+    let corner_alpha: u8 = if has_theater_bg { 195 } else { 52 };
 
-    // Feathered edge vignette around all four sides
-    let edge_steps = 5_usize;
-    let max_edge_alpha = if has_theater_bg { 95.0 } else { 65.0 };
-    let v_depth = (bg_rect.height() * 0.22).clamp(48.0, 180.0);
-    let h_depth = (bg_rect.width() * 0.14).clamp(40.0, 160.0);
-    for i in 0..edge_steps {
-        let frac = 1.0 - (i as f32 / edge_steps as f32);
-        let a = (max_edge_alpha * frac * frac / (edge_steps as f32 * 0.48)).clamp(2.0, 48.0) as u8;
-        let col = Color32::from_rgba_unmultiplied(r, g, b, a);
-        let band_v = v_depth * ((i + 1) as f32 / edge_steps as f32);
-        let band_h = h_depth * ((i + 1) as f32 / edge_steps as f32);
+    painter.add(Shape::mesh(build_vignette_mesh(
+        bg_rect,
+        [r, g, b],
+        center_alpha,
+        edge_alpha,
+        corner_alpha,
+    )));
 
-        // Top vignette band
-        painter.rect_filled(
-            Rect::from_min_max(bg_rect.min, Pos2::new(bg_rect.max.x, (bg_rect.min.y + band_v * 0.55).min(bg_rect.max.y))),
-            0.0,
-            col,
-        );
-        // Left & right vignette bands
-        painter.rect_filled(
-            Rect::from_min_max(bg_rect.min, Pos2::new((bg_rect.min.x + band_h).min(bg_rect.max.x), bg_rect.max.y)),
-            0.0,
-            col,
-        );
-        painter.rect_filled(
-            Rect::from_min_max(Pos2::new((bg_rect.max.x - band_h).max(bg_rect.min.x), bg_rect.min.y), bg_rect.max),
-            0.0,
-            col,
-        );
-    }
-
-    // Bottom contrast gradient scrim for crisp borderless typography & lyrics
     let scrim_h = if is_showcase {
-        (bg_rect.height() * 0.46).clamp(180.0, 420.0)
+        (bg_rect.height() * 0.44).clamp(180.0, 400.0)
     } else {
-        (bg_rect.height() * 0.34).clamp(140.0, 310.0)
+        (bg_rect.height() * 0.34).clamp(140.0, 300.0)
     };
-    let scrim_top = (bg_rect.max.y - scrim_h).max(bg_rect.min.y);
-    let strips = 14_usize;
-    let strip_h = (bg_rect.max.y - scrim_top) / strips as f32;
-    let peak_bottom_alpha = if is_showcase { 208.0 } else { 188.0 };
-    let mut prev_a = 0.0_f32;
-    for i in 1..=strips {
-        let t = i as f32 / strips as f32;
-        let eased = t * t * (3.0 - 2.0 * t);
-        let target_a = peak_bottom_alpha * eased;
-        let slice_a = (target_a - prev_a).clamp(1.0, 255.0);
-        prev_a = target_a;
-        let y0 = scrim_top + (i - 1) as f32 * strip_h;
-        let rect = Rect::from_min_max(
-            Pos2::new(bg_rect.min.x, y0),
-            Pos2::new(bg_rect.max.x, bg_rect.max.y),
-        );
-        painter.rect_filled(
-            rect,
-            0.0,
-            Color32::from_rgba_unmultiplied(r, g, b, slice_a.round() as u8),
-        );
-    }
+    let peak_bottom_alpha: u8 = if !has_theater_bg {
+        96
+    } else if is_showcase {
+        216
+    } else {
+        192
+    };
+    painter.add(Shape::mesh(build_bottom_scrim_mesh(
+        bg_rect,
+        [r, g, b],
+        scrim_h,
+        peak_bottom_alpha,
+    )));
 }
 
-/// Renders a multi-ring radial ambient glow behind the cover card tinted with the cover's accent color.
-pub(super) fn paint_cover_ambient_glow(
-    painter: &egui::Painter,
-    cover_rect: Rect,
-    corner_radius: f32,
-    glow_color: Color32,
-    bass_energy: f32,
-) {
-    let bass = bass_energy.clamp(0.0, 1.0);
-    let scale = (cover_rect.width().min(cover_rect.height()) * 0.14).clamp(16.0, 42.0);
-    let rings: [(f32, f32); 4] = [
-        (scale * (1.85 + bass * 0.65), 0.045 + bass * 0.055),
-        (scale * (1.20 + bass * 0.45), 0.075 + bass * 0.085),
-        (scale * (0.65 + bass * 0.28), 0.115 + bass * 0.120),
-        (4.0 + bass * 6.0, 0.200 + bass * 0.200),
+/// Builds a smooth 4x4 vertex-interpolated perimeter vignette mesh (zero rectangular step banding).
+fn build_vignette_mesh(
+    rect: Rect,
+    rgb: [u8; 3],
+    center_alpha: u8,
+    edge_alpha: u8,
+    corner_alpha: u8,
+) -> Mesh {
+    let mut mesh = Mesh::default();
+    let [r, g, b] = rgb;
+    let col = |a: u8| Color32::from_rgba_unmultiplied(r, g, b, a);
+    let v = |x: f32, y: f32, a: u8| egui::epaint::Vertex {
+        pos: Pos2::new(x, y),
+        uv: egui::epaint::WHITE_UV,
+        color: col(a),
+    };
+
+    let h_pad = (rect.width() * 0.16).clamp(32.0, 220.0).min(rect.width() * 0.45);
+    let v_top_pad = (rect.height() * 0.14).clamp(24.0, 140.0).min(rect.height() * 0.4);
+    let v_bot_pad = (rect.height() * 0.18).clamp(32.0, 170.0).min(rect.height() * 0.45);
+
+    let xs = [rect.left(), rect.left() + h_pad, rect.right() - h_pad, rect.right()];
+    let ys = [rect.top(), rect.top() + v_top_pad, rect.bottom() - v_bot_pad, rect.bottom()];
+
+    let alphas = [
+        [corner_alpha, edge_alpha, edge_alpha, corner_alpha],
+        [edge_alpha, center_alpha, center_alpha, edge_alpha],
+        [edge_alpha, center_alpha, center_alpha, edge_alpha],
+        [corner_alpha, edge_alpha, edge_alpha, corner_alpha],
     ];
 
-    for (expand, alpha_frac) in rings {
-        let a = (alpha_frac * 255.0).round().clamp(2.0, 160.0) as u8;
-        let ring_rect = cover_rect.expand(expand);
-        let ring_radius = corner_radius + expand * 0.65;
-        painter.rect_filled(
-            ring_rect,
-            ring_radius,
-            Color32::from_rgba_unmultiplied(glow_color.r(), glow_color.g(), glow_color.b(), a),
-        );
+    for row in 0..4 {
+        for col_i in 0..4 {
+            mesh.vertices.push(v(xs[col_i], ys[row], alphas[row][col_i]));
+        }
     }
+    for row in 0..3_u32 {
+        for col_i in 0..3_u32 {
+            let i0 = row * 4 + col_i;
+            let i1 = i0 + 1;
+            let i2 = i0 + 4;
+            let i3 = i2 + 1;
+            mesh.indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+        }
+    }
+    mesh
+}
+
+/// Builds a multi-stop smooth vertex-interpolated bottom contrast gradient mesh.
+fn build_bottom_scrim_mesh(rect: Rect, rgb: [u8; 3], scrim_h: f32, peak_alpha: u8) -> Mesh {
+    let mut mesh = Mesh::default();
+    let [r, g, b] = rgb;
+    let col = |a: u8| Color32::from_rgba_unmultiplied(r, g, b, a);
+    let v = |x: f32, y: f32, a: u8| egui::epaint::Vertex {
+        pos: Pos2::new(x, y),
+        uv: egui::epaint::WHITE_UV,
+        color: col(a),
+    };
+
+    let y_top = (rect.bottom() - scrim_h).max(rect.top());
+    let span = (rect.bottom() - y_top).max(1.0);
+    let stops = [
+        (y_top, 0_u8),
+        (y_top + span * 0.35, ((peak_alpha as f32) * 0.22).round() as u8),
+        (y_top + span * 0.72, ((peak_alpha as f32) * 0.65).round() as u8),
+        (rect.bottom(), peak_alpha),
+    ];
+    for &(y, a) in &stops {
+        mesh.vertices.push(v(rect.left(), y, a));
+        mesh.vertices.push(v(rect.right(), y, a));
+    }
+    for row in 0..3_u32 {
+        let i0 = row * 2;
+        mesh.indices
+            .extend_from_slice(&[i0, i0 + 1, i0 + 2, i0 + 1, i0 + 3, i0 + 2]);
+    }
+    mesh
 }
 
 /// Renders a soft multi-layered drop shadow beneath a floating cover card.
@@ -265,4 +314,3 @@ pub(super) fn paint_bottom_spectrum_aura(
         ),
     ));
 }
-

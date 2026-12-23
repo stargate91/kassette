@@ -98,6 +98,42 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 app.log(format!("No online artist photo found for '{artist}'."));
             }
         }
+        ArtworkJobMsg::ArtistArtBatchProgress {
+            gen_id,
+            artist,
+            saved_path,
+            done,
+            total,
+        } => {
+            if app
+                .artist_art
+                .on_batch_progress(gen_id, &artist, saved_path, done, total)
+            {
+                app.backdrop.invalidate();
+                app.caches.hero_banner = None;
+                app.log(format!(
+                    "[{done}/{total}] Fetched artist photo for '{artist}'."
+                ));
+            }
+        }
+        ArtworkJobMsg::ArtistArtBatchDone {
+            gen_id,
+            done,
+            saved,
+            cancelled,
+        } => {
+            if app.artist_art.on_batch_done(gen_id) {
+                if cancelled {
+                    app.log(format!(
+                        "Artist photo batch fetch stopped ({saved} saved out of {done} checked)."
+                    ));
+                } else {
+                    app.log(format!(
+                        "Artist photo batch fetch complete: {saved} saved ({done} checked)."
+                    ));
+                }
+            }
+        }
         ArtworkJobMsg::AccentIconsReady {
             accent,
             rgba_64,

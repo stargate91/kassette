@@ -218,6 +218,7 @@ impl KassetteApp {
             artwork_follow_selection: false,
             artwork_fullscreen: crate::modals::artwork_fullscreen::ArtworkFullscreenState::new(
                 p.theater_layout_mode,
+                p.theater_fit_mode,
             ),
             lyrics: LyricsState::new(p.lyrics_backdrop),
             visualizers: VisualizerState::new(p.spectrum_style, p.vu_meter_style),
@@ -278,6 +279,7 @@ impl KassetteApp {
             vu_meter_style: self.visualizers.vu_meter_style,
             lyrics_backdrop: self.lyrics.backdrop,
             theater_layout_mode: self.artwork_fullscreen.layout_mode,
+            theater_fit_mode: self.artwork_fullscreen.fit_mode,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
             lastfm: self.lastfm.clone(),

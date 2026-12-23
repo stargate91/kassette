@@ -1,4 +1,4 @@
-use super::TheaterLayoutMode;
+use super::{TheaterFitMode, TheaterLayoutMode};
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::player_bar::DockTrackMeta;
@@ -73,6 +73,17 @@ pub(super) fn draw_top_bar(
             let next = !app.artwork_fullscreen.os_fullscreen;
             app.artwork_fullscreen.set_os(ctx, next);
         }
+        if app.artwork_fullscreen.theater
+            && ui
+                .selectable_label(
+                    app.artwork_fullscreen.fit_mode == TheaterFitMode::Fit,
+                    app.artwork_fullscreen.fit_mode.label(),
+                )
+                .on_hover_text("Toggle backdrop framing: Fill (portrait top-crop) or Fit (entire photo uncropped)")
+                .clicked()
+        {
+            app.artwork_fullscreen.fit_mode = app.artwork_fullscreen.fit_mode.toggled();
+        }
         if ui
             .selectable_label(app.artwork_fullscreen.theater, "Theater")
             .on_hover_text("Toggle artist backdrop slideshow and Ken Burns motion")
@@ -90,13 +101,6 @@ pub(super) fn draw_top_bar(
         {
             app.artwork_fullscreen.layout_mode = app.artwork_fullscreen.layout_mode.toggled();
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new("Double-click or press Esc to exit")
-                    .small()
-                    .color(tokens.text_muted),
-            );
-        });
     });
     request_close
 }

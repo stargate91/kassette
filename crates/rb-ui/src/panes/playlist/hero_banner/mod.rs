@@ -6,7 +6,7 @@ pub(crate) use model::HeroBannerCache;
 
 use crate::KassetteApp;
 use crate::panes::PendingAction;
-use crate::slideshow::compute_cover_uv;
+use crate::slideshow::{PORTRAIT_FOCUS_Y, compute_cover_uv_with_focus};
 use crate::theme::ThemeTokens;
 use album::draw_album_hero_banner;
 use artist::draw_artist_hero_banner;
@@ -147,7 +147,7 @@ pub(super) fn draw_hero_card_frame(
         .min_rect()
         .expand2(egui::vec2(pad_x as f32, pad_y as f32));
     let bg_shape = if let Some((bg_id, bg_size)) = backdrop_tex {
-        let uv = compute_cover_uv(bg_rect.size(), bg_size);
+        let uv = compute_cover_uv_with_focus(bg_rect.size(), bg_size, 0.5, PORTRAIT_FOCUS_Y);
         let mut img_mesh = egui::Mesh::with_texture(bg_id);
         img_mesh.add_rect_with_uv(
             bg_rect,

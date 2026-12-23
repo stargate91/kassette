@@ -1,6 +1,6 @@
 use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
 use crate::KassetteApp;
-use crate::slideshow::compute_cover_uv;
+use crate::slideshow::{PORTRAIT_FOCUS_Y, compute_cover_uv_with_focus};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
     os_image_drop_state,
@@ -171,7 +171,7 @@ fn draw_artist_card(
         .is_some_and(|p| portrait_tex.is_none() && !app.artist_art.is_image_failed(p, 256));
 
     if let Some((tex_id, native_res)) = portrait_tex {
-        let uv = compute_cover_uv(art_rect.size(), native_res);
+        let uv = compute_cover_uv_with_focus(art_rect.size(), native_res, 0.5, PORTRAIT_FOCUS_Y);
         egui::Image::new((tex_id, art_rect.size()))
             .uv(uv)
             .corner_radius(radius)

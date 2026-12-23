@@ -1,9 +1,10 @@
 use crate::KassetteApp;
 use crate::file_dialogs::open_dir_in_os;
 use crate::jobs::{
-    ArtistImageRequest, ArtistImageSender, BgJobMsg, spawn_fetch_artist_art,
-    spawn_save_artist_images, spawn_scan_artist_art_folder,
+    ArtistImageRequest, ArtistImageSender, BgJobMsg, spawn_batch_fetch_artist_art,
+    spawn_fetch_artist_art, spawn_save_artist_images, spawn_scan_artist_art_folder,
 };
+use crate::library_catalog::resolve_track_artists;
 use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use rb_core::Track;
@@ -13,6 +14,8 @@ use rb_library::artist_art::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
 const MAX_ARTIST_THUMBS: usize = 512;
@@ -95,8 +98,17 @@ pub(crate) struct ArtistArtState {
     companion_pending: HashSet<PathBuf>,
     pending_fetches: HashSet<String>,
     auto_attempted_fetches: HashSet<String>,
+    batch_gen: u64,
+    batch_cancel: Option<Arc<AtomicBool>>,
+    batch_progress: Option<(usize, usize, usize)>,
     tick: u64,
     req_tx: Option<ArtistImageSender>,
+}
+
+impl Drop for ArtistArtState {
+    fn drop(&mut self) {
+        self.cancel_batch_fetch();
+    }
 }
 
 impl Default for ArtistArtState {
@@ -119,9 +131,56 @@ impl ArtistArtState {
             companion_pending: HashSet::new(),
             pending_fetches: HashSet::new(),
             auto_attempted_fetches: HashSet::new(),
+            batch_gen: 0,
+            batch_cancel: None,
+            batch_progress: None,
             tick: 1,
             req_tx,
         }
+    }
+
+    pub(crate) fn batch_status(&self) -> Option<(usize, usize, usize)> {
+        self.batch_progress
+    }
+
+    pub(crate) fn cancel_batch_fetch(&mut self) -> bool {
+        if let Some(flag) = self.batch_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+            self.batch_progress = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn on_batch_progress(
+        &mut self,
+        gen_id: u64,
+        artist: &str,
+        saved_path: Option<PathBuf>,
+        done: usize,
+        total: usize,
+    ) -> bool {
+        if gen_id != self.batch_gen {
+            return false;
+        }
+        let prev_saved = self.batch_progress.map_or(0, |(_, _, s)| s);
+        let got_one = saved_path.is_some();
+        if let Some(path) = saved_path {
+            self.on_saved_images(artist, vec![path]);
+        }
+        let next_saved = prev_saved + usize::from(got_one);
+        self.batch_progress = Some((done, total, next_saved));
+        got_one
+    }
+
+    pub(crate) fn on_batch_done(&mut self, gen_id: u64) -> bool {
+        if gen_id != self.batch_gen {
+            return false;
+        }
+        self.batch_cancel = None;
+        self.batch_progress = None;
+        true
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -420,6 +479,51 @@ impl KassetteApp {
         spawn_fetch_artist_art(root, artist, auto, self.bg_tx.clone());
     }
 
+    pub(crate) fn trigger_batch_fetch_missing_artist_art(&mut self, auto: bool) {
+        self.artist_art.cancel_batch_fetch();
+        let targets = collect_missing_artist_art_targets(
+            &self.catalog.tracks,
+            &self.artist_art.index,
+            &self.artist_art.pending_fetches,
+            if auto {
+                Some(&self.artist_art.auto_attempted_fetches)
+            } else {
+                None
+            },
+        );
+        if targets.is_empty() {
+            if !auto {
+                self.log("All library artists already have photos.");
+            }
+            return;
+        }
+        if auto {
+            for (artist, _) in &targets {
+                let key = normalize_artist_key(artist);
+                if !key.is_empty() {
+                    self.artist_art.auto_attempted_fetches.insert(key);
+                }
+            }
+        }
+        let count = targets.len();
+        let root = self.ensure_artist_art_folder_configured();
+        self.artist_art.batch_gen = self.artist_art.batch_gen.wrapping_add(1);
+        let gen_id = self.artist_art.batch_gen;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.artist_art.batch_cancel = Some(Arc::clone(&cancel));
+        self.artist_art.batch_progress = Some((0, count, 0));
+        self.log(format!(
+            "Fetching missing artist photos for {count} artist(s) in background..."
+        ));
+        spawn_batch_fetch_artist_art(gen_id, root, targets, cancel, self.bg_tx.clone());
+    }
+
+    pub(crate) fn cancel_batch_fetch_artist_art(&mut self) {
+        if self.artist_art.cancel_batch_fetch() {
+            self.log("Stopping batch artist photo fetch...");
+        }
+    }
+
     pub(crate) fn open_artist_art_folder_in_os(&mut self) {
         let dir = self.ensure_artist_art_folder_configured();
         if let Err(e) = open_dir_in_os(&dir) {
@@ -427,6 +531,48 @@ impl KassetteApp {
             self.log(format!("Failed to open artist art folder: {e}"));
         }
     }
+}
+
+fn is_non_fetchable_artist(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed == "?"
+        || trimmed.eq_ignore_ascii_case("[Unknown Artist]")
+        || trimmed.eq_ignore_ascii_case("Various Artists")
+        || trimmed.eq_ignore_ascii_case("Various")
+}
+
+pub(crate) fn collect_missing_artist_art_targets(
+    tracks: &[Arc<Track>],
+    index: &ArtistArtIndex,
+    pending_fetches: &HashSet<String>,
+    skip_attempted: Option<&HashSet<String>>,
+) -> Vec<(String, Option<PathBuf>)> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut targets = Vec::new();
+    for t in tracks {
+        if !t.in_library {
+            continue;
+        }
+        let sample_path = (!t.is_stream()).then(|| t.path.clone());
+        for artist in resolve_track_artists(t) {
+            if is_non_fetchable_artist(&artist) {
+                continue;
+            }
+            let key = normalize_artist_key(&artist);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            if index.get(&artist).is_some() || pending_fetches.contains(&key) {
+                continue;
+            }
+            if skip_attempted.is_some_and(|set| set.contains(&key)) {
+                continue;
+            }
+            targets.push((artist, sample_path.clone()));
+        }
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -507,5 +653,38 @@ mod tests {
         }
         assert_eq!(state.large.map.len(), MAX_ARTIST_LARGE);
         assert_eq!(state.thumbs.map.len(), 40);
+    }
+
+    #[test]
+    fn collect_missing_artist_targets_deduplicates_skips_indexed_and_placeholders() {
+        let make = |id: i64, artist: &str| {
+            let mut trk = crate::library_tree::tests::make_test_track(id, artist, "Alb");
+            trk.path = PathBuf::from(format!("/music/{id}.flac"));
+            trk
+        };
+        let mut t1 = make(1, "");
+        t1.tags.set_multi("ARTIST", "Method One; ASC");
+        let t2 = make(2, "Various Artists");
+        let t3 = make(3, "Daft Punk");
+        let mut t4 = make(4, "asc");
+        t4.in_library = false;
+
+        let mut idx = ArtistArtIndex::default();
+        idx.upsert_saved_image("Daft Punk", PathBuf::from("/art/Daft Punk/artist.jpg"));
+
+        let mut attempted = HashSet::new();
+        attempted.insert(normalize_artist_key("Method One"));
+
+        let tracks = vec![Arc::new(t1), Arc::new(t2), Arc::new(t3), Arc::new(t4)];
+        let pending = HashSet::new();
+
+        let auto_targets =
+            collect_missing_artist_art_targets(&tracks, &idx, &pending, Some(&attempted));
+        let auto_names: Vec<&str> = auto_targets.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(auto_names, vec!["ASC"]);
+
+        let manual_targets = collect_missing_artist_art_targets(&tracks, &idx, &pending, None);
+        let manual_names: Vec<&str> = manual_targets.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(manual_names, vec!["Method One", "ASC"]);
     }
 }

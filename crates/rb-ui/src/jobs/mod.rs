@@ -16,8 +16,8 @@ mod ui_cache;
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
 pub(crate) use artist_backdrop::{
     ArtistImageRequest, ArtistImageSender, BackdropSource, spawn_artist_image_workers,
-    spawn_fetch_artist_art, spawn_load_backdrop, spawn_save_artist_images,
-    spawn_scan_artist_art_folder,
+    spawn_batch_fetch_artist_art, spawn_fetch_artist_art, spawn_load_backdrop,
+    spawn_save_artist_images, spawn_scan_artist_art_folder,
 };
 pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,

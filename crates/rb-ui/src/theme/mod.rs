@@ -118,6 +118,8 @@ pub struct ThemeConfig {
     pub artist_art_folder: Option<PathBuf>,
     #[serde(default)]
     pub auto_fetch_artist_art: bool,
+    #[serde(default)]
+    pub auto_fetch_artist_art_on_scan: bool,
     #[serde(default = "default_artist_slideshow_secs")]
     pub artist_slideshow_secs: u64,
     #[serde(default = "default_true")]
@@ -143,6 +145,7 @@ impl Default for ThemeConfig {
             background_image_path: None,
             artist_art_folder: None,
             auto_fetch_artist_art: false,
+            auto_fetch_artist_art_on_scan: false,
             artist_slideshow_secs: default_artist_slideshow_secs(),
             artist_fallback_to_album: true,
             background_dim: default_background_dim(),

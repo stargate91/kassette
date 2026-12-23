@@ -44,10 +44,34 @@ impl TheaterLayoutMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TheaterFitMode {
+    #[default]
+    Fill,
+    Fit,
+}
+
+impl TheaterFitMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Fill => "Fill",
+            Self::Fit => "Fit",
+        }
+    }
+
+    pub(crate) fn toggled(self) -> Self {
+        match self {
+            Self::Fill => Self::Fit,
+            Self::Fit => Self::Fill,
+        }
+    }
+}
+
 pub(crate) struct ArtworkFullscreenState {
     pub(crate) open: bool,
     pub(crate) theater: bool,
     pub(crate) layout_mode: TheaterLayoutMode,
+    pub(crate) fit_mode: TheaterFitMode,
     pub(crate) os_fullscreen: bool,
     pub(crate) prev_maximized: bool,
     theater_slideshow: ArtistSlideshowTrack,
@@ -62,16 +86,17 @@ pub(crate) struct ArtworkFullscreenState {
 
 impl Default for ArtworkFullscreenState {
     fn default() -> Self {
-        Self::new(TheaterLayoutMode::default())
+        Self::new(TheaterLayoutMode::default(), TheaterFitMode::default())
     }
 }
 
 impl ArtworkFullscreenState {
-    pub(crate) fn new(layout_mode: TheaterLayoutMode) -> Self {
+    pub(crate) fn new(layout_mode: TheaterLayoutMode, fit_mode: TheaterFitMode) -> Self {
         Self {
             open: false,
             theater: true,
             layout_mode,
+            fit_mode,
             os_fullscreen: false,
             prev_maximized: false,
             theater_slideshow: ArtistSlideshowTrack::default(),
@@ -99,8 +124,12 @@ impl ArtworkFullscreenState {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            // Re-apply Decorations(false) after Fullscreen(true) so egui-winit clears
+            // Windows MARKER_UNDECORATED_SHADOW, avoiding winit's 1px top non-client inset line.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             if self.prev_maximized {
                 self.prev_maximized = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
@@ -285,11 +314,6 @@ pub(crate) fn show_artwork_fullscreen(
 
     let mut request_close = false;
     let is_playing = app.audio.metrics.state() == PlaybackState::Playing;
-    let bass_aura = if app.theme.audio_reactive_glow && is_playing {
-        app.visualizers.spectrum_visual.bass_energy
-    } else {
-        0.0
-    };
     let spectrum_bands = app.visualizers.spectrum_visual.smoothed;
     let dock_meta = target_tid.and_then(|tid| crate::player_bar::cached_dock_meta(app, tid));
 
@@ -344,6 +368,7 @@ pub(crate) fn show_artwork_fullscreen(
                 bg_rect,
                 tokens,
                 has_theater_bg,
+                app.artwork_fullscreen.fit_mode,
                 theater_cur.as_ref(),
                 theater_prev.as_ref(),
                 theater_alpha,
@@ -376,8 +401,6 @@ pub(crate) fn show_artwork_fullscreen(
                     tex_info,
                     dock_meta.as_deref(),
                     target_track.as_ref(),
-                    glow_color,
-                    bass_aura,
                     bottom_clearance,
                 ),
                 TheaterLayoutMode::Center => draw_center_stage(
@@ -385,8 +408,6 @@ pub(crate) fn show_artwork_fullscreen(
                     bg_rect,
                     tokens,
                     tex_info,
-                    glow_color,
-                    bass_aura,
                     bottom_clearance,
                 ),
             };
@@ -422,37 +443,8 @@ pub(crate) fn show_artwork_fullscreen(
 
 #[cfg(test)]
 mod tests {
-    use super::showcase::{compute_center_art_rect, compute_showcase_layout, format_audio_badge};
+    use super::showcase::{compute_center_art_rect, compute_showcase_layout};
     use super::*;
-    use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track};
-    use std::path::PathBuf;
-
-    fn sample_track(codec: &str, sample_rate: u32, bit_depth: Option<u8>, bitrate_kbps: Option<u32>) -> Track {
-        Track {
-            id: TrackId(1),
-            path: PathBuf::from("/music/track.flac"),
-            subsong_index: None,
-            start_ms: None,
-            end_ms: None,
-            file_size: 1024,
-            modified_unix_secs: 0,
-            added_unix_secs: 0,
-            last_played_unix_secs: None,
-            in_library: true,
-            audio: AudioProperties {
-                sample_rate,
-                channels: 2,
-                bit_depth,
-                bitrate_kbps,
-                duration_ms: 180_000,
-                codec: codec.to_string(),
-            },
-            replay_gain: ReplayGainInfo::default(),
-            tags: TagMap::default(),
-            rating: None,
-            play_count: 0,
-        }
-    }
 
     #[test]
     fn showcase_layout_stays_within_small_and_large_viewports() {
@@ -471,26 +463,8 @@ mod tests {
     }
 
     #[test]
-    fn format_audio_badge_handles_lossless_and_lossy_properties() {
-        let flac = sample_track("flac", 96000, Some(24), None);
-        assert_eq!(
-            format_audio_badge(&flac).as_deref(),
-            Some("FLAC · 24-bit / 96 kHz")
-        );
-
-        let mp3 = sample_track("mp3", 44100, None, Some(320));
-        assert_eq!(
-            format_audio_badge(&mp3).as_deref(),
-            Some("MP3 · 320 kbps · 44.1 kHz")
-        );
-
-        let empty = sample_track("", 0, None, None);
-        assert_eq!(format_audio_badge(&empty), None);
-    }
-
-    #[test]
     fn hud_auto_hide_fades_after_idle_and_wakes_on_activity() {
-        let mut st = ArtworkFullscreenState::new(TheaterLayoutMode::Showcase);
+        let mut st = ArtworkFullscreenState::new(TheaterLayoutMode::Showcase, TheaterFitMode::Fill);
         let t0 = Instant::now();
         let (a0, wake0) = st.step_hud_alpha(true, Some(Pos2::new(100.0, 100.0)), false, t0);
         assert_eq!(a0, 1.0);

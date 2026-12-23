@@ -5,14 +5,16 @@ use crate::color_utils::extract_dominant_accent;
 use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_library::artist_art::{
-    ArtistArtIndex, discover_companion_artist_art_in_dir, save_artist_image_bytes,
-    save_artist_image_file,
+    ArtistArtIndex, discover_companion_artist_art_in_dir, resolve_artist_art,
+    save_artist_image_bytes, save_artist_image_file,
 };
 use rb_library::cover_art::{extract_album_art, extract_embedded_artist_art};
 use rb_services::artist_fetch;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use tracing::{debug, error, warn};
 
 #[derive(Clone)]
@@ -296,6 +298,101 @@ pub(crate) fn spawn_fetch_artist_art(
                     saved_path,
                     error,
                     auto,
+                },
+            );
+        },
+    );
+}
+
+pub(crate) fn spawn_batch_fetch_artist_art(
+    gen_id: u64,
+    root: PathBuf,
+    targets: Vec<(String, Option<PathBuf>)>,
+    cancel: Arc<AtomicBool>,
+    tx: Sender<BgJobMsg>,
+) {
+    let total = targets.len();
+    super::runtime::spawn_worker(
+        "rb-artist-batch-fetch",
+        tx,
+        move |err| {
+            warn!("Artist batch photo fetch terminated with error: {err}");
+            ArtworkJobMsg::ArtistArtBatchDone {
+                gen_id,
+                done: 0,
+                saved: 0,
+                cancelled: true,
+            }
+            .into()
+        },
+        move |tx| {
+            let disk_index = ArtistArtIndex::build(&root);
+            let mut done = 0_usize;
+            let mut saved = 0_usize;
+            let mut cancelled = false;
+
+            for (artist, sample_path) in targets {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                done += 1;
+
+                let has_local = !resolve_artist_art(
+                    &artist,
+                    sample_path.as_deref(),
+                    Some(&disk_index),
+                )
+                .is_empty();
+                let mut saved_path = None;
+                if !has_local {
+                    match artist_fetch::fetch_artist_image(&artist) {
+                        Ok(Some(bytes)) => match save_artist_image_bytes(&root, &artist, &bytes) {
+                            Ok(dest) => {
+                                saved += 1;
+                                saved_path = Some(dest);
+                            }
+                            Err(e) => {
+                                debug!("Batch save artist photo failed for '{artist}': {e}");
+                            }
+                        },
+                        Ok(None) => {}
+                        Err(e) => {
+                            debug!("Batch fetch artist photo failed for '{artist}': {e}");
+                        }
+                    }
+
+                    // Polite pacing between network lookups with fast cancel checks
+                    for _ in 0..4 {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+
+                send_bg(
+                    tx,
+                    ArtworkJobMsg::ArtistArtBatchProgress {
+                        gen_id,
+                        artist,
+                        saved_path,
+                        done,
+                        total,
+                    },
+                );
+            }
+
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+            }
+            send_bg(
+                tx,
+                ArtworkJobMsg::ArtistArtBatchDone {
+                    gen_id,
+                    done,
+                    saved,
+                    cancelled,
                 },
             );
         },

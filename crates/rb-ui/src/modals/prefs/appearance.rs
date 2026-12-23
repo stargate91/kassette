@@ -12,6 +12,7 @@ pub(super) fn show_appearance_tab(
     theme: &mut ThemeConfig,
     artist_art_dir: &std::path::Path,
     artist_art_stats: (usize, usize),
+    artist_art_batch: Option<(usize, usize, usize)>,
     tokens: &ThemeTokens,
     actions: &mut PrefActions,
 ) {
@@ -298,9 +299,36 @@ pub(super) fn show_appearance_tab(
             format!("Indexed artist entries: {with_art}")
         };
         ui.label(egui::RichText::new(summary).small().color(tokens.text_muted));
+        ui.horizontal(|ui| {
+            if let Some((done, total, saved)) = artist_art_batch {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Fetching photos: {done} / {total} ({saved} saved)..."
+                    ))
+                    .small()
+                    .color(tokens.accent),
+                );
+                if ui.small_button("Stop").clicked() {
+                    actions.cancel_artist_art_batch = true;
+                }
+            } else {
+                let all_covered = total_artists > 0 && with_art >= total_artists;
+                if ui
+                    .add_enabled(!all_covered, egui::Button::new("Fetch Missing Photos Now"))
+                    .on_hover_text("Look up and save missing artist photos in background")
+                    .clicked()
+                {
+                    actions.fetch_missing_artist_art = true;
+                }
+            }
+        });
         ui.checkbox(
             &mut theme.auto_fetch_artist_art,
             "Auto-fetch missing artist photos when playing tracks",
+        );
+        ui.checkbox(
+            &mut theme.auto_fetch_artist_art_on_scan,
+            "Auto-fetch missing artist photos after library scan",
         );
         ui.label(
             egui::RichText::new(

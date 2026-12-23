@@ -48,6 +48,7 @@ pub(crate) fn process_preferences_window(
         &app.catalog.roots,
         &artist_art_dir,
         (with_art, total_artists),
+        app.artist_art.batch_status(),
         &mut app.lastfm,
         &app.lastfm_status,
         &mut app.acoustid,
@@ -103,6 +104,12 @@ fn apply_preferences_actions(
     }
     if pref_actions.open_artist_art_folder {
         app.open_artist_art_folder_in_os();
+    }
+    if pref_actions.fetch_missing_artist_art {
+        app.trigger_batch_fetch_missing_artist_art(false);
+    }
+    if pref_actions.cancel_artist_art_batch {
+        app.cancel_batch_fetch_artist_art();
     }
     if let Some(r) = pref_actions.remove_root {
         app.catalog.roots.retain(|root| root != &r);

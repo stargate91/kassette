@@ -3,6 +3,7 @@ use std::time::Duration;
 pub fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -38,6 +39,10 @@ mod tests {
             agent.config().tls_config().provider(),
             ureq::tls::TlsProvider::NativeTls
         );
+        assert!(matches!(
+            agent.config().tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
     }
 
     #[test]

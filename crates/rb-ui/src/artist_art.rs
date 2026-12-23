@@ -1,8 +1,8 @@
 use crate::KassetteApp;
 use crate::file_dialogs::open_dir_in_os;
 use crate::jobs::{
-    BgJobMsg, spawn_fetch_artist_art, spawn_load_artist_image, spawn_save_artist_images,
-    spawn_scan_artist_art_folder,
+    ArtistImageRequest, ArtistImageSender, BgJobMsg, spawn_fetch_artist_art,
+    spawn_save_artist_images, spawn_scan_artist_art_folder,
 };
 use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
@@ -15,7 +15,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
-const MAX_ARTIST_TEXTURES: usize = 32;
+const MAX_ARTIST_THUMBS: usize = 512;
+const MAX_ARTIST_LARGE: usize = 24;
+const ARTIST_THUMB_SIDE_LIMIT: u32 = 256;
+const MAX_COMPANION_CACHE: usize = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ArtistImageKey {
@@ -28,38 +31,99 @@ struct CachedArtistTex {
     last_used: u64,
 }
 
-/// Owns the artist image folder index, async LRU texture cache, and online fetch tracking.
+struct TexCachePool {
+    map: HashMap<ArtistImageKey, CachedArtistTex>,
+    lru_order: VecDeque<(ArtistImageKey, u64)>,
+    max_entries: usize,
+}
+
+impl TexCachePool {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            lru_order: VecDeque::new(),
+            max_entries,
+        }
+    }
+
+    fn get_cached(&self, key: &ArtistImageKey) -> Option<&TextureHandle> {
+        self.map.get(key).map(|e| &e.tex)
+    }
+
+    fn touch_and_get(&mut self, key: &ArtistImageKey, tick: u64) -> Option<&TextureHandle> {
+        if let Some(entry) = self.map.get_mut(key) {
+            if entry.last_used != tick {
+                entry.last_used = tick;
+                self.lru_order.push_back((key.clone(), tick));
+                if self.lru_order.len() > self.max_entries.saturating_mul(4) {
+                    let map = &self.map;
+                    self.lru_order
+                        .retain(|(k, t)| map.get(k).is_some_and(|e| e.last_used == *t));
+                }
+            }
+            return self.map.get(key).map(|e| &e.tex);
+        }
+        None
+    }
+
+    fn insert(&mut self, key: ArtistImageKey, tex: TextureHandle, tick: u64) {
+        if self.map.len() >= self.max_entries && !self.map.contains_key(&key) {
+            evict_oldest_artist_tex(&mut self.map, &mut self.lru_order);
+        }
+        self.lru_order.push_back((key.clone(), tick));
+        self.map.insert(
+            key,
+            CachedArtistTex {
+                tex,
+                last_used: tick,
+            },
+        );
+    }
+}
+
+/// Owns the artist image folder index, async companion-art cache, split LRU texture caches,
+/// and online fetch tracking.
 pub(crate) struct ArtistArtState {
     pub(crate) index: ArtistArtIndex,
     indexed_folder: Option<PathBuf>,
     scan_gen: u64,
-    textures: HashMap<ArtistImageKey, CachedArtistTex>,
-    lru_order: VecDeque<(ArtistImageKey, u64)>,
+    thumbs: TexCachePool,
+    large: TexCachePool,
     pending: HashSet<ArtistImageKey>,
     failed: HashSet<ArtistImageKey>,
+    companion_cache: HashMap<PathBuf, ArtistArtBundle>,
+    companion_pending: HashSet<PathBuf>,
     pending_fetches: HashSet<String>,
     auto_attempted_fetches: HashSet<String>,
     tick: u64,
+    req_tx: Option<ArtistImageSender>,
 }
 
 impl Default for ArtistArtState {
     fn default() -> Self {
-        Self {
-            index: ArtistArtIndex::default(),
-            indexed_folder: None,
-            scan_gen: 0,
-            textures: HashMap::new(),
-            lru_order: VecDeque::new(),
-            pending: HashSet::new(),
-            failed: HashSet::new(),
-            pending_fetches: HashSet::new(),
-            auto_attempted_fetches: HashSet::new(),
-            tick: 1,
-        }
+        Self::new(None)
     }
 }
 
 impl ArtistArtState {
+    pub(crate) fn new(req_tx: Option<ArtistImageSender>) -> Self {
+        Self {
+            index: ArtistArtIndex::default(),
+            indexed_folder: None,
+            scan_gen: 0,
+            thumbs: TexCachePool::new(MAX_ARTIST_THUMBS),
+            large: TexCachePool::new(MAX_ARTIST_LARGE),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+            companion_cache: HashMap::new(),
+            companion_pending: HashSet::new(),
+            pending_fetches: HashSet::new(),
+            auto_attempted_fetches: HashSet::new(),
+            tick: 1,
+            req_tx,
+        }
+    }
+
     pub(crate) fn begin_frame(&mut self) {
         self.tick = self.tick.saturating_add(1);
     }
@@ -82,6 +146,8 @@ impl ArtistArtState {
     pub(crate) fn invalidate_folder_index(&mut self) {
         self.indexed_folder = None;
         self.failed.clear();
+        self.companion_cache.clear();
+        self.companion_pending.clear();
     }
 
     pub(crate) fn on_index_ready(&mut self, gen_id: u64, index: ArtistArtIndex) {
@@ -89,6 +155,16 @@ impl ArtistArtState {
             self.index = index;
             self.failed.clear();
         }
+    }
+
+    pub(crate) fn on_companion_loaded(&mut self, album_dir: PathBuf, bundle: ArtistArtBundle) {
+        self.companion_pending.remove(&album_dir);
+        if self.companion_cache.len() >= MAX_COMPANION_CACHE
+            && !self.companion_cache.contains_key(&album_dir)
+        {
+            self.companion_cache.clear();
+        }
+        self.companion_cache.insert(album_dir, bundle);
     }
 
     pub(crate) fn is_fetching(&self, artist: &str) -> bool {
@@ -136,15 +212,82 @@ impl ArtistArtState {
         resolve_artist_art(artist, track_path, Some(&self.index))
     }
 
-    pub(crate) fn resolve_for_track(&self, track: Option<&Track>) -> (Option<String>, ArtistArtBundle) {
+    /// Non-blocking portrait lookup for per-frame UI rendering: checks the in-memory index
+    /// and cached companion discovery, scheduling background `read_dir` discovery on cache miss.
+    pub(crate) fn resolve_portrait_cached(
+        &mut self,
+        artist: &str,
+        sample_track: Option<&Track>,
+    ) -> Option<PathBuf> {
+        if let Some(p) = self.index.get(artist).and_then(|b| b.primary_portrait()) {
+            return Some(p.to_path_buf());
+        }
+        let album_dir = sample_track
+            .filter(|t| !t.is_stream())
+            .and_then(|t| t.path.parent())?;
+        if let Some(comp) = self.companion_cache.get(album_dir) {
+            return comp.primary_portrait().map(Path::to_path_buf);
+        }
+        self.request_companion_discovery(album_dir);
+        None
+    }
+
+    /// Non-blocking full bundle lookup (managed folder + cached companion discovery).
+    pub(crate) fn resolve_bundle_cached(
+        &mut self,
+        artist: &str,
+        sample_track: Option<&Track>,
+    ) -> ArtistArtBundle {
+        let mut bundle = self.index.get(artist).cloned().unwrap_or_default();
+        if let Some(album_dir) = sample_track
+            .filter(|t| !t.is_stream())
+            .and_then(|t| t.path.parent())
+        {
+            if let Some(comp) = self.companion_cache.get(album_dir) {
+                bundle.merge_from(comp.clone());
+            } else {
+                self.request_companion_discovery(album_dir);
+            }
+        }
+        bundle
+    }
+
+    pub(crate) fn resolve_for_track_cached(
+        &mut self,
+        track: Option<&Track>,
+    ) -> (Option<String>, ArtistArtBundle) {
         let Some(t) = track else {
             return (None, ArtistArtBundle::default());
         };
         let Some(artist) = primary_artist_for_art(t) else {
             return (None, ArtistArtBundle::default());
         };
-        let bundle = self.resolve(&artist, Some(t));
+        let bundle = self.resolve_bundle_cached(&artist, Some(t));
         (Some(artist), bundle)
+    }
+
+    fn request_companion_discovery(&mut self, album_dir: &Path) {
+        if !self.companion_pending.contains(album_dir)
+            && let Some(ref req_tx) = self.req_tx
+        {
+            let dir_buf = album_dir.to_path_buf();
+            if req_tx
+                .send(ArtistImageRequest::DiscoverCompanion {
+                    album_dir: dir_buf.clone(),
+                })
+                .is_ok()
+            {
+                self.companion_pending.insert(dir_buf);
+            }
+        }
+    }
+
+    pub(crate) fn is_image_failed(&self, path: &Path, max_side: u32) -> bool {
+        let key = ArtistImageKey {
+            path: path.to_path_buf(),
+            max_side,
+        };
+        self.failed.contains(&key)
     }
 
     pub(crate) fn get_cached_texture(&self, path: &Path, max_side: u32) -> Option<&TextureHandle> {
@@ -152,12 +295,15 @@ impl ArtistArtState {
             path: path.to_path_buf(),
             max_side,
         };
-        self.textures.get(&key).map(|e| &e.tex)
+        if max_side <= ARTIST_THUMB_SIDE_LIMIT {
+            self.thumbs.get_cached(&key)
+        } else {
+            self.large.get_cached(&key)
+        }
     }
 
     pub(crate) fn get_or_request_image(
         &mut self,
-        bg_tx: &Sender<BgJobMsg>,
         path: &Path,
         max_side: u32,
     ) -> Option<&TextureHandle> {
@@ -165,19 +311,22 @@ impl ArtistArtState {
             path: path.to_path_buf(),
             max_side,
         };
-        if let Some(entry) = self.textures.get_mut(&key) {
-            entry.last_used = self.tick;
-            self.lru_order.push_back((key.clone(), self.tick));
-            if self.lru_order.len() > MAX_ARTIST_TEXTURES * 4 {
-                let map = &self.textures;
-                self.lru_order
-                    .retain(|(k, t)| map.get(k).is_some_and(|e| e.last_used == *t));
-            }
-            return self.textures.get(&key).map(|e| &e.tex);
+        let pool = if max_side <= ARTIST_THUMB_SIDE_LIMIT {
+            &mut self.thumbs
+        } else {
+            &mut self.large
+        };
+        if pool.touch_and_get(&key, self.tick).is_some() {
+            return pool.get_cached(&key);
         }
-        if !self.pending.contains(&key) && !self.failed.contains(&key) {
-            self.pending.insert(key.clone());
-            spawn_load_artist_image(key, bg_tx.clone());
+        if !self.pending.contains(&key)
+            && !self.failed.contains(&key)
+            && let Some(ref req_tx) = self.req_tx
+            && req_tx
+                .send(ArtistImageRequest::LoadImage(key.clone()))
+                .is_ok()
+        {
+            self.pending.insert(key);
         }
         None
     }
@@ -190,26 +339,21 @@ impl ArtistArtState {
     ) {
         self.pending.remove(&key);
         let Some(img) = image else {
-            if self.failed.len() >= 256 {
+            if self.failed.len() >= 512 {
                 self.failed.clear();
             }
             self.failed.insert(key);
             return;
         };
         self.failed.remove(&key);
-        if self.textures.len() >= MAX_ARTIST_TEXTURES && !self.textures.contains_key(&key) {
-            evict_oldest_artist_tex(&mut self.textures, &mut self.lru_order);
-        }
         let tex_name = format!("artist_art_{}_{}", key.max_side, key.path.display());
         let tex = ctx.load_texture(tex_name, img, TextureOptions::LINEAR);
-        self.lru_order.push_back((key.clone(), self.tick));
-        self.textures.insert(
-            key,
-            CachedArtistTex {
-                tex,
-                last_used: self.tick,
-            },
-        );
+        let pool = if key.max_side <= ARTIST_THUMB_SIDE_LIMIT {
+            &mut self.thumbs
+        } else {
+            &mut self.large
+        };
+        pool.insert(key, tex, self.tick);
     }
 }
 
@@ -282,5 +426,86 @@ impl KassetteApp {
             warn!("Failed to open artist art folder {}: {e}", dir.display());
             self.log(format!("Failed to open artist art folder: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap, TrackId};
+
+    #[test]
+    fn resolve_portrait_cached_uses_index_and_caches_companion_without_blocking() {
+        let mut state = ArtistArtState::default();
+        let mut tags = TagMap::new();
+        tags.set_single("ARTIST", "Boards of Canada");
+        let track = Track {
+            id: TrackId(1),
+            path: PathBuf::from("/nonexistent_music_root/Boards of Canada/Geogaddi/01.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 0,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+
+        // Cache miss returns None without blocking UI thread:
+        assert_eq!(state.resolve_portrait_cached("Boards of Canada", Some(&track)), None);
+
+        // Once companion discovery completes in background, cache returns the portrait:
+        let album_dir = track.path.parent().unwrap().to_path_buf();
+        let portrait = PathBuf::from("/nonexistent_music_root/Boards of Canada/folder.jpg");
+        state.on_companion_loaded(
+            album_dir,
+            ArtistArtBundle {
+                portraits: vec![portrait.clone()],
+                backdrops: Vec::new(),
+            },
+        );
+        assert_eq!(
+            state.resolve_portrait_cached("Boards of Canada", Some(&track)),
+            Some(portrait)
+        );
+
+        // Managed index hits immediately regardless of companion cache:
+        let managed = PathBuf::from("/artist_art/Daft Punk/artist.png");
+        state.index.upsert_saved_image("Daft Punk", managed.clone());
+        assert_eq!(state.resolve_portrait_cached("Daft Punk", None), Some(managed));
+    }
+
+    #[test]
+    fn split_lru_pools_have_high_thumb_capacity_and_separate_large_eviction() {
+        let ctx = egui::Context::default();
+        let mut state = ArtistArtState::default();
+
+        for i in 0..40_usize {
+            let key = ArtistImageKey {
+                path: PathBuf::from(format!("/art/thumb_{i}.jpg")),
+                max_side: 256,
+            };
+            let img = ColorImage::filled([2, 2], egui::Color32::WHITE);
+            state.on_image_loaded(&ctx, key, Some(img));
+        }
+        // Previously MAX_ARTIST_TEXTURES = 32 would evict thumbnails >= 32; now all 40 stay cached.
+        assert_eq!(state.thumbs.map.len(), 40);
+
+        for i in 0..(MAX_ARTIST_LARGE + 4) {
+            let key = ArtistImageKey {
+                path: PathBuf::from(format!("/art/bg_{i}.jpg")),
+                max_side: 1920,
+            };
+            let img = ColorImage::filled([2, 2], egui::Color32::BLACK);
+            state.on_image_loaded(&ctx, key, Some(img));
+        }
+        assert_eq!(state.large.map.len(), MAX_ARTIST_LARGE);
+        assert_eq!(state.thumbs.map.len(), 40);
     }
 }

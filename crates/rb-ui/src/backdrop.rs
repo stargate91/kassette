@@ -5,7 +5,6 @@ use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode};
 use crossbeam_channel::Sender;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use rb_core::{Track, TrackId};
-use rb_library::artist_art::primary_artist_for_art;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -42,7 +41,7 @@ impl BackdropState {
         ctx: &egui::Context,
         theme: &ThemeConfig,
         playing_track: Option<&Track>,
-        artist_art: &ArtistArtState,
+        artist_art: &mut ArtistArtState,
         bg_tx: &Sender<BgJobMsg>,
     ) {
         let blur_half_px = (theme.background_blur.clamp(0.0, 24.0) * 2.0).round() as u32;
@@ -78,8 +77,7 @@ impl BackdropState {
                 }
             }
             WorkspaceBackdropMode::ArtistArt => {
-                let artist_opt = playing_track.and_then(primary_artist_for_art);
-                let (_, bundle) = artist_art.resolve_for_track(playing_track);
+                let (artist_opt, bundle) = artist_art.resolve_for_track_cached(playing_track);
                 let paths = bundle.backdrop_paths().to_vec();
                 let slide_path = self
                     .slideshow

@@ -3,8 +3,8 @@ use crate::artwork_cache::ArtworkCache;
 use crate::backdrop::BackdropState;
 use crate::facets_state::FacetState;
 use crate::jobs::{
-    ScrobbleCmd, send_scrobble_cmd, spawn_artwork_workers, spawn_playlist_writer,
-    spawn_scrobble_worker,
+    ScrobbleCmd, send_scrobble_cmd, spawn_artist_image_workers, spawn_artwork_workers,
+    spawn_playlist_writer, spawn_scrobble_worker,
 };
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::library_catalog::LibraryCatalog;
@@ -153,6 +153,7 @@ impl KassetteApp {
         let (bg_tx, bg_rx) = unbounded();
         let art_tx = spawn_artwork_workers(db_path.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
+        let artist_art_tx = spawn_artist_image_workers(bg_tx.clone());
         let (db_writer_tx, db_writer_join) =
             spawn_playlist_writer(db_path.clone(), bg_tx.clone());
         let (scrobble_tx, scrobble_join) =
@@ -208,14 +209,16 @@ impl KassetteApp {
             pending_icon_accent: None,
             adaptive_accent_rgb: None,
             backdrop: BackdropState::default(),
-            artist_art: crate::artist_art::ArtistArtState::default(),
+            artist_art: crate::artist_art::ArtistArtState::new(Some(artist_art_tx)),
             backdrop_rendered: false,
             seeking_ms: None,
             last_live_seek: now,
             last_live_seek_ms: 0,
             artwork_cache,
             artwork_follow_selection: false,
-            artwork_fullscreen: crate::modals::artwork_fullscreen::ArtworkFullscreenState::default(),
+            artwork_fullscreen: crate::modals::artwork_fullscreen::ArtworkFullscreenState::new(
+                p.theater_layout_mode,
+            ),
             lyrics: LyricsState::new(p.lyrics_backdrop),
             visualizers: VisualizerState::new(p.spectrum_style, p.vu_meter_style),
             mini_deck: MiniDeckState::default(),
@@ -274,6 +277,7 @@ impl KassetteApp {
             spectrum_style: self.visualizers.spectrum_style,
             vu_meter_style: self.visualizers.vu_meter_style,
             lyrics_backdrop: self.lyrics.backdrop,
+            theater_layout_mode: self.artwork_fullscreen.layout_mode,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
             lastfm: self.lastfm.clone(),

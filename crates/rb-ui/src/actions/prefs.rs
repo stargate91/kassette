@@ -27,10 +27,10 @@ pub(crate) fn process_preferences_window(
     };
     app.ensure_album_cards();
     let artist_art_dir = app.effective_artist_art_folder();
-    let total_artists = app.views.artist_cards.len();
+    let total_artists = app.views.track_artist_cards.len();
     let with_art = if total_artists > 0 {
         app.views
-            .artist_cards
+            .track_artist_cards
             .iter()
             .filter(|c| app.artist_art.index.get(&c.artist).is_some())
             .count()

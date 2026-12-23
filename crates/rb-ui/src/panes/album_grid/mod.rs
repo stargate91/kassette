@@ -52,7 +52,7 @@ pub(crate) fn show_album_grid(
                         }
                     });
             }
-            GridEntityMode::Artists => {
+            GridEntityMode::AlbumArtists | GridEntityMode::Artists => {
                 egui::ComboBox::from_id_salt("artist_grid_sort")
                     .selected_text(app.browser.artist_grid_sort.label())
                     .width(130.0)
@@ -99,7 +99,10 @@ pub(crate) fn show_album_grid(
 
         let count_lbl = match app.browser.grid_mode {
             GridEntityMode::Albums => format!("{} albums", app.views.album_cards.data.len()),
-            GridEntityMode::Artists => format!("{} artists", app.views.artist_cards.len()),
+            GridEntityMode::AlbumArtists => {
+                format!("{} album artists", app.views.artist_cards.len())
+            }
+            GridEntityMode::Artists => format!("{} artists", app.views.track_artist_cards.len()),
         };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(count_lbl).small().color(tokens.text_muted));
@@ -109,7 +112,9 @@ pub(crate) fn show_album_grid(
 
     match app.browser.grid_mode {
         GridEntityMode::Albums => albums::render_album_cards_grid(app, action, tokens, ui),
-        GridEntityMode::Artists => artists::render_artist_cards_grid(app, action, tokens, ui),
+        GridEntityMode::AlbumArtists | GridEntityMode::Artists => {
+            artists::render_artist_cards_grid(app, action, tokens, ui)
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::album_cards::track_matches_album_filter_with_buf;
+use crate::album_cards::{track_matches_album_filter_with_buf, track_matches_track_artist};
 use crate::facets_state::FacetState;
 use crate::library_catalog::LibraryCatalog;
 use crate::playback_order::{
@@ -43,6 +43,7 @@ pub(crate) struct PlaylistWorkspace {
     pub(crate) cached_autoplaylist_queries: HashMap<PlaylistId, (String, Option<QueryExpr>)>,
     pub(crate) pending_filter_at: Option<Instant>,
     pub(crate) album_filter: Option<(String, Option<String>)>,
+    pub(crate) album_filter_by_track_artist: bool,
     pub(crate) library_node_filter: Option<(String, Arc<HashSet<TrackId>>)>,
 
     pub(crate) group_by_album: bool,
@@ -78,6 +79,7 @@ impl PlaylistWorkspace {
             cached_autoplaylist_queries: HashMap::new(),
             pending_filter_at: None,
             album_filter: None,
+            album_filter_by_track_artist: false,
             library_node_filter: None,
             group_by_album,
             collapsed_album_groups,
@@ -101,6 +103,7 @@ impl PlaylistWorkspace {
 
     pub(crate) fn clear_browse_filters(&mut self) {
         self.album_filter = None;
+        self.album_filter_by_track_artist = false;
         self.library_node_filter = None;
     }
 
@@ -278,6 +281,7 @@ impl PlaylistWorkspace {
         };
         let facet_allow = facets.matching_ids.as_ref();
         let album_filter = self.album_filter.as_ref();
+        let by_track_artist = self.album_filter_by_track_artist;
 
         let matches_track = |t: &Track, buf: &mut String| -> bool {
             if let Some(allow) = node_filter_set
@@ -290,10 +294,15 @@ impl PlaylistWorkspace {
             {
                 return false;
             }
-            if let Some((art, alb_opt)) = album_filter
-                && !track_matches_album_filter_with_buf(t, art, alb_opt.as_deref(), buf)
-            {
-                return false;
+            if let Some((art, alb_opt)) = album_filter {
+                let matched = if by_track_artist && alb_opt.is_none() {
+                    track_matches_track_artist(t, art)
+                } else {
+                    track_matches_album_filter_with_buf(t, art, alb_opt.as_deref(), buf)
+                };
+                if !matched {
+                    return false;
+                }
             }
             if let Some(q) = query {
                 return q.matches_with_scratch(t, buf);

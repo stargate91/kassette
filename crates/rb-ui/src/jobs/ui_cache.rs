@@ -1,6 +1,6 @@
 use super::{ArtworkJobMsg, BgJobMsg, UiCacheJobMsg};
 use super::runtime::{send_bg, spawn_worker};
-use crate::album_cards::build_album_cards;
+use crate::album_cards::{build_album_cards, build_track_artist_cards};
 use crate::cassette_icon::build_cassette_icon_rgba;
 use crate::facets_state::compute_facets_for_patterns;
 use crate::library_tree::{LibraryViewMode, build_library_tree};
@@ -47,7 +47,15 @@ pub(crate) fn spawn_rebuild_album_cards(
 ) {
     spawn_worker("rb-album-cards", tx, BgJobMsg::Error, move |tx| {
         let cards = Arc::new(build_album_cards(&tracks));
-        send_bg(tx, UiCacheJobMsg::AlbumCards { gen_id, cards });
+        let track_artists = Arc::new(build_track_artist_cards(&tracks));
+        send_bg(
+            tx,
+            UiCacheJobMsg::AlbumCards {
+                gen_id,
+                cards,
+                track_artists,
+            },
+        );
     });
 }
 

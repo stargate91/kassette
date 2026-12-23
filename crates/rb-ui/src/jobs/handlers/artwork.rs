@@ -49,6 +49,9 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
         ArtworkJobMsg::ArtistImageLoaded { key, image } => {
             app.artist_art.on_image_loaded(ctx, key, image);
         }
+        ArtworkJobMsg::CompanionArtLoaded { album_dir, bundle } => {
+            app.artist_art.on_companion_loaded(album_dir, bundle);
+        }
         ArtworkJobMsg::ArtistArtIndexReady { gen_id, index } => {
             let count = index.len();
             app.artist_art.on_index_ready(gen_id, index);

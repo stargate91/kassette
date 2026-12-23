@@ -41,10 +41,12 @@ pub(crate) struct LibraryActions {
     pub(crate) reject_library_os_drop: bool,
     pub(crate) library_view_mode: Option<LibraryViewMode>,
     pub(crate) album_filter: Option<Option<(String, Option<String>)>>,
+    pub(crate) album_filter_by_track_artist: bool,
     pub(crate) library_node_filter: Option<Option<(String, Vec<TrackId>)>>,
     pub(crate) select_library_node: Option<(Option<String>, Option<TrackId>)>,
     pub(crate) play_library_tracks: Option<(Vec<TrackId>, Option<TrackId>)>,
     pub(crate) album_context: Option<(AlbumContextAction, String, Option<String>)>,
+    pub(crate) album_context_by_track_artist: bool,
     pub(crate) library_node_context: Option<(AlbumContextAction, String, Vec<TrackId>)>,
     pub(crate) facet_reset: bool,
     pub(crate) facet_pattern_change: Option<(usize, String)>,
@@ -74,6 +76,8 @@ impl LibraryActions {
                 app.clear_library_browse_filters();
             }
             app.playlist.album_filter = filter;
+            app.playlist.album_filter_by_track_artist =
+                self.album_filter_by_track_artist && app.playlist.album_filter.is_some();
             app.playlist.pending_filter_at = None;
             app.rebuild_visible_rows();
             filter_rebuilt = true;
@@ -103,7 +107,11 @@ impl LibraryActions {
             app.play_library_tracks(&ids, start_tid);
         }
         if let Some((kind, artist, album)) = self.album_context {
-            let ids = app.catalog.tracks_for_album_filter(&artist, album.as_deref());
+            let ids = if self.album_context_by_track_artist && album.is_none() {
+                app.catalog.tracks_for_track_artist(&artist)
+            } else {
+                app.catalog.tracks_for_album_filter(&artist, album.as_deref())
+            };
             let label = match &album {
                 Some(alb) => format!("{artist} - {alb}"),
                 None => artist,

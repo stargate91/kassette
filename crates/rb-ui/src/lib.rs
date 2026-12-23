@@ -338,7 +338,7 @@ impl eframe::App for KassetteApp {
             &ctx,
             &self.theme,
             playing_track_ref,
-            &self.artist_art,
+            &mut self.artist_art,
             &self.bg_tx,
         );
 

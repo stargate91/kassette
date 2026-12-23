@@ -294,17 +294,22 @@ pub fn primary_artist_for_art(track: &Track) -> Option<String> {
     }
 }
 
-/// Discovers artist portrait and fanart files located alongside the album or its parent artist directory.
-pub fn discover_companion_artist_art(track_path: &Path) -> ArtistArtBundle {
+/// Discovers artist portrait and fanart files located in `album_dir` or its parent artist directory.
+pub fn discover_companion_artist_art_in_dir(album_dir: &Path) -> ArtistArtBundle {
     let mut bundle = ArtistArtBundle::default();
-    let Some(album_dir) = track_path.parent() else {
-        return bundle;
-    };
     collect_companion_in_dir(album_dir, false, &mut bundle);
     if let Some(artist_dir) = album_dir.parent() {
         collect_companion_in_dir(artist_dir, true, &mut bundle);
     }
     bundle
+}
+
+/// Discovers artist portrait and fanart files located alongside the album or its parent artist directory.
+pub fn discover_companion_artist_art(track_path: &Path) -> ArtistArtBundle {
+    let Some(album_dir) = track_path.parent() else {
+        return ArtistArtBundle::default();
+    };
+    discover_companion_artist_art_in_dir(album_dir)
 }
 
 fn collect_companion_in_dir(dir: &Path, include_folder_portrait: bool, bundle: &mut ArtistArtBundle) {

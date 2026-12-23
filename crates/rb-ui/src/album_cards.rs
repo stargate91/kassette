@@ -1,21 +1,24 @@
+use crate::library_catalog::{resolve_library_artists, resolve_track_artists};
 use rb_core::{TagMap, Track, TrackId, format_duration_ms};
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum GridEntityMode {
     #[default]
     Albums,
+    AlbumArtists,
     Artists,
 }
 
 impl GridEntityMode {
-    pub const ALL: [Self; 2] = [Self::Albums, Self::Artists];
+    pub const ALL: [Self; 3] = [Self::Albums, Self::AlbumArtists, Self::Artists];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Albums => "Albums",
+            Self::AlbumArtists => "Album Artists",
             Self::Artists => "Artists",
         }
     }
@@ -98,6 +101,7 @@ impl AlbumSortMode {
 #[derive(Clone, Debug)]
 pub(crate) struct AlbumCard {
     pub(crate) artist: String,
+    pub(crate) artists: Vec<String>,
     pub(crate) album: String,
     pub(crate) artist_lower: String,
     pub(crate) album_lower: String,
@@ -135,6 +139,7 @@ pub(crate) fn build_album_cards(tracks: &[impl Borrow<Track>]) -> Vec<AlbumCard>
         let year = t.tags.get_first("DATE").unwrap_or("");
         let entry = map.entry(key).or_insert_with(|| AlbumCard {
             artist: artist_buf.clone(),
+            artists: resolve_library_artists(t),
             album: album_str.to_string(),
             artist_lower,
             album_lower,
@@ -186,42 +191,118 @@ pub(crate) fn artist_initials(name: &str) -> String {
     }
 }
 
-/// Aggregates library `AlbumCard`s into per-artist cards (< 1 ms for typical libraries).
-pub(crate) fn build_artist_cards(album_cards: &[AlbumCard]) -> Vec<ArtistCard> {
-    let mut map: BTreeMap<String, ArtistCard> = BTreeMap::new();
-    for alb in album_cards {
-        let primary = alb
-            .artist
-            .split("; ")
-            .next()
-            .unwrap_or(&alb.artist)
-            .trim();
-        let display_name = if primary.is_empty() {
+#[allow(clippy::too_many_arguments)]
+fn accumulate_artist_entry(
+    map: &mut BTreeMap<String, ArtistCard>,
+    seen_albums: &mut HashMap<String, HashSet<String>>,
+    candidates: &[String],
+    album_lower: &str,
+    sample_track_id: TrackId,
+    track_ids: &[TrackId],
+    total_ms: u64,
+    added_max: i64,
+    play_count_sum: u32,
+) {
+    let mut seen_for_item: Vec<String> = Vec::new();
+    for raw_name in candidates {
+        let trimmed = raw_name.trim();
+        let display_name = if trimmed.is_empty() || trimmed == "?" {
             "[Unknown Artist]"
         } else {
-            primary
+            trimmed
         };
         let key = display_name.to_ascii_lowercase();
+        if seen_for_item.iter().any(|k| k == &key) {
+            continue;
+        }
+        seen_for_item.push(key.clone());
+
         let entry = map.entry(key.clone()).or_insert_with(|| ArtistCard {
             artist: display_name.to_string(),
-            artist_lower: key,
+            artist_lower: key.clone(),
             initials: artist_initials(display_name),
             album_count: 0,
-            sample_track_id: alb.sample_track_id,
+            sample_track_id,
             sample_album_track_ids: Vec::with_capacity(4),
             track_ids: Vec::new(),
             total_ms: 0,
-            added_max: alb.added_max,
+            added_max,
             play_count_sum: 0,
         });
-        entry.album_count += 1;
-        if entry.sample_album_track_ids.len() < 4 {
-            entry.sample_album_track_ids.push(alb.sample_track_id);
+        if seen_albums
+            .entry(key)
+            .or_default()
+            .insert(album_lower.to_string())
+        {
+            entry.album_count += 1;
+            if entry.sample_album_track_ids.len() < 4
+                && !entry.sample_album_track_ids.contains(&sample_track_id)
+            {
+                entry.sample_album_track_ids.push(sample_track_id);
+            }
         }
-        entry.track_ids.extend_from_slice(&alb.track_ids);
-        entry.total_ms = entry.total_ms.saturating_add(alb.total_ms);
-        entry.added_max = entry.added_max.max(alb.added_max);
-        entry.play_count_sum = entry.play_count_sum.saturating_add(alb.play_count_sum);
+        entry.track_ids.extend_from_slice(track_ids);
+        entry.total_ms = entry.total_ms.saturating_add(total_ms);
+        entry.added_max = entry.added_max.max(added_max);
+        entry.play_count_sum = entry.play_count_sum.saturating_add(play_count_sum);
+    }
+}
+
+/// Aggregates library `AlbumCard`s into per-album-artist cards (< 1 ms for typical libraries).
+pub(crate) fn build_artist_cards(album_cards: &[AlbumCard]) -> Vec<ArtistCard> {
+    let mut map: BTreeMap<String, ArtistCard> = BTreeMap::new();
+    let mut seen_albums: HashMap<String, HashSet<String>> = HashMap::new();
+    for alb in album_cards {
+        let candidates = if alb.artists.is_empty() {
+            std::slice::from_ref(&alb.artist)
+        } else {
+            alb.artists.as_slice()
+        };
+        accumulate_artist_entry(
+            &mut map,
+            &mut seen_albums,
+            candidates,
+            &alb.album_lower,
+            alb.sample_track_id,
+            &alb.track_ids,
+            alb.total_ms,
+            alb.added_max,
+            alb.play_count_sum,
+        );
+    }
+    map.into_values().collect()
+}
+
+/// Aggregates library tracks directly by track `ARTIST` (falling back to `ALBUM ARTIST` when empty).
+pub(crate) fn build_track_artist_cards(tracks: &[impl Borrow<Track>]) -> Vec<ArtistCard> {
+    let mut map: BTreeMap<String, ArtistCard> = BTreeMap::new();
+    let mut seen_albums: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut album_buf = String::with_capacity(64);
+    for t_item in tracks {
+        let t = t_item.borrow();
+        if !t.in_library {
+            continue;
+        }
+        let artists = resolve_track_artists(t);
+        album_buf.clear();
+        rb_titlefmt::resolve_field_into("album", t, &mut album_buf);
+        let album_lower = if album_buf.is_empty() {
+            "[single tracks]".to_string()
+        } else {
+            album_buf.to_ascii_lowercase()
+        };
+        let tid = [t.id];
+        accumulate_artist_entry(
+            &mut map,
+            &mut seen_albums,
+            &artists,
+            &album_lower,
+            t.id,
+            &tid,
+            t.effective_duration_ms(),
+            t.added_unix_secs,
+            t.play_count,
+        );
     }
     map.into_values().collect()
 }
@@ -276,6 +357,54 @@ pub(crate) fn track_matches_album_filter_with_buf(
         }
     }
     true
+}
+
+pub(crate) fn track_matches_track_artist(t: &Track, artist: &str) -> bool {
+    let mut found_track_artist = false;
+    for v in t.tags.get_all("ARTIST") {
+        for part in TagMap::split_multi_value_iter(v) {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                found_track_artist = true;
+                if trimmed.eq_ignore_ascii_case(artist) {
+                    return true;
+                }
+            }
+        }
+    }
+    if found_track_artist {
+        return false;
+    }
+    let mut found_album_artist = false;
+    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
+        for v in t.tags.get_all(key) {
+            for part in TagMap::split_multi_value_iter(v) {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    found_album_artist = true;
+                    if trimmed.eq_ignore_ascii_case(artist) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if found_album_artist {
+            return false;
+        }
+    }
+    artist.eq_ignore_ascii_case("[Unknown Artist]")
+}
+
+pub(crate) fn tracks_matching_track_artist(
+    tracks: &[impl Borrow<Track>],
+    artist: &str,
+) -> Vec<TrackId> {
+    tracks
+        .iter()
+        .map(Borrow::borrow)
+        .filter(|t| t.in_library && track_matches_track_artist(t, artist))
+        .map(|t| t.id)
+        .collect()
 }
 
 pub(crate) fn tracks_matching_album(
@@ -339,6 +468,83 @@ mod tests {
         assert_eq!(burial.total_ms, 360_000);
         assert_eq!(burial.play_count_sum, 7);
         assert_eq!(burial.initials, "B");
+    }
+
+    #[test]
+    fn build_artist_cards_splits_multi_value_and_preserves_comma_names() {
+        let mut t_multi = make_test_track(1, "", "Auxcast");
+        t_multi.tags.set_multi("ARTIST", "Method One; ASC; Indigo");
+        t_multi.audio.duration_ms = 3_600_000;
+
+        let mut t_semi = make_test_track(2, "Indigo; Consequence", "Auxcast");
+        t_semi.audio.duration_ms = 1_800_000;
+
+        let mut t_comma = make_test_track(3, "Tyler, The Creator", "IGOR");
+        t_comma.audio.duration_ms = 240_000;
+
+        let tracks = [t_multi, t_semi, t_comma];
+        let albums = build_album_cards(&tracks);
+        let artists = build_artist_cards(&albums);
+
+        let names: Vec<&str> = artists.iter().map(|a| a.artist.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["ASC", "Consequence", "Indigo", "Method One", "Tyler, The Creator"]
+        );
+
+        let indigo = artists.iter().find(|a| a.artist == "Indigo").unwrap();
+        assert_eq!(indigo.album_count, 1);
+        let mut indigo_ids = indigo.track_ids.clone();
+        indigo_ids.sort_by_key(|id| id.0);
+        assert_eq!(indigo_ids, vec![TrackId(1), TrackId(2)]);
+        assert_eq!(indigo.total_ms, 5_400_000);
+
+        assert_eq!(
+            tracks_matching_album(&tracks, "ASC", None),
+            vec![TrackId(1)]
+        );
+        assert_eq!(
+            tracks_matching_album(&tracks, "Indigo", None),
+            vec![TrackId(1), TrackId(2)]
+        );
+        assert_eq!(
+            tracks_matching_album(&tracks, "Tyler, The Creator", None),
+            vec![TrackId(3)]
+        );
+    }
+
+    #[test]
+    fn build_track_artist_cards_uses_track_artist_even_when_album_artist_is_various() {
+        let mut t1 = make_test_track(1, "", "Compilation");
+        t1.tags.set_single("ALBUM ARTIST", "Various Artists");
+        t1.tags.set_multi("ARTIST", "Method One; ASC");
+        t1.audio.duration_ms = 240_000;
+
+        let mut t2 = make_test_track(2, "", "Compilation");
+        t2.tags.set_single("ALBUM ARTIST", "Various Artists");
+        t2.tags.set_single("ARTIST", "Indigo");
+        t2.audio.duration_ms = 180_000;
+
+        let mut t3 = make_test_track(3, "", "Solo");
+        t3.tags.set_single("ALBUM ARTIST", "Burial");
+        t3.tags.set_single("ARTIST", "");
+        t3.audio.duration_ms = 300_000;
+
+        let tracks = [t1, t2, t3];
+        let album_cards = build_album_cards(&tracks);
+        let album_artists: Vec<String> = build_artist_cards(&album_cards)
+            .into_iter()
+            .map(|c| c.artist)
+            .collect();
+        assert_eq!(album_artists, vec!["Burial", "Various Artists"]);
+
+        let track_artists = build_track_artist_cards(&tracks);
+        let names: Vec<&str> = track_artists.iter().map(|c| c.artist.as_str()).collect();
+        assert_eq!(names, vec!["ASC", "Burial", "Indigo", "Method One"]);
+
+        assert_eq!(tracks_matching_track_artist(&tracks, "Indigo"), vec![TrackId(2)]);
+        assert_eq!(tracks_matching_track_artist(&tracks, "ASC"), vec![TrackId(1)]);
+        assert_eq!(tracks_matching_track_artist(&tracks, "Various Artists"), vec![]);
     }
 }
 

@@ -23,7 +23,7 @@ pub(super) fn draw_artist_hero_banner(
         return false;
     };
 
-    let bundle = app.artist_art.resolve(artist, Some(&first));
+    let bundle = app.artist_art.resolve_bundle_cached(artist, Some(&first));
     let portrait_path = bundle.primary_portrait().map(std::path::Path::to_path_buf);
     let backdrop_path = bundle
         .backdrop_paths()
@@ -33,7 +33,7 @@ pub(super) fn draw_artist_hero_banner(
 
     let portrait_tex = portrait_path.as_deref().and_then(|p| {
         app.artist_art
-            .get_or_request_image(&app.bg_tx, p, 256)
+            .get_or_request_image(p, 256)
             .map(|t| t.id())
     });
     let backdrop_tex = backdrop_path
@@ -41,7 +41,7 @@ pub(super) fn draw_artist_hero_banner(
         .or(portrait_path.as_deref())
         .and_then(|p| {
             app.artist_art
-                .get_or_request_image(&app.bg_tx, p, 1280)
+                .get_or_request_image(p, 1280)
                 .map(|t| (t.id(), t.resolution()))
         });
 

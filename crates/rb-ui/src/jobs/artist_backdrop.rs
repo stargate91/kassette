@@ -4,17 +4,139 @@ use crate::artist_art::ArtistImageKey;
 use crate::color_utils::extract_dominant_accent;
 use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
-use rb_library::artist_art::{ArtistArtIndex, save_artist_image_bytes, save_artist_image_file};
+use rb_library::artist_art::{
+    ArtistArtIndex, discover_companion_artist_art_in_dir, save_artist_image_bytes,
+    save_artist_image_file,
+};
 use rb_library::cover_art::{extract_album_art, extract_embedded_artist_art};
 use rb_services::artist_fetch;
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use tracing::{debug, warn};
+use std::sync::{Arc, Condvar, Mutex};
+use tracing::{debug, error, warn};
 
 #[derive(Clone)]
 pub(crate) enum BackdropSource {
     File(PathBuf),
     EmbeddedAudio(PathBuf),
     ArtistAudio { path: PathBuf, fallback_album: bool },
+}
+
+pub(crate) enum ArtistImageRequest {
+    LoadImage(ArtistImageKey),
+    DiscoverCompanion { album_dir: PathBuf },
+}
+
+struct ArtistQueueState {
+    queue: VecDeque<ArtistImageRequest>,
+    closed: bool,
+}
+
+struct ArtistQueueInner {
+    state: Mutex<ArtistQueueState>,
+    cv: Condvar,
+}
+
+pub(crate) struct ArtistImageSender {
+    inner: Arc<ArtistQueueInner>,
+}
+
+impl ArtistImageSender {
+    pub(crate) fn send(&self, req: ArtistImageRequest) -> Result<(), &'static str> {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| "artist image queue lock poisoned")?;
+        if guard.closed {
+            return Err("artist image queue closed");
+        }
+        guard.queue.push_back(req);
+        self.inner.cv.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for ArtistImageSender {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.inner.state.lock() {
+            guard.closed = true;
+            self.inner.cv.notify_all();
+        }
+    }
+}
+
+/// Spawns a bounded LIFO worker pool for artist portrait decoding and companion-art discovery
+/// so visible viewport cards are serviced first without spawning per-card OS threads.
+pub(crate) fn spawn_artist_image_workers(bg_tx: Sender<BgJobMsg>) -> ArtistImageSender {
+    let inner = Arc::new(ArtistQueueInner {
+        state: Mutex::new(ArtistQueueState {
+            queue: VecDeque::with_capacity(64),
+            closed: false,
+        }),
+        cv: Condvar::new(),
+    });
+    for idx in 0..2 {
+        let q = Arc::clone(&inner);
+        let tx = bg_tx.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name(format!("rb-artist-img-{idx}"))
+            .spawn(move || {
+                loop {
+                    let req = {
+                        let Ok(mut guard) = q.state.lock() else {
+                            error!("Artist image queue mutex poisoned in worker {idx}; exiting");
+                            break;
+                        };
+                        while guard.queue.is_empty() && !guard.closed {
+                            guard = match q.cv.wait(guard) {
+                                Ok(g) => g,
+                                Err(e) => {
+                                    error!(
+                                        "Artist image queue condvar mutex poisoned in worker {idx}: {e}"
+                                    );
+                                    return;
+                                }
+                            };
+                        }
+                        if guard.closed {
+                            break;
+                        }
+                        // Pop from back (LIFO) so currently visible cards decode before scrolled-past ones.
+                        guard.queue.pop_back()
+                    };
+                    let Some(req) = req else { continue };
+                    match req {
+                        ArtistImageRequest::LoadImage(key) => {
+                            let image = std::fs::read(&key.path)
+                                .ok()
+                                .and_then(|bytes| decode_artist_image_bytes(&bytes, key.max_side));
+                            if tx
+                                .send(ArtworkJobMsg::ArtistImageLoaded { key, image }.into())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        ArtistImageRequest::DiscoverCompanion { album_dir } => {
+                            let bundle = discover_companion_artist_art_in_dir(&album_dir);
+                            if tx
+                                .send(
+                                    ArtworkJobMsg::CompanionArtLoaded { album_dir, bundle }.into(),
+                                )
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+        {
+            error!("Failed to spawn artist image worker thread {idx}: {e}");
+        }
+    }
+    ArtistImageSender { inner }
 }
 
 pub(crate) fn spawn_load_backdrop(
@@ -81,21 +203,6 @@ pub(crate) fn spawn_load_backdrop(
         })
     {
         warn!("Failed to spawn backdrop loader thread: {e}");
-    }
-}
-
-pub(crate) fn spawn_load_artist_image(key: ArtistImageKey, tx: Sender<BgJobMsg>) {
-    if let Err(e) = std::thread::Builder::new()
-        .name("rb-artist-img".into())
-        .spawn(move || {
-            let image = std::fs::read(&key.path)
-                .ok()
-                .and_then(|bytes| decode_backdrop_bytes(&bytes, 0.0, key.max_side).ok())
-                .map(|(img, _)| img);
-            send_bg(&tx, ArtworkJobMsg::ArtistImageLoaded { key, image });
-        })
-    {
-        warn!("Failed to spawn artist image loader thread: {e}");
     }
 }
 
@@ -195,6 +302,27 @@ pub(crate) fn spawn_fetch_artist_art(
     );
 }
 
+fn decode_artist_image_bytes(bytes: &[u8], max_side: u32) -> Option<ColorImage> {
+    let decoded = match image::load_from_memory(bytes) {
+        Ok(img) => img,
+        Err(e) => {
+            debug!("Failed to decode artist image: {e}");
+            return None;
+        }
+    };
+    let cap = max_side.max(64);
+    let scaled = if decoded.width() > cap || decoded.height() > cap {
+        decoded.thumbnail(cap, cap)
+    } else {
+        decoded
+    };
+    let rgba = scaled.to_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
 fn decode_backdrop_bytes(
     bytes: &[u8],
     blur_px: f32,
@@ -234,4 +362,3 @@ fn decode_backdrop_bytes(
     );
     Ok((color_img, accent_rgb))
 }
-

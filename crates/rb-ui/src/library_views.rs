@@ -1,6 +1,6 @@
 use crate::album_cards::{
     AlbumCard, AlbumSortMode, ArtistCard, ArtistSortMode, GridEntityMode, build_album_cards,
-    build_artist_cards,
+    build_artist_cards, build_track_artist_cards,
 };
 use crate::jobs::{
     BgJobMsg, spawn_rebuild_album_cards, spawn_rebuild_album_tree, spawn_rebuild_insights,
@@ -118,6 +118,7 @@ pub(crate) struct LibraryViewCaches {
     pub(crate) album_tree: AsyncViewSlot<Vec<LibraryTreeNode>>,
     pub(crate) album_cards: AsyncViewSlot<Vec<AlbumCard>>,
     pub(crate) artist_cards: Arc<Vec<ArtistCard>>,
+    pub(crate) track_artist_cards: Arc<Vec<ArtistCard>>,
     pub(crate) insights: AsyncViewSlot<ListeningInsights>,
     pub(crate) insights_range: InsightRange,
     pub(crate) facets_dirty: bool,
@@ -153,9 +154,15 @@ impl LibraryViewCaches {
         self.album_tree.on_ready(gen_id, nodes);
     }
 
-    pub(crate) fn on_album_cards_ready(&mut self, gen_id: u64, cards: Arc<Vec<AlbumCard>>) {
+    pub(crate) fn on_album_cards_ready(
+        &mut self,
+        gen_id: u64,
+        cards: Arc<Vec<AlbumCard>>,
+        track_artists: Arc<Vec<ArtistCard>>,
+    ) {
         if self.album_cards.on_ready(gen_id, Arc::clone(&cards)) {
             self.artist_cards = Arc::new(build_artist_cards(&cards));
+            self.track_artist_cards = track_artists;
         }
     }
 
@@ -199,6 +206,7 @@ impl LibraryViewCaches {
         if catalog.tracks.len() <= 1000 {
             let albums = build_album_cards(&catalog.tracks);
             self.artist_cards = Arc::new(build_artist_cards(&albums));
+            self.track_artist_cards = Arc::new(build_track_artist_cards(&catalog.tracks));
             self.album_cards.finish_sync(albums);
         } else {
             let gen_id = self.album_cards.begin_async();

@@ -1,0 +1,519 @@
+mod backdrop;
+mod hud;
+mod showcase;
+
+use crate::KassetteApp;
+use crate::artist_art::ArtistArtState;
+use crate::panes::artwork::resolve_artwork_target_tid;
+use crate::slideshow::{ArtistSlideshowTrack, crossfade_alpha};
+use crate::theme::ThemeTokens;
+use backdrop::{paint_backdrop_and_atmosphere, paint_bottom_spectrum_aura};
+use eframe::egui::{self, Color32, Pos2, Sense, TextureHandle, Vec2};
+use hud::{HudTitle, compute_hud_geometry, draw_synced_lyric_pill, draw_top_bar, draw_transport_hud};
+use rb_core::{PlaybackState, Track, TrackId};
+use serde::{Deserialize, Serialize};
+use showcase::{draw_center_stage, draw_showcase_stage};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const THEATER_CROSSFADE_SECS: f32 = 0.9;
+const HUD_IDLE_HIDE_SECS: f32 = 2.5;
+const HUD_FADE_OUT_SECS: f32 = 0.35;
+const HUD_FADE_IN_SECS: f32 = 0.15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TheaterLayoutMode {
+    #[default]
+    Showcase,
+    Center,
+}
+
+impl TheaterLayoutMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Showcase => "Showcase",
+            Self::Center => "Center",
+        }
+    }
+
+    pub(crate) fn toggled(self) -> Self {
+        match self {
+            Self::Showcase => Self::Center,
+            Self::Center => Self::Showcase,
+        }
+    }
+}
+
+pub(crate) struct ArtworkFullscreenState {
+    pub(crate) open: bool,
+    pub(crate) theater: bool,
+    pub(crate) layout_mode: TheaterLayoutMode,
+    pub(crate) os_fullscreen: bool,
+    pub(crate) prev_maximized: bool,
+    theater_slideshow: ArtistSlideshowTrack,
+    theater_shown_path: Option<PathBuf>,
+    theater_prev_tex: Option<TextureHandle>,
+    theater_fade_started: Option<Instant>,
+    last_activity_at: Instant,
+    last_pointer_pos: Option<Pos2>,
+    hud_alpha: f32,
+    last_hud_frame_at: Option<Instant>,
+}
+
+impl Default for ArtworkFullscreenState {
+    fn default() -> Self {
+        Self::new(TheaterLayoutMode::default())
+    }
+}
+
+impl ArtworkFullscreenState {
+    pub(crate) fn new(layout_mode: TheaterLayoutMode) -> Self {
+        Self {
+            open: false,
+            theater: true,
+            layout_mode,
+            os_fullscreen: false,
+            prev_maximized: false,
+            theater_slideshow: ArtistSlideshowTrack::default(),
+            theater_shown_path: None,
+            theater_prev_tex: None,
+            theater_fade_started: None,
+            last_activity_at: Instant::now(),
+            last_pointer_pos: None,
+            hud_alpha: 1.0,
+            last_hud_frame_at: None,
+        }
+    }
+
+    pub(crate) fn set_os(&mut self, ctx: &egui::Context, enable: bool) {
+        if self.os_fullscreen == enable {
+            return;
+        }
+        self.os_fullscreen = enable;
+        if enable {
+            let was_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            self.prev_maximized = was_max;
+            if was_max {
+                // On Windows, winit's WM_NCCALCSIZE clamps an undecorated maximized window
+                // to rcWork (excluding the taskbar), leaving an unpainted bottom strip in fullscreen.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if self.prev_maximized {
+                self.prev_maximized = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
+    }
+
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.set_os(ctx, false);
+        self.theater_prev_tex = None;
+        self.theater_fade_started = None;
+        self.hud_alpha = 1.0;
+        self.last_hud_frame_at = None;
+    }
+
+    /// Updates auto-hide state and returns `(current_hud_alpha, optional_next_wakeup_delay)`.
+    pub(crate) fn step_hud_alpha(
+        &mut self,
+        can_auto_hide: bool,
+        pointer_pos: Option<Pos2>,
+        any_input_event: bool,
+        now: Instant,
+    ) -> (f32, Option<Duration>) {
+        if self.last_hud_frame_at.is_none() {
+            self.last_activity_at = now;
+            self.hud_alpha = 1.0;
+        }
+        let pointer_moved = match (pointer_pos, self.last_pointer_pos) {
+            (Some(cur), Some(prev)) => cur.distance_sq(prev) > 1.5,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if pointer_moved {
+            self.last_pointer_pos = pointer_pos;
+        }
+        if pointer_moved || any_input_event || !can_auto_hide {
+            self.last_activity_at = now;
+        }
+
+        let elapsed = now
+            .saturating_duration_since(self.last_activity_at)
+            .as_secs_f32();
+        let should_hide = can_auto_hide && elapsed >= HUD_IDLE_HIDE_SECS;
+
+        let dt = self
+            .last_hud_frame_at
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32().clamp(0.001, 0.1))
+            .unwrap_or(1.0 / 60.0);
+        self.last_hud_frame_at = Some(now);
+
+        let target = if should_hide { 0.0 } else { 1.0 };
+        if (self.hud_alpha - target).abs() > 0.001 {
+            let rate = if should_hide {
+                1.0 / HUD_FADE_OUT_SECS
+            } else {
+                1.0 / HUD_FADE_IN_SECS
+            };
+            if target > self.hud_alpha {
+                self.hud_alpha = (self.hud_alpha + dt * rate).min(1.0);
+            } else {
+                self.hud_alpha = (self.hud_alpha - dt * rate).max(0.0);
+            }
+            return (self.hud_alpha, Some(Duration::ZERO));
+        }
+        self.hud_alpha = target;
+
+        if can_auto_hide && !should_hide {
+            let remaining = (HUD_IDLE_HIDE_SECS - elapsed).max(0.02);
+            return (self.hud_alpha, Some(Duration::from_secs_f32(remaining)));
+        }
+        (self.hud_alpha, None)
+    }
+
+    /// Updates and returns `(current_texture, prev_texture, crossfade_alpha)` for fullscreen Theater mode.
+    fn sync_theater_slides(
+        &mut self,
+        ctx: &egui::Context,
+        track: Option<&Track>,
+        slideshow_secs: u64,
+        artist_art: &mut ArtistArtState,
+    ) -> (Option<TextureHandle>, Option<TextureHandle>, f32) {
+        let (artist_opt, bundle) = artist_art.resolve_for_track_cached(track);
+        let slides = bundle.backdrop_paths().to_vec();
+        let interval_secs = slideshow_secs.max(12);
+        let target_path = self
+            .theater_slideshow
+            .sync(ctx, artist_opt, slides, interval_secs)
+            .map(std::path::Path::to_path_buf);
+
+        let cur_tex = target_path
+            .as_deref()
+            .and_then(|p| artist_art.get_or_request_image(p, 1920).cloned());
+
+        if let (Some(target), Some(_)) = (&target_path, &cur_tex)
+            && self.theater_shown_path.as_ref() != Some(target)
+        {
+            if let Some(prev_p) = self.theater_shown_path.as_deref() {
+                self.theater_prev_tex = artist_art.get_cached_texture(prev_p, 1920).cloned();
+                self.theater_fade_started = self.theater_prev_tex.as_ref().map(|_| Instant::now());
+            }
+            self.theater_shown_path = Some(target.clone());
+        } else if target_path.is_none() {
+            self.theater_shown_path = None;
+            self.theater_prev_tex = None;
+            self.theater_fade_started = None;
+        }
+
+        let alpha = crossfade_alpha(self.theater_fade_started, THEATER_CROSSFADE_SECS);
+        if alpha >= 1.0 {
+            self.theater_prev_tex = None;
+            self.theater_fade_started = None;
+        } else if self.theater_prev_tex.is_some() {
+            ctx.request_repaint();
+        }
+
+        (cur_tex, self.theater_prev_tex.clone(), alpha)
+    }
+}
+
+fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
+    if !app.lyrics.is_synced || app.lyrics.track_id != Some(tid) {
+        return None;
+    }
+    app.lyrics
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.timestamp_ms.is_some_and(|ts| ts <= pos_ms) && !line.text.trim().is_empty())
+        .map(|line| line.text.trim())
+}
+
+pub(crate) fn show_artwork_fullscreen(
+    app: &mut KassetteApp,
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+) {
+    if !app.artwork_fullscreen.open {
+        return;
+    }
+
+    let screen = ctx.content_rect();
+    let target_tid = resolve_artwork_target_tid(app);
+    let target_track = target_tid.and_then(|tid| app.get_track(tid).cloned());
+
+    let mut thumb_accent: Option<[u8; 3]> = None;
+    let tex_info = target_tid.and_then(|tid| {
+        target_track.as_ref().and_then(|t| {
+            let mut cache = app.artwork_cache.borrow_mut();
+            let thumb = cache.get_or_request_thumb_for_track(t);
+            thumb_accent = thumb.and_then(|(_, rgb)| rgb);
+            cache
+                .get_or_request_full_with_size(tid, &t.path)
+                .or_else(|| thumb.map(|(id, _)| (id, Vec2::splat(144.0))))
+        })
+    });
+    let glow_color = thumb_accent
+        .or(app.backdrop.background_accent_rgb)
+        .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+        .unwrap_or(tokens.accent);
+
+    let (theater_cur, theater_prev, theater_alpha) = if app.artwork_fullscreen.theater {
+        app.artwork_fullscreen.sync_theater_slides(
+            ctx,
+            target_track.as_ref(),
+            app.theme.artist_slideshow_secs,
+            &mut app.artist_art,
+        )
+    } else {
+        (None, None, 1.0)
+    };
+    let dur_ms = app.audio.metrics.duration_ms().max(1);
+    let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+    let lyric_line = if app.artwork_fullscreen.theater {
+        app.playback
+            .playing_track_id
+            .and_then(|ptid| active_synced_lyric_line(app, ptid, live_ms))
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    let mut request_close = false;
+    let is_playing = app.audio.metrics.state() == PlaybackState::Playing;
+    let bass_aura = if app.theme.audio_reactive_glow && is_playing {
+        app.visualizers.spectrum_visual.bass_energy
+    } else {
+        0.0
+    };
+    let spectrum_bands = app.visualizers.spectrum_visual.smoothed;
+    let dock_meta = target_tid.and_then(|tid| crate::player_bar::cached_dock_meta(app, tid));
+
+    let layout_mode = app.artwork_fullscreen.layout_mode;
+    let geom = compute_hud_geometry(screen, layout_mode);
+    let (pointer_pos, any_input_event) = ctx.input(|i| {
+        let pos = i.pointer.latest_pos();
+        let active_evt = i.pointer.any_click()
+            || i.pointer.any_pressed()
+            || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }));
+        (pos, active_evt)
+    });
+    let pointer_on_hud = pointer_pos
+        .is_some_and(|p| geom.top_bar_rect.contains(p) || geom.hud_rect.contains(p));
+    let can_auto_hide = is_playing && app.seeking_ms.is_none() && !pointer_on_hud;
+    let (hud_alpha, next_wakeup) = app.artwork_fullscreen.step_hud_alpha(
+        can_auto_hide,
+        pointer_pos,
+        any_input_event,
+        Instant::now(),
+    );
+    if let Some(delay) = next_wakeup {
+        if delay.is_zero() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    egui::Area::new(egui::Id::unique("kassette_artwork_fullscreen"))
+        .fixed_pos(screen.min)
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (bg_rect, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            let time_secs = if is_playing {
+                ctx.input(|i| i.time)
+            } else {
+                0.0
+            };
+            let theater_fallback = if app.artwork_fullscreen.theater && theater_cur.is_none() {
+                app.backdrop.texture.clone()
+            } else {
+                None
+            };
+            let has_theater_bg = app.artwork_fullscreen.theater
+                && (theater_cur.is_some() || theater_fallback.is_some());
+
+            let is_showcase = layout_mode == TheaterLayoutMode::Showcase;
+            paint_backdrop_and_atmosphere(
+                ui,
+                bg_rect,
+                tokens,
+                has_theater_bg,
+                theater_cur.as_ref(),
+                theater_prev.as_ref(),
+                theater_alpha,
+                theater_fallback.as_ref(),
+                time_secs,
+                is_showcase,
+            );
+            paint_bottom_spectrum_aura(ui.painter(), bg_rect, &spectrum_bands, glow_color);
+
+            if has_theater_bg && is_playing {
+                ctx.request_repaint();
+            }
+            if bg_resp.double_clicked() {
+                request_close = true;
+            }
+
+            if draw_top_bar(app, ctx, ui, geom.top_bar_rect, tokens, hud_alpha) {
+                request_close = true;
+            }
+
+            let effective_hud_space = (geom.hud_height + 18.0) * hud_alpha;
+            let lyric_space = if lyric_line.is_some() { 38.0 } else { 0.0 };
+            let bottom_clearance = effective_hud_space + lyric_space;
+
+            let art_double_clicked = match layout_mode {
+                TheaterLayoutMode::Showcase => draw_showcase_stage(
+                    ui,
+                    bg_rect,
+                    tokens,
+                    tex_info,
+                    dock_meta.as_deref(),
+                    target_track.as_ref(),
+                    glow_color,
+                    bass_aura,
+                    bottom_clearance,
+                ),
+                TheaterLayoutMode::Center => draw_center_stage(
+                    ui,
+                    bg_rect,
+                    tokens,
+                    tex_info,
+                    glow_color,
+                    bass_aura,
+                    bottom_clearance,
+                ),
+            };
+            if art_double_clicked {
+                request_close = true;
+            }
+
+            if let Some(ref line_text) = lyric_line {
+                let lyric_y = bg_rect.bottom() - effective_hud_space - 22.0;
+                draw_synced_lyric_pill(ui, bg_rect, tokens, line_text, lyric_y);
+            }
+
+            let hud_title = if layout_mode == TheaterLayoutMode::Center {
+                HudTitle::Show(dock_meta.as_deref())
+            } else {
+                HudTitle::Hidden
+            };
+            draw_transport_hud(
+                app,
+                ui,
+                geom.hud_rect,
+                tokens,
+                hud_title,
+                is_playing,
+                hud_alpha,
+            );
+        });
+
+    if request_close {
+        app.artwork_fullscreen.close(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::showcase::{compute_center_art_rect, compute_showcase_layout, format_audio_badge};
+    use super::*;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track};
+    use std::path::PathBuf;
+
+    fn sample_track(codec: &str, sample_rate: u32, bit_depth: Option<u8>, bitrate_kbps: Option<u32>) -> Track {
+        Track {
+            id: TrackId(1),
+            path: PathBuf::from("/music/track.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 1024,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            in_library: true,
+            audio: AudioProperties {
+                sample_rate,
+                channels: 2,
+                bit_depth,
+                bitrate_kbps,
+                duration_ms: 180_000,
+                codec: codec.to_string(),
+            },
+            replay_gain: ReplayGainInfo::default(),
+            tags: TagMap::default(),
+            rating: None,
+            play_count: 0,
+        }
+    }
+
+    #[test]
+    fn showcase_layout_stays_within_small_and_large_viewports() {
+        for (w, h) in [(800.0_f32, 600.0_f32), (1920.0, 1080.0)] {
+            let bg = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let layout = compute_showcase_layout(bg, Vec2::new(1000.0, 1000.0), 120.0);
+            assert!(layout.cover_rect.left() >= bg.left());
+            assert!(layout.cover_rect.bottom() <= bg.bottom());
+            assert!(layout.meta_rect.left() > layout.cover_rect.right());
+            assert!(layout.meta_rect.right() <= bg.right());
+
+            let center = compute_center_art_rect(bg, Vec2::new(1000.0, 1000.0), 150.0);
+            assert!(center.left() >= bg.left() && center.right() <= bg.right());
+            assert!(center.top() >= bg.top() && center.bottom() <= bg.bottom());
+        }
+    }
+
+    #[test]
+    fn format_audio_badge_handles_lossless_and_lossy_properties() {
+        let flac = sample_track("flac", 96000, Some(24), None);
+        assert_eq!(
+            format_audio_badge(&flac).as_deref(),
+            Some("FLAC · 24-bit / 96 kHz")
+        );
+
+        let mp3 = sample_track("mp3", 44100, None, Some(320));
+        assert_eq!(
+            format_audio_badge(&mp3).as_deref(),
+            Some("MP3 · 320 kbps · 44.1 kHz")
+        );
+
+        let empty = sample_track("", 0, None, None);
+        assert_eq!(format_audio_badge(&empty), None);
+    }
+
+    #[test]
+    fn hud_auto_hide_fades_after_idle_and_wakes_on_activity() {
+        let mut st = ArtworkFullscreenState::new(TheaterLayoutMode::Showcase);
+        let t0 = Instant::now();
+        let (a0, wake0) = st.step_hud_alpha(true, Some(Pos2::new(100.0, 100.0)), false, t0);
+        assert_eq!(a0, 1.0);
+        assert!(wake0.is_some());
+
+        // Still before 2.5s threshold -> stays visible
+        let t1 = t0 + Duration::from_secs_f32(1.5);
+        let (a1, _) = st.step_hud_alpha(true, Some(Pos2::new(100.0, 100.0)), false, t1);
+        assert_eq!(a1, 1.0);
+
+        // After 2.5s idle -> begins fading out
+        let mut t = t0 + Duration::from_secs_f32(2.6);
+        for _ in 0..20 {
+            t += Duration::from_millis(30);
+            st.step_hud_alpha(true, Some(Pos2::new(100.0, 100.0)), false, t);
+        }
+        assert!(st.hud_alpha < 0.05, "expected HUD faded out, got {}", st.hud_alpha);
+
+        // Pointer movement or pause wakes HUD immediately back toward 1.0
+        for _ in 0..20 {
+            t += Duration::from_millis(20);
+            st.step_hud_alpha(false, Some(Pos2::new(120.0, 100.0)), false, t);
+        }
+        assert!(st.hud_alpha > 0.95, "expected HUD visible on wakeup, got {}", st.hud_alpha);
+    }
+}

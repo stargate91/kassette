@@ -1,4 +1,4 @@
-use crate::album_cards::AlbumCard;
+use crate::album_cards::{AlbumCard, ArtistCard};
 use crate::artist_art::ArtistImageKey;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
@@ -6,7 +6,7 @@ use crate::library_tree::LibraryTreeNode;
 use egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
-use rb_library::artist_art::ArtistArtIndex;
+use rb_library::artist_art::{ArtistArtBundle, ArtistArtIndex};
 use rb_services::insights::ListeningInsights;
 use rb_services::lyrics::LyricLine;
 use rb_services::musicbrainz::MbReleaseCandidate;
@@ -58,6 +58,10 @@ pub(crate) enum ArtworkJobMsg {
     ArtistImageLoaded {
         key: ArtistImageKey,
         image: Option<ColorImage>,
+    },
+    CompanionArtLoaded {
+        album_dir: PathBuf,
+        bundle: ArtistArtBundle,
     },
     ArtistArtIndexReady {
         gen_id: u64,
@@ -157,6 +161,7 @@ pub(crate) enum UiCacheJobMsg {
     AlbumCards {
         gen_id: u64,
         cards: Arc<Vec<AlbumCard>>,
+        track_artists: Arc<Vec<ArtistCard>>,
     },
     Insights {
         gen_id: u64,

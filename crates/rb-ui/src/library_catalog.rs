@@ -1,4 +1,4 @@
-use crate::album_cards::tracks_matching_album;
+use crate::album_cards::{tracks_matching_album, tracks_matching_track_artist};
 use crate::cell_cache::CellCache;
 use rb_core::{TagMap, Track, TrackId};
 use rb_titlefmt::{StyledSpan, TitleFormat};
@@ -177,6 +177,10 @@ impl LibraryCatalog {
         tracks_matching_album(&self.tracks, artist, album)
     }
 
+    pub(crate) fn tracks_for_track_artist(&self, artist: &str) -> Vec<TrackId> {
+        tracks_matching_track_artist(&self.tracks, artist)
+    }
+
     pub(crate) fn apply_rating_in_memory(&mut self, ids: &[TrackId], rating: Option<u8>) {
         for &tid in ids {
             if let Some(&idx) = self.track_index.get(&tid) {
@@ -261,6 +265,31 @@ pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
     if out.is_empty() {
         out.push(rb_titlefmt::resolve_field("album artist", track).text);
     }
+    out
+}
+
+/// Resolves individual track artist names (prioritizing `ARTIST` over `ALBUM ARTIST`).
+pub(crate) fn resolve_track_artists(track: &Track) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in track.tags.get_all("ARTIST") {
+        for part in TagMap::split_multi_value_iter(v) {
+            push_unique_ci(&mut out, part);
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
+        for v in track.tags.get_all(key) {
+            for part in TagMap::split_multi_value_iter(v) {
+                push_unique_ci(&mut out, part);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    out.push("[Unknown Artist]".to_string());
     out
 }
 

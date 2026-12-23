@@ -50,8 +50,12 @@ fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
         UiCacheJobMsg::AlbumTree { gen_id, nodes } => {
             app.views.on_album_tree_ready(gen_id, nodes);
         }
-        UiCacheJobMsg::AlbumCards { gen_id, cards } => {
-            app.views.on_album_cards_ready(gen_id, cards);
+        UiCacheJobMsg::AlbumCards {
+            gen_id,
+            cards,
+            track_artists,
+        } => {
+            app.views.on_album_cards_ready(gen_id, cards, track_artists);
         }
         UiCacheJobMsg::Insights { gen_id, insights } => {
             app.views.on_insights_ready(gen_id, insights);

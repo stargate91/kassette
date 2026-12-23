@@ -5,7 +5,7 @@ use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
     os_image_drop_state,
 };
-use crate::album_cards::{ArtistCard, ArtistSortMode};
+use crate::album_cards::{ArtistCard, ArtistSortMode, GridEntityMode};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align2, FontId, Pos2, Rect, RichText, Stroke, Vec2};
@@ -27,7 +27,12 @@ pub(super) fn render_artist_cards_grid(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let cards_arc = Arc::clone(&app.views.artist_cards);
+    let use_track_artists = app.browser.grid_mode == GridEntityMode::Artists;
+    let cards_arc = if use_track_artists {
+        Arc::clone(&app.views.track_artist_cards)
+    } else {
+        Arc::clone(&app.views.artist_cards)
+    };
     let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
     let cards_len = cards_arc.len();
     let q_trimmed = app.browser.applied_search_query.trim();
@@ -59,13 +64,26 @@ pub(super) fn render_artist_cards_grid(
         return;
     }
 
+    let (img_hovered, img_dropped) = os_image_drop_state(ui);
     draw_virtual_card_grid(
         ui,
         "artist_grid_scroll",
         indices.len(),
         |ui, idx, card_w, card_h, art_side| {
             let card = &cards_arc[indices[idx]];
-            draw_artist_card(app, action, tokens, ui, card, card_w, card_h, art_side);
+            draw_artist_card(
+                app,
+                action,
+                tokens,
+                ui,
+                card,
+                use_track_artists,
+                card_w,
+                card_h,
+                art_side,
+                img_hovered,
+                &img_dropped,
+            );
         },
     );
 }
@@ -109,17 +127,21 @@ fn draw_artist_card(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
     card: &ArtistCard,
+    is_track_artist_mode: bool,
     card_w: f32,
     card_h: f32,
     art_side: f32,
+    img_hovered: bool,
+    img_dropped: &[std::path::PathBuf],
 ) {
     let is_selected = app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
-        alb.is_none() && a.eq_ignore_ascii_case(&card.artist)
+        alb.is_none()
+            && a.eq_ignore_ascii_case(&card.artist)
+            && app.playlist.album_filter_by_track_artist == is_track_artist_mode
     });
     let (card_rect, art_rect, resp, hovered) =
         allocate_card_shell(ui, tokens, card_w, card_h, art_side, is_selected);
 
-    let (img_hovered, img_dropped) = os_image_drop_state(ui);
     if ui.rect_contains_pointer(card_rect) {
         if img_hovered {
             ui.painter().rect_stroke(
@@ -130,32 +152,30 @@ fn draw_artist_card(
             );
         }
         if !img_dropped.is_empty() {
-            action.tools.drop_artist_image = Some((card.artist.clone(), img_dropped));
+            action.tools.drop_artist_image = Some((card.artist.clone(), img_dropped.to_vec()));
         }
     }
 
     let radius = art_side * 0.5;
     let portrait_path = {
-        let sample = app.get_track(card.sample_track_id);
-        app.artist_art
-            .resolve(&card.artist, sample)
-            .primary_portrait()
-            .map(std::path::Path::to_path_buf)
+        let sample = app.catalog.get(card.sample_track_id);
+        app.artist_art.resolve_portrait_cached(&card.artist, sample)
     };
     let portrait_tex = portrait_path.as_deref().and_then(|p| {
         app.artist_art
-            .get_or_request_image(&app.bg_tx, p, 256)
+            .get_or_request_image(p, 256)
             .map(|t| (t.id(), t.resolution()))
     });
+    let portrait_loading = portrait_path
+        .as_deref()
+        .is_some_and(|p| portrait_tex.is_none() && !app.artist_art.is_image_failed(p, 256));
 
     if let Some((tex_id, native_res)) = portrait_tex {
         let uv = compute_cover_uv(art_rect.size(), native_res);
-        ui.put(
-            art_rect,
-            egui::Image::new((tex_id, art_rect.size()))
-                .uv(uv)
-                .corner_radius(radius),
-        );
+        egui::Image::new((tex_id, art_rect.size()))
+            .uv(uv)
+            .corner_radius(radius)
+            .paint_at(ui, art_rect);
         let ring = if is_selected {
             Stroke::new(2.0, tokens.accent)
         } else {
@@ -165,15 +185,16 @@ fn draw_artist_card(
             .circle_stroke(art_rect.center(), radius, ring);
     } else {
         // Fallback: 2x2 album cover collage if >= 2 album thumbs, else single cover, else monogram circle.
+        // Skip spawning album-thumb lookups while an artist portrait is already queued/decoding.
         let mut album_thumbs: Vec<egui::TextureId> = Vec::with_capacity(4);
-        for &tid in &card.sample_album_track_ids {
-            if let Some(t) = app.get_track(tid)
-                && let Some((tex_id, _)) = app
-                    .artwork_cache
-                    .borrow_mut()
-                    .get_or_request_thumb_for_track(t)
-            {
-                album_thumbs.push(tex_id);
+        if !portrait_loading {
+            let mut art_cache = app.artwork_cache.borrow_mut();
+            for &tid in &card.sample_album_track_ids {
+                if let Some(t) = app.catalog.get(tid)
+                    && let Some((tex_id, _)) = art_cache.get_or_request_thumb_for_track(t)
+                {
+                    album_thumbs.push(tex_id);
+                }
             }
         }
         if album_thumbs.len() >= 2 {
@@ -189,16 +210,14 @@ fn draw_artist_card(
                     ),
                     Vec2::splat(cell_side),
                 );
-                ui.put(
-                    r,
-                    egui::Image::new((tex_id, r.size())).corner_radius(4.0),
-                );
+                egui::Image::new((tex_id, r.size()))
+                    .corner_radius(4.0)
+                    .paint_at(ui, r);
             }
         } else if let Some(tex_id) = album_thumbs.into_iter().next() {
-            ui.put(
-                art_rect,
-                egui::Image::new((tex_id, art_rect.size())).corner_radius(radius),
-            );
+            egui::Image::new((tex_id, art_rect.size()))
+                .corner_radius(radius)
+                .paint_at(ui, art_rect);
             ui.painter()
                 .circle_stroke(art_rect.center(), radius, Stroke::new(1.0, tokens.border_subtle));
         } else {
@@ -243,6 +262,7 @@ fn draw_artist_card(
         if play_clicked {
             action.library.album_context =
                 Some((AlbumContextAction::Play, card.artist.clone(), None));
+            action.library.album_context_by_track_artist = is_track_artist_mode;
             overlay_clicked = true;
         } else if queue_clicked {
             action.queue.queue_add = Some((card.track_ids.clone(), false));
@@ -297,11 +317,13 @@ fn draw_artist_card(
         if resp.double_clicked() {
             action.library.album_context =
                 Some((AlbumContextAction::Play, card.artist.clone(), None));
+            action.library.album_context_by_track_artist = is_track_artist_mode;
         } else if resp.clicked() {
             if is_selected {
                 action.library.album_filter = Some(None);
             } else {
                 action.library.album_filter = Some(Some((card.artist.clone(), None)));
+                action.library.album_filter_by_track_artist = is_track_artist_mode;
             }
         }
         if resp.drag_started() {

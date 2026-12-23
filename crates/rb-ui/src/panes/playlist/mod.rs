@@ -96,10 +96,11 @@ pub(crate) fn show_playlist_view(
         None => true,
         Some(ts) => {
             ts.columns.len() != col_count
-                || (0..col_count).any(|i| {
+                || app.columns.iter().enumerate().any(|(i, col)| {
+                    let expected = playlist_col_range(i).clamp(col.width);
                     ts.columns
                         .get(&playlist_col_id(i))
-                        .is_none_or(|cs| cs.needs_refit)
+                        .is_none_or(|cs| cs.needs_refit || (cs.width - expected).abs() > 0.5)
                 })
         }
     };

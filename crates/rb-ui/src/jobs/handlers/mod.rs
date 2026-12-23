@@ -21,7 +21,7 @@ impl KassetteApp {
                 BgJobMsg::AudioTools(m) => audio_tools::handle(self, m),
                 BgJobMsg::UiCache(m) => handle_ui_cache(self, m),
                 BgJobMsg::Lastfm(m) => lastfm::handle(self, ctx, m),
-                BgJobMsg::Media(m) => handle_media(self, m),
+                BgJobMsg::Media(m) => handle_media(self, ctx, m),
                 BgJobMsg::FileDialogPaths { target, paths } => {
                     apply_file_dialog_paths(self, ctx, target, paths);
                 }
@@ -75,7 +75,7 @@ fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
     }
 }
 
-fn handle_media(app: &mut KassetteApp, msg: MediaJobMsg) {
+fn handle_media(app: &mut KassetteApp, ctx: &egui::Context, msg: MediaJobMsg) {
     match msg {
         MediaJobMsg::LyricsFetched { track_id, result } => {
             handle_lyrics_fetched(app, track_id, result);
@@ -94,6 +94,96 @@ fn handle_media(app: &mut KassetteApp, msg: MediaJobMsg) {
                 Err(e) => {
                     warn!("Radio Browser search failed: {e}");
                     app.log(format!("Radio Browser search failed: {e}"));
+                }
+            }
+        }
+        MediaJobMsg::YtdlpMetadataLoaded {
+            url,
+            result,
+            thumbnails,
+            play_first,
+        } => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            match result {
+                Ok(entries) => {
+                    let mut tids = Vec::with_capacity(entries.len());
+                    for (idx, entry) in entries.iter().enumerate() {
+                        if let Some(tid) = app.upsert_ytdlp_entry(entry) {
+                            if let Some(Some(bytes)) = thumbnails.get(idx)
+                                && let Ok(img) = image::load_from_memory(bytes)
+                            {
+                                let rgba = img.to_rgba8();
+                                let cimg = egui::ColorImage::from_rgba_unmultiplied(
+                                    [rgba.width() as usize, rgba.height() as usize],
+                                    rgba.as_raw(),
+                                );
+                                let dom = crate::color_utils::extract_dominant_accent(&cimg);
+                                let key = std::sync::Arc::new(crate::artwork_cache::ArtworkKey::Track(tid));
+                                let mut cache = app.artwork_cache.borrow_mut();
+                                cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
+                                cache.on_full_loaded(ctx, tid, Some(cimg));
+                            }
+                            tids.push(tid);
+                        }
+                    }
+                    app.insert_track_ids_into_manual_playlist(&tids, "YouTube Clips");
+                    app.rebuild_visible_rows();
+                    app.log(format!("Added {} YouTube item(s) to playlist.", tids.len()));
+                    if play_first && let Some(&first_tid) = tids.first() {
+                        app.play_track_id(first_tid, None, true);
+                    }
+                }
+                Err(e) => {
+                    warn!("YouTube lookup failed for {url}: {e}");
+                    app.log(format!("YouTube lookup failed for {url}: {e}"));
+                }
+            }
+        }
+        MediaJobMsg::YtdlpStreamsResolved {
+            track_id,
+            gen_id,
+            url,
+            result,
+        } => match result {
+            Ok(streams) => {
+                app.resolved_youtube
+                    .insert(track_id, (url, std::time::Instant::now(), streams.clone()));
+                if app.pending_youtube_play == Some((track_id, gen_id))
+                    && let Some(orig) = app.get_track(track_id).cloned()
+                {
+                    let row = app.playback.playing_row_idx;
+                    app.play_resolved_youtube_track(track_id, row, true, &orig, &streams);
+                }
+            }
+            Err(e) => {
+                if app.pending_youtube_play == Some((track_id, gen_id)) {
+                    app.pending_youtube_play = None;
+                }
+                warn!("YouTube stream resolve failed: {e}");
+                app.log(format!("YouTube playback failed: {e}"));
+            }
+        },
+        MediaJobMsg::ToolsInstallProgress(status) => {
+            app.modals.prefs.tools_install_status = Some(status);
+        }
+        MediaJobMsg::ToolsInstallDone(res) => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            app.modals.prefs.tools_installing = false;
+            app.modals.prefs.cached_tools_status = None;
+            match res {
+                Ok(installed) => {
+                    let summary = if installed.is_empty() {
+                        "External tools are up to date.".to_string()
+                    } else {
+                        format!("Installed: {}", installed.join(", "))
+                    };
+                    app.modals.prefs.tools_install_status = Some(summary.clone());
+                    app.log(summary);
+                }
+                Err(e) => {
+                    warn!("External tool installation failed: {e}");
+                    app.modals.prefs.tools_install_status = Some(format!("Error: {e}"));
+                    app.log(format!("External tool install failed: {e}"));
                 }
             }
         }

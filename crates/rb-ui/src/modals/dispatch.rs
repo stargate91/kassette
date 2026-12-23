@@ -152,7 +152,11 @@ pub(crate) fn handle_modals_and_dialogs(
 
     if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
     {
-        app.add_or_insert_stream_track(&url, title.as_deref(), true);
+        if rb_services::ytdlp::is_youtube_url(&url) {
+            app.add_youtube_url(&url, title.as_deref(), true);
+        } else {
+            app.add_or_insert_stream_track(&url, title.as_deref(), true);
+        }
     }
 
     if let Some(abx_act) = show_abx_window(

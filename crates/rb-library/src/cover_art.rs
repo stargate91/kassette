@@ -41,39 +41,85 @@ pub fn extract_embedded_artist_art(path: &Path) -> Option<Vec<u8>> {
     })
 }
 
-/// Extracts embedded cover art bytes via `lofty`, falling back to common cover image files in the track folder.
+/// Extracts embedded cover art bytes via `lofty`, falling back to common cover image files
+/// in the track folder and finally an extracted poster frame for video containers.
 pub fn extract_album_art(path: &Path) -> Option<Vec<u8>> {
     if let Some(bytes) = extract_embedded_picture(path, |_| true) {
         return Some(bytes);
     }
 
-    let dir = path.parent()?;
-    const CANDIDATES: &[&str] = &[
-        "cover.jpg",
-        "cover.jpeg",
-        "cover.png",
-        "folder.jpg",
-        "folder.jpeg",
-        "folder.png",
-        "front.jpg",
-        "front.png",
-        #[cfg(not(target_os = "windows"))]
-        "Cover.jpg",
-        #[cfg(not(target_os = "windows"))]
-        "Folder.jpg",
-    ];
-    for candidate in CANDIDATES {
-        let p = dir.join(candidate);
-        if p.is_file() {
-            match std::fs::read(&p) {
-                Ok(bytes) => return Some(bytes),
-                Err(e) => {
-                    tracing::debug!("Failed to read companion cover {}: {e}", p.display());
+    if let Some(dir) = path.parent() {
+        const CANDIDATES: &[&str] = &[
+            "cover.jpg",
+            "cover.jpeg",
+            "cover.png",
+            "folder.jpg",
+            "folder.jpeg",
+            "folder.png",
+            "front.jpg",
+            "front.png",
+            #[cfg(not(target_os = "windows"))]
+            "Cover.jpg",
+            #[cfg(not(target_os = "windows"))]
+            "Folder.jpg",
+        ];
+        for candidate in CANDIDATES {
+            let p = dir.join(candidate);
+            if p.is_file() {
+                match std::fs::read(&p) {
+                    Ok(bytes) => return Some(bytes),
+                    Err(e) => {
+                        tracing::debug!("Failed to read companion cover {}: {e}", p.display());
+                    }
                 }
             }
         }
     }
+
+    if crate::metadata::is_video_file(path) {
+        return extract_video_poster_frame(path);
+    }
     None
+}
+
+/// Extracts a poster JPEG frame from a video file using `ffmpeg`.
+pub fn extract_video_poster_frame(path: &Path) -> Option<Vec<u8>> {
+    let ffmpeg_bin = rb_core::tools::resolve_tool_binary("ffmpeg", None);
+    let mut cmd = std::process::Command::new(&ffmpeg_bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .args([
+            "-v",
+            "error",
+            "-ss",
+            "2",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='min(720,iw)':-2",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "pipe:1",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if out.status.success() && detect_image_mime(&out.stdout).is_some() {
+        Some(out.stdout)
+    } else {
+        None
+    }
 }
 
 /// Detects common image MIME types from raw file header bytes.

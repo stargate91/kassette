@@ -1,5 +1,4 @@
 use crate::KassetteApp;
-use rb_audio::AudioCommand;
 use rb_core::TrackId;
 
 #[derive(Default)]
@@ -42,7 +41,7 @@ impl QueueActions {
             app.play_track_id(tid, None, true);
         }
         if let Some(ms) = self.seek_ms {
-            app.audio.send(AudioCommand::SeekMs(ms));
+            app.seek_to_ms(ms);
         }
         if let Some((url, name, play_now)) = self.play_or_add_stream {
             app.add_or_insert_stream_track(&url, Some(&name), play_now);

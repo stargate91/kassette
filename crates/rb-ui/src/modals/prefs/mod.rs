@@ -16,6 +16,8 @@ use eframe::egui;
 use rb_audio::OutputMode;
 use rb_services::acoustid::AcoustIdConfig;
 use rb_services::lastfm::LastfmConfig;
+use rb_services::tools_install::ExternalToolStatus;
+use rb_services::ytdlp::YtdlpConfig;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -44,6 +46,9 @@ pub struct PreferencesState {
     pub pending_blur_commit_at: Option<std::time::Instant>,
     pub capturing_shortcut: Option<ShortcutAction>,
     pub peq_import_error: Option<String>,
+    pub tools_installing: bool,
+    pub tools_install_status: Option<String>,
+    pub cached_tools_status: Option<ExternalToolStatus>,
 }
 
 #[derive(Default)]
@@ -76,6 +81,10 @@ pub(crate) struct PrefActions {
     pub(crate) lastfm_cancel_auth: bool,
     pub(crate) lastfm_flush_now: bool,
     pub(crate) pick_fpcalc_binary: bool,
+    pub(crate) pick_ytdlp_binary: bool,
+    pub(crate) install_missing_tools: bool,
+    pub(crate) update_ytdlp: bool,
+    pub(crate) open_tools_folder: bool,
     pub(crate) identify_unlinked_library: bool,
 }
 
@@ -95,10 +104,12 @@ pub(crate) fn show_preferences_window(
     lastfm_cfg: &mut LastfmConfig,
     lastfm_status: &LastfmUiStatus,
     acoustid_cfg: &mut AcoustIdConfig,
+    ytdlp_cfg: &mut YtdlpConfig,
     tokens: &ThemeTokens,
 ) -> PrefActions {
     let mut actions = PrefActions::default();
     if !state.open {
+        state.cached_tools_status = None;
         return actions;
     }
 
@@ -150,7 +161,15 @@ pub(crate) fn show_preferences_window(
                     shortcuts::show_shortcuts_tab(ui, ctx, state, shortcuts);
                 }
                 PrefTab::Library => {
-                    library::show_library_tab(ui, roots, acoustid_cfg, tokens, &mut actions);
+                    library::show_library_tab(
+                        ui,
+                        state,
+                        roots,
+                        acoustid_cfg,
+                        ytdlp_cfg,
+                        tokens,
+                        &mut actions,
+                    );
                 }
                 PrefTab::Lastfm => {
                     lastfm::show_lastfm_tab(

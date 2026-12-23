@@ -39,6 +39,7 @@ pub(crate) enum FileDialogTarget {
     PickArtistArtFolder,
     PickArtistPortrait,
     PickFpcalcBinary,
+    PickYtdlpBinary,
 }
 
 static FILE_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);

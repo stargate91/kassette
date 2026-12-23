@@ -58,29 +58,34 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
     let target_tid = resolve_artwork_target_tid(app);
     let avail = ui.available_size();
     let prefer_full = app.artwork_fullscreen.open || avail.x.max(avail.y) > 170.0;
-    let tex_info = target_tid.and_then(|tid| {
-        app.get_track(tid).and_then(|t| {
-            let mut cache = app.artwork_cache.borrow_mut();
-            if prefer_full {
-                cache
-                    .get_or_request_full_with_size(tid, &t.path)
-                    .or_else(|| {
-                        cache
-                            .get_or_request_thumb_for_track(t)
-                            .map(|(id, _)| (id, Vec2::splat(144.0)))
-                    })
-            } else {
-                cache
-                    .get_or_request_thumb_for_track(t)
-                    .map(|(id, _)| (id, Vec2::splat(144.0)))
-            }
+    let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
+    let live_video = is_showing_playing
+        .then(|| app.video_player.current_texture())
+        .flatten();
+    let tex_info = live_video.or_else(|| {
+        target_tid.and_then(|tid| {
+            app.get_track(tid).and_then(|t| {
+                let mut cache = app.artwork_cache.borrow_mut();
+                if prefer_full {
+                    cache
+                        .get_or_request_full_with_size(tid, &t.path)
+                        .or_else(|| {
+                            cache
+                                .get_or_request_thumb_for_track(t)
+                                .map(|(id, _)| (id, Vec2::splat(144.0)))
+                        })
+                } else {
+                    cache
+                        .get_or_request_thumb_for_track(t)
+                        .map(|(id, _)| (id, Vec2::splat(144.0)))
+                }
+            })
         })
     });
 
     if let Some((tid, native_size)) = tex_info {
         const AURA_CLEARANCE: f32 = 10.0;
-        let glow_enabled = app.theme.audio_reactive_glow;
-        let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
+        let glow_enabled = app.theme.audio_reactive_glow && live_video.is_none();
         let bass_aura = if glow_enabled && is_showing_playing {
             app.visualizers.spectrum_visual.bass_energy.clamp(0.0, 1.0)
         } else {

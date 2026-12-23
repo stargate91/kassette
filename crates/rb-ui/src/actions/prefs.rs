@@ -52,6 +52,7 @@ pub(crate) fn process_preferences_window(
         &mut app.lastfm,
         &app.lastfm_status,
         &mut app.acoustid,
+        &mut app.ytdlp,
         tokens,
     );
     apply_preferences_actions(app, ctx, pref_actions, prev_sort_col);
@@ -186,6 +187,47 @@ fn apply_preferences_actions(
         let filter = None;
         spawn_pick_files(FileDialogTarget::PickFpcalcBinary, filter, app.bg_tx.clone());
     }
+    if pref_actions.pick_ytdlp_binary {
+        #[cfg(target_os = "windows")]
+        let filter = Some(("Executable", &["exe"][..]));
+        #[cfg(not(target_os = "windows"))]
+        let filter = None;
+        spawn_pick_files(FileDialogTarget::PickYtdlpBinary, filter, app.bg_tx.clone());
+    }
+    if pref_actions.install_missing_tools || pref_actions.update_ytdlp {
+        let tools_dir = rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
+            app.db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("tools")
+        });
+        let status = rb_services::tools_install::detect_external_tools(&app.ytdlp.ytdlp_path, &tools_dir);
+        let need_ffmpeg = !status.has_ffmpeg_pair() || pref_actions.update_ytdlp;
+        let need_ytdlp = status.ytdlp.is_none() || pref_actions.update_ytdlp;
+        if (need_ffmpeg || need_ytdlp) && !app.modals.prefs.tools_installing {
+            app.modals.prefs.tools_installing = true;
+            app.modals.prefs.tools_install_status = Some("Starting tools download...".to_string());
+            app.active_bg_jobs += 1;
+            app.log(format!(
+                "Downloading external media tools into {}...",
+                tools_dir.display()
+            ));
+            jobs::spawn_install_external_tools(tools_dir, need_ffmpeg, need_ytdlp, app.bg_tx.clone());
+        }
+    }
+    if pref_actions.open_tools_folder {
+        let tools_dir = rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
+            app.db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("tools")
+        });
+        if let Err(e) = std::fs::create_dir_all(&tools_dir) {
+            app.log(format!("Failed creating tools folder: {e}"));
+        } else if let Err(e) = crate::file_dialogs::open_dir_in_os(&tools_dir) {
+            app.log(format!("Failed opening tools folder: {e}"));
+        }
+    }
     if pref_actions.identify_unlinked_library {
         let linked = app.db.load_linked_track_ids().unwrap_or_default();
         let targets: Vec<rb_core::Track> = app
@@ -272,6 +314,12 @@ pub(crate) fn apply_file_dialog_paths(
         FileDialogTarget::PickFpcalcBinary => {
             if let Some(path) = paths.into_iter().next() {
                 app.acoustid.fpcalc_path = path.to_string_lossy().into_owned();
+            }
+        }
+        FileDialogTarget::PickYtdlpBinary => {
+            if let Some(path) = paths.into_iter().next() {
+                app.ytdlp.ytdlp_path = path.to_string_lossy().into_owned();
+                app.modals.prefs.cached_tools_status = None;
             }
         }
     }

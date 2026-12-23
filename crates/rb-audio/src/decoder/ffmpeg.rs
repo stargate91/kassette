@@ -192,7 +192,8 @@ fn spawn_ffmpeg_stream(
     start_ms: u64,
     sample_rate: u32,
 ) -> Result<FfmpegSpawnOutput, AudioError> {
-    let mut cmd = Command::new("ffmpeg");
+    let ffmpeg_bin = rb_core::tools::resolve_tool_binary("ffmpeg", None);
+    let mut cmd = Command::new(&ffmpeg_bin);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

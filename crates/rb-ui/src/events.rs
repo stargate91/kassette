@@ -114,7 +114,7 @@ fn poll_media_keys(app: &mut KassetteApp) {
                     SeekDirection::Forward => cur.saturating_add(delta),
                     SeekDirection::Backward => cur.saturating_sub(delta),
                 };
-                app.audio.send(AudioCommand::SeekMs(target));
+                app.seek_to_ms(target);
             }
             _ => {}
         }
@@ -141,6 +141,13 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 app.ensure_waveform(tid);
                 app.ensure_dock_artwork(tid);
                 if let Some(t) = app.get_track(tid).cloned() {
+                    let yt_video = app
+                        .resolved_youtube
+                        .get(&tid)
+                        .and_then(|(u, _, st)| {
+                            (u == &t.path.to_string_lossy()).then(|| st.video_url.clone()).flatten()
+                        });
+                    app.video_player.start_for_track(&t, yt_video.as_deref(), 0);
                     if let Some(done) = app.playback.play_tracker.on_track_started(&t) {
                         app.record_completed_play(done);
                     }
@@ -207,8 +214,12 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                     if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
                         app.record_completed_play(done);
                     }
+                    app.video_player.stop();
                     app.refresh_active_autoplaylist_if_stale();
                     app.log("Stopped playback (Stop After Current).");
+                } else if app.playback.queued_next_unresolved_youtube {
+                    app.playback.queued_next_unresolved_youtube = false;
+                    app.play_next();
                 }
             }
             AudioEvent::OutputDeviceChanged(name) => {

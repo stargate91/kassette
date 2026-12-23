@@ -8,14 +8,22 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "flac", "mp3", "ogg", "oga", "m4a", "mp4", "aac", "alac", "wav", "aiff", "aif", "caf", "mkv",
-    "mka", "webm", "wv", "ape", "mpc", "mp+", "mpp", "opus",
+    "flac", "mp3", "ogg", "oga", "m4a", "mp4", "m4v", "mov", "aac", "alac", "wav", "aiff", "aif",
+    "caf", "mkv", "mka", "webm", "wv", "ape", "mpc", "mp+", "mpp", "opus",
 ];
+
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "m4v"];
 
 pub fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|&a| ext.eq_ignore_ascii_case(a)))
+}
+
+pub fn is_video_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| VIDEO_EXTENSIONS.iter().any(|&v| ext.eq_ignore_ascii_case(v)))
 }
 
 /// Reads metadata and audio stream properties from a file using `lofty`.
@@ -31,9 +39,16 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
 
     // Skip reading embedded cover art during library/folder scanning so multi-MB artwork
     // payloads aren't allocated and immediately discarded for every track.
-    let tagged_file = lofty::probe::Probe::open(path)?
+    let tagged_file = match lofty::probe::Probe::open(path)?
         .options(lofty::config::ParseOptions::new().read_cover_art(false))
-        .read()?;
+        .read()
+    {
+        Ok(tf) => tf,
+        Err(_) if is_video_file(path) => {
+            return Ok(build_video_fallback_track(path, file_size, modified_unix_secs));
+        }
+        Err(err) => return Err(Box::new(err)),
+    };
     let props = tagged_file.properties();
     let codec = format!("{:?}", tagged_file.file_type()).to_uppercase();
 
@@ -164,6 +179,45 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
         play_count: 0,
         in_library: false,
     })
+}
+
+fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i64) -> Track {
+    let mut tags = TagMap::new();
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Video Clip")
+        .to_string();
+    tags.set_single("TITLE", title);
+    let codec = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("VIDEO")
+        .to_ascii_uppercase();
+    Track {
+        id: TrackId(0),
+        path: path.to_path_buf(),
+        subsong_index: None,
+        start_ms: None,
+        end_ms: None,
+        file_size,
+        modified_unix_secs,
+        added_unix_secs: now_unix_secs(),
+        last_played_unix_secs: None,
+        audio: AudioProperties {
+            sample_rate: 0,
+            channels: 2,
+            bit_depth: None,
+            bitrate_kbps: None,
+            duration_ms: 0,
+            codec,
+        },
+        replay_gain: ReplayGainInfo::default(),
+        tags,
+        rating: None,
+        play_count: 0,
+        in_library: false,
+    }
 }
 
 fn parse_rg_db(s: &str) -> Option<f32> {

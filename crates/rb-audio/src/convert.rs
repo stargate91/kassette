@@ -178,7 +178,8 @@ pub fn convert_track_range(
     }
 
     let args = build_ffmpeg_convert_args(src, start_ms, end_ms, dest, fmt);
-    let mut cmd = Command::new("ffmpeg");
+    let ffmpeg_bin = rb_core::tools::resolve_tool_binary("ffmpeg", None);
+    let mut cmd = Command::new(&ffmpeg_bin);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

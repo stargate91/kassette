@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
+    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan, spawn_ytdlp_metadata,
 };
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
@@ -217,6 +217,34 @@ impl KassetteApp {
         let Some(tid) = self.upsert_imported_track(Path::new(url), name) else {
             return;
         };
+        self.insert_track_ids_into_manual_playlist(&[tid], "Radio Streams");
+        self.rebuild_visible_rows();
+        if play_now {
+            self.play_track_id(tid, None, true);
+        } else if let Some(lbl) = name {
+            self.log(format!("Added radio station '{lbl}' to playlist."));
+        }
+    }
+
+    pub(crate) fn add_youtube_url(
+        &mut self,
+        url: &str,
+        _name_override: Option<&str>,
+        play_first: bool,
+    ) {
+        self.active_bg_jobs += 1;
+        self.log(format!("Looking up YouTube metadata for {url}..."));
+        spawn_ytdlp_metadata(self.ytdlp.clone(), url.to_string(), play_first, self.bg_tx.clone());
+    }
+
+    pub(crate) fn insert_track_ids_into_manual_playlist(
+        &mut self,
+        tids: &[TrackId],
+        fallback_playlist_name: &str,
+    ) {
+        if tids.is_empty() {
+            return;
+        }
         let target_idx = if self.playlist.active_is_manual() {
             Some(self.playlist.active_idx)
         } else {
@@ -227,33 +255,60 @@ impl KassetteApp {
         };
         if let Some(idx) = target_idx {
             let pl = &mut self.playlist.playlists[idx];
-            if !pl.tracks.contains(&tid) {
-                pl.tracks.push(tid);
+            let mut changed = false;
+            for &tid in tids {
+                if !pl.tracks.contains(&tid) {
+                    pl.tracks.push(tid);
+                    changed = true;
+                }
+            }
+            if changed {
                 self.save_playlist_persist(idx);
             }
         } else {
             let mut pl = Playlist {
                 id: PlaylistId(0),
-                name: "Radio Streams".into(),
-                tracks: vec![tid],
+                name: fallback_playlist_name.into(),
+                tracks: tids.to_vec(),
                 active_index: None,
                 auto_query: None,
             };
             match self.db.save_playlist(&pl) {
                 Ok(pid) => pl.id = pid,
                 Err(e) => {
-                    error!("Failed to save 'Radio Streams' playlist: {e}");
-                    self.log(format!("DB error saving playlist 'Radio Streams': {e}"));
+                    error!("Failed to save '{fallback_playlist_name}' playlist: {e}");
+                    self.log(format!("DB error saving playlist '{fallback_playlist_name}': {e}"));
                 }
             }
             self.playlist.playlists.push(pl);
             self.playlist.active_idx = self.playlist.playlists.len() - 1;
         }
-        self.rebuild_visible_rows();
-        if play_now {
-            self.play_track_id(tid, None, true);
-        } else if let Some(lbl) = name {
-            self.log(format!("Added radio station '{lbl}' to playlist."));
+    }
+
+    pub(crate) fn upsert_ytdlp_entry(
+        &mut self,
+        entry: &rb_services::ytdlp::YtdlpTrackEntry,
+    ) -> Option<TrackId> {
+        let path = PathBuf::from(&entry.url);
+        if let Some(&tid) = self.catalog.path_index.get(&path) {
+            return Some(tid);
+        }
+        let mut track = Track::new_stream(path, Some(&entry.title));
+        if !entry.artist.trim().is_empty() {
+            track.tags.set_single("ARTIST", entry.artist.trim());
+        }
+        track.audio.duration_ms = entry.duration_ms;
+        track.audio.codec = "YOUTUBE".to_string();
+        match self.db.upsert_single_track(&track) {
+            Ok(tid) => {
+                track.id = tid;
+                self.catalog.upsert_track(track, true);
+                Some(tid)
+            }
+            Err(e) => {
+                error!("Failed saving YouTube entry '{}': {e}", entry.url);
+                None
+            }
         }
     }
 }

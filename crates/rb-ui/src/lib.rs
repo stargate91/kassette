@@ -42,6 +42,7 @@ mod tag_draft;
 mod theme;
 mod track_ops;
 mod tray;
+mod video_player;
 mod visualizers;
 mod widgets;
 mod window_chrome;
@@ -66,6 +67,7 @@ use lastfm_ui::LastfmUiStatus;
 use rb_services::acoustid::AcoustIdConfig;
 use rb_services::lastfm::LastfmConfig;
 use rb_services::scrobble::ScrobbleTracker;
+use rb_services::ytdlp::{YtdlpConfig, YtdlpResolvedStreams};
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{MiniDeckState, draw_mini_deck};
@@ -182,6 +184,7 @@ pub struct KassetteApp {
     pub(crate) artwork_fullscreen: ArtworkFullscreenState,
     pub(crate) lyrics: LyricsState,
     pub(crate) visualizers: VisualizerState,
+    pub(crate) video_player: video_player::VideoPlayerState,
     pub(crate) mini_deck: MiniDeckState,
     pub(crate) tag_draft: Option<TagEditDraft>,
 
@@ -201,6 +204,10 @@ pub struct KassetteApp {
     pub(crate) lastfm: LastfmConfig,
     pub(crate) lastfm_status: LastfmUiStatus,
     pub(crate) acoustid: AcoustIdConfig,
+    pub(crate) ytdlp: YtdlpConfig,
+    pub(crate) resolved_youtube: HashMap<TrackId, (String, Instant, YtdlpResolvedStreams)>,
+    pub(crate) pending_youtube_play: Option<(TrackId, u64)>,
+    pub(crate) youtube_resolve_gen: u64,
     pub(crate) scrobble_tracker: ScrobbleTracker,
     pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
     pub(crate) scrobble_join: Option<JoinHandle<()>>,
@@ -280,9 +287,21 @@ impl KassetteApp {
         if self.caches.waveform.contains_key(&tid) || self.caches.waveform_pending.contains(&tid) {
             return;
         }
-        let Some(track) = self.get_track(tid).cloned() else {
+        let Some(mut track) = self.get_track(tid).cloned() else {
             return;
         };
+        if track.is_stream() {
+            let local_cached = self
+                .resolved_youtube
+                .get(&tid)
+                .filter(|(_, _, st)| st.is_cached_local)
+                .map(|(_, _, st)| st.audio_url.clone())
+                .filter(|p| std::path::Path::new(p).is_file());
+            let Some(local_path) = local_cached else {
+                return;
+            };
+            track.path = std::path::PathBuf::from(local_path);
+        }
         self.caches.waveform_pending.insert(tid);
         jobs::spawn_load_waveform(self.db_path.clone(), track, self.bg_tx.clone());
     }
@@ -308,7 +327,7 @@ impl KassetteApp {
 
 impl eframe::App for KassetteApp {
     fn auto_save_interval(&self) -> Duration {
-        Duration::from_secs(120)
+        Duration::from_secs(10)
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -325,6 +344,12 @@ impl eframe::App for KassetteApp {
         self.catalog.cell_cache.borrow_mut().begin_frame();
         events::poll_external_events(self, &ctx);
         self.poll_bg_jobs(&ctx);
+        self.video_player.sync_frame(
+            &ctx,
+            self.playback.playing_track_id,
+            self.audio.metrics.position_ms(),
+            self.audio.metrics.state(),
+        );
         shortcuts::handle_shortcuts(self, &ctx);
 
         let eff_artist_dir = self.effective_artist_art_folder();

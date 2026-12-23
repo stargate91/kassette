@@ -1,6 +1,5 @@
 use crate::KassetteApp;
 use eframe::egui::{self, Key};
-use rb_audio::AudioCommand;
 use rb_core::PlaybackState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -326,7 +325,7 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
         let dur = app.audio.metrics.duration_ms();
         let cur = app.audio.metrics.position_ms() as i64;
         let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
-        app.audio.send(AudioCommand::SeekMs(target));
+        app.seek_to_ms(target);
     }
     if reorder_delta != 0 {
         app.move_selected_rows(reorder_delta);

@@ -220,6 +220,20 @@ pub(crate) enum MediaJobMsg {
         is_synced: bool,
     },
     RadioSearchDone(Result<Vec<RadioStation>, String>),
+    YtdlpMetadataLoaded {
+        url: String,
+        result: Result<Vec<rb_services::ytdlp::YtdlpTrackEntry>, String>,
+        thumbnails: Vec<Option<Vec<u8>>>,
+        play_first: bool,
+    },
+    YtdlpStreamsResolved {
+        track_id: TrackId,
+        gen_id: u64,
+        url: String,
+        result: Result<rb_services::ytdlp::YtdlpResolvedStreams, String>,
+    },
+    ToolsInstallProgress(String),
+    ToolsInstallDone(Result<Vec<String>, String>),
 }
 
 pub(crate) enum BgJobMsg {

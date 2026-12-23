@@ -11,4 +11,6 @@ pub mod musicbrainz;
 pub mod play_tracker;
 pub mod radio;
 pub mod scrobble;
+pub mod tools_install;
+pub mod ytdlp;
 

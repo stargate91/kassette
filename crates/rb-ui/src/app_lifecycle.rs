@@ -80,6 +80,12 @@ impl KassetteApp {
             tracing::debug!("Rayon global thread pool already initialized: {e}");
         }
 
+        let tools_dir = db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("tools");
+        rb_core::tools::set_managed_tools_dir(tools_dir);
+
         let mut db = LibraryDb::open(&db_path).expect("failed to open library database");
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
         let os_media = OsMediaControls::new(cc);
@@ -222,6 +228,7 @@ impl KassetteApp {
             ),
             lyrics: LyricsState::new(p.lyrics_backdrop),
             visualizers: VisualizerState::new(p.spectrum_style, p.vu_meter_style),
+            video_player: crate::video_player::VideoPlayerState::default(),
             mini_deck: MiniDeckState::default(),
             tag_draft: None,
             modals: ModalState::default(),
@@ -238,6 +245,10 @@ impl KassetteApp {
             lastfm: p.lastfm,
             lastfm_status: LastfmUiStatus::default(),
             acoustid: p.acoustid,
+            ytdlp: p.ytdlp,
+            resolved_youtube: std::collections::HashMap::new(),
+            pending_youtube_play: None,
+            youtube_resolve_gen: 0,
             scrobble_tracker: ScrobbleTracker::default(),
             scrobble_tx: Some(scrobble_tx),
             scrobble_join: Some(scrobble_join),
@@ -284,6 +295,7 @@ impl KassetteApp {
             shortcuts: self.shortcuts.clone(),
             lastfm: self.lastfm.clone(),
             acoustid: self.acoustid.clone(),
+            ytdlp: self.ytdlp.clone(),
         };
         state.save_to_storage(storage, &mut self.corrupt_ui_state_backup);
     }

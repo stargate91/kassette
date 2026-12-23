@@ -190,10 +190,10 @@ pub fn show_open_location_dialog(
     let mut open = dlg.open;
     super::show_themed_window(
         ctx,
-        "Open Location (HTTP Radio / Stream)",
+        "Open URL (HTTP Stream / YouTube)",
         &mut open,
         tokens,
-        [440.0, 140.0],
+        [460.0, 145.0],
         false,
         None,
         |ui| {
@@ -202,7 +202,7 @@ pub fn show_open_location_dialog(
                 ui.add_sized(
                     [ui.available_width().max(120.0), 20.0],
                     egui::TextEdit::singleline(&mut dlg.url)
-                        .hint_text("https://stream.example.com/radio.mp3"),
+                        .hint_text("https://www.youtube.com/watch?v=... or radio stream URL"),
                 );
             });
             ui.horizontal(|ui| {

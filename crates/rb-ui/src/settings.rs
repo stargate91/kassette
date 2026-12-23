@@ -16,6 +16,7 @@ use tracing::error;
 
 const UI_STATE_STORAGE_KEY: &str = "kassette_ui_state";
 const CORRUPT_BACKUP_STORAGE_KEY: &str = "kassette_ui_state_corrupt_backup";
+const COLUMNS_STORAGE_KEY: &str = "kassette_playlist_columns";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -49,6 +50,7 @@ pub(crate) struct PersistedUiState {
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
     pub(crate) acoustid: rb_services::acoustid::AcoustIdConfig,
+    pub(crate) ytdlp: rb_services::ytdlp::YtdlpConfig,
 }
 
 impl Default for PersistedUiState {
@@ -81,6 +83,7 @@ impl Default for PersistedUiState {
             shortcuts: default_shortcuts(),
             lastfm: rb_services::lastfm::LastfmConfig::default(),
             acoustid: rb_services::acoustid::AcoustIdConfig::default(),
+            ytdlp: rb_services::ytdlp::YtdlpConfig::default(),
         }
     }
 }
@@ -97,12 +100,13 @@ impl PersistedUiState {
         startup_logs: &mut Vec<String>,
     ) -> (Self, Option<String>) {
         let mut corrupt_backup = None;
+        let mut parsed_primary = false;
         let mut state: Self = storage
             .and_then(|s| {
                 let loaded = eframe::get_value::<Self>(s, UI_STATE_STORAGE_KEY);
-                if loaded.is_none()
-                    && let Some(raw) = s.get_string(UI_STATE_STORAGE_KEY)
-                {
+                if loaded.is_some() {
+                    parsed_primary = true;
+                } else if let Some(raw) = s.get_string(UI_STATE_STORAGE_KEY) {
                     error!(
                         "Failed to deserialize persisted UI state ('{UI_STATE_STORAGE_KEY}'); backing up payload and resetting to defaults"
                     );
@@ -114,6 +118,15 @@ impl PersistedUiState {
                 loaded
             })
             .unwrap_or_default();
+
+        // Recover custom playlist columns independently if the full UI blob was reset or empty.
+        if (!parsed_primary || state.columns.is_empty())
+            && let Some(s) = storage
+            && let Some(cols) = eframe::get_value::<Vec<ColumnSpec>>(s, COLUMNS_STORAGE_KEY)
+            && !cols.is_empty()
+        {
+            state.columns = cols;
+        }
 
         for (act, combo) in default_shortcuts() {
             state.shortcuts.entry(act).or_insert(combo);
@@ -129,6 +142,7 @@ impl PersistedUiState {
         if let Some(bak) = corrupt_backup.take() {
             storage.set_string(CORRUPT_BACKUP_STORAGE_KEY, bak);
         }
+        eframe::set_value(storage, COLUMNS_STORAGE_KEY, &self.columns);
         eframe::set_value(storage, UI_STATE_STORAGE_KEY, self);
     }
 }
@@ -195,6 +209,37 @@ mod tests {
             storage.0.get(CORRUPT_BACKUP_STORAGE_KEY).map(String::as_str),
             Some("{not valid json")
         );
+    }
+
+    #[test]
+    fn restores_playlist_columns_even_if_primary_ui_state_fails_to_parse() {
+        let mut storage = MemoryStorage::default();
+        let custom_cols = vec![
+            ColumnSpec {
+                title: "Playing".into(),
+                pattern: String::new(),
+                width: 48.0,
+            },
+            ColumnSpec {
+                title: "CustomTitle".into(),
+                pattern: "%title%".into(),
+                width: 333.0,
+            },
+        ];
+        let state = PersistedUiState {
+            columns: custom_cols.clone(),
+            ..Default::default()
+        };
+        let mut backup = None;
+        state.save_to_storage(&mut storage, &mut backup);
+
+        // Simulate corrupt primary payload while keeping the dedicated columns key intact.
+        storage.0.insert(UI_STATE_STORAGE_KEY.into(), "{corrupt".into());
+        let mut logs = Vec::new();
+        let (loaded, _) = PersistedUiState::load_from_storage(Some(&storage), &mut logs);
+        assert_eq!(loaded.columns.len(), 2);
+        assert_eq!(loaded.columns[1].title, "CustomTitle");
+        assert!((loaded.columns[1].width - 333.0).abs() < 1e-3);
     }
 }
 

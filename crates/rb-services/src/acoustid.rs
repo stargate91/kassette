@@ -35,24 +35,7 @@ impl AcoustIdConfig {
     }
 
     pub fn resolve_fpcalc_binary(&self) -> PathBuf {
-        let custom = self.fpcalc_path.trim();
-        if !custom.is_empty() {
-            return PathBuf::from(custom);
-        }
-        #[cfg(target_os = "windows")]
-        let bin_name = "fpcalc.exe";
-        #[cfg(not(target_os = "windows"))]
-        let bin_name = "fpcalc";
-
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            let sibling = dir.join(bin_name);
-            if sibling.is_file() {
-                return sibling;
-            }
-        }
-        PathBuf::from(bin_name)
+        rb_core::tools::resolve_tool_binary("fpcalc", Some(&self.fpcalc_path))
     }
 }
 

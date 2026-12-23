@@ -12,6 +12,7 @@ mod runtime;
 mod scrobble;
 mod tagging;
 mod ui_cache;
+pub(crate) mod video;
 
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
 pub(crate) use artist_backdrop::{
@@ -44,4 +45,7 @@ pub(crate) use tagging::{spawn_cover_embed, spawn_file_ops, spawn_tag_updates};
 pub(crate) use ui_cache::{
     spawn_build_accent_icons, spawn_rebuild_album_cards, spawn_rebuild_album_tree,
     spawn_rebuild_facets, spawn_rebuild_insights,
+};
+pub(crate) use video::{
+    spawn_install_external_tools, spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,
 };

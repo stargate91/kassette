@@ -3,7 +3,7 @@ use crate::color_utils::mix_color;
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::theme::ThemeTokens;
 use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
-use crate::window_chrome::handle_window_resize_edges;
+use crate::window_chrome::{compute_restored_window_rect, handle_window_resize_edges};
 use eframe::egui;
 use egui::{Color32, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand};
 use rb_core::{PlaybackOrder, PlaybackState, Track, TrackId};
@@ -46,33 +46,6 @@ fn cached_mini_deck_meta(app: &KassetteApp, ui: &egui::Ui, t: &Track) -> Arc<Min
     });
     ui.ctx().data_mut(|d| d.insert_temp(cache_id, Arc::clone(&meta)));
     meta
-}
-
-pub(crate) fn compute_restored_window_rect(
-    saved_size: Option<Vec2>,
-    saved_pos: Option<Pos2>,
-    cur_outer_pos: Option<Pos2>,
-    monitor_size: Option<Vec2>,
-) -> (Vec2, Option<Pos2>) {
-    let mut size = saved_size.unwrap_or(Vec2::new(1200.0, 760.0));
-    if let Some(mon) = monitor_size {
-        size.x = size.x.clamp(640.0, (mon.x - 16.0).max(640.0));
-        size.y = size.y.clamp(420.0, (mon.y - 48.0).max(420.0));
-    } else {
-        size.x = size.x.max(640.0);
-        size.y = size.y.max(420.0);
-    }
-
-    let mut target_pos = saved_pos.or(cur_outer_pos);
-    if let (Some(pos), Some(mon)) = (target_pos.as_mut(), monitor_size) {
-        if pos.x >= 0.0 {
-            pos.x = pos.x.clamp(0.0, (mon.x - size.x).max(0.0));
-        }
-        if pos.y >= 0.0 {
-            pos.y = pos.y.clamp(0.0, (mon.y - size.y - 40.0).max(0.0));
-        }
-    }
-    (size, target_pos)
 }
 
 pub(crate) fn toggle_mini_mode(app: &mut KassetteApp, ctx: &egui::Context) {
@@ -682,36 +655,5 @@ fn draw_cassette_deck_graphic(
         2.2,
         tokens.text_muted,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restored_window_rect_clamps_bottom_right_overflow_onto_monitor() {
-        let (size, pos) = compute_restored_window_rect(
-            Some(Vec2::new(1200.0, 760.0)),
-            None,
-            Some(Pos2::new(1450.0, 880.0)),
-            Some(Vec2::new(1920.0, 1080.0)),
-        );
-        assert_eq!(size, Vec2::new(1200.0, 760.0));
-        let p = pos.unwrap();
-        assert!(p.x <= 720.0 && p.x >= 0.0);
-        assert!(p.y <= 280.0 && p.y >= 0.0);
-    }
-
-    #[test]
-    fn restored_window_rect_prefers_saved_position_and_shrinks_oversized_window() {
-        let (size, pos) = compute_restored_window_rect(
-            Some(Vec2::new(1400.0, 1100.0)),
-            Some(Pos2::new(120.0, 80.0)),
-            Some(Pos2::new(1450.0, 880.0)),
-            Some(Vec2::new(1280.0, 720.0)),
-        );
-        assert_eq!(size, Vec2::new(1264.0, 672.0));
-        assert_eq!(pos, Some(Pos2::new(16.0, 8.0)));
-    }
 }
 

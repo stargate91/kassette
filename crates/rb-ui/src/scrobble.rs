@@ -1,5 +1,5 @@
 use crate::jobs::ScrobbleCmd;
-use crate::lastfm::{LastfmConfig, ScrobblePayload, extract_scrobble_meta};
+use rb_services::lastfm::{LastfmConfig, ScrobblePayload, extract_scrobble_meta};
 use crossbeam_channel::Sender;
 use rb_core::{PlaybackState, Track};
 use rb_library::PendingScrobble;

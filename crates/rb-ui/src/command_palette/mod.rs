@@ -45,7 +45,7 @@ pub(crate) fn show_command_palette(
                 group_by_album: app.playlist.group_by_album,
                 audio_cfg: &app.audio_cfg,
                 playlists: &app.playlist.playlists,
-                album_cards: &app.catalog.cached_album_cards,
+                album_cards: &app.views.album_cards.data,
                 tracks: &app.catalog.tracks,
             },
             &app.modals.command_palette.query,

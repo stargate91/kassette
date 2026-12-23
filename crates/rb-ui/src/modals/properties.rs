@@ -3,7 +3,7 @@ use crate::artwork_cache::CoverSelectionState;
 use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
-use crate::state::TagEditDraft;
+use crate::tag_draft::TagEditDraft;
 use crate::theme::ThemeTokens;
 use crate::widgets::draw_rating_stars;
 use eframe::egui;

@@ -1,13 +1,5 @@
-use crate::album_cards::{
-    AlbumCard, ArtistCard, build_album_cards, build_artist_cards, tracks_matching_album,
-};
+use crate::album_cards::tracks_matching_album;
 use crate::cell_cache::CellCache;
-use crate::insights::{InsightRange, ListeningInsights, compute_listening_insights};
-use crate::jobs::{
-    BgJobMsg, spawn_rebuild_album_cards, spawn_rebuild_album_tree, spawn_rebuild_insights,
-};
-use crate::library_tree::{LibraryTreeNode, LibraryViewMode, build_library_tree};
-use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
 use rb_titlefmt::{StyledSpan, TitleFormat};
 use std::borrow::Borrow;
@@ -16,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Owns the in-memory track collection, lookup indices, and derived UI/library caches.
+/// Owns the in-memory track collection, lookup indices, and cell evaluation cache.
 pub(crate) struct LibraryCatalog {
     pub(crate) tracks: Vec<Arc<Track>>,
     pub(crate) track_index: HashMap<TrackId, usize>,
@@ -26,21 +18,6 @@ pub(crate) struct LibraryCatalog {
     pub(crate) cached_lib_snapshot: Option<Arc<Vec<Arc<Track>>>>,
     pub(crate) cached_all_library_ids: Arc<Vec<TrackId>>,
     pub(crate) cached_library_count: usize,
-    pub(crate) cached_album_tree: Arc<Vec<LibraryTreeNode>>,
-    pub(crate) album_tree_dirty: bool,
-    pub(crate) album_tree_building: bool,
-    pub(crate) album_tree_gen: u64,
-    pub(crate) cached_album_cards: Arc<Vec<AlbumCard>>,
-    pub(crate) cached_artist_cards: Arc<Vec<ArtistCard>>,
-    pub(crate) album_cards_dirty: bool,
-    pub(crate) album_cards_building: bool,
-    pub(crate) album_cards_gen: u64,
-    pub(crate) cached_insights: Arc<ListeningInsights>,
-    pub(crate) insights_range: InsightRange,
-    pub(crate) insights_dirty: bool,
-    pub(crate) insights_building: bool,
-    pub(crate) insights_gen: u64,
-    pub(crate) facets_dirty: bool,
     pub(crate) cell_cache: RefCell<CellCache>,
 }
 
@@ -55,21 +32,6 @@ impl LibraryCatalog {
             cached_lib_snapshot: None,
             cached_all_library_ids: Arc::new(Vec::new()),
             cached_library_count: 0,
-            cached_album_tree: Arc::new(Vec::new()),
-            album_tree_dirty: true,
-            album_tree_building: false,
-            album_tree_gen: 1,
-            cached_album_cards: Arc::new(Vec::new()),
-            cached_artist_cards: Arc::new(Vec::new()),
-            album_cards_dirty: true,
-            album_cards_building: false,
-            album_cards_gen: 1,
-            cached_insights: Arc::new(ListeningInsights::default()),
-            insights_range: InsightRange::AllTime,
-            insights_dirty: true,
-            insights_building: false,
-            insights_gen: 1,
-            facets_dirty: true,
             cell_cache: RefCell::new(CellCache::default()),
         };
         catalog.rebuild_track_index();
@@ -152,8 +114,6 @@ impl LibraryCatalog {
         }
         self.cached_library_count = lib_ids.len();
         self.cached_all_library_ids = Arc::new(lib_ids);
-        self.invalidate_album_views();
-        self.invalidate_facets();
         self.clear_cell_caches();
     }
 
@@ -178,152 +138,6 @@ impl LibraryCatalog {
         let snap = Arc::new(lib_tracks);
         self.cached_lib_snapshot = Some(Arc::clone(&snap));
         snap
-    }
-
-    pub(crate) fn invalidate_album_tree(&mut self) {
-        self.cached_lib_snapshot = None;
-        self.album_tree_gen = self.album_tree_gen.wrapping_add(1);
-        self.album_tree_dirty = true;
-        self.album_tree_building = false;
-    }
-
-    pub(crate) fn invalidate_album_cards(&mut self) {
-        self.cached_lib_snapshot = None;
-        self.album_cards_gen = self.album_cards_gen.wrapping_add(1);
-        self.album_cards_dirty = true;
-        self.album_cards_building = false;
-    }
-
-    pub(crate) fn invalidate_insights(&mut self) {
-        self.cached_lib_snapshot = None;
-        self.insights_gen = self.insights_gen.wrapping_add(1);
-        self.insights_dirty = true;
-        self.insights_building = false;
-    }
-
-    pub(crate) fn invalidate_facets(&mut self) {
-        self.facets_dirty = true;
-    }
-
-    pub(crate) fn invalidate_album_views(&mut self) {
-        self.invalidate_album_tree();
-        self.invalidate_album_cards();
-        self.invalidate_insights();
-    }
-
-    pub(crate) fn ensure_album_tree(
-        &mut self,
-        view_mode: LibraryViewMode,
-        bg_tx: &Sender<BgJobMsg>,
-    ) {
-        if !self.album_tree_dirty || self.album_tree_building {
-            return;
-        }
-        if self.tracks.len() <= 1000 {
-            self.cached_album_tree =
-                Arc::new(build_library_tree(&self.tracks, view_mode, &self.roots));
-            self.album_tree_dirty = false;
-        } else {
-            self.album_tree_building = true;
-            let lib_tracks = self.library_snapshot();
-            spawn_rebuild_album_tree(
-                self.album_tree_gen,
-                lib_tracks,
-                view_mode,
-                self.roots.clone(),
-                bg_tx.clone(),
-            );
-        }
-    }
-
-    pub(crate) fn ensure_album_cards(&mut self, bg_tx: &Sender<BgJobMsg>) {
-        if !self.album_cards_dirty || self.album_cards_building {
-            return;
-        }
-        if self.tracks.len() <= 1000 {
-            let albums = build_album_cards(&self.tracks);
-            self.cached_artist_cards = Arc::new(build_artist_cards(&albums));
-            self.cached_album_cards = Arc::new(albums);
-            self.album_cards_dirty = false;
-        } else {
-            self.album_cards_building = true;
-            let lib_tracks = self.library_snapshot();
-            spawn_rebuild_album_cards(self.album_cards_gen, lib_tracks, bg_tx.clone());
-        }
-    }
-
-    pub(crate) fn ensure_insights(
-        &mut self,
-        db: &rb_library::LibraryDb,
-        db_path: &std::path::Path,
-        bg_tx: &Sender<BgJobMsg>,
-    ) {
-        if !self.insights_dirty || self.insights_building {
-            return;
-        }
-        let range = self.insights_range;
-        if self.tracks.len() <= 1000 {
-            let now_unix = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let hist = db.summarize_play_history(range.since_unix(now_unix), 35).ok();
-            let linked_ids = db.load_linked_track_ids().ok();
-            self.cached_insights = Arc::new(compute_listening_insights(
-                &self.tracks,
-                hist.as_ref(),
-                linked_ids.as_ref(),
-                range,
-            ));
-            self.insights_dirty = false;
-            self.insights_building = false;
-        } else {
-            self.insights_building = true;
-            let lib_tracks = self.library_snapshot();
-            spawn_rebuild_insights(
-                self.insights_gen,
-                lib_tracks,
-                db_path.to_path_buf(),
-                range,
-                bg_tx.clone(),
-            );
-        }
-    }
-
-    pub(crate) fn set_insights_range(&mut self, range: InsightRange) {
-        if self.insights_range != range {
-            self.insights_range = range;
-            self.invalidate_insights();
-        }
-    }
-
-    pub(crate) fn on_album_tree_ready(
-        &mut self,
-        gen_id: u64,
-        nodes: Arc<Vec<LibraryTreeNode>>,
-    ) {
-        if gen_id == self.album_tree_gen {
-            self.cached_album_tree = nodes;
-            self.album_tree_dirty = false;
-            self.album_tree_building = false;
-        }
-    }
-
-    pub(crate) fn on_album_cards_ready(&mut self, gen_id: u64, cards: Arc<Vec<AlbumCard>>) {
-        if gen_id == self.album_cards_gen {
-            self.cached_artist_cards = Arc::new(build_artist_cards(&cards));
-            self.cached_album_cards = cards;
-            self.album_cards_dirty = false;
-            self.album_cards_building = false;
-        }
-    }
-
-    pub(crate) fn on_insights_ready(&mut self, gen_id: u64, insights: Arc<ListeningInsights>) {
-        if gen_id == self.insights_gen {
-            self.cached_insights = insights;
-            self.insights_dirty = false;
-            self.insights_building = false;
-        }
     }
 
     pub(crate) fn invalidate_cell_cache_for(&self, tid: TrackId) {
@@ -370,7 +184,6 @@ impl LibraryCatalog {
             }
             self.invalidate_cell_cache_for(tid);
         }
-        self.invalidate_insights();
     }
 
     pub(crate) fn increment_play_count_in_memory(&mut self, tid: TrackId, now_unix: i64) {
@@ -380,8 +193,6 @@ impl LibraryCatalog {
             trk.last_played_unix_secs = Some(now_unix);
             self.invalidate_cell_cache_for(tid);
         }
-        self.invalidate_album_cards();
-        self.invalidate_insights();
     }
 
     pub(crate) fn reset_play_count_in_memory(&mut self, ids: &[TrackId]) {
@@ -393,8 +204,6 @@ impl LibraryCatalog {
                 self.invalidate_cell_cache_for(tid);
             }
         }
-        self.invalidate_album_cards();
-        self.invalidate_insights();
     }
 
     pub(crate) fn apply_stream_metadata(

@@ -1,10 +1,10 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::{PaneKind, PendingAction, pane_close_icon, pane_count_in_tree};
-use crate::radio::RadioStation;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{RichText, Sense, Vec2};
+use rb_services::radio::RadioStation;
 
 const COUNTRY_PRESETS: &[(&str, &str)] = &[
     ("", "All Countries"),
@@ -28,6 +28,27 @@ pub(crate) struct RadioState {
     pub(crate) stations: Vec<RadioStation>,
     pub(crate) searching: bool,
     pub(crate) error: Option<String>,
+}
+
+impl RadioState {
+    pub(crate) fn on_search_done(
+        &mut self,
+        res: Result<Vec<RadioStation>, String>,
+    ) -> Result<usize, String> {
+        self.searching = false;
+        match res {
+            Ok(stations) => {
+                let count = stations.len();
+                self.error = None;
+                self.stations = stations;
+                Ok(count)
+            }
+            Err(e) => {
+                self.error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
 }
 
 pub(crate) fn show_radio_browser_pane(

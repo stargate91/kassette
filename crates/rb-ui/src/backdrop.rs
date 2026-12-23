@@ -1,12 +1,13 @@
-use crate::artist_art::{ArtistArtState, crossfade_alpha};
+use crate::artist_art::ArtistArtState;
 use crate::jobs::{BackdropSource, BgJobMsg, spawn_load_backdrop};
+use crate::slideshow::{ArtistSlideshowTrack, compute_cover_uv, crossfade_alpha};
 use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode};
 use crossbeam_channel::Sender;
-use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use rb_core::{Track, TrackId};
 use rb_library::artist_art::primary_artist_for_art;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const CROSSFADE_SECS: f32 = 0.9;
 
@@ -27,19 +28,13 @@ pub(crate) struct BackdropState {
     prev_texture: Option<TextureHandle>,
     crossfade_started: Option<Instant>,
     pub(crate) background_accent_rgb: Option<[u8; 3]>,
-    active_artist: Option<String>,
-    slide_paths: Vec<PathBuf>,
-    slide_idx: usize,
-    next_slide_at: Option<Instant>,
+    slideshow: ArtistSlideshowTrack,
 }
 
 impl BackdropState {
     pub(crate) fn invalidate(&mut self) {
         self.active_sig = None;
-        self.active_artist = None;
-        self.slide_paths.clear();
-        self.slide_idx = 0;
-        self.next_slide_at = None;
+        self.slideshow.reset();
     }
 
     pub(crate) fn sync(
@@ -53,10 +48,7 @@ impl BackdropState {
         let blur_half_px = (theme.background_blur.clamp(0.0, 24.0) * 2.0).round() as u32;
         let next_sig = match theme.background_mode {
             WorkspaceBackdropMode::None => {
-                self.active_artist = None;
-                self.slide_paths.clear();
-                self.slide_idx = 0;
-                self.next_slide_at = None;
+                self.slideshow.reset();
                 BackdropSignature {
                     mode: WorkspaceBackdropMode::None,
                     custom_path: None,
@@ -66,10 +58,7 @@ impl BackdropState {
                 }
             }
             WorkspaceBackdropMode::CustomImage => {
-                self.active_artist = None;
-                self.slide_paths.clear();
-                self.slide_idx = 0;
-                self.next_slide_at = None;
+                self.slideshow.reset();
                 BackdropSignature {
                     mode: WorkspaceBackdropMode::CustomImage,
                     custom_path: theme.background_image_path.clone(),
@@ -79,10 +68,7 @@ impl BackdropState {
                 }
             }
             WorkspaceBackdropMode::AmbientAlbumArt => {
-                self.active_artist = None;
-                self.slide_paths.clear();
-                self.slide_idx = 0;
-                self.next_slide_at = None;
+                self.slideshow.reset();
                 BackdropSignature {
                     mode: WorkspaceBackdropMode::AmbientAlbumArt,
                     custom_path: None,
@@ -95,34 +81,10 @@ impl BackdropState {
                 let artist_opt = playing_track.and_then(primary_artist_for_art);
                 let (_, bundle) = artist_art.resolve_for_track(playing_track);
                 let paths = bundle.backdrop_paths().to_vec();
-                let now = Instant::now();
-                let interval = theme.artist_slideshow_secs;
-
-                if artist_opt != self.active_artist || paths != self.slide_paths {
-                    self.active_artist = artist_opt;
-                    self.slide_paths = paths;
-                    self.slide_idx = 0;
-                    self.next_slide_at = if self.slide_paths.len() > 1 && interval > 0 {
-                        Some(now + Duration::from_secs(interval))
-                    } else {
-                        None
-                    };
-                } else if self.slide_paths.len() > 1 && interval > 0 {
-                    if let Some(due) = self.next_slide_at {
-                        if now >= due {
-                            self.slide_idx = (self.slide_idx + 1) % self.slide_paths.len();
-                            self.next_slide_at = Some(now + Duration::from_secs(interval));
-                        } else {
-                            ctx.request_repaint_after(due - now);
-                        }
-                    } else {
-                        self.next_slide_at = Some(now + Duration::from_secs(interval));
-                    }
-                } else {
-                    self.next_slide_at = None;
-                }
-
-                let slide_path = self.slide_paths.get(self.slide_idx).cloned();
+                let slide_path = self
+                    .slideshow
+                    .sync(ctx, artist_opt, paths, theme.artist_slideshow_secs)
+                    .map(Path::to_path_buf);
                 let fallback_tid = if slide_path.is_none() {
                     playing_track.map(|t| t.id)
                 } else {
@@ -304,48 +266,5 @@ impl BackdropState {
             }
         }
         true
-    }
-}
-
-/// Computes normalized Cover-fit UVs in `[0, 1]` so an image fills `container_size` without distortion.
-pub(crate) fn compute_cover_uv(container_size: Vec2, image_size: [usize; 2]) -> Rect {
-    let cw = container_size.x.max(1.0);
-    let ch = container_size.y.max(1.0);
-    let iw = image_size[0].max(1) as f32;
-    let ih = image_size[1].max(1) as f32;
-
-    let container_aspect = cw / ch;
-    let image_aspect = iw / ih;
-
-    if image_aspect > container_aspect {
-        let frac = (container_aspect / image_aspect).clamp(0.01, 1.0);
-        let pad = (1.0 - frac) * 0.5;
-        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
-    } else {
-        let frac = (image_aspect / container_aspect).clamp(0.01, 1.0);
-        let pad = (1.0 - frac) * 0.5;
-        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compute_cover_uv_preserves_aspect_ratio() {
-        // Wide 2:1 image inside square 1:1 container crops left/right symmetrically to 0.25..0.75
-        let uv_wide = compute_cover_uv(Vec2::new(500.0, 500.0), [2000, 1000]);
-        assert!((uv_wide.min.x - 0.25).abs() < 1e-4);
-        assert!((uv_wide.max.x - 0.75).abs() < 1e-4);
-        assert_eq!(uv_wide.min.y, 0.0);
-        assert_eq!(uv_wide.max.y, 1.0);
-
-        // Square 1:1 image inside wide 2:1 container crops top/bottom symmetrically to 0.25..0.75
-        let uv_tall = compute_cover_uv(Vec2::new(1000.0, 500.0), [800, 800]);
-        assert_eq!(uv_tall.min.x, 0.0);
-        assert_eq!(uv_tall.max.x, 1.0);
-        assert!((uv_tall.min.y - 0.25).abs() < 1e-4);
-        assert!((uv_tall.max.y - 0.75).abs() < 1e-4);
     }
 }

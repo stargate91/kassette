@@ -1,4 +1,4 @@
-use crate::lyrics_fetch::build_http_agent;
+use crate::http::build_http_agent;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,15 +15,15 @@ const COMPILE_TIME_ACOUSTID_KEY: Option<&str> = option_env!("KASSETTE_ACOUSTID_A
 static ACOUSTID_NEXT_ALLOWED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub(crate) struct AcoustIdConfig {
+pub struct AcoustIdConfig {
     #[serde(default)]
-    pub(crate) api_key: String,
+    pub api_key: String,
     #[serde(default)]
-    pub(crate) fpcalc_path: String,
+    pub fpcalc_path: String,
 }
 
 impl AcoustIdConfig {
-    pub(crate) fn resolve_api_key(&self) -> Option<String> {
+    pub fn resolve_api_key(&self) -> Option<String> {
         let user_key = self.api_key.trim();
         if !user_key.is_empty() {
             return Some(user_key.to_string());
@@ -34,7 +34,7 @@ impl AcoustIdConfig {
             .map(str::to_string)
     }
 
-    pub(crate) fn resolve_fpcalc_binary(&self) -> PathBuf {
+    pub fn resolve_fpcalc_binary(&self) -> PathBuf {
         let custom = self.fpcalc_path.trim();
         if !custom.is_empty() {
             return PathBuf::from(custom);
@@ -57,15 +57,15 @@ impl AcoustIdConfig {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct AcoustIdMatch {
-    pub(crate) recording_id: String,
-    pub(crate) release_id: Option<String>,
-    pub(crate) artist_ids: Vec<String>,
-    pub(crate) score: f64,
+pub struct AcoustIdMatch {
+    pub recording_id: String,
+    pub release_id: Option<String>,
+    pub artist_ids: Vec<String>,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FpcalcError {
+pub enum FpcalcError {
     MissingBinary(String),
     Failed(String),
 }
@@ -78,7 +78,7 @@ struct FpcalcJson {
     fingerprint: String,
 }
 
-pub(crate) fn parse_fpcalc_json(raw: &str) -> Result<(u64, String), String> {
+pub fn parse_fpcalc_json(raw: &str) -> Result<(u64, String), String> {
     let parsed: FpcalcJson =
         serde_json::from_str(raw).map_err(|e| format!("Invalid fpcalc JSON output: {e}"))?;
     let fp = parsed.fingerprint.trim();
@@ -91,7 +91,7 @@ pub(crate) fn parse_fpcalc_json(raw: &str) -> Result<(u64, String), String> {
     Ok((parsed.duration.round() as u64, fp.to_string()))
 }
 
-pub(crate) fn run_fpcalc(fpcalc_bin: &Path, audio_path: &Path) -> Result<(u64, String), FpcalcError> {
+pub fn run_fpcalc(fpcalc_bin: &Path, audio_path: &Path) -> Result<(u64, String), FpcalcError> {
     let mut cmd = Command::new(fpcalc_bin);
     cmd.arg("-json").arg(audio_path);
     #[cfg(target_os = "windows")]
@@ -167,7 +167,7 @@ struct AcoustIdIdRef {
     id: String,
 }
 
-pub(crate) fn parse_acoustid_response(raw: &str) -> Result<Option<AcoustIdMatch>, String> {
+pub fn parse_acoustid_response(raw: &str) -> Result<Option<AcoustIdMatch>, String> {
     let resp: AcoustIdLookupResponse =
         serde_json::from_str(raw).map_err(|e| format!("Invalid AcoustID JSON: {e}"))?;
     if resp.status != "ok" {
@@ -226,7 +226,7 @@ fn wait_for_acoustid_rate_limit() {
     }
 }
 
-pub(crate) fn lookup_acoustid(
+pub fn lookup_acoustid(
     api_key: &str,
     duration_secs: u64,
     fingerprint: &str,

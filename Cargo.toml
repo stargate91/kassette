@@ -5,6 +5,7 @@ members = [
     "crates/rb-titlefmt",
     "crates/rb-library",
     "crates/rb-audio",
+    "crates/rb-services",
     "crates/rb-ui",
     "apps/kassette",
 ]
@@ -20,6 +21,7 @@ rb-core = { path = "crates/rb-core" }
 rb-titlefmt = { path = "crates/rb-titlefmt" }
 rb-library = { path = "crates/rb-library" }
 rb-audio = { path = "crates/rb-audio" }
+rb-services = { path = "crates/rb-services" }
 rb-ui = { path = "crates/rb-ui" }
 
 # Core / Utilities
@@ -74,6 +76,9 @@ opt-level = 2
 opt-level = 1
 
 [profile.dev.package.rb-library]
+opt-level = 1
+
+[profile.dev.package.rb-services]
 opt-level = 1
 
 [profile.dev.package.rb-titlefmt]

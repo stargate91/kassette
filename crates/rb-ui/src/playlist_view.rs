@@ -155,7 +155,7 @@ pub(crate) fn push_undo_snapshot_to(
 }
 
 pub(crate) fn apply_range_selection(
-    selected_rows: &mut crate::state::TrackedSelection,
+    selected_rows: &mut crate::cell_cache::TrackedSelection,
     primary_row: &mut Option<usize>,
     selection_anchor: &mut Option<usize>,
     target: usize,
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn shift_arrow_range_selection_extends_and_deselects_around_anchor() {
-        let mut selected = crate::state::TrackedSelection::default();
+        let mut selected = crate::cell_cache::TrackedSelection::default();
         let mut primary = Some(5);
         let mut anchor = Some(5);
         selected.insert(5);

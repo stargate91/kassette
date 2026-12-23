@@ -1,12 +1,12 @@
 use super::BgJobMsg;
 use super::runtime::send_bg;
-use crate::lastfm::{
-    AuthSessionPoll, LastfmConfig, LastfmError, ScrobblePayload, auth_get_session, auth_get_token,
-    scrobble_batch, set_track_love, update_now_playing,
-};
 use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 use rb_core::TrackId;
 use rb_library::{LibraryDb, PendingScrobble};
+use rb_services::lastfm::{
+    AuthSessionPoll, LastfmConfig, LastfmError, ScrobblePayload, auth_get_session, auth_get_token,
+    scrobble_batch, set_track_love, update_now_playing,
+};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

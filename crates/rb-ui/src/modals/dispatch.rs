@@ -88,14 +88,12 @@ pub(crate) fn handle_modals_and_dialogs(
     if let Some(mb_act) = show_musicbrainz_dialog(ctx, &mut app.modals.musicbrainz, tokens) {
         match mb_act {
             MbDialogAction::Search { artist, album } => {
-                app.modals.musicbrainz.searching = true;
-                app.modals.musicbrainz.error = None;
+                app.modals.musicbrainz.begin_search();
                 app.active_bg_jobs += 1;
                 spawn_mb_search(artist, album, app.bg_tx.clone());
             }
             MbDialogAction::FetchDetail { mbid, fetch_cover } => {
-                app.modals.musicbrainz.fetching_detail = true;
-                app.modals.musicbrainz.error = None;
+                app.modals.musicbrainz.begin_detail();
                 app.active_bg_jobs += 1;
                 spawn_mb_detail(mbid, fetch_cover, app.bg_tx.clone());
             }

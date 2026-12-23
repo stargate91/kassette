@@ -7,14 +7,15 @@ mod playback;
 mod shortcuts;
 
 use crate::ColumnSpec;
-use crate::acoustid::AcoustIdConfig;
 use crate::audio_config::AudioChainConfig;
-use crate::lastfm::{LastfmConfig, LastfmUiStatus};
+use crate::lastfm_ui::LastfmUiStatus;
 use crate::playback::PlaybackController;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
 use crate::theme::{ThemeConfig, ThemeTokens};
 use eframe::egui;
 use rb_audio::OutputMode;
+use rb_services::acoustid::AcoustIdConfig;
+use rb_services::lastfm::LastfmConfig;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

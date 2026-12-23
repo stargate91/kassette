@@ -2,7 +2,7 @@ use super::menus::draw_group_context_menu;
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
-use crate::state::PlaylistDisplayRow;
+use crate::playlist_state::PlaylistDisplayRow;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align, Rect, RichText, Sense, Vec2};

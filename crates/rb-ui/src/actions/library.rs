@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::facets_state::eval_facet_values_into;
-use crate::state::LibraryViewMode;
+use crate::library_tree::LibraryViewMode;
 use rb_core::TrackId;
 
 #[derive(Clone, Copy)]
@@ -65,7 +65,7 @@ impl LibraryActions {
         {
             app.browser.view_mode = mode;
             app.playlist.clear_browse_filters();
-            app.catalog.invalidate_album_tree();
+            app.views.album_tree.invalidate();
             app.rebuild_visible_rows();
         }
         let mut filter_rebuilt = false;

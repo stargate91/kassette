@@ -3833,6 +3833,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rb-services"
+version = "0.1.0"
+dependencies = [
+ "rb-core",
+ "rb-library",
+ "rb-titlefmt",
+ "serde",
+ "serde_json",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
 name = "rb-titlefmt"
 version = "0.1.0"
 dependencies = [
@@ -3856,6 +3869,7 @@ dependencies = [
  "rb-audio",
  "rb-core",
  "rb-library",
+ "rb-services",
  "rb-titlefmt",
  "rfd",
  "serde",
@@ -3863,7 +3877,6 @@ dependencies = [
  "souvlaki",
  "tracing",
  "tray-icon",
- "ureq",
 ]
 
 [[package]]

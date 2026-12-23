@@ -1,10 +1,10 @@
 use crate::KassetteApp;
-use crate::lyrics::LyricLine;
 use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
 use rb_core::TrackId;
+use rb_services::lyrics::LyricLine;
 
 pub(crate) struct LyricsState {
     pub(crate) track_id: Option<TrackId>,
@@ -30,6 +30,53 @@ impl LyricsState {
             fetching: None,
             fetch_status: None,
             last_scrolled: None,
+        }
+    }
+
+    pub(crate) fn on_local_loaded(
+        &mut self,
+        track_id: TrackId,
+        lines: Vec<LyricLine>,
+        is_synced: bool,
+    ) {
+        if self.loading == Some(track_id) {
+            self.loading = None;
+        }
+        if self.track_id == Some(track_id) {
+            self.lines = lines;
+            self.is_synced = is_synced;
+            self.last_scrolled = None;
+        }
+    }
+
+    pub(crate) fn on_fetched(
+        &mut self,
+        track_id: TrackId,
+        result: Result<Option<String>, String>,
+    ) -> Result<bool, String> {
+        if self.fetching == Some(track_id) {
+            self.fetching = None;
+        }
+        match result {
+            Ok(Some(raw)) => {
+                if self.track_id == Some(track_id) {
+                    let (lines, synced) = rb_services::lyrics::parse_lyrics(&raw);
+                    self.lines = lines;
+                    self.is_synced = synced;
+                    self.last_scrolled = None;
+                    self.fetch_status = None;
+                }
+                Ok(true)
+            }
+            Ok(None) => {
+                self.fetch_status =
+                    Some((track_id, "No matching lyrics found on LRCLIB.".into()));
+                Ok(false)
+            }
+            Err(e) => {
+                self.fetch_status = Some((track_id, format!("Fetch failed: {e}")));
+                Err(e)
+            }
         }
     }
 }

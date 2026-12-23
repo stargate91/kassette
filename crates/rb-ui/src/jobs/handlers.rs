@@ -1,10 +1,9 @@
 use super::{BgJobMsg, spawn_cover_embed};
 use crate::KassetteApp;
+use crate::actions::apply_file_dialog_paths;
 use crate::artwork_cache::ArtworkKey;
-use crate::file_dialogs::FileDialogTarget;
 use eframe::egui;
 use rb_core::{Track, TrackId};
-use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, warn};
 
@@ -15,6 +14,7 @@ impl KassetteApp {
                 BgJobMsg::ScanDone { stats, tracks } => {
                     self.scanning = false;
                     self.catalog.replace_all(tracks);
+                    self.invalidate_all_library_views();
                     if stats.tracks_updated > 0 || stats.cue_tracks_added > 0 {
                         self.artwork_cache.borrow_mut().invalidate_all();
                     }
@@ -33,25 +33,11 @@ impl KassetteApp {
                     self.handle_album_replay_gain_done(tracks);
                 }
                 BgJobMsg::WaveformDone { track_id, peaks } => {
-                    self.caches.waveform_pending.remove(&track_id);
-                    if self.caches.waveform.len() >= 128
-                        && !self.caches.waveform.contains_key(&track_id)
-                    {
-                        let playing = self.playback.playing_track_id;
-                        if let Some(evict_id) = self
-                            .caches
-                            .waveform
-                            .keys()
-                            .copied()
-                            .find(|&id| Some(id) != playing)
-                        {
-                            self.caches.waveform.remove(&evict_id);
-                        }
-                    }
-                    self.caches.waveform.insert(track_id, peaks);
+                    self.caches
+                        .on_waveform_done(track_id, peaks, self.playback.playing_track_id);
                 }
                 BgJobMsg::WaveformFailed { track_id } => {
-                    self.caches.waveform_pending.remove(&track_id);
+                    self.caches.on_waveform_failed(track_id);
                 }
                 BgJobMsg::ThumbArtworkDone {
                     key,
@@ -89,6 +75,7 @@ impl KassetteApp {
                             self.catalog.upsert_track(t, true);
                         }
                         self.catalog.rebuild_track_index();
+                        self.invalidate_all_library_views();
                         self.rebuild_visible_rows();
                     }
                     self.log(format!(
@@ -149,25 +136,11 @@ impl KassetteApp {
                 }
                 BgJobMsg::MbSearchDone(res) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.modals.musicbrainz.searching = false;
-                    match res {
-                        Ok(candidates) => {
-                            self.modals.musicbrainz.error = None;
-                            self.modals.musicbrainz.candidates = candidates;
-                        }
-                        Err(e) => self.modals.musicbrainz.error = Some(e),
-                    }
+                    self.modals.musicbrainz.on_search_done(res);
                 }
                 BgJobMsg::MbDetailDone(res) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.modals.musicbrainz.fetching_detail = false;
-                    match res {
-                        Ok(pair) => {
-                            self.modals.musicbrainz.error = None;
-                            self.modals.musicbrainz.detail = Some(pair);
-                        }
-                        Err(e) => self.modals.musicbrainz.error = Some(e),
-                    }
+                    self.modals.musicbrainz.on_detail_done(res);
                 }
                 BgJobMsg::MbApplyDone {
                     updated_tracks,
@@ -183,7 +156,7 @@ impl KassetteApp {
                 } => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
                     if linked > 0 {
-                        self.catalog.invalidate_insights();
+                        self.views.insights.invalidate();
                     }
                     self.log(format!(
                         "AcoustID identification done: {fingerprinted} fingerprinted, {linked} linked in DB, {skipped} skipped ({} error(s)).",
@@ -241,31 +214,28 @@ impl KassetteApp {
                     }
                 }
                 BgJobMsg::AlbumTreeReady { gen_id, nodes } => {
-                    self.catalog.on_album_tree_ready(gen_id, nodes);
+                    self.views.on_album_tree_ready(gen_id, nodes);
                 }
                 BgJobMsg::AlbumCardsReady { gen_id, cards } => {
-                    self.catalog.on_album_cards_ready(gen_id, cards);
+                    self.views.on_album_cards_ready(gen_id, cards);
                 }
                 BgJobMsg::InsightsReady { gen_id, insights } => {
-                    self.catalog.on_insights_ready(gen_id, insights);
+                    self.views.on_insights_ready(gen_id, insights);
                 }
                 BgJobMsg::FacetsReady {
                     gen_id,
                     cols,
                     matching_ids,
                 } => {
-                    if gen_id == self.facets.facets_gen {
-                        self.facets.cached_cols = cols;
-                        self.facets.matching_ids = matching_ids;
-                        self.facets.building = false;
-                        self.catalog.facets_dirty = false;
+                    if self.facets.on_ready(gen_id, cols, matching_ids) {
+                        self.views.facets_dirty = false;
                         if self.facets.has_active_filter() || self.has_library_browse_filter() {
                             self.rebuild_visible_rows();
                         }
                     }
                 }
                 BgJobMsg::FileDialogPaths { target, paths } => {
-                    self.handle_file_dialog_paths(ctx, target, paths);
+                    apply_file_dialog_paths(self, ctx, target, paths);
                 }
                 BgJobMsg::BackdropLoaded {
                     generation,
@@ -360,14 +330,7 @@ impl KassetteApp {
                     lines,
                     is_synced,
                 } => {
-                    if self.lyrics.loading == Some(track_id) {
-                        self.lyrics.loading = None;
-                    }
-                    if self.lyrics.track_id == Some(track_id) {
-                        self.lyrics.lines = lines;
-                        self.lyrics.is_synced = is_synced;
-                        self.lyrics.last_scrolled = None;
-                    }
+                    self.lyrics.on_local_loaded(track_id, lines, is_synced);
                 }
                 BgJobMsg::OutputDevicesLoaded(devices) => {
                     self.modals.prefs.available_devices = devices;
@@ -378,9 +341,7 @@ impl KassetteApp {
                     self.handle_incremental_scan_done(tracks);
                 }
                 BgJobMsg::LastfmAuthStarted { auth_url } => {
-                    self.lastfm_status.auth_pending_url = Some(auth_url.clone());
-                    self.lastfm_status.auth_in_progress = true;
-                    self.lastfm_status.last_error = None;
+                    self.lastfm_status.on_auth_started(auth_url.clone());
                     ctx.open_url(egui::OpenUrl::new_tab(auth_url));
                 }
                 BgJobMsg::LastfmAuthCompleted {
@@ -389,19 +350,14 @@ impl KassetteApp {
                 } => {
                     self.lastfm.username = Some(username.clone());
                     self.lastfm.session_key = Some(session_key);
-                    self.lastfm_status.auth_in_progress = false;
-                    self.lastfm_status.auth_pending_url = None;
-                    self.lastfm_status.auth_invalid = false;
-                    self.lastfm_status.last_error = None;
+                    self.lastfm_status.on_auth_completed();
                     if let Some(ref tx) = self.scrobble_tx {
                         let _ = tx.send(crate::jobs::ScrobbleCmd::UpdateConfig(self.lastfm.clone()));
                     }
                     self.log(format!("Connected Last.fm as '{username}'."));
                 }
                 BgJobMsg::LastfmAuthFailed(err) => {
-                    self.lastfm_status.auth_in_progress = false;
-                    self.lastfm_status.auth_pending_url = None;
-                    self.lastfm_status.last_error = Some(err.clone());
+                    self.lastfm_status.on_auth_failed(err.clone());
                     warn!("Last.fm auth failed: {err}");
                     self.log(format!("Last.fm auth failed: {err}"));
                 }
@@ -410,11 +366,7 @@ impl KassetteApp {
                     loved,
                     label,
                 } => {
-                    self.lastfm_status.loved_cache = Some((track_id, loved));
-                    let verb = if loved { "Loved" } else { "Unloved" };
-                    let entry = format!("{verb}: {label}");
-                    self.lastfm_status.recent_events.insert(0, entry.clone());
-                    self.lastfm_status.recent_events.truncate(6);
+                    let entry = self.lastfm_status.on_love_done(track_id, loved, &label);
                     self.log(format!("Last.fm {entry}"));
                 }
                 BgJobMsg::LastfmStatus {
@@ -423,20 +375,12 @@ impl KassetteApp {
                     last_error,
                     auth_invalid,
                 } => {
-                    self.lastfm_status.pending_count = pending_count;
-                    if let Some(ref lbl) = last_scrobbled
-                        && self.lastfm_status.last_scrobbled.as_ref() != Some(lbl)
-                    {
-                        self.lastfm_status
-                            .recent_events
-                            .insert(0, format!("Scrobbled: {lbl}"));
-                        self.lastfm_status.recent_events.truncate(6);
-                    }
-                    if last_scrobbled.is_some() {
-                        self.lastfm_status.last_scrobbled = last_scrobbled;
-                    }
-                    self.lastfm_status.last_error = last_error;
-                    self.lastfm_status.auth_invalid = auth_invalid;
+                    self.lastfm_status.on_status_update(
+                        pending_count,
+                        last_scrobbled,
+                        last_error,
+                        auth_invalid,
+                    );
                 }
                 BgJobMsg::Info(msg) => {
                     self.log(msg);
@@ -480,7 +424,7 @@ impl KassetteApp {
             }
         }
         if saved > 0 {
-            self.catalog.invalidate_album_views();
+            self.views.invalidate_album_views();
             self.trigger_facets_rebuild();
             self.refresh_autoplaylists();
             self.rebuild_visible_rows();
@@ -516,8 +460,7 @@ impl KassetteApp {
         if added_new {
             self.catalog.refresh_library_ids();
         }
-        self.catalog.invalidate_album_views();
-        self.invalidate_facets();
+        self.invalidate_all_library_views();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
         self.log(format!("Incremental scan updated {count} track(s)."));
@@ -551,48 +494,22 @@ impl KassetteApp {
 
     fn handle_lyrics_fetched(&mut self, track_id: TrackId, result: Result<Option<String>, String>) {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-        if self.lyrics.fetching == Some(track_id) {
-            self.lyrics.fetching = None;
-        }
-        match result {
-            Ok(Some(raw)) => {
-                if self.lyrics.track_id == Some(track_id) {
-                    let (lines, synced) = crate::lyrics::parse_lyrics(&raw);
-                    self.lyrics.lines = lines;
-                    self.lyrics.is_synced = synced;
-                    self.lyrics.last_scrolled = None;
-                    self.lyrics.fetch_status = None;
-                }
-                self.log("Fetched lyrics from LRCLIB.");
-            }
-            Ok(None) => {
-                self.lyrics.fetch_status =
-                    Some((track_id, "No matching lyrics found on LRCLIB.".into()));
-                self.log("No matching lyrics found on LRCLIB.");
-            }
+        match self.lyrics.on_fetched(track_id, result) {
+            Ok(true) => self.log("Fetched lyrics from LRCLIB."),
+            Ok(false) => self.log("No matching lyrics found on LRCLIB."),
             Err(e) => {
                 warn!("LRCLIB lookup failed: {e}");
-                self.lyrics.fetch_status = Some((track_id, format!("Fetch failed: {e}")));
                 self.log(format!("Lyrics fetch failed: {e}"));
             }
         }
     }
 
-    fn handle_radio_search_done(&mut self, res: Result<Vec<crate::radio::RadioStation>, String>) {
+    fn handle_radio_search_done(&mut self, res: Result<Vec<rb_services::radio::RadioStation>, String>) {
         self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-        self.radio.searching = false;
-        match res {
-            Ok(stations) => {
-                self.radio.error = None;
-                self.log(format!(
-                    "Radio Browser returned {} station(s).",
-                    stations.len()
-                ));
-                self.radio.stations = stations;
-            }
+        match self.radio.on_search_done(res) {
+            Ok(count) => self.log(format!("Radio Browser returned {count} station(s).")),
             Err(e) => {
                 warn!("Radio Browser search failed: {e}");
-                self.radio.error = Some(e.clone());
                 self.log(format!("Radio Browser search failed: {e}"));
             }
         }
@@ -614,11 +531,11 @@ impl KassetteApp {
                     self.catalog.upsert_track(t, false);
                 }
             }
-            self.catalog.invalidate_album_views();
+            self.views.invalidate_album_views();
             self.rebuild_visible_rows();
             self.tag_draft = None;
         } else if linked_count > 0 {
-            self.catalog.invalidate_insights();
+            self.views.insights.invalidate();
         }
         if link_only {
             self.log(format!(
@@ -633,64 +550,6 @@ impl KassetteApp {
         }
         for e in errors.into_iter().take(5) {
             self.log(format!("  [MusicBrainz] {e}"));
-        }
-    }
-
-    fn handle_file_dialog_paths(
-        &mut self,
-        ctx: &egui::Context,
-        target: FileDialogTarget,
-        paths: Vec<PathBuf>,
-    ) {
-        match target {
-            FileDialogTarget::ImportAudioFiles => self.import_files(paths),
-            FileDialogTarget::AddLibraryRoot => {
-                if let Some(dir) = paths.into_iter().next() {
-                    self.trigger_rescan(vec![dir]);
-                }
-            }
-            FileDialogTarget::FileOpsTargetDir => {
-                if let Some(dir) = paths.into_iter().next() {
-                    self.modals.file_ops.target_dir = dir.to_string_lossy().into_owned();
-                }
-            }
-            FileDialogTarget::ConverterOutputDir => {
-                if let Some(dir) = paths.into_iter().next() {
-                    self.modals.converter.output_dir = dir.to_string_lossy().into_owned();
-                }
-            }
-            FileDialogTarget::PickBackgroundImage => {
-                if let Some(path) = paths.into_iter().next() {
-                    self.theme.background_image_path = Some(path);
-                    self.theme.background_mode = crate::theme::WorkspaceBackdropMode::CustomImage;
-                    self.backdrop.invalidate();
-                    let eff = self.resolved_effective_accent();
-                    self.last_effective_accent = eff;
-                    self.active_tokens = crate::theme::apply_theme(ctx, &self.theme, Some(eff));
-                }
-            }
-            FileDialogTarget::PickArtistArtFolder => {
-                if let Some(dir) = paths.into_iter().next() {
-                    self.theme.artist_art_folder = Some(dir);
-                    self.artist_art.invalidate_folder_index();
-                    self.backdrop.invalidate();
-                    let eff = self.resolved_effective_accent();
-                    self.last_effective_accent = eff;
-                    self.active_tokens = crate::theme::apply_theme(ctx, &self.theme, Some(eff));
-                }
-            }
-            FileDialogTarget::PickArtistPortrait => {
-                if let Some(artist) = self.modals.pending_artist_image_target.take()
-                    && !paths.is_empty()
-                {
-                    self.save_artist_image_files(artist, paths);
-                }
-            }
-            FileDialogTarget::PickFpcalcBinary => {
-                if let Some(path) = paths.into_iter().next() {
-                    self.acoustid.fpcalc_path = path.to_string_lossy().into_owned();
-                }
-            }
         }
     }
 }

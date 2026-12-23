@@ -2,12 +2,12 @@ use rb_core::Track;
 use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LyricLine {
-    pub(crate) timestamp_ms: Option<u64>,
-    pub(crate) text: String,
+pub struct LyricLine {
+    pub timestamp_ms: Option<u64>,
+    pub text: String,
 }
 
-pub(crate) fn parse_lyrics(raw: &str) -> (Vec<LyricLine>, bool) {
+pub fn parse_lyrics(raw: &str) -> (Vec<LyricLine>, bool) {
     let mut synced = Vec::new();
     let mut plain = Vec::new();
 
@@ -69,7 +69,7 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     Some(mins * 60_000 + sec_part * 1000 + frac_ms)
 }
 
-pub(crate) fn load_lyrics_for_track(track: &Track) -> (Vec<LyricLine>, bool) {
+pub fn load_lyrics_for_track(track: &Track) -> (Vec<LyricLine>, bool) {
     if !track.is_stream() {
         for ext in ["lrc", "LRC", "txt"] {
             let candidate = track.path.with_extension(ext);

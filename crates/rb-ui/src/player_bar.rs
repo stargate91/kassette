@@ -198,7 +198,7 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
 
     let art_resp = art_resp.on_hover_text("Click to jump to playing track · Double-click for fullscreen");
     if art_resp.double_clicked() {
-        app.artwork_fullscreen = true;
+        app.artwork_fullscreen.open = true;
     } else if art_resp.clicked()
         && let Some(row) = app.playback.playing_row_idx
     {

@@ -3,10 +3,12 @@ use super::runtime::{send_bg, spawn_worker};
 use crate::album_cards::build_album_cards;
 use crate::cassette_icon::build_cassette_icon_rgba;
 use crate::facets_state::compute_facets_for_patterns;
-use crate::insights::{InsightRange, compute_listening_insights};
 use crate::library_tree::{LibraryViewMode, build_library_tree};
 use crossbeam_channel::Sender;
 use rb_core::Track;
+use rb_services::insights::{
+    InsightRange, compute_listening_insights, compute_listening_insights_from_db,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -57,24 +59,10 @@ pub(crate) fn spawn_rebuild_insights(
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-insights", tx, BgJobMsg::Error, move |tx| {
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let since = range.since_unix(now_unix);
-        let (hist, linked_ids) = match rb_library::LibraryDb::open(&db_path) {
-            Ok(db) => (
-                db.summarize_play_history(since, 35).ok(),
-                db.load_linked_track_ids().ok(),
-            ),
-            Err(_) => (None, None),
-        };
-        let insights = Arc::new(compute_listening_insights(
-            &tracks,
-            hist.as_ref(),
-            linked_ids.as_ref(),
-            range,
-        ));
+        let insights = Arc::new(match rb_library::LibraryDb::open(&db_path) {
+            Ok(db) => compute_listening_insights_from_db(&tracks, &db, range),
+            Err(_) => compute_listening_insights(&tracks, None, None, range),
+        });
         send_bg(tx, BgJobMsg::InsightsReady { gen_id, insights });
     });
 }

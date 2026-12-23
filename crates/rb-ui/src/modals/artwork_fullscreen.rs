@@ -1,12 +1,123 @@
 use crate::KassetteApp;
-use crate::artist_art::compute_ken_burns_uv;
+use crate::artist_art::ArtistArtState;
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
+use crate::jobs::BgJobMsg;
 use crate::panes::artwork::{fit_size_preserving_aspect, resolve_artwork_target_tid};
+use crate::slideshow::{ArtistSlideshowTrack, compute_ken_burns_uv, crossfade_alpha};
 use crate::theme::ThemeTokens;
 use crate::widgets::draw_timed_waveform_seekbar;
+use crossbeam_channel::Sender;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use rb_core::{PlaybackState, TrackId};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
+use rb_core::{PlaybackState, Track, TrackId};
+use std::path::PathBuf;
+use std::time::Instant;
+
+const THEATER_CROSSFADE_SECS: f32 = 0.9;
+
+pub(crate) struct ArtworkFullscreenState {
+    pub(crate) open: bool,
+    pub(crate) theater: bool,
+    pub(crate) os_fullscreen: bool,
+    pub(crate) prev_maximized: bool,
+    theater_slideshow: ArtistSlideshowTrack,
+    theater_shown_path: Option<PathBuf>,
+    theater_prev_tex: Option<TextureHandle>,
+    theater_fade_started: Option<Instant>,
+}
+
+impl Default for ArtworkFullscreenState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            theater: true,
+            os_fullscreen: false,
+            prev_maximized: false,
+            theater_slideshow: ArtistSlideshowTrack::default(),
+            theater_shown_path: None,
+            theater_prev_tex: None,
+            theater_fade_started: None,
+        }
+    }
+}
+
+impl ArtworkFullscreenState {
+    pub(crate) fn set_os(&mut self, ctx: &egui::Context, enable: bool) {
+        if self.os_fullscreen == enable {
+            return;
+        }
+        self.os_fullscreen = enable;
+        if enable {
+            let was_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            self.prev_maximized = was_max;
+            if was_max {
+                // On Windows, winit's WM_NCCALCSIZE clamps an undecorated maximized window
+                // to rcWork (excluding the taskbar), leaving an unpainted bottom strip in fullscreen.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if self.prev_maximized {
+                self.prev_maximized = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
+    }
+
+    pub(crate) fn close(&mut self, ctx: &egui::Context) {
+        self.open = false;
+        self.set_os(ctx, false);
+        self.theater_prev_tex = None;
+        self.theater_fade_started = None;
+    }
+
+    /// Updates and returns `(current_texture, prev_texture, crossfade_alpha)` for fullscreen Theater mode.
+    fn sync_theater_slides(
+        &mut self,
+        ctx: &egui::Context,
+        track: Option<&Track>,
+        slideshow_secs: u64,
+        artist_art: &mut ArtistArtState,
+        bg_tx: &Sender<BgJobMsg>,
+    ) -> (Option<TextureHandle>, Option<TextureHandle>, f32) {
+        let (artist_opt, bundle) = artist_art.resolve_for_track(track);
+        let slides = bundle.backdrop_paths().to_vec();
+        let interval_secs = slideshow_secs.max(12);
+        let target_path = self
+            .theater_slideshow
+            .sync(ctx, artist_opt, slides, interval_secs)
+            .map(std::path::Path::to_path_buf);
+
+        let cur_tex = target_path
+            .as_deref()
+            .and_then(|p| artist_art.get_or_request_image(bg_tx, p, 1920).cloned());
+
+        if let (Some(target), Some(_)) = (&target_path, &cur_tex)
+            && self.theater_shown_path.as_ref() != Some(target)
+        {
+            if let Some(prev_p) = self.theater_shown_path.as_deref() {
+                self.theater_prev_tex = artist_art.get_cached_texture(prev_p, 1920).cloned();
+                self.theater_fade_started = self.theater_prev_tex.as_ref().map(|_| Instant::now());
+            }
+            self.theater_shown_path = Some(target.clone());
+        } else if target_path.is_none() {
+            self.theater_shown_path = None;
+            self.theater_prev_tex = None;
+            self.theater_fade_started = None;
+        }
+
+        let alpha = crossfade_alpha(self.theater_fade_started, THEATER_CROSSFADE_SECS);
+        if alpha >= 1.0 {
+            self.theater_prev_tex = None;
+            self.theater_fade_started = None;
+        } else if self.theater_prev_tex.is_some() {
+            ctx.request_repaint();
+        }
+
+        (cur_tex, self.theater_prev_tex.clone(), alpha)
+    }
+}
 
 fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
     if !app.lyrics.is_synced || app.lyrics.track_id != Some(tid) {
@@ -25,7 +136,7 @@ pub(crate) fn show_artwork_fullscreen(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
-    if !app.artwork_fullscreen {
+    if !app.artwork_fullscreen.open {
         return;
     }
 
@@ -45,11 +156,12 @@ pub(crate) fn show_artwork_fullscreen(
     });
 
     let target_track = target_tid.and_then(|tid| app.get_track(tid).cloned());
-    let (theater_cur, theater_prev, theater_alpha) = if app.artwork_fullscreen_theater {
-        app.artist_art.sync_theater_slides(
+    let (theater_cur, theater_prev, theater_alpha) = if app.artwork_fullscreen.theater {
+        app.artwork_fullscreen.sync_theater_slides(
             ctx,
             target_track.as_ref(),
             app.theme.artist_slideshow_secs,
+            &mut app.artist_art,
             &app.bg_tx,
         )
     } else {
@@ -57,7 +169,7 @@ pub(crate) fn show_artwork_fullscreen(
     };
     let dur_ms = app.audio.metrics.duration_ms().max(1);
     let live_ms = app.audio.metrics.position_ms().min(dur_ms);
-    let lyric_line = if app.artwork_fullscreen_theater {
+    let lyric_line = if app.artwork_fullscreen.theater {
         app.playback
             .playing_track_id
             .and_then(|ptid| active_synced_lyric_line(app, ptid, live_ms))
@@ -85,12 +197,12 @@ pub(crate) fn show_artwork_fullscreen(
             } else {
                 0.0
             };
-            let theater_fallback = if app.artwork_fullscreen_theater && theater_cur.is_none() {
+            let theater_fallback = if app.artwork_fullscreen.theater && theater_cur.is_none() {
                 app.backdrop.texture.clone()
             } else {
                 None
             };
-            let has_theater_bg = app.artwork_fullscreen_theater
+            let has_theater_bg = app.artwork_fullscreen.theater
                 && (theater_cur.is_some() || theater_fallback.is_some());
 
             let solid_alpha = if has_theater_bg { 255 } else { 242 };
@@ -174,24 +286,25 @@ pub(crate) fn show_artwork_fullscreen(
                 {
                     request_close = true;
                 }
-                let os_lbl = if app.artwork_fullscreen_os {
+                let os_lbl = if app.artwork_fullscreen.os_fullscreen {
                     "Exit OS Fullscreen"
                 } else {
                     "OS Fullscreen"
                 };
                 if ui
-                    .selectable_label(app.artwork_fullscreen_os, os_lbl)
+                    .selectable_label(app.artwork_fullscreen.os_fullscreen, os_lbl)
                     .on_hover_text("Toggle monitor-wide OS fullscreen")
                     .clicked()
                 {
-                    app.set_artwork_fullscreen_os(ctx, !app.artwork_fullscreen_os);
+                    let next = !app.artwork_fullscreen.os_fullscreen;
+                    app.artwork_fullscreen.set_os(ctx, next);
                 }
                 if ui
-                    .selectable_label(app.artwork_fullscreen_theater, "Theater")
+                    .selectable_label(app.artwork_fullscreen.theater, "Theater")
                     .on_hover_text("Toggle artist backdrop slideshow and Ken Burns motion")
                     .clicked()
                 {
-                    app.artwork_fullscreen_theater = !app.artwork_fullscreen_theater;
+                    app.artwork_fullscreen.theater = !app.artwork_fullscreen.theater;
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(
@@ -413,7 +526,7 @@ pub(crate) fn show_artwork_fullscreen(
         });
 
     if request_close {
-        app.close_artwork_fullscreen(ctx);
+        app.artwork_fullscreen.close(ctx);
     }
 }
 

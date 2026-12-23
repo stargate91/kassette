@@ -3,7 +3,7 @@ use super::menus::{draw_column_header_context_menu, draw_track_context_menu};
 use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction};
-use crate::state::PlaylistDisplayRow;
+use crate::playlist_state::PlaylistDisplayRow;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align, Color32, Pos2, Rect, RichText, Sense, Vec2};

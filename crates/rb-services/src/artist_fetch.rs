@@ -1,6 +1,5 @@
-use crate::lyrics_fetch::build_http_agent;
+use crate::http::{build_http_agent, url_encode_component};
 use crate::musicbrainz::{MB_USER_AGENT, fetch_mb_json};
-use crate::radio::url_encode_component;
 use rb_library::artist_art::normalize_artist_key;
 use rb_library::cover_art::detect_image_mime;
 use serde::Deserialize;
@@ -68,7 +67,7 @@ fn valid_deezer_pic_url(url: &str) -> bool {
         && !trimmed.ends_with("/artist/d41d8cd98f00b204e9800998ecf8427e-1000x1000-000000-80-0-0.jpg")
 }
 
-pub(crate) fn extract_deezer_artist_image_url(json_body: &str, target_artist: &str) -> Option<String> {
+pub fn extract_deezer_artist_image_url(json_body: &str, target_artist: &str) -> Option<String> {
     let resp: DeezerSearchResp = serde_json::from_str(json_body).ok()?;
     let target_key = normalize_artist_key(target_artist);
     if target_key.is_empty() {
@@ -85,7 +84,7 @@ pub(crate) fn extract_deezer_artist_image_url(json_body: &str, target_artist: &s
         .cloned()
 }
 
-pub(crate) fn extract_mb_artist_id(json_body: &str, target_artist: &str) -> Option<String> {
+pub fn extract_mb_artist_id(json_body: &str, target_artist: &str) -> Option<String> {
     let resp: MbArtistSearchResp = serde_json::from_str(json_body).ok()?;
     let target_key = normalize_artist_key(target_artist);
     if target_key.is_empty() {
@@ -97,7 +96,7 @@ pub(crate) fn extract_mb_artist_id(json_body: &str, target_artist: &str) -> Opti
         .map(|a| a.id)
 }
 
-pub(crate) fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
+pub fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
     let resp: MbArtistDetailResp = serde_json::from_str(json_body).ok()?;
     for rel in resp.relations {
         if rel.rel_type.eq_ignore_ascii_case("wikidata")
@@ -112,7 +111,7 @@ pub(crate) fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn extract_p18_filename_from_wikidata(json_body: &str, qid: &str) -> Option<String> {
+pub fn extract_p18_filename_from_wikidata(json_body: &str, qid: &str) -> Option<String> {
     let root: serde_json::Value = serde_json::from_str(json_body).ok()?;
     let claims = root.get("entities")?.get(qid)?.get("claims")?.get("P18")?.as_array()?;
     let filename = claims
@@ -204,7 +203,7 @@ fn try_mb_wikidata_artist_photo(artist: &str) -> Result<Option<Vec<u8>>, String>
 }
 
 /// Fetches an artist portrait from public APIs (Deezer primary, MusicBrainz+Wikidata fallback).
-pub(crate) fn fetch_artist_image(artist: &str) -> Result<Option<Vec<u8>>, String> {
+pub fn fetch_artist_image(artist: &str) -> Result<Option<Vec<u8>>, String> {
     let trimmed = artist.trim();
     if trimmed.is_empty() {
         return Ok(None);

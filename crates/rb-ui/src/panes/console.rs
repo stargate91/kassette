@@ -22,7 +22,7 @@ pub(crate) fn show_console(
             if let Err(e) = std::fs::create_dir_all(&log_dir) {
                 warn!("Failed to create log folder {}: {e}", log_dir.display());
                 app.log(format!("Failed to create log folder: {e}"));
-            } else if let Err(e) = crate::open_dir_in_os(&log_dir) {
+            } else if let Err(e) = crate::file_dialogs::open_dir_in_os(&log_dir) {
                 warn!("Failed to open log folder {}: {e}", log_dir.display());
                 app.log(format!("Failed to open log folder: {e}"));
             }

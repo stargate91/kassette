@@ -1,5 +1,5 @@
 use crate::KassetteApp;
-use crate::backdrop::compute_cover_uv;
+use crate::slideshow::compute_cover_uv;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::{PendingAction, os_image_drop_state};
 use crate::theme::ThemeTokens;

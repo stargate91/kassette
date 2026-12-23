@@ -305,8 +305,8 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
         execute_shortcut_action(app, act);
     }
     if clear_filter_or_sel {
-        if app.artwork_fullscreen {
-            app.close_artwork_fullscreen(ctx);
+        if app.artwork_fullscreen.open {
+            app.artwork_fullscreen.close(ctx);
         } else if app.modals.properties_open {
             app.modals.properties_open = false;
             app.modals.properties_ids.clear();

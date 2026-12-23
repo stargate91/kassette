@@ -5,7 +5,7 @@ use crate::jobs::{
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
-use crate::state::TagEditDraft;
+use crate::tag_draft::TagEditDraft;
 use rb_core::{Track, TrackId};
 
 #[derive(Default)]
@@ -109,24 +109,8 @@ impl ToolActions {
         if let Some(rows_opt) = self.open_properties {
             app.open_properties_modal(rows_opt);
         }
-        if let Some(tracks) = self.open_musicbrainz
-            && !tracks.is_empty()
-        {
-            let first = &tracks[0];
-            app.modals.musicbrainz.artist_query = first
-                .tags
-                .get_first("ALBUM ARTIST")
-                .or_else(|| first.tags.get_first("ARTIST"))
-                .unwrap_or("")
-                .to_string();
-            app.modals.musicbrainz.album_query =
-                first.tags.get_first("ALBUM").unwrap_or("").to_string();
-            app.modals.musicbrainz.tracks = tracks;
-            app.modals.musicbrainz.candidates.clear();
-            app.modals.musicbrainz.selected_mbid = None;
-            app.modals.musicbrainz.detail = None;
-            app.modals.musicbrainz.error = None;
-            app.modals.musicbrainz.open = true;
+        if let Some(tracks) = self.open_musicbrainz {
+            app.modals.musicbrainz.open_for_tracks(tracks);
         }
         if let Some(tracks) = self.identify_acoustid_tracks
             && !tracks.is_empty()

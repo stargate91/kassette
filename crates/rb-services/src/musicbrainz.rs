@@ -1,8 +1,9 @@
+use crate::http::{build_http_agent, url_encode_component};
 use serde::Deserialize;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub(crate) const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
+pub const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
 const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
 const MB_MAX_ATTEMPTS: usize = 3;
 
@@ -43,7 +44,7 @@ fn format_mb_error(err_prefix: &str, err: &ureq::Error) -> String {
     }
 }
 
-pub(crate) fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
+pub fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
     for attempt in 0..MB_MAX_ATTEMPTS {
         wait_for_mb_rate_limit();
         match agent.get(url).call() {
@@ -82,27 +83,27 @@ pub(crate) fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) ->
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct MbTrackInfo {
-    pub(crate) number: String,
-    pub(crate) disc: u32,
-    pub(crate) title: String,
-    pub(crate) length_ms: Option<u64>,
-    pub(crate) recording_mbid: Option<String>,
-    pub(crate) isrc: Option<String>,
-    pub(crate) artist_mbids: Vec<String>,
+pub struct MbTrackInfo {
+    pub number: String,
+    pub disc: u32,
+    pub title: String,
+    pub length_ms: Option<u64>,
+    pub recording_mbid: Option<String>,
+    pub isrc: Option<String>,
+    pub artist_mbids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct MbReleaseCandidate {
-    pub(crate) mbid: String,
-    pub(crate) title: String,
-    pub(crate) artist: String,
-    pub(crate) artist_mbids: Vec<String>,
-    pub(crate) date: String,
-    pub(crate) country: String,
-    pub(crate) label: String,
-    pub(crate) track_count: usize,
-    pub(crate) tracks: Vec<MbTrackInfo>,
+pub struct MbReleaseCandidate {
+    pub mbid: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_mbids: Vec<String>,
+    pub date: String,
+    pub country: String,
+    pub label: String,
+    pub track_count: usize,
+    pub tracks: Vec<MbTrackInfo>,
 }
 
 #[derive(Deserialize)]
@@ -272,7 +273,7 @@ fn convert_release_raw(r: MbReleaseRaw) -> MbReleaseCandidate {
     }
 }
 
-pub(crate) fn parse_mb_search_json(raw: &str) -> Result<Vec<MbReleaseCandidate>, String> {
+pub fn parse_mb_search_json(raw: &str) -> Result<Vec<MbReleaseCandidate>, String> {
     let resp: MbSearchResponse =
         serde_json::from_str(raw).map_err(|e| format!("Invalid MusicBrainz search JSON: {e}"))?;
     Ok(resp
@@ -283,7 +284,7 @@ pub(crate) fn parse_mb_search_json(raw: &str) -> Result<Vec<MbReleaseCandidate>,
         .collect())
 }
 
-pub(crate) fn parse_mb_release_detail_json(raw: &str) -> Result<MbReleaseCandidate, String> {
+pub fn parse_mb_release_detail_json(raw: &str) -> Result<MbReleaseCandidate, String> {
     let r: MbReleaseRaw =
         serde_json::from_str(raw).map_err(|e| format!("Invalid MusicBrainz release JSON: {e}"))?;
     if r.id.is_empty() {
@@ -292,21 +293,7 @@ pub(crate) fn parse_mb_release_detail_json(raw: &str) -> Result<MbReleaseCandida
     Ok(convert_release_raw(r))
 }
 
-fn url_encode_query(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char);
-            }
-            b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}
-
-pub(crate) fn search_releases(artist: &str, album: &str) -> Result<Vec<MbReleaseCandidate>, String> {
+pub fn search_releases(artist: &str, album: &str) -> Result<Vec<MbReleaseCandidate>, String> {
     let a = artist.trim();
     let alb = album.trim();
     let query = match (a.is_empty(), alb.is_empty()) {
@@ -316,25 +303,25 @@ pub(crate) fn search_releases(artist: &str, album: &str) -> Result<Vec<MbRelease
         (true, true) => return Err("Enter an artist or album name to search MusicBrainz.".into()),
     };
 
-    let agent = crate::lyrics_fetch::build_http_agent(Duration::from_secs(10), MB_USER_AGENT);
+    let agent = build_http_agent(Duration::from_secs(10), MB_USER_AGENT);
 
     let url = format!(
         "https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=12",
-        url_encode_query(&query)
+        url_encode_component(&query)
     );
     let body = fetch_mb_json(&agent, &url, "MusicBrainz request failed")?;
     parse_mb_search_json(&body)
 }
 
-pub(crate) fn fetch_release_details_and_cover(
+pub fn fetch_release_details_and_cover(
     mbid: &str,
     fetch_cover: bool,
 ) -> Result<(MbReleaseCandidate, Option<Vec<u8>>), String> {
-    let agent = crate::lyrics_fetch::build_http_agent(Duration::from_secs(12), MB_USER_AGENT);
+    let agent = build_http_agent(Duration::from_secs(12), MB_USER_AGENT);
 
     let url = format!(
         "https://musicbrainz.org/ws/2/release/{}?inc=recordings+artists+labels+isrcs&fmt=json",
-        url_encode_query(mbid.trim())
+        url_encode_component(mbid.trim())
     );
     let body = fetch_mb_json(&agent, &url, "MusicBrainz release lookup failed")?;
     let release = parse_mb_release_detail_json(&body)?;
@@ -342,7 +329,7 @@ pub(crate) fn fetch_release_details_and_cover(
     let cover_bytes = if fetch_cover {
         let cover_url = format!(
             "https://coverartarchive.org/release/{}/front-500",
-            url_encode_query(mbid.trim())
+            url_encode_component(mbid.trim())
         );
         fetch_cover_art(&agent, &cover_url, mbid)
     } else {
@@ -386,7 +373,7 @@ fn fetch_cover_art(agent: &ureq::Agent, cover_url: &str, mbid: &str) -> Option<V
     None
 }
 
-pub(crate) fn apply_release_to_track(
+pub fn apply_release_to_track(
     track: &mut rb_core::Track,
     release: &MbReleaseCandidate,
     track_idx: usize,

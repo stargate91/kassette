@@ -48,7 +48,7 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
                 .on_hover_text("Expand cover art (or double-click image)")
                 .clicked()
             {
-                app.artwork_fullscreen = true;
+                app.artwork_fullscreen.open = true;
             }
         });
     });
@@ -57,7 +57,7 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
     let art_top_y = ui.cursor().top();
     let target_tid = resolve_artwork_target_tid(app);
     let avail = ui.available_size();
-    let prefer_full = app.artwork_fullscreen || avail.x.max(avail.y) > 170.0;
+    let prefer_full = app.artwork_fullscreen.open || avail.x.max(avail.y) > 170.0;
     let tex_info = target_tid.and_then(|tid| {
         app.get_track(tid).and_then(|t| {
             let mut cache = app.artwork_cache.borrow_mut();
@@ -102,7 +102,7 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
             .inner
             .on_hover_text("Double-click for fullscreen");
         if resp.double_clicked() {
-            app.artwork_fullscreen = true;
+            app.artwork_fullscreen.open = true;
         }
         if glow_enabled && is_showing_playing {
             let mut clip_rect = ui.clip_rect();
@@ -127,7 +127,7 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
             })
             .inner;
         if resp.double_clicked() {
-            app.artwork_fullscreen = true;
+            app.artwork_fullscreen.open = true;
         }
     }
 }

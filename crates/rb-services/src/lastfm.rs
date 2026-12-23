@@ -1,4 +1,5 @@
-use crate::lyrics_fetch::build_http_agent;
+pub use crate::md5::md5_hex;
+use crate::http::build_http_agent;
 use rb_core::{TagMap, Track};
 use rb_library::PendingScrobble;
 use serde::{Deserialize, Serialize};
@@ -13,17 +14,17 @@ const COMPILE_TIME_API_SECRET: Option<&str> = option_env!("KASSETTE_LASTFM_API_S
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub(crate) struct LastfmConfig {
-    pub(crate) enabled: bool,
-    pub(crate) send_now_playing: bool,
-    pub(crate) scrobble_radio: bool,
-    pub(crate) auto_love_5star: bool,
-    pub(crate) threshold_pct: u8,
-    pub(crate) ignored_path_patterns: String,
-    pub(crate) username: Option<String>,
-    pub(crate) session_key: Option<String>,
-    pub(crate) custom_api_key: String,
-    pub(crate) custom_api_secret: String,
+pub struct LastfmConfig {
+    pub enabled: bool,
+    pub send_now_playing: bool,
+    pub scrobble_radio: bool,
+    pub auto_love_5star: bool,
+    pub threshold_pct: u8,
+    pub ignored_path_patterns: String,
+    pub username: Option<String>,
+    pub session_key: Option<String>,
+    pub custom_api_key: String,
+    pub custom_api_secret: String,
 }
 
 impl Default for LastfmConfig {
@@ -44,12 +45,12 @@ impl Default for LastfmConfig {
 }
 
 impl LastfmConfig {
-    pub(crate) fn has_compile_time_keys() -> bool {
+    pub fn has_compile_time_keys() -> bool {
         COMPILE_TIME_API_KEY.is_some_and(|s| !s.trim().is_empty())
             && COMPILE_TIME_API_SECRET.is_some_and(|s| !s.trim().is_empty())
     }
 
-    pub(crate) fn resolve_api_pair(&self) -> Option<(String, String)> {
+    pub fn resolve_api_pair(&self) -> Option<(String, String)> {
         let k = self.custom_api_key.trim();
         let s = self.custom_api_secret.trim();
         if !k.is_empty() && !s.is_empty() {
@@ -64,7 +65,7 @@ impl LastfmConfig {
         }
     }
 
-    pub(crate) fn resolve_session(&self) -> Option<LastfmCredentials> {
+    pub fn resolve_session(&self) -> Option<LastfmCredentials> {
         let (api_key, api_secret) = self.resolve_api_pair()?;
         let session_key = self
             .session_key
@@ -79,11 +80,11 @@ impl LastfmConfig {
         })
     }
 
-    pub(crate) fn is_connected(&self) -> bool {
+    pub fn is_connected(&self) -> bool {
         self.resolve_session().is_some()
     }
 
-    pub(crate) fn is_path_ignored(&self, path: &std::path::Path) -> bool {
+    pub fn is_path_ignored(&self, path: &std::path::Path) -> bool {
         if self.ignored_path_patterns.trim().is_empty() {
             return false;
         }
@@ -97,24 +98,24 @@ impl LastfmConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LastfmCredentials {
-    pub(crate) api_key: String,
-    pub(crate) api_secret: String,
-    pub(crate) session_key: String,
+pub struct LastfmCredentials {
+    pub api_key: String,
+    pub api_secret: String,
+    pub session_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ScrobblePayload {
-    pub(crate) artist: String,
-    pub(crate) track: String,
-    pub(crate) album: Option<String>,
-    pub(crate) track_number: Option<u32>,
-    pub(crate) duration_secs: Option<u32>,
-    pub(crate) mbid: Option<String>,
+pub struct ScrobblePayload {
+    pub artist: String,
+    pub track: String,
+    pub album: Option<String>,
+    pub track_number: Option<u32>,
+    pub duration_secs: Option<u32>,
+    pub mbid: Option<String>,
 }
 
 impl ScrobblePayload {
-    pub(crate) fn into_pending(self, timestamp_unix: i64) -> PendingScrobble {
+    pub fn into_pending(self, timestamp_unix: i64) -> PendingScrobble {
         PendingScrobble {
             id: 0,
             artist: self.artist,
@@ -131,20 +132,8 @@ impl ScrobblePayload {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct LastfmUiStatus {
-    pub(crate) pending_count: usize,
-    pub(crate) last_scrobbled: Option<String>,
-    pub(crate) recent_events: Vec<String>,
-    pub(crate) last_error: Option<String>,
-    pub(crate) auth_invalid: bool,
-    pub(crate) auth_pending_url: Option<String>,
-    pub(crate) auth_in_progress: bool,
-    pub(crate) loved_cache: Option<(rb_core::TrackId, bool)>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LastfmError {
+pub enum LastfmError {
     AuthInvalid(String),
     Transient(String),
     Rejected(String),
@@ -159,20 +148,20 @@ impl std::fmt::Display for LastfmError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AuthSessionPoll {
+pub enum AuthSessionPoll {
     Pending,
     Ready { username: String, session_key: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct BatchScrobbleReport {
-    pub(crate) accepted_ids: Vec<i64>,
-    pub(crate) accepted_labels: Vec<String>,
+pub struct BatchScrobbleReport {
+    pub accepted_ids: Vec<i64>,
+    pub accepted_labels: Vec<String>,
 }
 
 /// Extracts strictly the **first** `ARTIST` value (never falls back to `ALBUM ARTIST`,
 /// never joins multiple artists, and preserves commas within a single artist name).
-pub(crate) fn extract_primary_artist(track: &Track) -> Option<String> {
+pub fn extract_primary_artist(track: &Track) -> Option<String> {
     for raw in track.tags.get_all("ARTIST") {
         for part in TagMap::split_multi_value_iter(raw) {
             if !part.is_empty() {
@@ -184,7 +173,7 @@ pub(crate) fn extract_primary_artist(track: &Track) -> Option<String> {
 }
 
 /// Builds Last.fm metadata for a track. Never emits or falls back to `ALBUM ARTIST`.
-pub(crate) fn extract_scrobble_meta(track: &Track) -> Option<ScrobblePayload> {
+pub fn extract_scrobble_meta(track: &Track) -> Option<ScrobblePayload> {
     let artist = extract_primary_artist(track)?;
     let title = track
         .tags
@@ -230,7 +219,7 @@ pub(crate) fn extract_scrobble_meta(track: &Track) -> Option<ScrobblePayload> {
     })
 }
 
-pub(crate) fn sign_params(params: &BTreeMap<String, String>, secret: &str) -> String {
+pub fn sign_params(params: &BTreeMap<String, String>, secret: &str) -> String {
     let mut raw = String::new();
     for (k, v) in params {
         if k == "format" || k == "callback" {
@@ -314,7 +303,7 @@ struct TokenResp {
     token: Option<String>,
 }
 
-pub(crate) fn auth_get_token(api_key: &str, api_secret: &str) -> Result<(String, String), String> {
+pub fn auth_get_token(api_key: &str, api_secret: &str) -> Result<(String, String), String> {
     let mut params = BTreeMap::new();
     params.insert("method".into(), "auth.getToken".into());
     params.insert("api_key".into(), api_key.to_string());
@@ -343,7 +332,7 @@ struct SessionBody {
     key: String,
 }
 
-pub(crate) fn auth_get_session(
+pub fn auth_get_session(
     api_key: &str,
     api_secret: &str,
     token: &str,
@@ -371,7 +360,7 @@ pub(crate) fn auth_get_session(
     })
 }
 
-pub(crate) fn update_now_playing(
+pub fn update_now_playing(
     creds: &LastfmCredentials,
     payload: &ScrobblePayload,
 ) -> Result<(), LastfmError> {
@@ -401,7 +390,7 @@ pub(crate) fn update_now_playing(
     Ok(())
 }
 
-pub(crate) fn scrobble_batch(
+pub fn scrobble_batch(
     creds: &LastfmCredentials,
     items: &[PendingScrobble],
 ) -> Result<BatchScrobbleReport, LastfmError> {
@@ -439,7 +428,7 @@ pub(crate) fn scrobble_batch(
     parse_batch_scrobble_response(&body, slice)
 }
 
-pub(crate) fn parse_batch_scrobble_response(
+pub fn parse_batch_scrobble_response(
     body: &str,
     items: &[PendingScrobble],
 ) -> Result<BatchScrobbleReport, LastfmError> {
@@ -477,7 +466,7 @@ pub(crate) fn parse_batch_scrobble_response(
     Ok(report)
 }
 
-pub(crate) fn set_track_love(
+pub fn set_track_love(
     creds: &LastfmCredentials,
     artist: &str,
     track: &str,
@@ -497,80 +486,6 @@ pub(crate) fn set_track_love(
         return Err(map_api_error(code, msg));
     }
     Ok(())
-}
-
-/// Self-contained RFC 1321 MD5 digest formatted as lowercase 32-char hex (for Last.fm `api_sig`).
-pub(crate) fn md5_hex(input: &[u8]) -> String {
-    const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
-        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
-        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-    ];
-    const K: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
-        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
-        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
-        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
-        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
-        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
-        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
-        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
-        0xeb86d391,
-    ];
-
-    let bit_len = (input.len() as u64).wrapping_mul(8);
-    let mut msg = Vec::with_capacity(input.len() + 72);
-    msg.extend_from_slice(input);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_le_bytes());
-
-    let mut a0: u32 = 0x6745_2301;
-    let mut b0: u32 = 0xefcd_ab89;
-    let mut c0: u32 = 0x98ba_dcfe;
-    let mut d0: u32 = 0x1032_5476;
-
-    for chunk in msg.as_chunks::<64>().0 {
-        let mut m = [0_u32; 16];
-        for (idx, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            m[idx] = u32::from_le_bytes(*word);
-        }
-        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-        for i in 0..64 {
-            let (f, g) = match i {
-                0..=15 => ((b & c) | (!b & d), i),
-                16..=31 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | !d), (7 * i) % 16),
-            };
-            let temp = d;
-            d = c;
-            c = b;
-            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
-            b = b.wrapping_add(sum.rotate_left(S[i]));
-            a = temp;
-        }
-        a0 = a0.wrapping_add(a);
-        b0 = b0.wrapping_add(b);
-        c0 = c0.wrapping_add(c);
-        d0 = d0.wrapping_add(d);
-    }
-
-    let mut digest = [0_u8; 16];
-    digest[0..4].copy_from_slice(&a0.to_le_bytes());
-    digest[4..8].copy_from_slice(&b0.to_le_bytes());
-    digest[8..12].copy_from_slice(&c0.to_le_bytes());
-    digest[12..16].copy_from_slice(&d0.to_le_bytes());
-
-    let mut hex = String::with_capacity(32);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
 }
 
 #[cfg(test)]
@@ -600,21 +515,6 @@ mod tests {
             play_count: 0,
             in_library: true,
         }
-    }
-
-    #[test]
-    fn md5_hex_matches_rfc1321_vectors() {
-        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
-        assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
-        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(
-            md5_hex(b"message digest"),
-            "f96b697d7cb7938d525a2f31aaf161d0"
-        );
-        assert_eq!(
-            md5_hex(b"abcdefghijklmnopqrstuvwxyz"),
-            "c3fcd3d76192e4007dfb496cca67e13b"
-        );
     }
 
     #[test]
@@ -683,3 +583,4 @@ mod tests {
         assert_eq!(ok_res.accepted_ids, vec![7]);
     }
 }
+

@@ -1,110 +1,14 @@
 use super::BgJobMsg;
 use super::runtime::{send_bg, spawn_worker};
-use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
 use crossbeam_channel::Sender;
-use rb_core::{Track, TrackId};
+use rb_core::Track;
 use rb_library::LibraryDb;
-use rb_library::artist_art::{save_artist_image_bytes, save_artist_image_file};
 use rb_library::cover_art::embed_album_art;
 use rb_library::metadata::write_track_tags;
+use rb_services::acoustid::{self, AcoustIdConfig, FpcalcError};
+use rb_services::musicbrainz::{self, MbReleaseCandidate, apply_release_to_track};
 use std::path::PathBuf;
-use tracing::{error, warn};
-
-pub(crate) fn spawn_lyrics_fetch(
-    db_path: PathBuf,
-    tid: TrackId,
-    track: Track,
-    tx: Sender<BgJobMsg>,
-) {
-    let artist = rb_titlefmt::resolve_field("artist", &track).text;
-    let title = rb_titlefmt::resolve_field("title", &track).text;
-    let album = rb_titlefmt::resolve_field("album", &track).text;
-    let dur_secs = track.effective_duration_ms() / 1000;
-    spawn_worker(
-        "rb-lyrics-fetch",
-        tx,
-        move |err| BgJobMsg::LyricsFetched {
-            track_id: tid,
-            result: Err(err),
-        },
-        move |tx| {
-            let result = crate::lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
-            if let Ok(Some(ref raw)) = result {
-                match LibraryDb::open(&db_path) {
-                    Ok(db) => {
-                        if let Err(e) = db.save_lyrics_cache(tid, raw) {
-                            warn!("Failed to cache lyrics in DB: {e}");
-                        }
-                    }
-                    Err(e) => warn!("Failed to open library DB to cache lyrics: {e}"),
-                }
-                if !track.is_stream() {
-                    let lrc_path = track.path.with_extension("lrc");
-                    if !lrc_path.exists()
-                        && let Err(e) = std::fs::write(&lrc_path, raw)
-                    {
-                        warn!("Failed to write {}: {e}", lrc_path.display());
-                    }
-                }
-            }
-            send_bg(
-                tx,
-                BgJobMsg::LyricsFetched {
-                    track_id: tid,
-                    result,
-                },
-            );
-        },
-    );
-}
-
-pub(crate) fn spawn_load_local_lyrics(db_path: PathBuf, track: Track, tx: Sender<BgJobMsg>) {
-    let tid = track.id;
-    spawn_worker("rb-local-lyrics", tx, BgJobMsg::Error, move |tx| {
-        let (mut lines, mut is_synced) = crate::lyrics::load_lyrics_for_track(&track);
-        if lines.is_empty() {
-            match LibraryDb::open(&db_path) {
-                Ok(db) => match db.load_lyrics_cache(tid) {
-                    Ok(Some(cached)) => {
-                        (lines, is_synced) = crate::lyrics::parse_lyrics(&cached);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        warn!("Failed to read cached lyrics for track {}: {e}", tid.0);
-                    }
-                },
-                Err(e) => {
-                    warn!("Failed to open library DB for lyrics lookup: {e}");
-                }
-            }
-        }
-        send_bg(
-            tx,
-            BgJobMsg::LocalLyricsLoaded {
-                track_id: tid,
-                lines,
-                is_synced,
-            },
-        );
-    });
-}
-
-pub(crate) fn spawn_radio_search(
-    query: String,
-    tag: String,
-    countrycode: String,
-    tx: Sender<BgJobMsg>,
-) {
-    spawn_worker(
-        "rb-radio-search",
-        tx,
-        |err| BgJobMsg::RadioSearchDone(Err(err)),
-        move |tx| {
-            let res = crate::radio::search_radio_stations(&query, &tag, &countrycode);
-            send_bg(tx, BgJobMsg::RadioSearchDone(res));
-        },
-    );
-}
+use tracing::error;
 
 pub(crate) fn spawn_mb_search(artist: String, album: String, tx: Sender<BgJobMsg>) {
     spawn_worker(
@@ -112,7 +16,7 @@ pub(crate) fn spawn_mb_search(artist: String, album: String, tx: Sender<BgJobMsg
         tx,
         |err| BgJobMsg::MbSearchDone(Err(err)),
         move |tx| {
-            let res = crate::musicbrainz::search_releases(&artist, &album);
+            let res = musicbrainz::search_releases(&artist, &album);
             send_bg(tx, BgJobMsg::MbSearchDone(res));
         },
     );
@@ -124,7 +28,7 @@ pub(crate) fn spawn_mb_detail(mbid: String, fetch_cover: bool, tx: Sender<BgJobM
         tx,
         |err| BgJobMsg::MbDetailDone(Err(err)),
         move |tx| {
-            let res = crate::musicbrainz::fetch_release_details_and_cover(&mbid, fetch_cover);
+            let res = musicbrainz::fetch_release_details_and_cover(&mbid, fetch_cover);
             send_bg(tx, BgJobMsg::MbDetailDone(res));
         },
     );
@@ -155,8 +59,8 @@ pub(crate) fn spawn_mb_apply(
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let release_id = (!release.mbid.trim().is_empty()).then(|| release.mbid.trim().to_string());
-        let release_artist_ids = (!release.artist_mbids.is_empty())
-            .then(|| release.artist_mbids.join(";"));
+        let release_artist_ids =
+            (!release.artist_mbids.is_empty()).then(|| release.artist_mbids.join(";"));
 
         for (idx, t) in tracks.iter_mut().enumerate() {
             if t.subsong_index.is_some() || t.is_stream() {
@@ -189,9 +93,7 @@ pub(crate) fn spawn_mb_apply(
                 updated_tracks.push(t.clone());
             }
 
-            if t.id.0 > 0
-                && (rec_id.is_some() || release_id.is_some() || art_ids.is_some())
-            {
+            if t.id.0 > 0 && (rec_id.is_some() || release_id.is_some() || art_ids.is_some()) {
                 links_to_save.push(rb_library::TrackEntityLink {
                     track_id: t.id,
                     canonical_recording_id: rec_id,
@@ -235,7 +137,7 @@ pub(crate) fn spawn_mb_apply(
 
 pub(crate) fn spawn_acoustid_identify(
     db_path: PathBuf,
-    cfg: crate::acoustid::AcoustIdConfig,
+    cfg: AcoustIdConfig,
     tracks: Vec<Track>,
     tx: Sender<BgJobMsg>,
 ) {
@@ -273,14 +175,18 @@ pub(crate) fn spawn_acoustid_identify(
         };
 
         for t in tracks {
-            if t.id.0 <= 0 || t.subsong_index.is_some() || t.is_stream() || existing_links.contains(&t.id) {
+            if t.id.0 <= 0
+                || t.subsong_index.is_some()
+                || t.is_stream()
+                || existing_links.contains(&t.id)
+            {
                 skipped += 1;
                 continue;
             }
 
             let (dur_secs, fp) = match db.load_track_fingerprint(t.id) {
                 Ok(Some(cached_fp)) => ((t.effective_duration_ms() / 1000).max(1), cached_fp),
-                Ok(None) | Err(_) => match crate::acoustid::run_fpcalc(&fpcalc_bin, &t.path) {
+                Ok(None) | Err(_) => match acoustid::run_fpcalc(&fpcalc_bin, &t.path) {
                     Ok((dur, fp)) => {
                         if let Err(e) = db.save_track_fingerprint(t.id, Some(&fp)) {
                             errors.push(format!("DB save fingerprint {}: {e}", t.path.display()));
@@ -289,11 +195,11 @@ pub(crate) fn spawn_acoustid_identify(
                         }
                         (dur, fp)
                     }
-                    Err(crate::acoustid::FpcalcError::MissingBinary(msg)) => {
+                    Err(FpcalcError::MissingBinary(msg)) => {
                         errors.push(msg);
                         break;
                     }
-                    Err(crate::acoustid::FpcalcError::Failed(msg)) => {
+                    Err(FpcalcError::Failed(msg)) => {
                         errors.push(format!("{}: {msg}", t.path.display()));
                         continue;
                     }
@@ -310,7 +216,7 @@ pub(crate) fn spawn_acoustid_identify(
                 continue;
             };
 
-            match crate::acoustid::lookup_acoustid(api_key, dur_secs, &fp) {
+            match acoustid::lookup_acoustid(api_key, dur_secs, &fp) {
                 Ok(Some(m)) => {
                     let link = rb_library::TrackEntityLink {
                         track_id: t.id,
@@ -342,79 +248,5 @@ pub(crate) fn spawn_acoustid_identify(
             },
         );
     });
-}
-
-pub(crate) fn spawn_save_artist_images(
-    root: PathBuf,
-    artist: String,
-    files: Vec<PathBuf>,
-    tx: Sender<BgJobMsg>,
-) {
-    let err_artist = artist.clone();
-    spawn_worker(
-        "rb-artist-save",
-        tx,
-        move |err| BgJobMsg::ArtistArtSaved {
-            artist: err_artist.clone(),
-            saved_paths: Vec::new(),
-            errors: vec![err],
-        },
-        move |tx| {
-            let mut saved_paths = Vec::new();
-            let mut errors = Vec::new();
-            for src in files {
-                match save_artist_image_file(&root, &artist, &src) {
-                    Ok(dest) => saved_paths.push(dest),
-                    Err(e) => errors.push(e),
-                }
-            }
-            send_bg(
-                tx,
-                BgJobMsg::ArtistArtSaved {
-                    artist,
-                    saved_paths,
-                    errors,
-                },
-            );
-        },
-    );
-}
-
-pub(crate) fn spawn_fetch_artist_art(
-    root: PathBuf,
-    artist: String,
-    auto: bool,
-    tx: Sender<BgJobMsg>,
-) {
-    let err_artist = artist.clone();
-    spawn_worker(
-        "rb-artist-fetch",
-        tx,
-        move |err| BgJobMsg::ArtistArtFetched {
-            artist: err_artist.clone(),
-            saved_path: None,
-            error: Some(err),
-            auto,
-        },
-        move |tx| {
-            let (saved_path, error) = match crate::artist_fetch::fetch_artist_image(&artist) {
-                Ok(Some(bytes)) => match save_artist_image_bytes(&root, &artist, &bytes) {
-                    Ok(dest) => (Some(dest), None),
-                    Err(e) => (None, Some(e)),
-                },
-                Ok(None) => (None, None),
-                Err(e) => (None, Some(e)),
-            };
-            send_bg(
-                tx,
-                BgJobMsg::ArtistArtFetched {
-                    artist,
-                    saved_path,
-                    error,
-                    auto,
-                },
-            );
-        },
-    );
 }
 

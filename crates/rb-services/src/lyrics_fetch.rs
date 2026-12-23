@@ -1,3 +1,4 @@
+use crate::http::build_http_agent;
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -10,13 +11,13 @@ struct LrclibEntry {
     instrumental: bool,
 }
 
-pub(crate) fn extract_best_lyrics_from_get(json_body: &str) -> Result<Option<String>, String> {
+pub fn extract_best_lyrics_from_get(json_body: &str) -> Result<Option<String>, String> {
     let entry: LrclibEntry =
         serde_json::from_str(json_body).map_err(|e| format!("LRCLIB JSON error: {e}"))?;
     Ok(pick_entry_lyrics(entry))
 }
 
-pub(crate) fn extract_best_lyrics_from_search(json_body: &str) -> Result<Option<String>, String> {
+pub fn extract_best_lyrics_from_search(json_body: &str) -> Result<Option<String>, String> {
     let entries: Vec<LrclibEntry> =
         serde_json::from_str(json_body).map_err(|e| format!("LRCLIB search JSON error: {e}"))?;
     let mut best_plain: Option<String> = None;
@@ -46,20 +47,7 @@ fn pick_entry_lyrics(entry: LrclibEntry) -> Option<String> {
         .or_else(|| entry.plain_lyrics.filter(|s| !s.trim().is_empty()))
 }
 
-pub(crate) fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .build();
-    ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .timeout_connect(Some(Duration::from_secs(4)))
-        .user_agent(user_agent)
-        .tls_config(tls)
-        .build()
-        .new_agent()
-}
-
-pub(crate) fn fetch_lyrics_lrclib(
+pub fn fetch_lyrics_lrclib(
     artist: &str,
     title: &str,
     album: &str,
@@ -165,15 +153,6 @@ mod tests {
         assert_eq!(
             extract_best_lyrics_from_search(search).unwrap().as_deref(),
             Some("[00:05.00]Synced hit")
-        );
-    }
-
-    #[test]
-    fn http_agent_explicitly_selects_native_tls_provider() {
-        let agent = build_http_agent(Duration::from_secs(5), "KassetteTest/0.1");
-        assert_eq!(
-            agent.config().tls_config().provider(),
-            ureq::tls::TlsProvider::NativeTls
         );
     }
 }

@@ -1,7 +1,7 @@
-use crate::musicbrainz::MbReleaseCandidate;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
+use rb_services::musicbrainz::MbReleaseCandidate;
 
 pub(crate) struct MusicBrainzDialog {
     pub(crate) open: bool,
@@ -33,6 +33,63 @@ impl Default for MusicBrainzDialog {
             selected_mbid: None,
             detail: None,
             error: None,
+        }
+    }
+}
+
+impl MusicBrainzDialog {
+    pub(crate) fn open_for_tracks(&mut self, tracks: Vec<Track>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let first = &tracks[0];
+        self.artist_query = first
+            .tags
+            .get_first("ALBUM ARTIST")
+            .or_else(|| first.tags.get_first("ARTIST"))
+            .unwrap_or("")
+            .to_string();
+        self.album_query = first.tags.get_first("ALBUM").unwrap_or("").to_string();
+        self.tracks = tracks;
+        self.candidates.clear();
+        self.selected_mbid = None;
+        self.detail = None;
+        self.error = None;
+        self.open = true;
+    }
+
+    pub(crate) fn begin_search(&mut self) {
+        self.searching = true;
+        self.error = None;
+    }
+
+    pub(crate) fn begin_detail(&mut self) {
+        self.fetching_detail = true;
+        self.error = None;
+    }
+
+    pub(crate) fn on_search_done(&mut self, res: Result<Vec<MbReleaseCandidate>, String>) {
+        self.searching = false;
+        match res {
+            Ok(candidates) => {
+                self.error = None;
+                self.candidates = candidates;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    pub(crate) fn on_detail_done(
+        &mut self,
+        res: Result<(MbReleaseCandidate, Option<Vec<u8>>), String>,
+    ) {
+        self.fetching_detail = false;
+        match res {
+            Ok(pair) => {
+                self.error = None;
+                self.detail = Some(pair);
+            }
+            Err(e) => self.error = Some(e),
         }
     }
 }

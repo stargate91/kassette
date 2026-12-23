@@ -1,66 +1,16 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
-use crate::library_tree::format_library_track_tooltip;
+use crate::library_tree::{FlatLibraryRow, format_library_track_tooltip, resolve_tree_node};
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
 };
-use crate::state::{LibraryTreeNode, LibraryViewMode, filter_library_tree};
+use crate::library_tree::{LibraryTreeNode, LibraryViewMode};
 use crate::theme::ThemeTokens;
 use crate::widgets::clear_icon_button;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
-use std::collections::BTreeSet;
 use std::sync::Arc;
-
-#[derive(Clone)]
-pub(crate) enum NodePath {
-    Inline { len: u8, buf: [usize; 8] },
-    Heap(Vec<usize>),
-}
-
-impl NodePath {
-    fn from_slice(indices: &[usize]) -> Self {
-        if indices.len() <= 8 {
-            let mut buf = [0_usize; 8];
-            buf[..indices.len()].copy_from_slice(indices);
-            Self::Inline {
-                len: indices.len() as u8,
-                buf,
-            }
-        } else {
-            Self::Heap(indices.to_vec())
-        }
-    }
-
-    fn as_slice(&self) -> &[usize] {
-        match self {
-            Self::Inline { len, buf } => &buf[..*len as usize],
-            Self::Heap(v) => v.as_slice(),
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct FlatLibraryRow {
-    pub(crate) depth: usize,
-    pub(crate) indices: NodePath,
-    pub(crate) sibling_ids: Arc<Vec<TrackId>>,
-}
-
-#[derive(Default)]
-pub(crate) struct LibraryTreeCache {
-    pub(crate) tree_ptr: usize,
-    pub(crate) tree_len: usize,
-    pub(crate) query: String,
-    pub(crate) nodes: Arc<Vec<LibraryTreeNode>>,
-    pub(crate) expanded_keys: BTreeSet<String>,
-    pub(crate) flat_tree_ptr: usize,
-    pub(crate) flat_tree_len: usize,
-    pub(crate) flat_force_open: bool,
-    pub(crate) flat_dirty: bool,
-    pub(crate) flat_rows: Vec<FlatLibraryRow>,
-}
 
 fn node_context_menu(
     app: &KassetteApp,
@@ -140,52 +90,6 @@ fn node_context_menu(
             });
         }
     });
-}
-
-fn flatten_nodes_into(
-    nodes: &[LibraryTreeNode],
-    depth: usize,
-    prefix: &mut Vec<usize>,
-    sibling_ids: &Arc<Vec<TrackId>>,
-    expanded: &BTreeSet<String>,
-    force_open: bool,
-    out: &mut Vec<FlatLibraryRow>,
-) {
-    for (idx, node) in nodes.iter().enumerate() {
-        prefix.push(idx);
-        out.push(FlatLibraryRow {
-            depth,
-            indices: NodePath::from_slice(prefix),
-            sibling_ids: Arc::clone(sibling_ids),
-        });
-        if !node.children.is_empty() && (force_open || expanded.contains(&node.key)) {
-            let child_siblings: Vec<TrackId> =
-                node.children.iter().filter_map(|c| c.track_id).collect();
-            let sibs = if child_siblings.is_empty() {
-                Arc::clone(&node.track_ids)
-            } else {
-                Arc::new(child_siblings)
-            };
-            flatten_nodes_into(
-                &node.children,
-                depth + 1,
-                prefix,
-                &sibs,
-                expanded,
-                force_open,
-                out,
-            );
-        }
-        prefix.pop();
-    }
-}
-
-fn resolve_node<'a>(mut slice: &'a [LibraryTreeNode], indices: &[usize]) -> Option<&'a LibraryTreeNode> {
-    let (&last, parents) = indices.split_last()?;
-    for &idx in parents {
-        slice = &slice.get(idx)?.children;
-    }
-    slice.get(last)
 }
 
 fn library_row_button<'a>(
@@ -368,53 +272,18 @@ pub(crate) fn show_album_list(
     ui.separator();
 
     app.ensure_album_tree();
-    let tree = Arc::clone(&app.catalog.cached_album_tree);
+    let tree = Arc::clone(&app.views.album_tree.data);
     let q_trim = app.browser.applied_search_query.trim();
     let filtering = !q_trim.is_empty();
-    let nodes_arc: Arc<Vec<LibraryTreeNode>> = if filtering {
-        let tree_ptr = Arc::as_ptr(&tree) as usize;
-        let tree_len = tree.len();
-        if app.browser.tree_cache.tree_ptr != tree_ptr
-            || app.browser.tree_cache.tree_len != tree_len
-            || app.browser.tree_cache.query != q_trim
-        {
-            let filtered =
-                filter_library_tree(&tree, q_trim, &app.catalog.tracks, &app.catalog.track_index);
-            app.browser.tree_cache.tree_ptr = tree_ptr;
-            app.browser.tree_cache.tree_len = tree_len;
-            app.browser.tree_cache.query = q_trim.to_string();
-            app.browser.tree_cache.nodes = Arc::new(filtered);
-            app.browser.tree_cache.flat_dirty = true;
-        }
-        Arc::clone(&app.browser.tree_cache.nodes)
-    } else {
-        tree
-    };
+    let nodes_arc = app.browser.tree_cache.resolve_nodes(
+        &tree,
+        q_trim,
+        &app.catalog.tracks,
+        &app.catalog.track_index,
+    );
 
     let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
-    let nodes_ptr = Arc::as_ptr(&nodes_arc) as usize;
-    let nodes_len = nodes_arc.len();
-    if app.browser.tree_cache.flat_dirty
-        || app.browser.tree_cache.flat_tree_ptr != nodes_ptr
-        || app.browser.tree_cache.flat_tree_len != nodes_len
-        || app.browser.tree_cache.flat_force_open != filtering
-    {
-        app.browser.tree_cache.flat_rows.clear();
-        let mut prefix = Vec::with_capacity(6);
-        flatten_nodes_into(
-            &nodes_arc,
-            0,
-            &mut prefix,
-            &all_ids,
-            &app.browser.tree_cache.expanded_keys,
-            filtering,
-            &mut app.browser.tree_cache.flat_rows,
-        );
-        app.browser.tree_cache.flat_tree_ptr = nodes_ptr;
-        app.browser.tree_cache.flat_tree_len = nodes_len;
-        app.browser.tree_cache.flat_force_open = filtering;
-        app.browser.tree_cache.flat_dirty = false;
-    }
+    app.browser.tree_cache.ensure_flat(&nodes_arc, &all_ids, filtering);
 
     let row_h = ui.spacing().interact_size.y.max(18.0);
     let total_rows = 1 + app.browser.tree_cache.flat_rows.len();
@@ -456,7 +325,7 @@ pub(crate) fn show_album_list(
                         );
                     });
                 } else if let Some(flat_row) = app.browser.tree_cache.flat_rows.get(r - 1)
-                    && let Some(node) = resolve_node(&nodes_arc, flat_row.indices.as_slice())
+                    && let Some(node) = resolve_tree_node(&nodes_arc, flat_row.indices.as_slice())
                 {
                     let is_open =
                         filtering || app.browser.tree_cache.expanded_keys.contains(&node.key);
@@ -476,9 +345,6 @@ pub(crate) fn show_album_list(
         });
 
     if let Some(key) = toggled_key {
-        if !app.browser.tree_cache.expanded_keys.remove(&key) {
-            app.browser.tree_cache.expanded_keys.insert(key);
-        }
-        app.browser.tree_cache.flat_dirty = true;
+        app.browser.tree_cache.toggle_expanded(key);
     }
 }

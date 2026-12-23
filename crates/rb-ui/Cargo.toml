@@ -10,6 +10,7 @@ rb-core = { workspace = true }
 rb-titlefmt = { workspace = true }
 rb-library = { workspace = true }
 rb-audio = { workspace = true }
+rb-services = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 egui_extras = { workspace = true }
@@ -25,5 +26,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 crossbeam-channel = { workspace = true }
 tracing = { workspace = true }
-ureq = { workspace = true }
 

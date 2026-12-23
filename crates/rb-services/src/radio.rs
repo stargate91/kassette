@@ -1,28 +1,29 @@
+use crate::http::{build_http_agent, url_encode_component};
 use serde::Deserialize;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RadioStation {
+pub struct RadioStation {
     #[serde(default)]
-    pub(crate) name: String,
+    pub name: String,
     #[serde(default)]
-    pub(crate) url_resolved: String,
+    pub url_resolved: String,
     #[serde(default)]
-    pub(crate) url: String,
+    pub url: String,
     #[serde(default)]
-    pub(crate) codec: String,
+    pub codec: String,
     #[serde(default)]
-    pub(crate) bitrate: u32,
+    pub bitrate: u32,
     #[serde(default)]
-    pub(crate) countrycode: String,
+    pub countrycode: String,
     #[serde(default)]
-    pub(crate) tags: String,
+    pub tags: String,
     #[serde(default)]
-    pub(crate) votes: i64,
+    pub votes: i64,
 }
 
 impl RadioStation {
-    pub(crate) fn stream_url(&self) -> Option<&str> {
+    pub fn stream_url(&self) -> Option<&str> {
         let resolved = self.url_resolved.trim();
         if resolved.starts_with("http://") || resolved.starts_with("https://") {
             return Some(resolved);
@@ -35,28 +36,14 @@ impl RadioStation {
     }
 }
 
-pub(crate) fn parse_radio_stations_json(raw: &str) -> Result<Vec<RadioStation>, String> {
+pub fn parse_radio_stations_json(raw: &str) -> Result<Vec<RadioStation>, String> {
     let mut stations: Vec<RadioStation> =
         serde_json::from_str(raw).map_err(|e| format!("Invalid Radio Browser JSON: {e}"))?;
     stations.retain(|s| !s.name.trim().is_empty() && s.stream_url().is_some());
     Ok(stations)
 }
 
-pub(crate) fn url_encode_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char);
-            }
-            b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}
-
-pub(crate) fn normalize_country_code(raw: &str) -> Option<String> {
+pub fn normalize_country_code(raw: &str) -> Option<String> {
     let letters: String = raw
         .trim()
         .chars()
@@ -73,7 +60,7 @@ pub(crate) fn normalize_country_code(raw: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn build_search_query_string(query: &str, tag: &str, countrycode: &str) -> String {
+pub fn build_search_query_string(query: &str, tag: &str, countrycode: &str) -> String {
     let mut params = vec![
         "hidebroken=true".to_string(),
         "order=votes".to_string(),
@@ -94,12 +81,12 @@ pub(crate) fn build_search_query_string(query: &str, tag: &str, countrycode: &st
     params.join("&")
 }
 
-pub(crate) fn search_radio_stations(
+pub fn search_radio_stations(
     query: &str,
     tag: &str,
     countrycode: &str,
 ) -> Result<Vec<RadioStation>, String> {
-    let agent = crate::lyrics_fetch::build_http_agent(
+    let agent = build_http_agent(
         Duration::from_secs(8),
         "Kassette/0.1 (Desktop Audio Player)",
     );

@@ -1,8 +1,9 @@
 use super::PrefActions;
-use crate::lastfm::{LastfmConfig, LastfmUiStatus};
+use crate::lastfm_ui::LastfmUiStatus;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
+use rb_services::lastfm::LastfmConfig;
 
 pub(super) fn show_lastfm_tab(
     ui: &mut egui::Ui,

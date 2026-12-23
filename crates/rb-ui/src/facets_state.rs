@@ -44,6 +44,21 @@ impl FacetState {
         self.selected.iter().any(Option::is_some)
     }
 
+    pub(crate) fn on_ready(
+        &mut self,
+        gen_id: u64,
+        cols: Vec<Vec<(String, usize)>>,
+        matching_ids: Option<HashSet<TrackId>>,
+    ) -> bool {
+        if gen_id != self.facets_gen {
+            return false;
+        }
+        self.cached_cols = cols;
+        self.matching_ids = matching_ids;
+        self.building = false;
+        true
+    }
+
     pub(crate) fn recompile(&mut self) {
         self.compiled = compile_facet_patterns(&self.patterns);
         self.selected.resize(self.patterns.len(), None);
@@ -202,13 +217,14 @@ pub(crate) fn compute_facets_for_patterns(
 
 impl KassetteApp {
     pub(crate) fn invalidate_facets(&mut self) {
-        self.catalog.invalidate_facets();
+        self.catalog.cached_lib_snapshot = None;
+        self.views.facets_dirty = true;
         self.facets.facets_gen = self.facets.facets_gen.wrapping_add(1);
         self.facets.building = false;
     }
 
     pub(crate) fn ensure_facets(&mut self) {
-        if !self.catalog.facets_dirty || self.facets.building {
+        if !self.views.facets_dirty || self.facets.building {
             return;
         }
         if self.catalog.tracks.len() <= 1500 {
@@ -241,7 +257,7 @@ impl KassetteApp {
     }
 
     pub(crate) fn rebuild_facets(&mut self) {
-        self.catalog.facets_dirty = false;
+        self.views.facets_dirty = false;
         self.facets.facets_gen = self.facets.facets_gen.wrapping_add(1);
         self.facets.building = false;
         let col_count = self.facets.patterns.len();

@@ -1,7 +1,7 @@
 use super::PrefActions;
-use crate::acoustid::AcoustIdConfig;
 use crate::theme::ThemeTokens;
 use eframe::egui;
+use rb_services::acoustid::AcoustIdConfig;
 use std::path::PathBuf;
 
 pub(super) fn show_library_tab(

@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::modals::PrefTab;
 use crate::panes::PendingAction;
-use crate::state::ColumnSpec;
+use super::ColumnSpec;
 use eframe::egui;
 use egui::RichText;
 use rb_core::{Track, TrackId};

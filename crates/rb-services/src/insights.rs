@@ -1,10 +1,12 @@
-use rb_core::{Track, TrackId};
-use rb_library::{PlayHistoryEntry, PlayHistorySummary};
+use rb_core::{TagMap, Track, TrackId};
+use rb_library::{
+    LibraryDb, LibraryError, PLAY_OUTCOME_PARTIAL, PLAY_OUTCOME_SKIPPED, PlayHistoryEntry,
+};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum InsightRange {
+pub enum InsightRange {
     #[default]
     AllTime,
     Last7Days,
@@ -13,14 +15,14 @@ pub(crate) enum InsightRange {
 }
 
 impl InsightRange {
-    pub(crate) const ALL: [Self; 4] = [
+    pub const ALL: [Self; 4] = [
         Self::AllTime,
         Self::Last7Days,
         Self::Last30Days,
         Self::ThisYear,
     ];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::AllTime => "All Time",
             Self::Last7Days => "7 Days",
@@ -29,7 +31,7 @@ impl InsightRange {
         }
     }
 
-    pub(crate) fn since_unix(self, now_unix: i64) -> Option<i64> {
+    pub fn since_unix(self, now_unix: i64) -> Option<i64> {
         match self {
             Self::AllTime => None,
             Self::Last7Days => Some(now_unix.saturating_sub(7 * 86_400)),
@@ -40,7 +42,7 @@ impl InsightRange {
 }
 
 /// Computes Unix timestamp of Jan 1 00:00:00 UTC for the year containing `unix_secs`.
-pub(crate) fn utc_year_start_unix(unix_secs: i64) -> i64 {
+pub fn utc_year_start_unix(unix_secs: i64) -> i64 {
     let days = unix_secs.div_euclid(86_400);
     // Howard Hinnant civil-from-days algorithm
     let z = days + 719_468;
@@ -64,34 +66,294 @@ pub(crate) fn utc_year_start_unix(unix_secs: i64) -> i64 {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct InsightAlbum {
-    pub(crate) artist: String,
-    pub(crate) album: String,
-    pub(crate) total_plays: u64,
-    pub(crate) track_count: usize,
-    pub(crate) sample_track_id: Option<TrackId>,
+pub struct InsightAlbum {
+    pub artist: String,
+    pub album: String,
+    pub total_plays: u64,
+    pub track_count: usize,
+    pub sample_track_id: Option<TrackId>,
+}
+
+/// Aggregated statistics computed from `play_history` entries within an optional time window.
+#[derive(Debug, Clone, Default)]
+pub struct PlayHistorySummary {
+    pub total_plays: u64,
+    pub completed_plays: u64,
+    pub partial_plays: u64,
+    pub total_skips: u64,
+    pub identified_plays: u64,
+    pub total_listened_ms: u64,
+    pub top_artists: Vec<(String, u64, Option<TrackId>)>,
+    pub top_albums: Vec<(String, String, u64, Option<TrackId>)>,
+    pub top_genres: Vec<(String, u64)>,
+    pub quality_buckets: Vec<(String, u64, u64)>,
+    pub most_skipped: Vec<(String, String, u64, Option<TrackId>)>,
+    pub recent: Vec<PlayHistoryEntry>,
+}
+
+struct AlbumCountSlot {
+    artist: String,
+    album: String,
+    plays: u64,
+    sample_track_id: Option<TrackId>,
+}
+
+struct SkipCountSlot {
+    artist: String,
+    title: String,
+    skips: u64,
+    track_id: Option<TrackId>,
+}
+
+struct PlayHistoryAccumulator {
+    recent_limit: usize,
+    summary: PlayHistorySummary,
+    artist_counts: HashMap<String, (String, u64, Option<TrackId>)>,
+    album_counts: HashMap<(String, String), AlbumCountSlot>,
+    genre_counts: HashMap<String, (String, u64)>,
+    quality_counts: HashMap<String, (String, u64, u64)>,
+    skip_counts: HashMap<(String, String), SkipCountSlot>,
+}
+
+impl PlayHistoryAccumulator {
+    fn new(recent_limit: usize) -> Self {
+        Self {
+            recent_limit,
+            summary: PlayHistorySummary::default(),
+            artist_counts: HashMap::new(),
+            album_counts: HashMap::new(),
+            genre_counts: HashMap::new(),
+            quality_counts: HashMap::new(),
+            skip_counts: HashMap::new(),
+        }
+    }
+
+    fn push(&mut self, entry: PlayHistoryEntry) {
+        if entry.outcome == PLAY_OUTCOME_SKIPPED {
+            self.summary.total_skips += 1;
+            let a = entry.artist.trim();
+            let t = entry.title.trim();
+            if !a.is_empty() && !t.is_empty() {
+                let s_key = (a.to_ascii_lowercase(), t.to_ascii_lowercase());
+                let slot = self.skip_counts.entry(s_key).or_insert_with(|| SkipCountSlot {
+                    artist: a.to_string(),
+                    title: t.to_string(),
+                    skips: 0,
+                    track_id: entry.track_id,
+                });
+                slot.skips += 1;
+                if slot.track_id.is_none() {
+                    slot.track_id = entry.track_id;
+                }
+            }
+            return;
+        }
+        self.summary.total_plays += 1;
+        if entry.outcome == PLAY_OUTCOME_PARTIAL {
+            self.summary.partial_plays += 1;
+        } else {
+            self.summary.completed_plays += 1;
+        }
+        if entry.recording_mbid.is_some() || entry.isrc.is_some() {
+            self.summary.identified_plays += 1;
+        }
+        let effective_ms = if entry.listened_ms > 0 {
+            entry.listened_ms
+        } else {
+            entry.duration_ms
+        };
+        self.summary.total_listened_ms =
+            self.summary.total_listened_ms.saturating_add(effective_ms);
+
+        if let Some(q_lbl) = format_quality_bucket(
+            &entry.source,
+            entry.codec.as_deref(),
+            entry.sample_rate,
+            entry.bit_depth,
+        ) {
+            let q_slot = self
+                .quality_counts
+                .entry(q_lbl.to_ascii_lowercase())
+                .or_insert_with(|| (q_lbl, 0, 0));
+            q_slot.1 += 1;
+            q_slot.2 = q_slot.2.saturating_add(effective_ms);
+        }
+
+        let primary_artist_raw = entry
+            .album_artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(entry.artist.trim());
+        let primary_artist = primary_artist_raw
+            .split("; ")
+            .next()
+            .unwrap_or(primary_artist_raw)
+            .trim();
+        if !primary_artist.is_empty() {
+            let a_key = primary_artist.to_ascii_lowercase();
+            let a_slot = self
+                .artist_counts
+                .entry(a_key)
+                .or_insert_with(|| (primary_artist.to_string(), 0, entry.track_id));
+            a_slot.1 += 1;
+            if a_slot.2.is_none() {
+                a_slot.2 = entry.track_id;
+            }
+
+            if let Some(alb) = entry.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let alb_key = (primary_artist.to_ascii_lowercase(), alb.to_ascii_lowercase());
+                let alb_slot = self.album_counts.entry(alb_key).or_insert_with(|| AlbumCountSlot {
+                    artist: primary_artist.to_string(),
+                    album: alb.to_string(),
+                    plays: 0,
+                    sample_track_id: entry.track_id,
+                });
+                alb_slot.plays += 1;
+                if alb_slot.sample_track_id.is_none() {
+                    alb_slot.sample_track_id = entry.track_id;
+                }
+            }
+        }
+
+        if let Some(genre_raw) = entry.genre.as_deref() {
+            for g in TagMap::split_multi_value_iter(genre_raw) {
+                let g_key = g.to_ascii_lowercase();
+                let g_slot = self
+                    .genre_counts
+                    .entry(g_key)
+                    .or_insert_with(|| (g.to_string(), 0));
+                g_slot.1 += 1;
+            }
+        }
+
+        if self.summary.recent.len() < self.recent_limit {
+            self.summary.recent.push(entry);
+        }
+    }
+
+    fn finish(mut self) -> PlayHistorySummary {
+        let mut artists: Vec<_> = self.artist_counts.into_values().collect();
+        artists.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        artists.truncate(10);
+        self.summary.top_artists = artists;
+
+        let mut albums: Vec<_> = self
+            .album_counts
+            .into_values()
+            .map(|s| (s.artist, s.album, s.plays, s.sample_track_id))
+            .collect();
+        albums.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        albums.truncate(10);
+        self.summary.top_albums = albums;
+
+        let mut genres: Vec<_> = self.genre_counts.into_values().collect();
+        genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        genres.truncate(8);
+        self.summary.top_genres = genres;
+
+        let mut quality: Vec<_> = self.quality_counts.into_values().collect();
+        quality.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        quality.truncate(8);
+        self.summary.quality_buckets = quality;
+
+        let mut skipped: Vec<_> = self
+            .skip_counts
+            .into_values()
+            .map(|s| (s.artist, s.title, s.skips, s.track_id))
+            .collect();
+        skipped.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        skipped.truncate(8);
+        self.summary.most_skipped = skipped;
+
+        self.summary
+    }
+}
+
+fn format_quality_bucket(
+    source: &str,
+    codec: Option<&str>,
+    sample_rate: Option<u32>,
+    bit_depth: Option<u8>,
+) -> Option<String> {
+    if source.eq_ignore_ascii_case("radio") {
+        return Some("Radio".to_string());
+    }
+    let raw_codec = codec.map(str::trim).filter(|s| !s.is_empty())?;
+    if raw_codec.eq_ignore_ascii_case("Radio") {
+        return Some("Radio".to_string());
+    }
+    let codec_upper = raw_codec.to_ascii_uppercase();
+    let format_khz = |sr: u32| -> String {
+        if sr.is_multiple_of(1000) {
+            format!("{}", sr / 1000)
+        } else {
+            format!("{:.1}", sr as f32 / 1000.0)
+        }
+    };
+    Some(
+        match (bit_depth.filter(|&b| b > 0), sample_rate.filter(|&s| s > 0)) {
+            (Some(bd), Some(sr)) => format!("{codec_upper} {bd}/{}", format_khz(sr)),
+            (None, Some(sr)) => format!("{codec_upper} {}kHz", format_khz(sr)),
+            _ => codec_upper,
+        },
+    )
+}
+
+/// Streams `play_history` rows from `db` and aggregates listening summary metrics.
+pub fn summarize_play_history(
+    db: &LibraryDb,
+    since_unix: Option<i64>,
+    recent_limit: usize,
+) -> Result<PlayHistorySummary, LibraryError> {
+    let mut acc = PlayHistoryAccumulator::new(recent_limit);
+    db.visit_play_history_since(since_unix, |entry| acc.push(entry))?;
+    Ok(acc.finish())
+}
+
+/// Computes `ListeningInsights` for `range` using `db` for play history and entity links.
+pub fn compute_listening_insights_from_db(
+    tracks: &[impl Borrow<Track>],
+    db: &LibraryDb,
+    range: InsightRange,
+) -> ListeningInsights {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let hist = summarize_play_history(db, range.since_unix(now_unix), 35).ok();
+    let linked_ids = db.load_linked_track_ids().ok();
+    compute_listening_insights(tracks, hist.as_ref(), linked_ids.as_ref(), range)
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ListeningInsights {
-    pub(crate) range: InsightRange,
-    pub(crate) total_tracks: usize,
-    pub(crate) identified_tracks: usize,
-    pub(crate) total_plays: u64,
-    pub(crate) completed_plays: u64,
-    pub(crate) partial_plays: u64,
-    pub(crate) total_skips: u64,
-    pub(crate) identified_plays: u64,
-    pub(crate) total_listened_ms: u64,
-    pub(crate) rated_tracks: usize,
-    pub(crate) top_albums: Vec<InsightAlbum>,
-    pub(crate) top_artists: Vec<(String, u64, usize)>,
-    pub(crate) top_genres: Vec<(String, u64)>,
-    pub(crate) quality_buckets: Vec<(String, u64, u64)>,
-    pub(crate) most_skipped: Vec<(String, String, u64, Option<TrackId>)>,
-    pub(crate) recent_plays: Vec<PlayHistoryEntry>,
-    pub(crate) forgotten_favorites: Vec<TrackId>,
-    pub(crate) recently_added: Vec<TrackId>,
+pub struct ListeningInsights {
+    pub range: InsightRange,
+    pub total_tracks: usize,
+    pub identified_tracks: usize,
+    pub total_plays: u64,
+    pub completed_plays: u64,
+    pub partial_plays: u64,
+    pub total_skips: u64,
+    pub identified_plays: u64,
+    pub total_listened_ms: u64,
+    pub rated_tracks: usize,
+    pub top_albums: Vec<InsightAlbum>,
+    pub top_artists: Vec<(String, u64, usize)>,
+    pub top_genres: Vec<(String, u64)>,
+    pub quality_buckets: Vec<(String, u64, u64)>,
+    pub most_skipped: Vec<(String, String, u64, Option<TrackId>)>,
+    pub recent_plays: Vec<PlayHistoryEntry>,
+    pub forgotten_favorites: Vec<TrackId>,
+    pub recently_added: Vec<TrackId>,
 }
 
 fn track_has_identifier(t: &Track, linked_track_ids: Option<&HashSet<TrackId>>) -> bool {
@@ -107,7 +369,7 @@ fn track_has_identifier(t: &Track, linked_track_ids: Option<&HashSet<TrackId>>) 
             .is_some_and(|s| !s.trim().is_empty())
 }
 
-pub(crate) fn compute_listening_insights(
+pub fn compute_listening_insights(
     tracks: &[impl Borrow<Track>],
     history: Option<&PlayHistorySummary>,
     linked_track_ids: Option<&HashSet<TrackId>>,
@@ -369,6 +631,58 @@ mod tests {
         assert_eq!(win.most_skipped[0].1, "Track 1");
         assert_eq!(win.top_artists[0].0, "Artist B");
         assert_eq!(win.top_albums[0].track_count, 1);
+    }
+
+    #[test]
+    fn summarize_play_history_aggregates_quality_buckets_genres_and_skips() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.record_play_event(&rb_library::PlayHistoryRecord {
+            event_uid: Some("u1".into()),
+            artist: "Boards of Canada".into(),
+            title: "Music Is Math".into(),
+            genre: Some("Electronic; IDM".into()),
+            duration_ms: 320_000,
+            listened_ms: 318_000,
+            track_duration_ms: 320_000,
+            outcome: rb_library::PLAY_OUTCOME_COMPLETED.into(),
+            codec: Some("FLAC".into()),
+            sample_rate: Some(96_000),
+            bit_depth: Some(24),
+            played_at_unix: 1_700_001_000,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.record_play_event(&rb_library::PlayHistoryRecord {
+            event_uid: Some("u2".into()),
+            artist: "Skip Artist".into(),
+            title: "Skipped Track".into(),
+            duration_ms: 200_000,
+            listened_ms: 4_500,
+            track_duration_ms: 200_000,
+            outcome: PLAY_OUTCOME_SKIPPED.into(),
+            codec: Some("MP3".into()),
+            sample_rate: Some(44_100),
+            played_at_unix: 1_700_002_000,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let summary = summarize_play_history(&db, None, 10).unwrap();
+        assert_eq!(summary.total_plays, 1);
+        assert_eq!(summary.completed_plays, 1);
+        assert_eq!(summary.total_skips, 1);
+        assert_eq!(
+            summary.quality_buckets,
+            vec![("FLAC 24/96".to_string(), 1, 318_000)]
+        );
+        assert_eq!(
+            summary.most_skipped,
+            vec![("Skip Artist".into(), "Skipped Track".into(), 1, None)]
+        );
+        assert_eq!(summary.top_genres.len(), 2);
+        assert_eq!(summary.recent.len(), 1);
     }
 }
 

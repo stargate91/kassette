@@ -1,30 +1,35 @@
-mod artwork;
+mod album_art;
+mod artist_backdrop;
 mod audio;
 mod db_writer;
 mod handlers;
+mod identification;
 mod library;
-mod online;
+mod lyrics;
+mod radio;
 mod runtime;
 mod scrobble;
 mod tagging;
 mod ui_cache;
 
-pub(crate) use artwork::{
-    ArtworkRequest, ArtworkSender, BackdropSource, spawn_artwork_workers,
-    spawn_load_artist_image, spawn_load_backdrop, spawn_scan_artist_art_folder,
+pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
+pub(crate) use artist_backdrop::{
+    BackdropSource, spawn_fetch_artist_art, spawn_load_artist_image, spawn_load_backdrop,
+    spawn_save_artist_images, spawn_scan_artist_art_folder,
 };
 pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
     spawn_load_waveform, spawn_track_rg_scan,
 };
 pub(crate) use db_writer::{DbWriteMsg, spawn_playlist_writer};
+pub(crate) use identification::{
+    spawn_acoustid_identify, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
+};
 pub(crate) use library::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
-pub(crate) use online::{
-    spawn_acoustid_identify, spawn_fetch_artist_art, spawn_load_local_lyrics, spawn_lyrics_fetch,
-    spawn_mb_apply, spawn_mb_detail, spawn_mb_search, spawn_radio_search, spawn_save_artist_images,
-};
+pub(crate) use lyrics::{spawn_load_local_lyrics, spawn_lyrics_fetch};
+pub(crate) use radio::spawn_radio_search;
 pub(crate) use runtime::send_bg;
 pub(crate) use scrobble::{ScrobbleCmd, spawn_scrobble_worker};
 pub(crate) use tagging::{spawn_cover_embed, spawn_file_ops, spawn_tag_updates};
@@ -37,14 +42,15 @@ use crate::album_cards::AlbumCard;
 use crate::artist_art::ArtistImageKey;
 use crate::artwork_cache::ArtworkKey;
 use crate::file_dialogs::FileDialogTarget;
-use crate::insights::ListeningInsights;
 use crate::library_tree::LibraryTreeNode;
-use crate::lyrics::LyricLine;
-use crate::musicbrainz::MbReleaseCandidate;
 use egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
 use rb_library::artist_art::ArtistArtIndex;
+use rb_services::insights::ListeningInsights;
+use rb_services::lyrics::LyricLine;
+use rb_services::musicbrainz::MbReleaseCandidate;
+use rb_services::radio::RadioStation;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,7 +130,7 @@ pub(crate) enum BgJobMsg {
         title: String,
         summary: rb_audio::AlbumDrSummary,
     },
-    RadioSearchDone(Result<Vec<crate::radio::RadioStation>, String>),
+    RadioSearchDone(Result<Vec<RadioStation>, String>),
     CoverEmbedded {
         track_ids: Vec<TrackId>,
         errors: Vec<String>,

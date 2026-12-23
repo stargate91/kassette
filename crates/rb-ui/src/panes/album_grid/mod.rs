@@ -9,7 +9,7 @@ use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{PendingAction, block_library_os_drop, os_image_drop_state};
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::theme::ThemeTokens;
-use crate::widgets::clear_icon_button;
+use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -28,10 +28,7 @@ pub(crate) fn show_album_grid(
 
     ui.horizontal_wrapped(|ui| {
         for mode in GridEntityMode::ALL {
-            if ui
-                .selectable_label(app.browser.grid_mode == mode, mode.label())
-                .clicked()
-            {
+            if pane_pill_button(ui, mode.label(), app.browser.grid_mode == mode, tokens).clicked() {
                 app.browser.grid_mode = mode;
             }
         }
@@ -69,14 +66,21 @@ pub(crate) fn show_album_grid(
             }
         }
 
-        let filter_w = (ui.available_width() * 0.32).clamp(80.0, 190.0);
-        let search_resp = ui.add_sized(
-            [filter_w, 22.0],
-            egui::TextEdit::singleline(&mut app.browser.search_query)
-                .id(egui::Id::unique("album_grid_filter"))
-                .hint_text("Filter albums / artists..."),
+        let filter_w = (ui.available_width() * 0.34).clamp(110.0, 210.0);
+        let search_sr = search_filter_input(
+            ui,
+            "album_grid_filter",
+            &mut app.browser.search_query,
+            "Filter albums / artists...",
+            filter_w,
+            false,
+            "Clear Grid Filter",
+            &tokens,
         );
-        if search_resp.changed() {
+        if search_sr.cleared {
+            app.browser.applied_search_query.clear();
+            app.browser.pending_filter_at = None;
+        } else if search_sr.changed {
             if app.catalog.tracks.len() > 1500 {
                 app.browser.pending_filter_at =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
@@ -85,15 +89,10 @@ pub(crate) fn show_album_grid(
                 app.browser.pending_filter_at = None;
             }
         }
-        if !app.browser.search_query.trim().is_empty()
-            && clear_icon_button(ui, "Clear Grid Filter").clicked()
-        {
-            app.browser.search_query.clear();
-            app.browser.applied_search_query.clear();
-            app.browser.pending_filter_at = None;
-        }
 
-        if app.playlist.album_filter.is_some() && ui.small_button("Show All").clicked() {
+        if app.playlist.album_filter.is_some()
+            && pane_pill_button(ui, "Show All", true, tokens).clicked()
+        {
             action.library.album_filter = Some(None);
         }
 

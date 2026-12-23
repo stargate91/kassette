@@ -229,14 +229,22 @@ fn handle_client(
             }
         }
     }
-    if let Err(e) = stream.write_all(IPC_ACK).and_then(|()| stream.flush()) {
-        debug!("Failed to send IPC ack: {e}");
+    if let Err(e) = tx.send(paths) {
+        warn!("Failed to deliver IPC startup paths to UI thread: {e}");
+        return;
     }
-    if tx.send(paths).is_ok()
-        && let Ok(guard) = wake.lock()
-        && let Some(ref ctx) = *guard
-    {
+    let ctx_opt = match wake.lock() {
+        Ok(guard) => guard.clone(),
+        Err(e) => {
+            warn!("IPC wake mutex poisoned: {e}");
+            e.into_inner().clone()
+        }
+    };
+    if let Some(ctx) = ctx_opt {
         ctx.request_repaint();
+    }
+    if let Err(e) = stream.write_all(IPC_ACK).and_then(|()| stream.flush()) {
+        warn!("Failed to send IPC ack: {e}");
     }
 }
 

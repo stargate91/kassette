@@ -125,8 +125,8 @@ pub(crate) fn draw_lastfm_popover(
         app.modals.prefs.open = true;
         app.modals.lastfm_popover_open = false;
     }
-    if flush_now && let Some(ref tx) = app.scrobble_tx {
-        let _ = tx.send(ScrobbleCmd::FlushNow);
+    if flush_now {
+        crate::jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::FlushNow);
     }
     if let Some(tid) = toggle_love_tid {
         app.toggle_track_love(tid);

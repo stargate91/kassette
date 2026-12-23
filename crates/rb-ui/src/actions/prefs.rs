@@ -9,7 +9,7 @@ use crate::panes::playlist::compile_columns;
 use crate::theme::{ThemeTokens, WorkspaceBackdropMode, apply_theme};
 use eframe::egui;
 use std::path::PathBuf;
-use tracing::{error, warn};
+use tracing::warn;
 
 pub(crate) fn process_preferences_window(
     app: &mut KassetteApp,
@@ -84,6 +84,7 @@ fn apply_preferences_actions(
     if pref_actions.theme_changed {
         let eff = app.resolved_effective_accent();
         app.last_effective_accent = eff;
+        app.accent_transition.snap(eff);
         app.active_tokens = apply_theme(ctx, &app.theme, Some(eff));
         app.rebuild_display_rows();
     }
@@ -115,23 +116,12 @@ fn apply_preferences_actions(
     if let Some(r) = pref_actions.remove_root {
         app.catalog.roots.retain(|root| root != &r);
         app.catalog.demote_outside_roots();
-        let dispatched = if let Some(ref tx) = app.db_writer_tx {
-            match tx.send(DbWriteMsg::RemoveLibraryRoot {
+        let dispatched = app.db_writer.as_ref().is_some_and(|w| {
+            w.send(DbWriteMsg::RemoveLibraryRoot {
                 root: r.clone(),
                 remaining_roots: app.catalog.roots.clone(),
-            }) {
-                Ok(()) => true,
-                Err(e) => {
-                    error!(
-                        "DB writer channel disconnected while removing root {}: {e}; executing synchronously",
-                        r.display()
-                    );
-                    false
-                }
-            }
-        } else {
-            false
-        };
+            })
+        });
         if !dispatched {
             if let Err(e) = app.db.remove_root(&r) {
                 warn!("Failed to remove root {}: {e}", r.display());
@@ -149,36 +139,42 @@ fn apply_preferences_actions(
     if pref_actions.rescan_now {
         app.trigger_rescan(Vec::new());
     }
-    if pref_actions.lastfm_cfg_changed
-        && let Some(ref tx) = app.scrobble_tx
-    {
-        let _ = tx.send(jobs::ScrobbleCmd::UpdateConfig(app.lastfm.clone()));
+    if pref_actions.lastfm_cfg_changed {
+        jobs::send_scrobble_cmd(
+            app.scrobble_tx.as_ref(),
+            jobs::ScrobbleCmd::UpdateConfig(app.lastfm.clone()),
+        );
     }
     if pref_actions.lastfm_start_auth
         && let Some((api_key, api_secret)) = app.lastfm.resolve_api_pair()
-        && let Some(ref tx) = app.scrobble_tx
     {
-        app.lastfm_status.begin_auth();
-        let _ = tx.send(jobs::ScrobbleCmd::StartAuth {
-            api_key,
-            api_secret,
-        });
+        match app.scrobble_tx.as_ref() {
+            Some(tx) => match tx.send(jobs::ScrobbleCmd::StartAuth {
+                api_key,
+                api_secret,
+            }) {
+                Ok(()) => app.lastfm_status.begin_auth(),
+                Err(e) => {
+                    tracing::warn!("Last.fm worker command channel closed: {e}");
+                    app.lastfm_status.cancel_auth();
+                    app.log(format!("Last.fm auth unavailable (worker closed): {e}"));
+                }
+            },
+            None => {
+                app.lastfm_status.cancel_auth();
+                app.log("Last.fm auth unavailable: background scrobble worker is not running.");
+            }
+        }
     }
-    if pref_actions.lastfm_poll_auth
-        && let Some(ref tx) = app.scrobble_tx
-    {
-        let _ = tx.send(jobs::ScrobbleCmd::PollAuthOnce);
+    if pref_actions.lastfm_poll_auth {
+        jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), jobs::ScrobbleCmd::PollAuthOnce);
     }
-    if pref_actions.lastfm_cancel_auth
-        && let Some(ref tx) = app.scrobble_tx
-    {
+    if pref_actions.lastfm_cancel_auth {
         app.lastfm_status.cancel_auth();
-        let _ = tx.send(jobs::ScrobbleCmd::CancelAuth);
+        jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), jobs::ScrobbleCmd::CancelAuth);
     }
-    if pref_actions.lastfm_flush_now
-        && let Some(ref tx) = app.scrobble_tx
-    {
-        let _ = tx.send(jobs::ScrobbleCmd::FlushNow);
+    if pref_actions.lastfm_flush_now {
+        jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), jobs::ScrobbleCmd::FlushNow);
     }
     if pref_actions.pick_fpcalc_binary {
         #[cfg(target_os = "windows")]
@@ -229,7 +225,14 @@ fn apply_preferences_actions(
         }
     }
     if pref_actions.identify_unlinked_library {
-        let linked = app.db.load_linked_track_ids().unwrap_or_default();
+        let linked = match app.db.load_linked_track_ids() {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::error!("Failed loading linked track IDs before AcoustID run: {e}");
+                app.log(format!("AcoustID failed reading DB links: {e}"));
+                return;
+            }
+        };
         let targets: Vec<rb_core::Track> = app
             .catalog
             .tracks
@@ -245,7 +248,7 @@ fn apply_preferences_actions(
             .collect();
         if targets.is_empty() {
             app.log("All library tracks are already entity-linked.");
-        } else {
+        } else if let Some(writer) = app.db_writer.clone() {
             app.active_bg_jobs += 1;
             app.log(format!(
                 "Identifying {} unlinked library track(s) via Chromaprint / AcoustID...",
@@ -253,6 +256,7 @@ fn apply_preferences_actions(
             ));
             jobs::spawn_acoustid_identify(
                 app.db_path.clone(),
+                writer,
                 app.acoustid.clone(),
                 targets,
                 app.bg_tx.clone(),
@@ -320,6 +324,34 @@ pub(crate) fn apply_file_dialog_paths(
             if let Some(path) = paths.into_iter().next() {
                 app.ytdlp.ytdlp_path = path.to_string_lossy().into_owned();
                 app.modals.prefs.cached_tools_status = None;
+            }
+        }
+        FileDialogTarget::SaveYoutubeClips => {
+            let tids = std::mem::take(&mut app.modals.pending_save_clips_ids);
+            if let Some(dest_dir) = paths.into_iter().next() {
+                let tracks: Vec<rb_core::Track> = tids
+                    .iter()
+                    .filter_map(|tid| app.get_track(*tid).cloned())
+                    .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
+                    .collect();
+                if !tracks.is_empty()
+                    && let Some(writer) = app.db_writer.clone()
+                {
+                    app.active_bg_jobs += 1;
+                    app.log(format!(
+                        "Saving {} YouTube clip(s) permanently to {}...",
+                        tracks.len(),
+                        dest_dir.display()
+                    ));
+                    jobs::spawn_save_youtube_clips(
+                        app.ytdlp.clone(),
+                        app.yt_cache_dir(),
+                        writer,
+                        tracks,
+                        dest_dir,
+                        app.bg_tx.clone(),
+                    );
+                }
             }
         }
     }

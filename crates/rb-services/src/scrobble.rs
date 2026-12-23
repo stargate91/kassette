@@ -3,7 +3,7 @@ use crate::lastfm::{
     extract_scrobble_meta, scrobble_batch,
 };
 use rb_core::{PlaybackState, Track};
-use rb_library::{LibraryDb, PendingScrobble};
+use rb_library::{LibraryDb, LibraryError, PendingScrobble};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
@@ -225,6 +225,42 @@ pub struct ScrobbleWorkerState {
     pub last_error: Option<String>,
 }
 
+/// Abstraction over scrobble queue persistence so callers can route writes through a FIFO writer.
+pub trait ScrobbleStore {
+    fn load_pending_scrobbles(&self, limit: usize) -> Result<Vec<PendingScrobble>, LibraryError>;
+    fn pending_scrobble_count(&self) -> Result<usize, LibraryError>;
+    fn delete_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError>;
+    fn mark_scrobbles_failed(
+        &mut self,
+        ids: &[i64],
+        err: &str,
+        now_unix: i64,
+    ) -> Result<(), LibraryError>;
+}
+
+impl ScrobbleStore for LibraryDb {
+    fn load_pending_scrobbles(&self, limit: usize) -> Result<Vec<PendingScrobble>, LibraryError> {
+        LibraryDb::load_pending_scrobbles(self, limit)
+    }
+
+    fn pending_scrobble_count(&self) -> Result<usize, LibraryError> {
+        LibraryDb::pending_scrobble_count(self)
+    }
+
+    fn delete_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError> {
+        LibraryDb::delete_scrobbles(self, ids)
+    }
+
+    fn mark_scrobbles_failed(
+        &mut self,
+        ids: &[i64],
+        err: &str,
+        now_unix: i64,
+    ) -> Result<(), LibraryError> {
+        LibraryDb::mark_scrobbles_failed(self, ids, err, now_unix)
+    }
+}
+
 /// Flushes queued offline scrobbles against Last.fm, pruning items older than 14 days
 /// and returning a retry delay when more batches or transient retries remain.
 pub fn flush_pending_scrobbles(
@@ -235,8 +271,16 @@ pub fn flush_pending_scrobbles(
     flush_pending_scrobbles_with(db, cfg, now_unix_secs(), state, scrobble_batch)
 }
 
-pub fn flush_pending_scrobbles_with(
-    db: &mut LibraryDb,
+pub fn flush_pending_scrobbles_with_store<S: ScrobbleStore>(
+    db: &mut S,
+    cfg: &LastfmConfig,
+    state: &mut ScrobbleWorkerState,
+) -> Option<Duration> {
+    flush_pending_scrobbles_with(db, cfg, now_unix_secs(), state, scrobble_batch)
+}
+
+pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
+    db: &mut S,
     cfg: &LastfmConfig,
     now_unix: i64,
     state: &mut ScrobbleWorkerState,
@@ -287,10 +331,20 @@ pub fn flush_pending_scrobbles_with(
                 state.last_scrobbled = Some(last_lbl.clone());
             }
             state.last_error = None;
-            if let Err(e) = db.delete_scrobbles(&report.accepted_ids) {
+            let mut to_delete = report.accepted_ids;
+            to_delete.extend(report.ignored_ids);
+            if !to_delete.is_empty()
+                && let Err(e) = db.delete_scrobbles(&to_delete)
+            {
                 warn!("Failed to remove sent scrobbles from DB: {e}");
             }
-            let remaining = db.pending_scrobble_count().unwrap_or(0);
+            let remaining = match db.pending_scrobble_count() {
+                Ok(n) => n,
+                Err(e) => {
+                    warn!("Failed to count remaining pending scrobbles: {e}");
+                    0
+                }
+            };
             (remaining > 0).then(|| Duration::from_secs(1))
         }
         Err(LastfmError::AuthInvalid(msg)) => {
@@ -473,6 +527,7 @@ mod tests {
             Ok(BatchScrobbleReport {
                 accepted_ids: vec![items[0].id],
                 accepted_labels: vec!["Burial — Archangel".into()],
+                ..Default::default()
             })
         });
         assert_eq!(retry2, None);

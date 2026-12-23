@@ -110,7 +110,7 @@ impl PlaylistActions {
         {
             let removed = app.playlist.playlists.remove(idx);
             if removed.id.0 > 0
-                && let Err(e) = app.db.delete_playlist(removed.id)
+                && let Err(e) = app.write_db_sync(move |db| db.delete_playlist(removed.id))
             {
                 error!("Failed to delete playlist {}: {e}", removed.id.0);
                 app.log(format!("DB error deleting playlist: {e}"));

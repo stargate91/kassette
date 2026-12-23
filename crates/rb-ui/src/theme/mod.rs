@@ -100,10 +100,6 @@ fn default_artist_slideshow_secs() -> u64 {
     20
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -116,13 +112,9 @@ pub struct ThemeConfig {
     pub background_mode: WorkspaceBackdropMode,
     pub background_image_path: Option<PathBuf>,
     pub artist_art_folder: Option<PathBuf>,
-    #[serde(default)]
     pub auto_fetch_artist_art: bool,
-    #[serde(default)]
     pub auto_fetch_artist_art_on_scan: bool,
-    #[serde(default = "default_artist_slideshow_secs")]
     pub artist_slideshow_secs: u64,
-    #[serde(default = "default_true")]
     pub artist_fallback_to_album: bool,
     pub background_dim: f32,
     pub background_blur: f32,

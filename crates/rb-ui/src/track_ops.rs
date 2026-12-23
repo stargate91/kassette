@@ -5,19 +5,8 @@ use rb_services::lastfm;
 use rb_services::play_tracker::CompletedPlay;
 
 impl KassetteApp {
-    fn enqueue_db_write(&self, msg: DbWriteMsg, op: &str) -> bool {
-        let Some(tx) = self.db_writer_tx.as_ref() else {
-            return false;
-        };
-        match tx.send(msg) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!(
-                    "DB background writer channel closed during {op}; falling back to synchronous write: {e}"
-                );
-                false
-            }
-        }
+    fn enqueue_db_write(&self, msg: DbWriteMsg) -> bool {
+        self.db_writer.as_ref().is_some_and(|w| w.send(msg))
     }
 
     pub(crate) fn record_completed_play(&mut self, play: CompletedPlay) {
@@ -54,10 +43,7 @@ impl KassetteApp {
             source: play.source.to_string(),
             increment_track: play.increment_track,
         };
-        let queued = self.enqueue_db_write(
-            DbWriteMsg::RecordPlay(Box::new(event.clone())),
-            "play history record",
-        );
+        let queued = self.enqueue_db_write(DbWriteMsg::RecordPlay(Box::new(event.clone())));
         if !queued && let Err(e) = self.db.record_play_event(&event) {
             tracing::warn!("Failed to record play event: {e}");
             return;
@@ -80,10 +66,7 @@ impl KassetteApp {
         if valid_ids.is_empty() {
             return;
         }
-        let queued = self.enqueue_db_write(
-            DbWriteMsg::ResetTracksPlayCount(valid_ids.clone()),
-            "play count reset",
-        );
+        let queued = self.enqueue_db_write(DbWriteMsg::ResetTracksPlayCount(valid_ids.clone()));
         if !queued && let Err(e) = self.db.reset_tracks_play_count_batch(&valid_ids) {
             tracing::error!(
                 "Failed to reset play_count for {} track(s): {e}",
@@ -108,10 +91,8 @@ impl KassetteApp {
         if valid_ids.is_empty() {
             return;
         }
-        let queued = self.enqueue_db_write(
-            DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped),
-            "rating update",
-        );
+        let queued =
+            self.enqueue_db_write(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped));
         if !queued && let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
             tracing::error!(
                 "Failed to update rating for {} track(s): {e}",
@@ -126,14 +107,16 @@ impl KassetteApp {
             for &tid in &valid_ids {
                 if let Some(t) = self.get_track(tid)
                     && let Some(meta) = lastfm::extract_scrobble_meta(t)
-                    && let Some(ref tx) = self.scrobble_tx
                 {
-                    let _ = tx.send(ScrobbleCmd::SetLove {
-                        track_id: tid,
-                        artist: meta.artist,
-                        track: meta.track,
-                        loved: true,
-                    });
+                    crate::jobs::send_scrobble_cmd(
+                        self.scrobble_tx.as_ref(),
+                        ScrobbleCmd::SetLove {
+                            track_id: tid,
+                            artist: meta.artist,
+                            track: meta.track,
+                            loved: true,
+                        },
+                    );
                 }
             }
         }
@@ -159,14 +142,15 @@ impl KassetteApp {
             return;
         };
         let next_loved = !self.is_track_loved(tid);
-        if let Some(ref tx) = self.scrobble_tx {
-            let _ = tx.send(ScrobbleCmd::SetLove {
+        crate::jobs::send_scrobble_cmd(
+            self.scrobble_tx.as_ref(),
+            ScrobbleCmd::SetLove {
                 track_id: tid,
                 artist: meta.artist,
                 track: meta.track,
                 loved: next_loved,
-            });
-        }
+            },
+        );
     }
 }
 

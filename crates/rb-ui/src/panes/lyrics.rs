@@ -1,6 +1,7 @@
 use crate::KassetteApp;
-use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
+use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
 use rb_core::TrackId;
@@ -97,17 +98,18 @@ pub(crate) fn show_lyrics_pane(
         app.playback.playing_track_id.or(sel_tid)
     };
 
-    ui.horizontal(|ui| {
+    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Lyrics);
+    pane_header_bar(ui, action, tokens, close_kind, |ui, action| {
+        ui.strong("Lyrics");
         let follow_lbl = if app.lyrics.follow_selection {
             "Follow: Selection"
         } else {
             "Follow: Playing"
         };
-        if ui.small_button(follow_lbl).clicked() {
+        if pane_pill_button(ui, follow_lbl, app.lyrics.follow_selection, tokens).clicked() {
             app.lyrics.follow_selection = !app.lyrics.follow_selection;
         }
-        if ui
-            .selectable_label(app.lyrics.backdrop, "Backdrop")
+        if pane_pill_button(ui, "Backdrop", app.lyrics.backdrop, tokens)
             .on_hover_text("Show dimmed album cover behind lyrics")
             .clicked()
         {
@@ -117,7 +119,8 @@ pub(crate) fn show_lyrics_pane(
             let fetching = app.lyrics.fetching == Some(tid);
             let btn_lbl = if fetching { "Fetching..." } else { "Fetch Lyrics" };
             if ui
-                .add_enabled(!fetching, egui::Button::new(btn_lbl).small())
+                .add_enabled_ui(!fetching, |ui| pane_pill_button(ui, btn_lbl, fetching, tokens))
+                .inner
                 .on_hover_text("Fetch synced (.lrc) or plain lyrics from LRCLIB.net")
                 .clicked()
             {
@@ -127,11 +130,7 @@ pub(crate) fn show_lyrics_pane(
         if app.lyrics.is_synced {
             ui.label(RichText::new("Synced").small().color(tokens.accent));
         }
-        if pane_count_in_tree(&app.tree) > 1 {
-            pane_close_button(ui, action, tokens, PaneKind::Lyrics);
-        }
     });
-    ui.separator();
 
     let Some(tid) = target_tid else {
         ui.centered_and_justified(|ui| {

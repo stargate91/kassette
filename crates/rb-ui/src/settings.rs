@@ -33,7 +33,6 @@ pub(crate) struct PersistedUiState {
     pub(crate) audio_cfg: AudioChainConfig,
     pub(crate) theme: ThemeConfig,
     pub(crate) playback_follows_cursor: bool,
-    #[serde(default = "default_true")]
     pub(crate) cursor_follows_playback: bool,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
@@ -86,10 +85,6 @@ impl Default for PersistedUiState {
             ytdlp: rb_services::ytdlp::YtdlpConfig::default(),
         }
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl PersistedUiState {

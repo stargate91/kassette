@@ -69,7 +69,13 @@ pub(crate) fn spawn_rebuild_insights(
     spawn_worker("rb-insights", tx, BgJobMsg::Error, move |tx| {
         let insights = Arc::new(match rb_library::LibraryDb::open(&db_path) {
             Ok(db) => compute_listening_insights_from_db(&tracks, &db, range),
-            Err(_) => compute_listening_insights(&tracks, None, None, range),
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to open library DB for Insights ({}): {e}; computing stats without play history",
+                    db_path.display()
+                );
+                compute_listening_insights(&tracks, None, None, range)
+            }
         });
         send_bg(tx, UiCacheJobMsg::Insights { gen_id, insights });
     });

@@ -15,6 +15,7 @@ pub use db::{
     PlayHistoryRecord, TrackEntityLink,
 };
 pub use metadata::{is_audio_file, read_track_metadata};
+pub use scanner::PreparedScan;
 pub use watcher::{LibraryWatcher, is_fs_remove_or_rename};
 
 use thiserror::Error;

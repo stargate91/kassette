@@ -1,7 +1,8 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button};
-use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
+use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Vec2};
 use rb_core::{TrackId, format_duration_ms};
@@ -115,23 +116,25 @@ fn draw_queue_contents(
     ui: &mut egui::Ui,
     show_close_button: bool,
 ) {
-    ui.horizontal(|ui| {
+    let close_kind =
+        (show_close_button && pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Queue);
+    pane_header_bar(ui, action, tokens, close_kind, |ui, action| {
+        ui.strong("Playback Queue");
         ui.label(
             RichText::new(format!("{} queued", app.playback.queue.len()))
                 .small()
                 .color(tokens.text_muted),
         );
         if ui
-            .add_enabled(!app.playback.queue.is_empty(), egui::Button::new("Flush"))
+            .add_enabled_ui(!app.playback.queue.is_empty(), |ui| {
+                pane_pill_button(ui, "Flush", false, tokens)
+            })
+            .inner
             .clicked()
         {
             action.queue.queue_flush = true;
         }
-        if show_close_button && pane_count_in_tree(&app.tree) > 1 {
-            pane_close_button(ui, action, tokens, PaneKind::Queue);
-        }
     });
-    ui.separator();
 
     if app.playback.queue.is_empty() {
         ui.label(

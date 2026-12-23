@@ -210,11 +210,6 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             let len = arg(1).text.trim().parse::<usize>().unwrap_or(0);
             if s.chars().count() > len { arg(2) } else { arg(3) }
         }
-        "num" => {
-            let n = arg(0).text.trim().parse::<i64>().unwrap_or(0);
-            let width = arg(1).text.trim().parse::<usize>().unwrap_or(1);
-            EvalValue::present(format!("{n:0width$}"))
-        }
         "pad" | "pad_right" => {
             let s = arg(0).text;
             let width = arg(1).text.trim().parse::<usize>().unwrap_or(0);
@@ -244,9 +239,6 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             EvalValue::present(chars[start..].iter().collect::<String>())
         }
         "len" => EvalValue::present(arg(0).text.chars().count().to_string()),
-        "lower" => EvalValue::present(arg(0).text.to_lowercase()),
-        "upper" => EvalValue::present(arg(0).text.to_uppercase()),
-        "trim" => EvalValue::present(arg(0).text.trim().to_string()),
         "replace" => {
             let s = arg(0).text;
             let from = arg(1).text;
@@ -298,11 +290,9 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
         }
         "div" => {
             let a = arg(0).text.trim().parse::<i64>().unwrap_or(0);
-            let b = arg(1).text.trim().parse::<i64>().unwrap_or(1);
-            if b == 0 {
-                EvalValue::empty()
-            } else {
-                EvalValue::present((a / b).to_string())
+            match arg(1).text.trim().parse::<i64>() {
+                Ok(b) if b != 0 => EvalValue::present((a / b).to_string()),
+                _ => EvalValue::empty(),
             }
         }
         "meta" => {
@@ -346,22 +336,6 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
                 }
             }
             EvalValue::present(s)
-        }
-        "rgb" => {
-            if args.len() >= 3 {
-                let r = arg(0).text.trim().parse::<u8>().unwrap_or(255);
-                let g = arg(1).text.trim().parse::<u8>().unwrap_or(255);
-                let b = arg(2).text.trim().parse::<u8>().unwrap_or(255);
-                EvalValue {
-                    text: format!("{RGB_SENTINEL_START}{r},{g},{b}]"),
-                    present: false,
-                }
-            } else {
-                EvalValue {
-                    text: RGB_SENTINEL_RESET.to_string(),
-                    present: false,
-                }
-            }
         }
         _ => EvalValue::empty(),
     }

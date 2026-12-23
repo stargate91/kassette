@@ -224,6 +224,19 @@ pub(super) fn draw_track_context_menu(
         action.tools.open_converter = Some(materialize_tracks());
         ui.close();
     }
+    let has_youtube = sel_ids.iter().any(|id| {
+        app.get_track(*id)
+            .is_some_and(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
+    });
+    if has_youtube
+        && ui
+            .button("Keep / Save Clip(s) to Folder...")
+            .on_hover_text("Save YouTube clip(s) permanently to disk and promote into Library & Stats")
+            .clicked()
+    {
+        action.tools.save_youtube_clips = Some(sel_ids.clone());
+        ui.close();
+    }
     ui.menu_button("Set Rating", |ui| {
         if ui.button("Clear Rating").clicked() {
             action.tools.set_rating = Some((sel_ids.clone(), None));

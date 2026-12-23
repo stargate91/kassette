@@ -1,10 +1,11 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
-    DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_close_icon,
-    pane_count_in_tree,
+    DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_count_in_tree,
+    pane_header_bar,
 };
 use crate::theme::ThemeTokens;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::format_duration_ms;
@@ -34,26 +35,18 @@ pub(crate) fn show_insights_pane(
     let insights = Arc::clone(&app.views.insights.data);
     let active_range = app.views.insights_range;
 
-    ui.horizontal(|ui| {
+    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Insights);
+    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
         ui.strong("Listening Insights & History");
         if app.views.insights.building || insights.range != active_range {
             ui.spinner();
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if pane_count_in_tree(&app.tree) > 1 {
-                pane_close_icon(ui, action, tokens, PaneKind::Insights);
+        for range in InsightRange::ALL {
+            if pane_pill_button(ui, range.label(), active_range == range, tokens).clicked() {
+                app.views.set_insights_range(range);
             }
-            for range in InsightRange::ALL.into_iter().rev() {
-                if ui
-                    .selectable_label(active_range == range, range.label())
-                    .clicked()
-                {
-                    app.views.set_insights_range(range);
-                }
-            }
-        });
+        }
     });
-    ui.separator();
 
     draw_kpi_cards(ui, &insights, tokens);
     ui.add_space(6.0);

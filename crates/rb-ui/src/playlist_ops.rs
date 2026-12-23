@@ -15,26 +15,29 @@ impl KassetteApp {
     }
 
     pub(crate) fn save_playlist_persist(&mut self, pl_idx: usize) {
-        let Some(pl) = self.playlist.playlists.get_mut(pl_idx) else {
+        let Some(pl_snapshot) = self.playlist.playlists.get(pl_idx).cloned() else {
             return;
         };
-        if pl.id.0 > 0
-            && let Some(ref tx) = self.db_writer_tx
+        if pl_snapshot.id.0 > 0
+            && let Some(ref writer) = self.db_writer
         {
-            if let Err(e) = tx.send(crate::jobs::DbWriteMsg::SavePlaylist(pl.clone())) {
-                error!("Playlist writer channel closed: {e}");
-                self.console_log
-                    .push(format!("Warning: failed to queue playlist save: {e}"));
-            } else {
+            if writer.send(crate::jobs::DbWriteMsg::SavePlaylist(pl_snapshot.clone())) {
                 return;
             }
+            self.console_log
+                .push("Warning: failed to queue playlist save; writing synchronously.".to_string());
         }
-        match self.db.save_playlist(pl) {
-            Ok(pid) => pl.id = pid,
+        let pl_for_db = pl_snapshot.clone();
+        match self.write_db_sync(move |db| db.save_playlist(&pl_for_db)) {
+            Ok(pid) => {
+                if let Some(pl) = self.playlist.playlists.get_mut(pl_idx) {
+                    pl.id = pid;
+                }
+            }
             Err(e) => {
-                error!("Failed to save playlist '{}': {e}", pl.name);
+                error!("Failed to save playlist '{}': {e}", pl_snapshot.name);
                 self.console_log
-                    .push(format!("Failed to save playlist '{}': {e}", pl.name));
+                    .push(format!("Failed to save playlist '{}': {e}", pl_snapshot.name));
             }
         }
     }
@@ -74,12 +77,14 @@ impl KassetteApp {
             active_index: None,
             auto_query: None,
         };
-        match self.db.save_playlist(&pl) {
+        let pl_clone = pl.clone();
+        match self.write_db_sync(move |db| db.save_playlist(&pl_clone)) {
             Ok(pid) => pl.id = pid,
             Err(e) => {
                 error!("Failed to persist new playlist '{}': {e}", pl.name);
                 self.console_log
                     .push(format!("Failed to save playlist '{}': {e}", pl.name));
+                return;
             }
         }
         self.playlist.playlists.push(pl);

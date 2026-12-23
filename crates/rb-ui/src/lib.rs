@@ -62,7 +62,7 @@ use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use egui_tiles::{TileId, Tiles, Tree};
 use facets_state::FacetState;
-use jobs::{BgJobMsg, DbWriteMsg, ScrobbleCmd};
+use jobs::{BgJobMsg, DbWriter, ScrobbleCmd};
 use lastfm_ui::LastfmUiStatus;
 use rb_services::acoustid::AcoustIdConfig;
 use rb_services::lastfm::LastfmConfig;
@@ -169,6 +169,7 @@ pub struct KassetteApp {
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],
+    pub(crate) accent_transition: color_utils::AccentTransition,
     pub(crate) window_icon_accent: Option<[u8; 3]>,
     pub(crate) pending_icon_accent: Option<[u8; 3]>,
     pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
@@ -199,7 +200,7 @@ pub struct KassetteApp {
     pub(crate) active_bg_jobs: usize,
     pub(crate) converter_progress: Option<(usize, usize)>,
 
-    pub(crate) db_writer_tx: Option<Sender<DbWriteMsg>>,
+    pub(crate) db_writer: Option<DbWriter>,
     pub(crate) db_writer_join: Option<JoinHandle<()>>,
     pub(crate) lastfm: LastfmConfig,
     pub(crate) lastfm_status: LastfmUiStatus,
@@ -216,6 +217,17 @@ pub struct KassetteApp {
 }
 
 impl KassetteApp {
+    pub(crate) fn write_db_sync<T: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&mut LibraryDb) -> Result<T, rb_library::LibraryError> + Send + 'static,
+    ) -> Result<T, rb_library::LibraryError> {
+        if let Some(ref writer) = self.db_writer {
+            writer.exec_sync(f)
+        } else {
+            f(&mut self.db)
+        }
+    }
+
     pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
         if self.theme.accent_from_background
             && matches!(
@@ -302,8 +314,15 @@ impl KassetteApp {
             };
             track.path = std::path::PathBuf::from(local_path);
         }
-        self.caches.waveform_pending.insert(tid);
-        jobs::spawn_load_waveform(self.db_path.clone(), track, self.bg_tx.clone());
+        if let Some(ref writer) = self.db_writer {
+            self.caches.waveform_pending.insert(tid);
+            jobs::spawn_load_waveform(
+                self.db_path.clone(),
+                writer.clone(),
+                track,
+                self.bg_tx.clone(),
+            );
+        }
     }
 
     pub(crate) fn ensure_dock_artwork(&mut self, tid: TrackId) {
@@ -367,16 +386,21 @@ impl eframe::App for KassetteApp {
             &self.bg_tx,
         );
 
-        let effective_accent = self.resolved_effective_accent();
+        let target_accent = self.resolved_effective_accent();
+        let (effective_accent, accent_animating) =
+            self.accent_transition.step(target_accent, Instant::now());
         if effective_accent != self.last_effective_accent {
             self.last_effective_accent = effective_accent;
             self.active_tokens = apply_theme(&ctx, &self.theme, Some(effective_accent));
         }
-        if self.window_icon_accent != Some(effective_accent)
-            && self.pending_icon_accent != Some(effective_accent)
+        if accent_animating {
+            ctx.request_repaint();
+        }
+        if self.window_icon_accent != Some(target_accent)
+            && self.pending_icon_accent != Some(target_accent)
         {
-            self.pending_icon_accent = Some(effective_accent);
-            jobs::spawn_build_accent_icons(effective_accent, self.bg_tx.clone());
+            self.pending_icon_accent = Some(target_accent);
+            jobs::spawn_build_accent_icons(target_accent, self.bg_tx.clone());
         }
         let tokens = self.active_tokens;
 

@@ -326,18 +326,26 @@ impl ArtistArtState {
     }
 
     fn request_companion_discovery(&mut self, album_dir: &Path) {
-        if !self.companion_pending.contains(album_dir)
-            && let Some(ref req_tx) = self.req_tx
-        {
+        if self.companion_pending.contains(album_dir) {
+            return;
+        }
+        let mut channel_closed = false;
+        if let Some(ref req_tx) = self.req_tx {
             let dir_buf = album_dir.to_path_buf();
-            if req_tx
-                .send(ArtistImageRequest::DiscoverCompanion {
-                    album_dir: dir_buf.clone(),
-                })
-                .is_ok()
-            {
-                self.companion_pending.insert(dir_buf);
+            match req_tx.send(ArtistImageRequest::DiscoverCompanion {
+                album_dir: dir_buf.clone(),
+            }) {
+                Ok(()) => {
+                    self.companion_pending.insert(dir_buf);
+                }
+                Err(e) => {
+                    warn!("Artist companion worker channel closed: {e}");
+                    channel_closed = true;
+                }
             }
+        }
+        if channel_closed {
+            self.req_tx = None;
         }
     }
 
@@ -378,14 +386,23 @@ impl ArtistArtState {
         if pool.touch_and_get(&key, self.tick).is_some() {
             return pool.get_cached(&key);
         }
+        let mut channel_closed = false;
         if !self.pending.contains(&key)
             && !self.failed.contains(&key)
             && let Some(ref req_tx) = self.req_tx
-            && req_tx
-                .send(ArtistImageRequest::LoadImage(key.clone()))
-                .is_ok()
         {
-            self.pending.insert(key);
+            match req_tx.send(ArtistImageRequest::LoadImage(key.clone())) {
+                Ok(()) => {
+                    self.pending.insert(key);
+                }
+                Err(e) => {
+                    warn!("Artist image worker channel closed: {e}");
+                    channel_closed = true;
+                }
+            }
+        }
+        if channel_closed {
+            self.req_tx = None;
         }
         None
     }

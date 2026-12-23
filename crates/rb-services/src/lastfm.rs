@@ -157,6 +157,7 @@ pub enum AuthSessionPoll {
 pub struct BatchScrobbleReport {
     pub accepted_ids: Vec<i64>,
     pub accepted_labels: Vec<String>,
+    pub ignored_ids: Vec<i64>,
 }
 
 /// Extracts strictly the **first** `ARTIST` value (never falls back to `ALBUM ARTIST`,
@@ -204,7 +205,6 @@ pub fn extract_scrobble_meta(track: &Track) -> Option<ScrobblePayload> {
     let mbid = track
         .tags
         .get_first("MUSICBRAINZ_TRACKID")
-        .or_else(|| track.tags.get_first("MUSICBRAINZ TRACK ID"))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
@@ -439,29 +439,51 @@ pub fn parse_batch_scrobble_response(
         .map_err(|e| LastfmError::Transient(format!("Invalid track.scrobble JSON: {e}")))?;
 
     let mut report = BatchScrobbleReport::default();
-    if let Some(scrobbles) = v.get("scrobbles") {
-        let single_or_arr = scrobbles.get("scrobble");
-        let entries: Vec<&serde_json::Value> = match single_or_arr {
-            Some(serde_json::Value::Array(arr)) => arr.iter().collect(),
-            Some(obj @ serde_json::Value::Object(_)) => vec![obj],
-            _ => Vec::new(),
-        };
-        if entries.len() == items.len() {
-            for (item, _) in items.iter().zip(entries) {
-                report.accepted_ids.push(item.id);
-                report
-                    .accepted_labels
-                    .push(format!("{} — {}", item.artist, item.track));
-            }
-            return Ok(report);
-        }
+    let scrobbles = v.get("scrobbles").ok_or_else(|| {
+        LastfmError::Transient("Unexpected Last.fm track.scrobble JSON: missing 'scrobbles'".into())
+    })?;
+    let single_or_arr = scrobbles.get("scrobble");
+    let entries: Vec<&serde_json::Value> = match single_or_arr {
+        Some(serde_json::Value::Array(arr)) => arr.iter().collect(),
+        Some(obj @ serde_json::Value::Object(_)) => vec![obj],
+        _ => Vec::new(),
+    };
+    if entries.len() != items.len() {
+        return Err(LastfmError::Transient(format!(
+            "Unexpected Last.fm scrobble response count: expected {}, got {}",
+            items.len(),
+            entries.len()
+        )));
     }
-    // Fallback: API returned no error object, mark the sent slice accepted.
-    for item in items {
-        report.accepted_ids.push(item.id);
-        report
-            .accepted_labels
-            .push(format!("{} — {}", item.artist, item.track));
+    for (item, entry) in items.iter().zip(entries) {
+        let ignored_code = entry
+            .get("ignoredMessage")
+            .and_then(|im| im.get("code"))
+            .and_then(|c| c.as_str().or_else(|| c.as_i64().map(|_| "")))
+            .unwrap_or("0");
+        let code_num = entry
+            .get("ignoredMessage")
+            .and_then(|im| im.get("code"))
+            .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())))
+            .unwrap_or(0);
+        if code_num != 0 || (!ignored_code.is_empty() && ignored_code != "0") {
+            let ignored_text = entry
+                .get("ignoredMessage")
+                .and_then(|im| im.get("#text"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("");
+            tracing::warn!(
+                "Last.fm ignored scrobble '{} — {}' (code={code_num}): {ignored_text}",
+                item.artist,
+                item.track
+            );
+            report.ignored_ids.push(item.id);
+        } else {
+            report.accepted_ids.push(item.id);
+            report
+                .accepted_labels
+                .push(format!("{} — {}", item.artist, item.track));
+        }
     }
     Ok(report)
 }
@@ -581,6 +603,18 @@ mod tests {
         let ok_json = r##"{"scrobbles":{"@attr":{"accepted":1,"ignored":0},"scrobble":{"track":{"#text":"Eutow"}}}}"##;
         let ok_res = parse_batch_scrobble_response(ok_json, &items).unwrap();
         assert_eq!(ok_res.accepted_ids, vec![7]);
+        assert!(ok_res.ignored_ids.is_empty());
+
+        let ignored_json = r##"{"scrobbles":{"@attr":{"accepted":0,"ignored":1},"scrobble":{"ignoredMessage":{"code":"1","#text":"Artist ignored"}}}}"##;
+        let ign_res = parse_batch_scrobble_response(ignored_json, &items).unwrap();
+        assert!(ign_res.accepted_ids.is_empty());
+        assert_eq!(ign_res.ignored_ids, vec![7]);
+
+        let malformed_json = r#"{"unexpected":true}"#;
+        assert!(matches!(
+            parse_batch_scrobble_response(malformed_json, &items),
+            Err(LastfmError::Transient(_))
+        ));
     }
 }
 

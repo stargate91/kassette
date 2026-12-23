@@ -9,18 +9,53 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tracing::{info, warn};
 
+enum ScanItem {
+    Skipped(Option<(String, i64, TrackId)>),
+    Parsed(Result<Track, String>),
+}
+
+/// Prepared scan batch computed on a read snapshot + parallel worker pool prior to DB commit.
+pub struct PreparedScan {
+    stats: ScanStats,
+    scan_items: Vec<ScanItem>,
+    cue_backed_paths: HashSet<PathBuf>,
+    all_cue_tracks: Vec<Track>,
+    cue_audio_props: HashMap<PathBuf, AudioProperties>,
+    in_library: bool,
+    collect_ids: bool,
+}
+
 impl LibraryDb {
     /// Scans the given library root directories in parallel with `rayon` and upserts changed tracks as `in_library = true`.
     pub fn scan_directories(&mut self, roots: &[PathBuf]) -> Result<ScanStats, LibraryError> {
-        self.scan_paths_with_flag(roots, true, false).map(|(s, _)| s)
+        let prepared = self.prepare_scan_directories(roots)?;
+        self.commit_prepared_scan(prepared).map(|(s, _)| s)
     }
 
-    fn scan_paths_with_flag(
-        &mut self,
+    pub fn prepare_scan_directories(&self, roots: &[PathBuf]) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_flag(roots, true, false)
+    }
+
+    pub fn prepare_scan_paths_collecting_ids(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_flag(paths, false, true)
+    }
+
+    pub fn prepare_scan_library_paths_collecting_ids(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_flag(paths, true, true)
+    }
+
+    fn prepare_scan_with_flag(
+        &self,
         roots: &[PathBuf],
         in_library: bool,
         collect_ids: bool,
-    ) -> Result<(ScanStats, Vec<TrackId>), LibraryError> {
+    ) -> Result<PreparedScan, LibraryError> {
         let mut audio_files = Vec::new();
         let mut cue_files = Vec::new();
 
@@ -99,11 +134,6 @@ impl LibraryDb {
             }
         }
 
-        enum ScanItem {
-            Skipped(Option<(String, i64, TrackId)>),
-            Parsed(Result<Track, String>),
-        }
-
         let scan_items: Vec<ScanItem> = audio_files
             .par_iter()
             .map(|p| {
@@ -131,16 +161,54 @@ impl LibraryDb {
             })
             .collect();
 
-        let cue_audio_props: HashMap<PathBuf, AudioProperties> = cue_backed_paths
+        let cue_audio_results: Vec<(PathBuf, Result<AudioProperties, String>)> = cue_backed_paths
             .par_iter()
-            .filter_map(|p| match read_track_metadata(p) {
-                Ok(t) => Some((p.clone(), t.audio)),
-                Err(e) => {
-                    warn!("Failed to read CUE audio properties '{}': {e}", p.display());
-                    None
-                }
+            .map(|p| {
+                let res = read_track_metadata(p)
+                    .map(|t| t.audio)
+                    .map_err(|e| format!("{e}"));
+                (p.clone(), res)
             })
             .collect();
+        let mut cue_audio_props: HashMap<PathBuf, AudioProperties> =
+            HashMap::with_capacity(cue_audio_results.len());
+        for (path, res) in cue_audio_results {
+            match res {
+                Ok(audio) => {
+                    cue_audio_props.insert(path, audio);
+                }
+                Err(e) => {
+                    warn!("Failed to read CUE audio properties '{}': {e}", path.display());
+                    stats.errors += 1;
+                }
+            }
+        }
+
+        Ok(PreparedScan {
+            stats,
+            scan_items,
+            cue_backed_paths,
+            all_cue_tracks,
+            cue_audio_props,
+            in_library,
+            collect_ids,
+        })
+    }
+
+    /// Commits a previously prepared scan batch inside a single SQLite transaction.
+    pub fn commit_prepared_scan(
+        &mut self,
+        prepared: PreparedScan,
+    ) -> Result<(ScanStats, Vec<TrackId>), LibraryError> {
+        let PreparedScan {
+            mut stats,
+            scan_items,
+            cue_backed_paths,
+            all_cue_tracks,
+            cue_audio_props,
+            in_library,
+            collect_ids,
+        } = prepared;
 
         let mut matched: Vec<(String, i64, TrackId)> = if collect_ids {
             Vec::with_capacity(scan_items.len() + all_cue_tracks.len())
@@ -220,7 +288,8 @@ impl LibraryDb {
         &mut self,
         paths: &[PathBuf],
     ) -> Result<Vec<TrackId>, LibraryError> {
-        self.scan_paths_with_flag(paths, false, true).map(|(_, ids)| ids)
+        let prepared = self.prepare_scan_paths_collecting_ids(paths)?;
+        self.commit_prepared_scan(prepared).map(|(_, ids)| ids)
     }
 
     /// Incrementally scans changed paths inside configured library roots (`in_library = true`) and returns their TrackIds.
@@ -228,7 +297,8 @@ impl LibraryDb {
         &mut self,
         paths: &[PathBuf],
     ) -> Result<Vec<TrackId>, LibraryError> {
-        self.scan_paths_with_flag(paths, true, true).map(|(_, ids)| ids)
+        let prepared = self.prepare_scan_library_paths_collecting_ids(paths)?;
+        self.commit_prepared_scan(prepared).map(|(_, ids)| ids)
     }
 }
 

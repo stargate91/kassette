@@ -30,7 +30,7 @@ use radio::show_radio_browser_pane;
 use serde::{Deserialize, Serialize};
 pub(crate) use shared::{
     DragTracksPayload, block_library_os_drop, draw_library_playlist_menu, os_image_drop_state,
-    pane_close_button, pane_close_icon,
+    pane_header_bar,
 };
 use vumeter::show_vumeter_pane;
 
@@ -195,7 +195,7 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
             PaneKind::PlaylistView => {
                 playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
             }
-            PaneKind::Artwork => artwork::show_artwork(self.app, self.tokens, ui),
+            PaneKind::Artwork => artwork::show_artwork(self.app, self.action, self.tokens, ui),
             PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.action, self.tokens, ui),
             PaneKind::Console => console::show_console(self.app, self.action, self.tokens, ui),
             PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),

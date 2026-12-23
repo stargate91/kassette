@@ -262,7 +262,14 @@ fn spawn_ffmpeg_stream(
             .name("rb-ffmpeg-stderr".into())
             .spawn(move || {
                 let reader = BufReader::new(se);
-                for line in reader.lines().map_while(Result::ok) {
+                for line_res in reader.lines() {
+                    let line = match line_res {
+                        Ok(l) => l,
+                        Err(e) => {
+                            warn!("FFmpeg stderr read failed: {e}");
+                            break;
+                        }
+                    };
                     if let Some(ref title_tx) = tx
                         && let Some(title) = parse_icy_stream_title(&line)
                         && let Err(e) = title_tx.send(title)

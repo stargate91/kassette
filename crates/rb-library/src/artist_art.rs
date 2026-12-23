@@ -178,11 +178,27 @@ impl ArtistArtIndex {
     /// Scans `root` (top-level `<Artist>.<ext>` files and `<Artist>/` subfolders) into an in-memory index.
     pub fn build(root: &Path) -> Self {
         let mut entries: HashMap<String, ArtistArtBundle> = HashMap::new();
-        let Ok(read_dir) = std::fs::read_dir(root) else {
-            return Self::default();
+        let read_dir = match std::fs::read_dir(root) {
+            Ok(rd) => rd,
+            Err(e) => {
+                if root.exists() {
+                    tracing::warn!("Failed to read artist art folder '{}': {e}", root.display());
+                } else {
+                    tracing::debug!("Artist art folder '{}' does not exist yet: {e}", root.display());
+                }
+                return Self::default();
+            }
         };
 
-        let mut children: Vec<PathBuf> = read_dir.filter_map(|e| e.ok().map(|x| x.path())).collect();
+        let mut children: Vec<PathBuf> = read_dir
+            .filter_map(|e| match e {
+                Ok(entry) => Some(entry.path()),
+                Err(err) => {
+                    tracing::warn!("Failed to read entry in artist art folder '{}': {err}", root.display());
+                    None
+                }
+            })
+            .collect();
         children.sort();
 
         for path in children {
@@ -220,16 +236,31 @@ impl ArtistArtIndex {
     }
 }
 
-fn scan_artist_subfolder(dir: &Path) -> ArtistArtBundle {
-    let mut bundle = ArtistArtBundle::default();
-    let Ok(read_dir) = std::fs::read_dir(dir) else {
-        return bundle;
+fn collect_sorted_images(dir: &Path) -> Vec<PathBuf> {
+    let read_dir = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            tracing::warn!("Failed to read image directory '{}': {e}", dir.display());
+            return Vec::new();
+        }
     };
     let mut files: Vec<PathBuf> = read_dir
-        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter_map(|e| match e {
+            Ok(entry) => Some(entry.path()),
+            Err(err) => {
+                tracing::warn!("Failed to read entry in '{}': {err}", dir.display());
+                None
+            }
+        })
         .filter(|p| p.is_file() && is_supported_image(p))
         .collect();
     files.sort();
+    files
+}
+
+fn scan_artist_subfolder(dir: &Path) -> ArtistArtBundle {
+    let mut bundle = ArtistArtBundle::default();
+    let files = collect_sorted_images(dir);
 
     for path in files {
         let stem = path
@@ -313,14 +344,7 @@ pub fn discover_companion_artist_art(track_path: &Path) -> ArtistArtBundle {
 }
 
 fn collect_companion_in_dir(dir: &Path, include_folder_portrait: bool, bundle: &mut ArtistArtBundle) {
-    let Ok(read_dir) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<PathBuf> = read_dir
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| p.is_file() && is_supported_image(p))
-        .collect();
-    files.sort();
+    let files = collect_sorted_images(dir);
 
     for path in files {
         let stem = path

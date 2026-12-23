@@ -44,7 +44,11 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
         .read()
     {
         Ok(tf) => tf,
-        Err(_) if is_video_file(path) => {
+        Err(err) if is_video_file(path) && file_size > 0 => {
+            tracing::debug!(
+                "Lofty skipped video container '{}' ({err}); using video fallback metadata",
+                path.display()
+            );
             return Ok(build_video_fallback_track(path, file_size, modified_unix_secs));
         }
         Err(err) => return Err(Box::new(err)),

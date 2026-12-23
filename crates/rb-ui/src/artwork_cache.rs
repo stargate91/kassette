@@ -174,6 +174,7 @@ impl ArtworkCache {
             }
             return Some(res);
         }
+        let mut channel_closed = false;
         if !self.pending_thumbs.contains(key)
             && !self.failed_thumbs.contains(key)
             && let Some(ref req_tx) = self.req_tx
@@ -183,9 +184,13 @@ impl ArtworkCache {
                 path: path.to_path_buf(),
             }) {
                 warn!("Artwork worker channel closed while queuing thumb: {e}");
+                channel_closed = true;
             } else {
                 self.pending_thumbs.insert(Arc::clone(key));
             }
+        }
+        if channel_closed {
+            self.req_tx = None;
         }
         None
     }
@@ -211,6 +216,7 @@ impl ArtworkCache {
             }
             return Some(res);
         }
+        let mut channel_closed = false;
         if !self.pending_full.contains(&track_id)
             && !self.failed_full.contains(&track_id)
             && let Some(ref req_tx) = self.req_tx
@@ -220,9 +226,13 @@ impl ArtworkCache {
                 path: path.to_path_buf(),
             }) {
                 warn!("Artwork worker channel closed while queuing full cover: {e}");
+                channel_closed = true;
             } else {
                 self.pending_full.insert(track_id);
             }
+        }
+        if channel_closed {
+            self.req_tx = None;
         }
         None
     }

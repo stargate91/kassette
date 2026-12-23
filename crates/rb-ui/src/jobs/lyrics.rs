@@ -1,4 +1,4 @@
-use super::{BgJobMsg, MediaJobMsg};
+use super::{BgJobMsg, DbWriteMsg, DbWriter, MediaJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use tracing::warn;
 
 pub(crate) fn spawn_lyrics_fetch(
-    db_path: PathBuf,
+    db_writer: DbWriter,
     tid: TrackId,
     track: Track,
     tx: Sender<BgJobMsg>,
@@ -31,14 +31,10 @@ pub(crate) fn spawn_lyrics_fetch(
         move |tx| {
             let result = lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
             if let Ok(Some(ref raw)) = result {
-                match LibraryDb::open(&db_path) {
-                    Ok(db) => {
-                        if let Err(e) = db.save_lyrics_cache(tid, raw) {
-                            warn!("Failed to cache lyrics in DB: {e}");
-                        }
-                    }
-                    Err(e) => warn!("Failed to open library DB to cache lyrics: {e}"),
-                }
+                db_writer.send(DbWriteMsg::SaveLyricsCache {
+                    track_id: tid,
+                    raw_lyrics: raw.clone(),
+                });
                 if !track.is_stream() {
                     let lrc_path = track.path.with_extension("lrc");
                     if !lrc_path.exists()

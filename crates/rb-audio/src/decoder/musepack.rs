@@ -101,10 +101,17 @@ impl MpcWorkerDecoder {
 
     pub(crate) fn seek_ms(&mut self, abs_ms: u64) -> bool {
         let target_frame = ((abs_ms as u128 * self.sample_rate as u128) / 1000) as u64;
-        if self.cmd_tx.send(MpcCmd::SeekFrame(target_frame)).is_err() {
+        if let Err(e) = self.cmd_tx.send(MpcCmd::SeekFrame(target_frame)) {
+            tracing::warn!("Musepack seek command failed (worker stopped): {e}");
             return false;
         }
-        self.seek_rx.recv().unwrap_or(false)
+        match self.seek_rx.recv() {
+            Ok(ok) => ok,
+            Err(e) => {
+                tracing::warn!("Musepack seek response failed: {e}");
+                false
+            }
+        }
     }
 
     pub(crate) fn read_native_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
@@ -241,15 +248,26 @@ fn run_mpc_worker(
             }
             MpcCmd::SeekFrame(target_frame) => {
                 let ok = match open_mpc_decoder(path) {
-                    Ok(mut fresh) => {
-                        if skip_mpc_frames(&mut fresh, channels, target_frame).is_ok() {
+                    Ok(mut fresh) => match skip_mpc_frames(&mut fresh, channels, target_frame) {
+                        Ok(()) => {
                             dec = fresh;
                             true
-                        } else {
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "Musepack seek skip to frame {target_frame} failed for {}: {e}",
+                                path.display()
+                            );
                             false
                         }
+                    },
+                    Err(e) => {
+                        tracing::warn!(
+                            "Musepack reopen for seek failed for {}: {e}",
+                            path.display()
+                        );
+                        false
                     }
-                    Err(_) => false,
                 };
                 if seek_tx.send(ok).is_err() {
                     break;

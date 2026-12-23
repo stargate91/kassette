@@ -110,7 +110,7 @@ pub(crate) fn draw_library_playlist_menu(
 }
 
 /// Renders the inline close icon button inside an existing header strip layout.
-pub(crate) fn pane_close_icon(
+fn pane_close_icon(
     ui: &mut egui::Ui,
     action: &mut PendingAction,
     tokens: ThemeTokens,
@@ -131,15 +131,31 @@ pub(crate) fn pane_close_icon(
     }
 }
 
-/// Draws a right-aligned close icon button inside an auxiliary pane's header bar.
-pub(crate) fn pane_close_button(
+/// Renders a uniform pane header strip with wrapping left controls, an optional pinned
+/// right-side close button, and a bottom divider.
+pub(crate) fn pane_header_bar(
     ui: &mut egui::Ui,
     action: &mut PendingAction,
     tokens: ThemeTokens,
-    kind: PaneKind,
+    close_kind: Option<PaneKind>,
+    add_contents: impl FnOnce(&mut egui::Ui, &mut PendingAction),
 ) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        pane_close_icon(ui, action, tokens, kind);
+    ui.horizontal(|ui| {
+        let close_reserve = if close_kind.is_some() { 22.0 } else { 0.0 };
+        ui.allocate_ui_with_layout(
+            Vec2::new((ui.available_width() - close_reserve).max(40.0), 0.0),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            |ui| {
+                ui.set_min_height(22.0);
+                add_contents(ui, action);
+            },
+        );
+        if let Some(kind) = close_kind {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                pane_close_icon(ui, action, tokens, kind);
+            });
+        }
     });
+    ui.separator();
 }
 

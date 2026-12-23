@@ -90,7 +90,9 @@ fn handle_tag_updates_done(
         }
     }
     if saved > 0 {
-        app.views.invalidate_album_views();
+        app.catalog.rebuild_track_index();
+        app.invalidate_all_library_views();
+        app.views.insights.invalidate();
         app.trigger_facets_rebuild();
         app.refresh_autoplaylists();
         app.rebuild_visible_rows();

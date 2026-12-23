@@ -259,6 +259,31 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Promotes a saved clip on disk to a permanent library row while preserving `track_id`,
+    /// user tags, rating, play_count, and playlists.
+    pub fn promote_saved_clip(&self, track: &Track) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "UPDATE tracks SET
+                path = ?2,
+                file_size = ?3,
+                modified_unix = ?4,
+                codec = ?5,
+                duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
+                in_library = ?7
+             WHERE id = ?1",
+            params![
+                track.id.0,
+                track.path.to_string_lossy().as_ref(),
+                track.file_size as i64,
+                track.modified_unix_secs,
+                track.audio.codec,
+                track.audio.duration_ms as i64,
+                i32::from(track.in_library),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Demotes library tracks outside `remaining_roots` to `in_library = 0`, preserving stats and playlists.
     pub fn demote_tracks_outside_roots(
         &mut self,

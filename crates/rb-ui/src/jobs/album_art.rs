@@ -1,4 +1,4 @@
-use super::{ArtworkJobMsg, BgJobMsg};
+use super::{ArtworkJobMsg, BgJobMsg, DbWriteMsg, DbWriter};
 use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_core::TrackId;
@@ -62,6 +62,7 @@ impl Drop for ArtworkSender {
 /// and returns the request sender.
 pub(crate) fn spawn_artwork_workers(
     db_path: PathBuf,
+    db_writer: DbWriter,
     bg_tx: Sender<BgJobMsg>,
 ) -> ArtworkSender {
     let inner = Arc::new(ArtworkQueueInner {
@@ -75,6 +76,7 @@ pub(crate) fn spawn_artwork_workers(
         let q = Arc::clone(&inner);
         let tx = bg_tx.clone();
         let worker_db_path = db_path.clone();
+        let writer = db_writer.clone();
         if let Err(e) = std::thread::Builder::new()
             .name(format!("rb-art-worker-{idx}"))
             .spawn(move || {
@@ -115,7 +117,7 @@ pub(crate) fn spawn_artwork_workers(
                     match req {
                         ArtworkRequest::Thumb { key, path } => {
                             let (image, dominant_rgb) =
-                                match load_or_decode_thumb(db.as_ref(), &key, &path) {
+                                match load_or_decode_thumb(db.as_ref(), &writer, &key, &path) {
                                     Some((img, dom)) => (Some(img), dom),
                                     None => (None, None),
                                 };
@@ -160,7 +162,13 @@ fn artwork_cache_key_str(key: &ArtworkKey) -> String {
 }
 
 fn file_sig(path: &Path) -> Option<i64> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => {
+            debug!("Artwork stat failed for {}: {e}", path.display());
+            return None;
+        }
+    };
     let mtime = meta
         .modified()
         .ok()
@@ -172,18 +180,29 @@ fn file_sig(path: &Path) -> Option<i64> {
 
 fn load_or_decode_thumb(
     db: Option<&LibraryDb>,
+    db_writer: &DbWriter,
     key: &ArtworkKey,
     path: &Path,
 ) -> Option<(ColorImage, Option<[u8; 3]>)> {
     let sig_opt = file_sig(path);
     let key_str = db.and(sig_opt).map(|_| artwork_cache_key_str(key));
-    if let (Some(db), Some(sig), Some(k)) = (db, sig_opt, key_str.as_deref())
-        && let Ok(Some((png_bytes, dom))) = db.load_artwork_thumb(k, sig)
-        && let Ok(img) = image::load_from_memory(&png_bytes)
-    {
-        let rgba = img.to_rgba8();
-        let size = [rgba.width() as usize, rgba.height() as usize];
-        return Some((ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), dom));
+    if let (Some(db), Some(sig), Some(k)) = (db, sig_opt, key_str.as_deref()) {
+        match db.load_artwork_thumb(k, sig) {
+            Ok(Some((png_bytes, dom))) => match image::load_from_memory(&png_bytes) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    return Some((ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), dom));
+                }
+                Err(e) => {
+                    warn!("Corrupt cached artwork thumbnail for '{k}': {e}");
+                }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                warn!("DB error reading cached artwork thumbnail for '{k}': {e}");
+            }
+        }
     }
 
     let bytes = extract_album_art(path)?;
@@ -194,13 +213,16 @@ fn load_or_decode_thumb(
             let size = [rgba.width() as usize, rgba.height() as usize];
             let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
             let dom = extract_dominant_accent(&color_img);
-            if let (Some(db), Some(sig), Some(k)) = (db, sig_opt, key_str.as_deref()) {
+            if let (Some(sig), Some(k)) = (sig_opt, key_str) {
                 let mut png_buf = Vec::with_capacity(24 * 1024);
                 match thumb.write_to(&mut Cursor::new(&mut png_buf), image::ImageFormat::Png) {
                     Ok(()) => {
-                        if let Err(e) = db.save_artwork_thumb(k, sig, &png_buf, dom) {
-                            warn!("Failed to cache artwork thumbnail for '{k}': {e}");
-                        }
+                        db_writer.send(DbWriteMsg::SaveArtworkThumb {
+                            key: k,
+                            sig,
+                            png_bytes: png_buf,
+                            dominant_rgb: dom,
+                        });
                     }
                     Err(e) => {
                         warn!("Failed to encode PNG artwork thumbnail for '{k}': {e}");

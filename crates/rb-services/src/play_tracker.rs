@@ -112,14 +112,12 @@ fn first_tag_opt(tags: &rb_core::TagMap, keys: &[&str]) -> Option<String> {
         .find_map(|k| tags.get_first(k).and_then(non_empty_opt))
 }
 
-fn joined_tag_ids(tags: &rb_core::TagMap, keys: &[&str]) -> Option<String> {
+fn joined_tag_ids(tags: &rb_core::TagMap, key: &str) -> Option<String> {
     let mut ids: Vec<String> = Vec::new();
-    for k in keys {
-        for raw in tags.get_all(k) {
-            for part in rb_core::TagMap::split_multi_value_iter(raw) {
-                if !ids.iter().any(|existing| existing == part) {
-                    ids.push(part.to_string());
-                }
+    for raw in tags.get_all(key) {
+        for part in rb_core::TagMap::split_multi_value_iter(raw) {
+            if !ids.iter().any(|existing| existing == part) {
+                ids.push(part.to_string());
             }
         }
     }
@@ -140,25 +138,10 @@ fn build_session(track: &Track, is_stream: bool) -> ActivePlaySession {
         .flat_map(|v| rb_core::TagMap::split_multi_value_iter(v))
         .collect::<Vec<_>>()
         .join("; ");
-    let recording_mbid = first_tag_opt(
-        &track.tags,
-        &[
-            "MUSICBRAINZ_TRACKID",
-            "MUSICBRAINZ TRACK ID",
-            "MUSICBRAINZ_RECORDINGID",
-        ],
-    );
-    let release_mbid = first_tag_opt(
-        &track.tags,
-        &[
-            "MUSICBRAINZ_ALBUMID",
-            "MUSICBRAINZ ALBUM ID",
-            "MUSICBRAINZ_RELEASEID",
-        ],
-    );
-    let artist_mbids =
-        joined_tag_ids(&track.tags, &["MUSICBRAINZ_ARTISTID", "MUSICBRAINZ ARTIST ID"]);
-    let isrc = joined_tag_ids(&track.tags, &["ISRC", "TSRC"]);
+    let recording_mbid = first_tag_opt(&track.tags, &["MUSICBRAINZ_TRACKID"]);
+    let release_mbid = first_tag_opt(&track.tags, &["MUSICBRAINZ_ALBUMID"]);
+    let artist_mbids = joined_tag_ids(&track.tags, "MUSICBRAINZ_ARTISTID");
+    let isrc = joined_tag_ids(&track.tags, "ISRC");
     let codec = if is_stream {
         Some("Radio".to_string())
     } else {
@@ -213,7 +196,9 @@ impl PlayCountTracker {
     pub fn on_track_started(&mut self, track: &Track) -> Option<CompletedPlay> {
         let prev = self.finalize_active_session();
         self.last_tick = Some(Instant::now());
-        self.active = Some(build_session(track, track.is_stream()));
+        // Finite-duration online clips (e.g. YouTube) count as discrete tracks rather than continuous radio.
+        let is_live_radio = track.is_stream() && track.effective_duration_ms() == 0;
+        self.active = Some(build_session(track, is_live_radio));
         prev
     }
 
@@ -412,6 +397,22 @@ mod tests {
         assert_eq!(seg.codec.as_deref(), Some("Radio"));
         assert_eq!(seg.source, "radio");
         assert!(!seg.increment_track);
+
+        // Finite-duration YouTube clip increments play_count just like a discrete local track:
+        let mut yt = Track::new_stream(
+            std::path::PathBuf::from("https://www.youtube.com/watch?v=qDvdxlJsRKQ"),
+            Some("Clip Title"),
+        );
+        yt.id = TrackId(100);
+        yt.audio.duration_ms = 10_000;
+        yt.audio.codec = "YOUTUBE".into();
+        let _ = tracker.on_track_started(&yt);
+        let yt_done = tracker
+            .advance_ms(PlaybackState::Playing, false, 5_500)
+            .expect("finite YouTube clip increments play_count");
+        assert!(yt_done.increment_track);
+        assert_eq!(yt_done.codec.as_deref(), Some("YOUTUBE"));
+        assert_eq!(yt_done.track_duration_ms, 10_000);
     }
 }
 

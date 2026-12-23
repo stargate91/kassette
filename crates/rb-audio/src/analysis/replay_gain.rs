@@ -37,8 +37,12 @@ fn analyze_track_ebu(
     let gain_db = (-18.0 - lufs) as f32;
     let mut peak = 0.0_f32;
     for ch in 0..channels_u32 {
-        if let Ok(p) = ebu.true_peak(ch) {
-            peak = peak.max(p as f32);
+        match ebu.true_peak(ch) {
+            Ok(p) => peak = peak.max(p as f32),
+            Err(e) => warn!(
+                "EBU R128 true_peak failed on channel {ch} for {}: {e}",
+                path.display()
+            ),
         }
     }
     Ok((ebu, gain_db, peak))

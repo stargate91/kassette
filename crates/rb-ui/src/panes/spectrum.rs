@@ -1,7 +1,8 @@
 use crate::KassetteApp;
-use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
+use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::visualizers::SpectrumStyle;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -11,25 +12,14 @@ pub(crate) fn show_spectrum(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let show_close = pane_count_in_tree(&app.tree) > 1;
-    ui.horizontal(|ui| {
-        let close_reserve = if show_close { 24.0 } else { 0.0 };
-        ui.allocate_ui_with_layout(
-            Vec2::new((ui.available_width() - close_reserve).max(40.0), 0.0),
-            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-            |ui| {
-                for mode in SpectrumStyle::ALL {
-                    if ui
-                        .selectable_label(app.visualizers.spectrum_style == mode, mode.label())
-                        .clicked()
-                    {
-                        app.visualizers.spectrum_style = mode;
-                    }
-                }
-            },
-        );
-        if show_close {
-            pane_close_button(ui, action, tokens, PaneKind::Spectrum);
+    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Spectrum);
+    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
+        for mode in SpectrumStyle::ALL {
+            if pane_pill_button(ui, mode.label(), app.visualizers.spectrum_style == mode, tokens)
+                .clicked()
+            {
+                app.visualizers.spectrum_style = mode;
+            }
         }
     });
 

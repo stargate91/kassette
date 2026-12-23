@@ -86,7 +86,11 @@ impl LibraryDb {
             match raw.trim().to_ascii_lowercase().as_str() {
                 PLAY_OUTCOME_PARTIAL => PLAY_OUTCOME_PARTIAL,
                 PLAY_OUTCOME_SKIPPED => PLAY_OUTCOME_SKIPPED,
-                _ => PLAY_OUTCOME_COMPLETED,
+                PLAY_OUTCOME_COMPLETED => PLAY_OUTCOME_COMPLETED,
+                other => {
+                    tracing::warn!("Unexpected play history outcome '{other}'; defaulting to '{PLAY_OUTCOME_COMPLETED}'");
+                    PLAY_OUTCOME_COMPLETED
+                }
             }
         }
         let linked: Option<TrackEntityLink> = if let Some(tid) = event.track_id {

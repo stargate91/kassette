@@ -1,5 +1,7 @@
 use crate::KassetteApp;
+use crate::panes::{PendingAction, pane_header_bar};
 use crate::theme::ThemeTokens;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::TrackId;
@@ -28,32 +30,33 @@ pub(crate) fn resolve_artwork_target_tid(app: &KassetteApp) -> Option<TrackId> {
     }
 }
 
-pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+pub(crate) fn show_artwork(
+    app: &mut KassetteApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    pane_header_bar(ui, action, tokens, None, |ui, _action| {
         let lbl = if app.artwork_follow_selection {
             "Follow: Selection"
         } else {
             "Follow: Playing"
         };
-        if ui
-            .small_button(lbl)
+        if pane_pill_button(ui, lbl, app.artwork_follow_selection, tokens)
             .on_hover_text("Toggle whether artwork follows selected track or playing track")
             .clicked()
         {
             app.artwork_follow_selection = !app.artwork_follow_selection;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .small_button("Fullscreen")
-                .on_hover_text("Expand cover art (or double-click image)")
-                .clicked()
-            {
-                app.artwork_fullscreen.open = true;
-            }
-        });
+        if pane_pill_button(ui, "Fullscreen", app.artwork_fullscreen.open, tokens)
+            .on_hover_text("Expand cover art (or double-click image)")
+            .clicked()
+        {
+            app.artwork_fullscreen.open = true;
+        }
     });
 
-    ui.add_space(4.0);
+    ui.add_space(2.0);
     let art_top_y = ui.cursor().top();
     let target_tid = resolve_artwork_target_tid(app);
     let avail = ui.available_size();

@@ -1,9 +1,8 @@
-use super::{ArtworkJobMsg, BgJobMsg, TaggingJobMsg};
+use super::{ArtworkJobMsg, BgJobMsg, DbWriter, TaggingJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
 use rb_core::Track;
-use rb_library::LibraryDb;
 use rb_library::cover_art::embed_album_art;
 use rb_library::file_ops::{move_track_file, preview_target_path};
 use rb_library::metadata::write_track_tags;
@@ -35,80 +34,79 @@ pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Send
 }
 
 pub(crate) fn spawn_file_ops(
-    db_path: PathBuf,
+    db_writer: DbWriter,
     base_dir: PathBuf,
     pattern: TitleFormat,
     tracks: Vec<Track>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-file-ops", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let mut moved = 0;
         let mut errors = 0;
         let mut error_samples = Vec::new();
-        let mut moved_ids = Vec::new();
-        match LibraryDb::open(&db_path) {
-            Ok(db) => {
-                for t in tracks {
-                    let dest = preview_target_path(&t, &base_dir, &pattern);
-                    match move_track_file(&t.path, &dest) {
-                        Ok(()) => match db.update_track_path(t.id, &dest) {
-                            Ok(()) => {
-                                moved += 1;
-                                moved_ids.push(t.id);
-                            }
-                            Err(e) => {
-                                errors += 1;
-                                warn!("DB path update failed for {}: {e}", dest.display());
-                                if error_samples.len() < 5 {
-                                    error_samples.push(format!("{}: {e}", dest.display()));
-                                }
-                            }
-                        },
-                        Err(e) => {
-                            errors += 1;
-                            warn!(
-                                "Move failed {} -> {}: {e}",
-                                t.path.display(),
-                                dest.display()
-                            );
-                            if error_samples.len() < 5 {
-                                error_samples.push(format!("{}: {e}", t.path.display()));
-                            }
-                        }
+        let mut moved_updates = Vec::new();
+        for t in tracks {
+            let dest = preview_target_path(&t, &base_dir, &pattern);
+            match move_track_file(&t.path, &dest) {
+                Ok(()) => moved_updates.push((t.id, dest)),
+                Err(e) => {
+                    errors += 1;
+                    warn!(
+                        "Move failed {} -> {}: {e}",
+                        t.path.display(),
+                        dest.display()
+                    );
+                    if error_samples.len() < 5 {
+                        error_samples.push(format!("{}: {e}", t.path.display()));
                     }
                 }
-                let updated = match db.load_tracks_by_ids(&moved_ids) {
-                    Ok(t) => t,
+            }
+        }
+        let (moved, updated) = match db_writer.exec_sync(move |db| {
+            let mut moved_ids = Vec::with_capacity(moved_updates.len());
+            let mut err_msgs = Vec::new();
+            for (tid, dest) in moved_updates {
+                match db.update_track_path(tid, &dest) {
+                    Ok(()) => moved_ids.push(tid),
                     Err(e) => {
-                        send_bg(
-                            tx,
-                            BgJobMsg::TrackedJobError(format!("FileOps reload tracks failed: {e}")),
-                        );
-                        return;
+                        warn!("DB path update failed for {}: {e}", dest.display());
+                        err_msgs.push(format!("{}: {e}", dest.display()));
                     }
-                };
-                send_bg(
-                    tx,
-                    TaggingJobMsg::FileOps {
-                        moved,
-                        errors,
-                        error_samples,
-                        tracks: updated,
-                    },
-                );
+                }
+            }
+            let tracks = db.load_tracks_by_ids(&moved_ids)?;
+            Ok((tracks, moved_ids.len(), err_msgs))
+        }) {
+            Ok((tracks, ok_count, db_errs)) => {
+                errors += db_errs.len();
+                for msg in db_errs {
+                    if error_samples.len() < 5 {
+                        error_samples.push(msg);
+                    }
+                }
+                (ok_count, tracks)
             }
             Err(e) => {
                 send_bg(
                     tx,
-                    BgJobMsg::TrackedJobError(format!("FileOps failed to open DB: {e}")),
+                    BgJobMsg::TrackedJobError(format!("FileOps DB commit failed: {e}")),
                 );
+                return;
             }
-        }
+        };
+        send_bg(
+            tx,
+            TaggingJobMsg::FileOps {
+                moved,
+                errors,
+                error_samples,
+                tracks: updated,
+            },
+        );
     });
 }
 
 pub(crate) fn spawn_tag_updates(
-    db_path: PathBuf,
+    db_writer: DbWriter,
     updated_tracks: Vec<Track>,
     context_label: String,
     tx: Sender<BgJobMsg>,
@@ -116,7 +114,14 @@ pub(crate) fn spawn_tag_updates(
     spawn_worker("rb-tag-update", tx, BgJobMsg::TrackedJobError, move |tx| {
         let write_results: Vec<Result<Track, String>> = updated_tracks
             .into_par_iter()
-            .map(|updated| {
+            .map(|mut updated| {
+                let is_clip = updated.is_stream()
+                    || rb_library::metadata::is_video_file(&updated.path);
+                if is_clip {
+                    // Persist clip tags directly in SQLite and promote into library/stats.
+                    updated.in_library = true;
+                    return Ok(updated);
+                }
                 if updated.subsong_index.is_some() {
                     return Ok(updated);
                 }
@@ -149,21 +154,13 @@ pub(crate) fn spawn_tag_updates(
         let saved_tracks = if ready_for_db.is_empty() {
             Vec::new()
         } else {
-            match LibraryDb::open(&db_path) {
-                Ok(mut db) => match db.upsert_tracks_batch(&ready_for_db) {
-                    Ok(_) => ready_for_db,
-                    Err(e) => {
-                        errors += ready_for_db.len();
-                        error_samples.push(format!(
-                            "Tags written to file(s), but DB save failed: {e}"
-                        ));
-                        Vec::new()
-                    }
-                },
+            let batch = ready_for_db.clone();
+            match db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
+                Ok(_) => ready_for_db,
                 Err(e) => {
                     errors += ready_for_db.len();
                     error_samples.push(format!(
-                        "Tags written to file(s), but DB open failed: {e}"
+                        "Tags written to file(s), but DB save failed: {e}"
                     ));
                     Vec::new()
                 }

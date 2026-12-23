@@ -224,7 +224,7 @@ impl VideoPlayerState {
         }
 
         if state == PlaybackState::Playing && (has_more || !eof) {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
     }
 }
@@ -240,10 +240,10 @@ mod tests {
         assert_eq!(parse_ffprobe_dimensions("1920x1080\n"), Some((1920, 1080)));
         assert_eq!(parse_ffprobe_dimensions("0x0"), None);
         assert_eq!(scale_video_dimensions(1920, 1080), (1920, 1080));
-        assert_eq!(scale_video_dimensions(3840, 2160), (1920, 1080));
+        assert_eq!(scale_video_dimensions(3840, 2160), (2560, 1440));
         assert_eq!(scale_video_dimensions(640, 480), (640, 480));
         let (w, h) = scale_video_dimensions(2160, 3840);
-        assert_eq!(h, 1080);
+        assert_eq!(h, 1440);
         assert_eq!(w % 2, 0);
         assert_eq!(h % 2, 0);
     }

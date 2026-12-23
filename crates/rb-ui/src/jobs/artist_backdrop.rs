@@ -110,9 +110,16 @@ pub(crate) fn spawn_artist_image_workers(bg_tx: Sender<BgJobMsg>) -> ArtistImage
                     let Some(req) = req else { continue };
                     match req {
                         ArtistImageRequest::LoadImage(key) => {
-                            let image = std::fs::read(&key.path)
-                                .ok()
-                                .and_then(|bytes| decode_artist_image_bytes(&bytes, key.max_side));
+                            let image = match std::fs::read(&key.path) {
+                                Ok(bytes) => decode_artist_image_bytes(&bytes, key.max_side),
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "Failed reading artist image '{}': {e}",
+                                        key.path.display()
+                                    );
+                                    None
+                                }
+                            };
                             if tx
                                 .send(ArtworkJobMsg::ArtistImageLoaded { key, image }.into())
                                 .is_err()

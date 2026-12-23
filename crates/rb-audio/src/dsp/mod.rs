@@ -152,18 +152,5 @@ impl DspRack {
             apply_gain(samples);
         }
     }
-
-    pub fn process_stereo_interleaved(&mut self, samples: &mut [f32], gain: f32) {
-        self.crossfeed.process_stereo_interleaved(samples);
-        self.eq.process_stereo_interleaved(samples);
-        self.parametric_eq.process_stereo_interleaved(samples);
-        self.downmix.process_stereo_interleaved(samples);
-        if (gain - 1.0).abs() > 1e-6 {
-            for s in samples.iter_mut() {
-                *s *= gain;
-            }
-        }
-        self.limiter.process_stereo_interleaved(samples);
-    }
 }
 

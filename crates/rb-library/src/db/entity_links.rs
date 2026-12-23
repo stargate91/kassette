@@ -125,7 +125,11 @@ fn normalize_entity_match_by(raw: &str) -> &'static str {
         ENTITY_MATCH_TAG_MBID => ENTITY_MATCH_TAG_MBID,
         ENTITY_MATCH_ISRC => ENTITY_MATCH_ISRC,
         ENTITY_MATCH_FINGERPRINT => ENTITY_MATCH_FINGERPRINT,
-        _ => ENTITY_MATCH_MANUAL,
+        ENTITY_MATCH_MANUAL => ENTITY_MATCH_MANUAL,
+        other => {
+            tracing::warn!("Unexpected entity_links.matched_by '{other}'; defaulting to '{ENTITY_MATCH_MANUAL}'");
+            ENTITY_MATCH_MANUAL
+        }
     }
 }
 

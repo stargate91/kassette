@@ -124,7 +124,12 @@ impl DecoderLoopState {
             if cur.out_pending_pos >= cur.out_pending.len() {
                 match cur.decode_more(ch, &mut self.dsp) {
                     Ok(true) => {}
-                    _ => break,
+                    Ok(false) => break,
+                    Err(e) => {
+                        warn!("Decode error during prefill for {}: {e}", cur.track.path.display());
+                        emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
+                        break;
+                    }
                 }
             }
             let rem = &cur.out_pending[cur.out_pending_pos..];
@@ -473,9 +478,12 @@ impl DecoderLoopState {
                         self.crossfade.cancel();
                         self.metrics.set_output_muted_gate(true);
                         trigger_flush(&self.metrics);
-                        self.metrics.reset_clock(ms);
                         self.dsp.reset();
-                        cur.seek_relative_ms(ms);
+                        if cur.seek_relative_ms(ms) {
+                            self.metrics.reset_clock(ms);
+                        } else {
+                            warn!("Seek to {ms} ms unsupported or failed for {}", cur.track.path.display());
+                        }
                         let now = Instant::now();
                         let rapid_scrub = self
                             .last_seek_at
@@ -629,11 +637,21 @@ impl DecoderLoopState {
                         Err(_) => Some(AudioCommand::Shutdown),
                     },
                     recv(self.opener.open_rx) -> msg => {
-                        if let Ok((ogen, opened_rate, res)) = msg
-                            && ogen == self.opener.open_gen
-                        {
-                            self.opener.open_in_flight = false;
-                            self.finish_pending_open(opened_rate, res);
+                        match msg {
+                            Ok((ogen, opened_rate, res)) if ogen == self.opener.open_gen => {
+                                self.opener.open_in_flight = false;
+                                self.finish_pending_open(opened_rate, res);
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                error!("Audio opener worker channel closed unexpectedly: {e}");
+                                self.opener.open_in_flight = false;
+                                self.metrics.set_state(PlaybackState::Stopped);
+                                emit_event(
+                                    &self.evt_tx,
+                                    AudioEvent::Error(format!("Audio opener worker disconnected: {e}")),
+                                );
+                            }
                         }
                         None
                     }
@@ -710,6 +728,7 @@ impl DecoderLoopState {
                         continue;
                     }
                     Err(e) => {
+                        error!("Playback decode error for {}: {e}", cur.track.path.display());
                         self.crossfade.cancel();
                         emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
                         self.current = None;

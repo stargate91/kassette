@@ -1,10 +1,12 @@
 use super::BgJobMsg;
-use crossbeam_channel::{Sender, unbounded};
+use crossbeam_channel::{Sender, bounded, unbounded};
 use rb_core::{Playlist, TrackId};
-use rb_library::{LibraryDb, PlayHistoryRecord};
+use rb_library::{LibraryDb, LibraryError, PlayHistoryRecord};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use tracing::{error, warn};
+
+type DbWriteTask = Box<dyn FnOnce(&mut LibraryDb) + Send>;
 
 pub(crate) enum DbWriteMsg {
     SavePlaylist(Playlist),
@@ -15,12 +17,68 @@ pub(crate) enum DbWriteMsg {
         root: PathBuf,
         remaining_roots: Vec<PathBuf>,
     },
+    SaveArtworkThumb {
+        key: String,
+        sig: i64,
+        png_bytes: Vec<u8>,
+        dominant_rgb: Option<[u8; 3]>,
+    },
+    SaveWaveform {
+        track_id: TrackId,
+        peaks: Vec<f32>,
+    },
+    SaveLyricsCache {
+        track_id: TrackId,
+        raw_lyrics: String,
+    },
+    Exec(DbWriteTask),
 }
 
-pub(crate) fn spawn_playlist_writer(
+/// Single FIFO writer handle serializing every SQLite write across the entire application
+/// so concurrent workers never hit `SQLITE_BUSY` ("database is locked").
+#[derive(Clone)]
+pub(crate) struct DbWriter {
+    tx: Sender<DbWriteMsg>,
+}
+
+impl DbWriter {
+    pub(crate) fn send(&self, msg: DbWriteMsg) -> bool {
+        if let Err(e) = self.tx.send(msg) {
+            warn!("DB writer channel closed: {e}");
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn exec_sync<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut LibraryDb) -> Result<T, LibraryError> + Send + 'static,
+    ) -> Result<T, LibraryError> {
+        let (resp_tx, resp_rx) = bounded(1);
+        self.tx
+            .send(DbWriteMsg::Exec(Box::new(move |db| {
+                let _ = resp_tx.send(f(db));
+            })))
+            .map_err(|_| {
+                LibraryError::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "DB writer channel closed",
+                ))
+            })?;
+        resp_rx.recv().map_err(|_| {
+            LibraryError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "DB writer worker disconnected",
+            ))
+        })?
+    }
+}
+
+pub(crate) fn spawn_db_writer(
     db_path: PathBuf,
     bg_tx: Sender<BgJobMsg>,
-) -> (Sender<DbWriteMsg>, JoinHandle<()>) {
+) -> (DbWriter, JoinHandle<()>) {
     let (tx, rx) = unbounded::<DbWriteMsg>();
     let join = std::thread::Builder::new()
         .name("rb-db-writer".into())
@@ -28,9 +86,9 @@ pub(crate) fn spawn_playlist_writer(
             let mut db = match LibraryDb::open(&db_path) {
                 Ok(db) => db,
                 Err(e) => {
-                    error!("Playlist writer failed to open DB: {e}");
+                    error!("DB writer failed to open DB: {e}");
                     let _ = bg_tx.send(BgJobMsg::Warning(format!(
-                        "Playlist background writer unavailable: {e}"
+                        "Database background writer unavailable: {e}"
                     )));
                     return;
                 }
@@ -105,11 +163,40 @@ pub(crate) fn spawn_playlist_writer(
                                 )));
                             }
                         }
+                        DbWriteMsg::SaveArtworkThumb {
+                            key,
+                            sig,
+                            png_bytes,
+                            dominant_rgb,
+                        } => {
+                            if let Err(e) =
+                                db.save_artwork_thumb(&key, sig, &png_bytes, dominant_rgb)
+                            {
+                                warn!("Failed to cache artwork thumbnail for '{key}': {e}");
+                            }
+                        }
+                        DbWriteMsg::SaveWaveform { track_id, peaks } => {
+                            if let Err(e) = db.save_waveform(track_id, &peaks) {
+                                warn!(
+                                    "Failed to cache waveform peaks for track {}: {e}",
+                                    track_id.0
+                                );
+                            }
+                        }
+                        DbWriteMsg::SaveLyricsCache {
+                            track_id,
+                            raw_lyrics,
+                        } => {
+                            if let Err(e) = db.save_lyrics_cache(track_id, &raw_lyrics) {
+                                warn!("Failed to cache lyrics in DB: {e}");
+                            }
+                        }
+                        DbWriteMsg::Exec(task) => task(&mut db),
                     }
                 }
             }
         })
-        .expect("failed to spawn playlist writer thread");
-    (tx, join)
+        .expect("failed to spawn DB writer thread");
+    (DbWriter { tx }, join)
 }
 

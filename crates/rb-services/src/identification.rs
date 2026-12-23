@@ -1,12 +1,64 @@
 use crate::acoustid::{self, AcoustIdConfig, AcoustIdMatch, FpcalcError};
 use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
 use crate::scrobble::now_unix_secs;
-use rb_core::Track;
-use rb_library::LibraryDb;
+use rb_core::{Track, TrackId};
 use rb_library::cover_art::embed_album_art;
 use rb_library::metadata::write_track_tags;
+use rb_library::{LibraryDb, LibraryError, TrackEntityLink};
+use std::collections::HashSet;
 use std::path::Path;
 use tracing::error;
+
+/// Abstraction over read/write persistence used by MusicBrainz and AcoustID workflows,
+/// allowing callers to route writes through a single FIFO DB writer while reading on snapshots.
+pub trait IdentificationStore {
+    fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError>;
+    fn upsert_track_entity_links_batch(
+        &mut self,
+        links: &[TrackEntityLink],
+    ) -> Result<(), LibraryError>;
+    fn load_linked_track_ids(&self) -> Result<HashSet<TrackId>, LibraryError>;
+    fn load_track_fingerprint(&self, track_id: TrackId) -> Result<Option<String>, LibraryError>;
+    fn save_track_fingerprint(
+        &self,
+        track_id: TrackId,
+        fingerprint: Option<&str>,
+    ) -> Result<(), LibraryError>;
+    fn upsert_track_entity_link(&self, link: &TrackEntityLink) -> Result<(), LibraryError>;
+}
+
+impl IdentificationStore for LibraryDb {
+    fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError> {
+        LibraryDb::upsert_single_track(self, track)
+    }
+
+    fn upsert_track_entity_links_batch(
+        &mut self,
+        links: &[TrackEntityLink],
+    ) -> Result<(), LibraryError> {
+        LibraryDb::upsert_track_entity_links_batch(self, links)
+    }
+
+    fn load_linked_track_ids(&self) -> Result<HashSet<TrackId>, LibraryError> {
+        LibraryDb::load_linked_track_ids(self)
+    }
+
+    fn load_track_fingerprint(&self, track_id: TrackId) -> Result<Option<String>, LibraryError> {
+        LibraryDb::load_track_fingerprint(self, track_id)
+    }
+
+    fn save_track_fingerprint(
+        &self,
+        track_id: TrackId,
+        fingerprint: Option<&str>,
+    ) -> Result<(), LibraryError> {
+        LibraryDb::save_track_fingerprint(self, track_id, fingerprint)
+    }
+
+    fn upsert_track_entity_link(&self, link: &TrackEntityLink) -> Result<(), LibraryError> {
+        LibraryDb::upsert_track_entity_link(self, link)
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct MbApplyOutcome {
@@ -18,7 +70,17 @@ pub struct MbApplyOutcome {
 /// Applies a MusicBrainz release to local tracks (optionally tagging files and embedding cover art)
 /// and records canonical entity links in `db`.
 pub fn apply_musicbrainz_release(
-    mut db_opt: Option<&mut LibraryDb>,
+    db_opt: Option<&mut LibraryDb>,
+    tracks: &mut [Track],
+    release: &MbReleaseCandidate,
+    cover_bytes: Option<&[u8]>,
+    link_only: bool,
+) -> MbApplyOutcome {
+    apply_musicbrainz_release_with_store(db_opt, tracks, release, cover_bytes, link_only)
+}
+
+pub fn apply_musicbrainz_release_with_store<S: IdentificationStore>(
+    mut db_opt: Option<&mut S>,
     tracks: &mut [Track],
     release: &MbReleaseCandidate,
     cover_bytes: Option<&[u8]>,
@@ -162,10 +224,31 @@ pub fn identify_tracks_acoustid_with(
     db: &LibraryDb,
     cfg: &AcoustIdConfig,
     tracks: Vec<Track>,
+    run_fpcalc_fn: impl FnMut(&Path, &Path) -> Result<(u64, String), FpcalcError>,
+    lookup_fn: impl FnMut(&str, u64, &str) -> Result<Option<AcoustIdMatch>, String>,
+) -> AcoustIdBatchOutcome {
+    identify_tracks_acoustid_with_store(db, cfg, tracks, run_fpcalc_fn, lookup_fn)
+}
+
+pub fn identify_tracks_acoustid_with_store<S: IdentificationStore>(
+    db: &S,
+    cfg: &AcoustIdConfig,
+    tracks: Vec<Track>,
     mut run_fpcalc_fn: impl FnMut(&Path, &Path) -> Result<(u64, String), FpcalcError>,
     mut lookup_fn: impl FnMut(&str, u64, &str) -> Result<Option<AcoustIdMatch>, String>,
 ) -> AcoustIdBatchOutcome {
-    let existing_links = db.load_linked_track_ids().unwrap_or_default();
+    let existing_links = match db.load_linked_track_ids() {
+        Ok(links) => links,
+        Err(e) => {
+            error!("AcoustID failed loading linked track IDs from DB: {e}");
+            return AcoustIdBatchOutcome {
+                fingerprinted: 0,
+                linked: 0,
+                skipped: tracks.len(),
+                errors: vec![format!("DB read linked tracks error: {e}")],
+            };
+        }
+    };
     let fpcalc_bin = cfg.resolve_fpcalc_binary();
     let api_key_opt = cfg.resolve_api_key();
 
@@ -185,9 +268,21 @@ pub fn identify_tracks_acoustid_with(
             continue;
         }
 
-        let (dur_secs, fp) = match db.load_track_fingerprint(t.id) {
-            Ok(Some(cached_fp)) => ((t.effective_duration_ms() / 1000).max(1), cached_fp),
-            Ok(None) | Err(_) => match run_fpcalc_fn(&fpcalc_bin, &t.path) {
+        let fp_res = match db.load_track_fingerprint(t.id) {
+            Ok(Some(cached_fp)) => Some(((t.effective_duration_ms() / 1000).max(1), cached_fp)),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!(
+                    "Failed loading cached fingerprint for {} (track {}): {e}",
+                    t.path.display(),
+                    t.id.0
+                );
+                None
+            }
+        };
+        let (dur_secs, fp) = match fp_res {
+            Some(pair) => pair,
+            None => match run_fpcalc_fn(&fpcalc_bin, &t.path) {
                 Ok((dur, fp)) => {
                     if let Err(e) = db.save_track_fingerprint(t.id, Some(&fp)) {
                         errors.push(format!("DB save fingerprint {}: {e}", t.path.display()));

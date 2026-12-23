@@ -329,8 +329,20 @@ pub fn compute_listening_insights_from_db(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let hist = summarize_play_history(db, range.since_unix(now_unix), 35).ok();
-    let linked_ids = db.load_linked_track_ids().ok();
+    let hist = match summarize_play_history(db, range.since_unix(now_unix), 35) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            tracing::warn!("Failed loading play history summary for Insights: {e}");
+            None
+        }
+    };
+    let linked_ids = match db.load_linked_track_ids() {
+        Ok(ids) => Some(ids),
+        Err(e) => {
+            tracing::warn!("Failed loading linked track IDs for Insights: {e}");
+            None
+        }
+    };
     compute_listening_insights(tracks, hist.as_ref(), linked_ids.as_ref(), range)
 }
 
@@ -360,9 +372,6 @@ fn track_has_identifier(t: &Track, linked_track_ids: Option<&HashSet<TrackId>>) 
     linked_track_ids.is_some_and(|set| set.contains(&t.id))
         || t.tags
             .get_first("MUSICBRAINZ_TRACKID")
-            .is_some_and(|s| !s.trim().is_empty())
-        || t.tags
-            .get_first("MUSICBRAINZ TRACK ID")
             .is_some_and(|s| !s.trim().is_empty())
         || t.tags
             .get_first("ISRC")

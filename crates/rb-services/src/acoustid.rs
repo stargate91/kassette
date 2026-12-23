@@ -237,13 +237,24 @@ pub fn lookup_acoustid(
                 if matches!(code, 429 | 500 | 502 | 503 | 504)
                     && attempt + 1 < ACOUSTID_MAX_ATTEMPTS =>
             {
-                std::thread::sleep(Duration::from_millis(600 * (1u64 << attempt)));
+                let delay_ms = 600 * (1u64 << attempt);
+                tracing::warn!(
+                    "AcoustID HTTP {code} on attempt {}/{}; retrying in {delay_ms} ms",
+                    attempt + 1,
+                    ACOUSTID_MAX_ATTEMPTS
+                );
+                std::thread::sleep(Duration::from_millis(delay_ms));
             }
             Err(err @ (ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed))
                 if attempt + 1 < ACOUSTID_MAX_ATTEMPTS =>
             {
-                let _ = err;
-                std::thread::sleep(Duration::from_millis(600 * (1u64 << attempt)));
+                let delay_ms = 600 * (1u64 << attempt);
+                tracing::warn!(
+                    "AcoustID transient error ({err}) on attempt {}/{}; retrying in {delay_ms} ms",
+                    attempt + 1,
+                    ACOUSTID_MAX_ATTEMPTS
+                );
+                std::thread::sleep(Duration::from_millis(delay_ms));
             }
             Err(e) => return Err(format!("AcoustID lookup failed: {e}")),
         }

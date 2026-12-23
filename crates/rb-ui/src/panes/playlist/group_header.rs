@@ -144,7 +144,7 @@ pub(super) fn draw_group_header_cell(
                     );
                 });
             }
-            c if c == last_col || (c == 3 && last_col < 3) => {
+            c if c == last_col => {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(
                         ui,

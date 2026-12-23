@@ -47,7 +47,12 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
             // Fallback across filesystems: copy then remove; clean up copy if removal fails.
             std::fs::copy(src, dest)?;
             if let Err(rm_err) = std::fs::remove_file(src) {
-                let _ = std::fs::remove_file(dest);
+                if let Err(cleanup_err) = std::fs::remove_file(dest) {
+                    tracing::warn!(
+                        "Failed to roll back copied file '{}' after source delete failure ({rm_err}): {cleanup_err}",
+                        dest.display()
+                    );
+                }
                 return Err(rm_err);
             }
             Ok(())

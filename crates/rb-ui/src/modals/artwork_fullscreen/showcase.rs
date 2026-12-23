@@ -2,6 +2,7 @@ use super::backdrop::paint_cover_drop_shadow;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::artwork::fit_size_preserving_aspect;
 use crate::player_bar::DockTrackMeta;
+use crate::slideshow::compute_cover_uv_with_focus;
 use crate::theme::ThemeTokens;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, TextureId, Vec2};
 use rb_core::Track;
@@ -244,4 +245,45 @@ pub(super) fn draw_center_stage(
         r
     };
     resp.double_clicked()
+}
+
+/// Computes full-viewport aspect-preserving stage rectangle for Cinema Video mode.
+pub(super) fn compute_video_stage_rect(bg_rect: Rect, native_size: Vec2) -> Rect {
+    let fitted = fit_size_preserving_aspect(bg_rect.size(), native_size);
+    Rect::from_center_size(bg_rect.center(), fitted)
+}
+
+/// Renders dedicated full-viewport Cinema Video mode (uncropped Fit with soft ambient letterbox
+/// glow, or centered full-bleed Fill).
+pub(super) fn draw_video_stage(
+    ui: &mut egui::Ui,
+    bg_rect: Rect,
+    tex_id: TextureId,
+    native_size: Vec2,
+    fill_crop: bool,
+) {
+    let painter = ui.painter();
+    painter.rect_filled(bg_rect, 0.0, Color32::from_rgb(8, 9, 12));
+
+    let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let cover_uv = compute_cover_uv_with_focus(
+        bg_rect.size(),
+        [native_size.x.max(1.0) as usize, native_size.y.max(1.0) as usize],
+        0.5,
+        0.5,
+    );
+    if fill_crop {
+        painter.image(tex_id, bg_rect, cover_uv, Color32::WHITE);
+    } else {
+        // Subtle ambient cinema edge behind letterbox bars
+        painter.image(
+            tex_id,
+            bg_rect,
+            cover_uv,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+        );
+        let stage_rect = compute_video_stage_rect(bg_rect, native_size);
+        painter.rect_filled(stage_rect.expand(4.0), 0.0, Color32::from_black_alpha(150));
+        painter.image(tex_id, stage_rect, full_uv, Color32::WHITE);
+    }
 }

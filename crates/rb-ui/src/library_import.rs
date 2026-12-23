@@ -20,7 +20,8 @@ impl KassetteApp {
             return;
         }
         for r in &extra_roots {
-            if let Err(e) = self.db.add_root(r) {
+            let root_clone = r.clone();
+            if let Err(e) = self.write_db_sync(move |db| db.add_root(&root_clone)) {
                 warn!("Failed to persist library root {}: {e}", r.display());
                 self.log(format!("DB error adding root {}: {e}", r.display()));
             }
@@ -47,9 +48,13 @@ impl KassetteApp {
             }
         };
         self.watcher_state.set_watcher(watcher);
-        self.scanning = true;
-        self.log(format!("Scanning {} root folder(s)...", roots.len()));
-        spawn_directory_scan(self.db_path.clone(), roots, self.bg_tx.clone());
+        if let Some(writer) = self.db_writer.clone() {
+            self.scanning = true;
+            self.log(format!("Scanning {} root folder(s)...", roots.len()));
+            spawn_directory_scan(self.db_path.clone(), writer, roots, self.bg_tx.clone());
+        } else {
+            self.log("Cannot scan library: DB writer unavailable.");
+        }
     }
 
     pub(crate) fn trigger_incremental_library_scan(&mut self, paths: Vec<PathBuf>) {
@@ -63,8 +68,15 @@ impl KassetteApp {
             );
             return;
         }
-        self.scanning = true;
-        spawn_incremental_library_scan(self.db_path.clone(), paths, self.bg_tx.clone());
+        if let Some(ref writer) = self.db_writer {
+            self.scanning = true;
+            spawn_incremental_library_scan(
+                self.db_path.clone(),
+                writer.clone(),
+                paths,
+                self.bg_tx.clone(),
+            );
+        }
     }
 
     pub(crate) fn upsert_imported_track(
@@ -82,17 +94,20 @@ impl KassetteApp {
             read_track_metadata(path)
         };
         match track_res {
-            Ok(mut track) => match self.db.upsert_single_track(&track) {
-                Ok(tid) => {
-                    track.id = tid;
-                    self.catalog.upsert_track(track, true);
-                    Some(tid)
+            Ok(mut track) => {
+                let trk_clone = track.clone();
+                match self.write_db_sync(move |db| db.upsert_single_track(&trk_clone)) {
+                    Ok(tid) => {
+                        track.id = tid;
+                        self.catalog.upsert_track(track, true);
+                        Some(tid)
+                    }
+                    Err(e) => {
+                        self.log(format!("DB error: {e}"));
+                        None
+                    }
                 }
-                Err(e) => {
-                    self.log(format!("DB error: {e}"));
-                    None
-                }
-            },
+            }
             Err(e) => {
                 self.log(format!("Metadata error ({}): {e}", path.display()));
                 None
@@ -171,17 +186,22 @@ impl KassetteApp {
             .and_then(|s| s.to_str())
             .unwrap_or("Imported Files")
             .to_string();
-        let total = playlist_files.len() + media_paths.len();
-        self.active_bg_jobs += 1;
-        self.log(format!("Importing {total} path(s) ('{label}')..."));
-        spawn_import_paths(
-            self.db_path.clone(),
-            playlist_files,
-            media_paths,
-            target_playlist_idx,
-            auto_play_first,
-            self.bg_tx.clone(),
-        );
+        if let Some(writer) = self.db_writer.clone() {
+            let total = playlist_files.len() + media_paths.len();
+            self.active_bg_jobs += 1;
+            self.log(format!("Importing {total} path(s) ('{label}')..."));
+            spawn_import_paths(
+                self.db_path.clone(),
+                writer,
+                playlist_files,
+                media_paths,
+                target_playlist_idx,
+                auto_play_first,
+                self.bg_tx.clone(),
+            );
+        } else {
+            self.log("Cannot import paths: DB writer unavailable.");
+        }
     }
 
     pub(crate) fn apply_imported_track_ids(
@@ -226,12 +246,7 @@ impl KassetteApp {
         }
     }
 
-    pub(crate) fn add_youtube_url(
-        &mut self,
-        url: &str,
-        _name_override: Option<&str>,
-        play_first: bool,
-    ) {
+    pub(crate) fn add_youtube_url(&mut self, url: &str, play_first: bool) {
         self.active_bg_jobs += 1;
         self.log(format!("Looking up YouTube metadata for {url}..."));
         spawn_ytdlp_metadata(self.ytdlp.clone(), url.to_string(), play_first, self.bg_tx.clone());
@@ -273,11 +288,13 @@ impl KassetteApp {
                 active_index: None,
                 auto_query: None,
             };
-            match self.db.save_playlist(&pl) {
+            let pl_clone = pl.clone();
+            match self.write_db_sync(move |db| db.save_playlist(&pl_clone)) {
                 Ok(pid) => pl.id = pid,
                 Err(e) => {
                     error!("Failed to save '{fallback_playlist_name}' playlist: {e}");
                     self.log(format!("DB error saving playlist '{fallback_playlist_name}': {e}"));
+                    return;
                 }
             }
             self.playlist.playlists.push(pl);
@@ -299,7 +316,8 @@ impl KassetteApp {
         }
         track.audio.duration_ms = entry.duration_ms;
         track.audio.codec = "YOUTUBE".to_string();
-        match self.db.upsert_single_track(&track) {
+        let trk_clone = track.clone();
+        match self.write_db_sync(move |db| db.upsert_single_track(&trk_clone)) {
             Ok(tid) => {
                 track.id = tid;
                 self.catalog.upsert_track(track, true);

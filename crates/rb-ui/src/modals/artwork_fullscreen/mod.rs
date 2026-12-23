@@ -9,10 +9,10 @@ use crate::slideshow::{ArtistSlideshowTrack, crossfade_alpha};
 use crate::theme::ThemeTokens;
 use backdrop::{paint_backdrop_and_atmosphere, paint_bottom_spectrum_aura};
 use eframe::egui::{self, Color32, Pos2, Sense, TextureHandle, Vec2};
-use hud::{HudTitle, compute_hud_geometry, draw_synced_lyric_pill, draw_top_bar, draw_transport_hud};
+use hud::{HudTitle, TopBarMode, compute_hud_geometry, draw_synced_lyric_pill, draw_top_bar, draw_transport_hud};
 use rb_core::{PlaybackState, Track, TrackId};
 use serde::{Deserialize, Serialize};
-use showcase::{draw_center_stage, draw_showcase_stage};
+use showcase::{draw_center_stage, draw_showcase_stage, draw_video_stage};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,9 @@ pub(crate) struct ArtworkFullscreenState {
     pub(crate) theater: bool,
     pub(crate) layout_mode: TheaterLayoutMode,
     pub(crate) fit_mode: TheaterFitMode,
+    pub(crate) video_fill: bool,
     pub(crate) os_fullscreen: bool,
+    pub(crate) os_fullscreen_user_toggled: bool,
     pub(crate) prev_maximized: bool,
     theater_slideshow: ArtistSlideshowTrack,
     theater_shown_path: Option<PathBuf>,
@@ -97,7 +99,9 @@ impl ArtworkFullscreenState {
             theater: true,
             layout_mode,
             fit_mode,
+            video_fill: false,
             os_fullscreen: false,
+            os_fullscreen_user_toggled: false,
             prev_maximized: false,
             theater_slideshow: ArtistSlideshowTrack::default(),
             theater_shown_path: None,
@@ -139,6 +143,7 @@ impl ArtworkFullscreenState {
 
     pub(crate) fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
+        self.os_fullscreen_user_toggled = false;
         self.set_os(ctx, false);
         self.theater_prev_tex = None;
         self.theater_fade_started = None;
@@ -279,9 +284,18 @@ pub(crate) fn show_artwork_fullscreen(
         .then(|| app.video_player.current_texture())
         .flatten();
     let is_looping_canvas = app.video_player.is_looping_canvas();
+    let video_clip_mode = live_video.filter(|_| !is_looping_canvas);
+
+    if video_clip_mode.is_some()
+        && !app.artwork_fullscreen.os_fullscreen
+        && !app.artwork_fullscreen.os_fullscreen_user_toggled
+    {
+        app.artwork_fullscreen.set_os(ctx, true);
+    }
+
     let mut thumb_accent: Option<[u8; 3]> = None;
-    let tex_info = if live_video.is_some() && !is_looping_canvas {
-        live_video
+    let tex_info = if video_clip_mode.is_some() {
+        video_clip_mode
     } else {
         target_tid.and_then(|tid| {
             target_track.as_ref().and_then(|t| {
@@ -299,19 +313,20 @@ pub(crate) fn show_artwork_fullscreen(
         .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
         .unwrap_or(tokens.accent);
 
-    let (theater_cur, theater_prev, theater_alpha) = if app.artwork_fullscreen.theater {
-        app.artwork_fullscreen.sync_theater_slides(
-            ctx,
-            target_track.as_ref(),
-            app.theme.artist_slideshow_secs,
-            &mut app.artist_art,
-        )
-    } else {
-        (None, None, 1.0)
-    };
+    let (theater_cur, theater_prev, theater_alpha) =
+        if video_clip_mode.is_none() && app.artwork_fullscreen.theater {
+            app.artwork_fullscreen.sync_theater_slides(
+                ctx,
+                target_track.as_ref(),
+                app.theme.artist_slideshow_secs,
+                &mut app.artist_art,
+            )
+        } else {
+            (None, None, 1.0)
+        };
     let dur_ms = app.audio.metrics.duration_ms().max(1);
     let live_ms = app.audio.metrics.position_ms().min(dur_ms);
-    let lyric_line = if app.artwork_fullscreen.theater {
+    let lyric_line = if video_clip_mode.is_some() || app.artwork_fullscreen.theater {
         app.playback
             .playing_track_id
             .and_then(|ptid| active_synced_lyric_line(app, ptid, live_ms))
@@ -326,8 +341,8 @@ pub(crate) fn show_artwork_fullscreen(
     let dock_meta = target_tid.and_then(|tid| crate::player_bar::cached_dock_meta(app, tid));
 
     let layout_mode = app.artwork_fullscreen.layout_mode;
-    let effective_layout = if live_video.is_some() && !is_looping_canvas {
-        TheaterLayoutMode::Center
+    let effective_layout = if video_clip_mode.is_some() {
+        TheaterLayoutMode::Showcase
     } else {
         layout_mode
     };
@@ -362,91 +377,114 @@ pub(crate) fn show_artwork_fullscreen(
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let (bg_rect, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            let time_secs = if is_playing {
-                ctx.input(|i| i.time)
-            } else {
-                0.0
-            };
-            let theater_fallback = if app.artwork_fullscreen.theater && is_looping_canvas {
-                app.video_player.current_texture_handle().cloned()
-            } else if app.artwork_fullscreen.theater && theater_cur.is_none() {
-                app.backdrop.texture.clone()
-            } else {
-                None
-            };
-            let has_theater_bg = app.artwork_fullscreen.theater
-                && (is_looping_canvas || theater_cur.is_some() || theater_fallback.is_some());
+            let mut double_clicked = bg_resp.double_clicked();
 
-            let active_theater_cur = if is_looping_canvas {
-                None
+            if let Some((vid_tex, vid_native)) = video_clip_mode {
+                draw_video_stage(
+                    ui,
+                    bg_rect,
+                    vid_tex,
+                    vid_native,
+                    app.artwork_fullscreen.video_fill,
+                );
             } else {
-                theater_cur.as_ref()
-            };
-            let active_theater_prev = if is_looping_canvas {
-                None
-            } else {
-                theater_prev.as_ref()
-            };
+                let time_secs = if is_playing {
+                    ctx.input(|i| i.time)
+                } else {
+                    0.0
+                };
+                let theater_fallback = if app.artwork_fullscreen.theater && is_looping_canvas {
+                    app.video_player.current_texture_handle().cloned()
+                } else if app.artwork_fullscreen.theater && theater_cur.is_none() {
+                    app.backdrop.texture.clone()
+                } else {
+                    None
+                };
+                let has_theater_bg = app.artwork_fullscreen.theater
+                    && (is_looping_canvas || theater_cur.is_some() || theater_fallback.is_some());
 
-            let is_showcase = effective_layout == TheaterLayoutMode::Showcase;
-            paint_backdrop_and_atmosphere(
-                ui,
-                bg_rect,
-                tokens,
-                has_theater_bg,
-                app.artwork_fullscreen.fit_mode,
-                active_theater_cur,
-                active_theater_prev,
-                theater_alpha,
-                theater_fallback.as_ref(),
-                time_secs,
-                is_showcase,
-            );
-            paint_bottom_spectrum_aura(ui.painter(), bg_rect, &spectrum_bands, glow_color);
+                let active_theater_cur = if is_looping_canvas {
+                    None
+                } else {
+                    theater_cur.as_ref()
+                };
+                let active_theater_prev = if is_looping_canvas {
+                    None
+                } else {
+                    theater_prev.as_ref()
+                };
 
-            if has_theater_bg && is_playing {
-                ctx.request_repaint();
+                let is_showcase = effective_layout == TheaterLayoutMode::Showcase;
+                paint_backdrop_and_atmosphere(
+                    ui,
+                    bg_rect,
+                    tokens,
+                    has_theater_bg,
+                    app.artwork_fullscreen.fit_mode,
+                    active_theater_cur,
+                    active_theater_prev,
+                    theater_alpha,
+                    theater_fallback.as_ref(),
+                    time_secs,
+                    is_showcase,
+                );
+                paint_bottom_spectrum_aura(ui.painter(), bg_rect, &spectrum_bands, glow_color);
+
+                if has_theater_bg && is_playing {
+                    ctx.request_repaint();
+                }
+
+                let effective_hud_space = (geom.hud_height + 18.0) * hud_alpha;
+                let lyric_space = if lyric_line.is_some() { 38.0 } else { 0.0 };
+                let bottom_clearance = effective_hud_space + lyric_space;
+
+                let art_double_clicked = match effective_layout {
+                    TheaterLayoutMode::Showcase => draw_showcase_stage(
+                        ui,
+                        bg_rect,
+                        tokens,
+                        tex_info,
+                        dock_meta.as_deref(),
+                        target_track.as_ref(),
+                        bottom_clearance,
+                    ),
+                    TheaterLayoutMode::Center => {
+                        draw_center_stage(ui, bg_rect, tokens, tex_info, bottom_clearance)
+                    }
+                };
+                if art_double_clicked {
+                    double_clicked = true;
+                }
             }
-            if bg_resp.double_clicked() {
+
+            if double_clicked {
                 request_close = true;
             }
 
-            if draw_top_bar(app, ctx, ui, geom.top_bar_rect, tokens, hud_alpha) {
+            let top_mode = if video_clip_mode.is_some() {
+                TopBarMode::Video(dock_meta.as_deref())
+            } else {
+                TopBarMode::Artwork
+            };
+            if draw_top_bar(
+                app,
+                ctx,
+                ui,
+                geom.top_bar_rect,
+                tokens,
+                hud_alpha,
+                top_mode,
+            ) {
                 request_close = true;
             }
 
             let effective_hud_space = (geom.hud_height + 18.0) * hud_alpha;
-            let lyric_space = if lyric_line.is_some() { 38.0 } else { 0.0 };
-            let bottom_clearance = effective_hud_space + lyric_space;
-
-            let art_double_clicked = match effective_layout {
-                TheaterLayoutMode::Showcase => draw_showcase_stage(
-                    ui,
-                    bg_rect,
-                    tokens,
-                    tex_info,
-                    dock_meta.as_deref(),
-                    target_track.as_ref(),
-                    bottom_clearance,
-                ),
-                TheaterLayoutMode::Center => draw_center_stage(
-                    ui,
-                    bg_rect,
-                    tokens,
-                    tex_info,
-                    bottom_clearance,
-                ),
-            };
-            if art_double_clicked {
-                request_close = true;
-            }
-
             if let Some(ref line_text) = lyric_line {
                 let lyric_y = bg_rect.bottom() - effective_hud_space - 22.0;
                 draw_synced_lyric_pill(ui, bg_rect, tokens, line_text, lyric_y);
             }
 
-            let hud_title = if effective_layout == TheaterLayoutMode::Center {
+            let hud_title = if video_clip_mode.is_none() && effective_layout == TheaterLayoutMode::Center {
                 HudTitle::Show(dock_meta.as_deref())
             } else {
                 HudTitle::Hidden
@@ -469,7 +507,7 @@ pub(crate) fn show_artwork_fullscreen(
 
 #[cfg(test)]
 mod tests {
-    use super::showcase::{compute_center_art_rect, compute_showcase_layout};
+    use super::showcase::{compute_center_art_rect, compute_showcase_layout, compute_video_stage_rect};
     use super::*;
 
     #[test]
@@ -485,6 +523,11 @@ mod tests {
             let center = compute_center_art_rect(bg, Vec2::new(1000.0, 1000.0), 150.0);
             assert!(center.left() >= bg.left() && center.right() <= bg.right());
             assert!(center.top() >= bg.top() && center.bottom() <= bg.bottom());
+
+            let video = compute_video_stage_rect(bg, Vec2::new(1280.0, 640.0));
+            assert!(video.left() >= bg.left() && video.right() <= bg.right());
+            assert!(video.top() >= bg.top() && video.bottom() <= bg.bottom());
+            assert!((video.width() - w).abs() < 1.0);
         }
     }
 

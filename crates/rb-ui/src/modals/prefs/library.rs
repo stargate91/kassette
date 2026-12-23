@@ -3,7 +3,7 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_services::acoustid::AcoustIdConfig;
 use rb_services::tools_install::detect_external_tools;
-use rb_services::ytdlp::YtdlpConfig;
+use rb_services::ytdlp::{YtdlpConfig, YtdlpVideoQuality};
 use std::path::PathBuf;
 
 pub(super) fn show_library_tab(
@@ -103,7 +103,27 @@ pub(super) fn show_library_tab(
                 actions.pick_ytdlp_binary = true;
             }
             ui.end_row();
+
+            ui.label("Preferred Quality:");
+            egui::ComboBox::from_id_salt("ytdlp_preferred_quality")
+                .selected_text(ytdlp.preferred_quality.label())
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for q in YtdlpVideoQuality::ALL {
+                        ui.selectable_value(&mut ytdlp.preferred_quality, q, q.label());
+                    }
+                });
+            ui.label(
+                egui::RichText::new("Falls back to best available below")
+                    .small()
+                    .color(tokens.text_muted),
+            );
+            ui.end_row();
         });
+    ui.checkbox(
+        &mut ytdlp.keep_clips_forever,
+        "Keep downloaded YouTube clips permanently in cache (disable 2 GiB auto-eviction)",
+    );
     ui.add_space(6.0);
 
     let (ff_ok, yt_ok, missing_any) = {

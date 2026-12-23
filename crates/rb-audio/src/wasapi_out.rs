@@ -268,26 +268,39 @@ fn run_wasapi_thread(
 
     let mut mode = StreamMode::EventsExclusive { period_hns: period };
     if let Err(e) = audio_client.initialize_client(&format, Direction::Render, mode, None) {
-        if let Ok(buf_frames) = audio_client.get_buffer_size() {
-            period = calculate_period_100ns(buf_frames as i64, out_rate as i64);
-            mode = StreamMode::EventsExclusive { period_hns: period };
-            if let Ok(new_client) = device.get_iaudioclient() {
-                audio_client = new_client;
-                if let Err(e2) =
-                    audio_client.initialize_client(&format, Direction::Render, mode, None)
-                {
-                    let _ = init_tx.send(Err(AudioError::Cpal(format!(
-                        "WASAPI exclusive init retry failed: {e2}"
-                    ))));
-                    return;
+        warn!("WASAPI exclusive initial client setup failed (retrying with device buffer): {e}");
+        match audio_client.get_buffer_size() {
+            Ok(buf_frames) => {
+                period = calculate_period_100ns(buf_frames as i64, out_rate as i64);
+                mode = StreamMode::EventsExclusive { period_hns: period };
+                match device.get_iaudioclient() {
+                    Ok(new_client) => {
+                        audio_client = new_client;
+                        if let Err(e2) =
+                            audio_client.initialize_client(&format, Direction::Render, mode, None)
+                        {
+                            let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                                "WASAPI exclusive init retry failed: {e2}"
+                            ))));
+                            return;
+                        }
+                    }
+                    Err(e2) => {
+                        warn!("WASAPI retry get_iaudioclient failed: {e2}");
+                        let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                            "WASAPI init: {e}; retry client: {e2}"
+                        ))));
+                        return;
+                    }
                 }
-            } else {
-                let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI init: {e}"))));
+            }
+            Err(e2) => {
+                warn!("WASAPI retry get_buffer_size failed: {e2}");
+                let _ = init_tx.send(Err(AudioError::Cpal(format!(
+                    "WASAPI init: {e}; buffer size: {e2}"
+                ))));
                 return;
             }
-        } else {
-            let _ = init_tx.send(Err(AudioError::Cpal(format!("WASAPI init: {e}"))));
-            return;
         }
     }
 

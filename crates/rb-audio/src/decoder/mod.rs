@@ -55,6 +55,13 @@ impl DecoderBackend {
                 let total = dec.total_frames();
                 Ok((Self::Musepack(dec), rate, ch, total))
             }
+            Some("mkv" | "webm" | "opus")
+                if rb_core::tools::find_existing_tool_binary("ffmpeg", None).is_some() =>
+            {
+                Err(AudioError::Decode(
+                    "prefer FFmpeg decoder for Matroska/WebM/Opus container".into(),
+                ))
+            }
             _ => {
                 let (sym, rate, ch) = SymphoniaDecoder::open_path(path, start_offset_ms)?;
                 let total = sym.total_frames();
@@ -157,11 +164,8 @@ impl TrackPcmStream {
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    if matches!(self.backend, DecoderBackend::Ffmpeg(_)) && frames_seen == 0 {
-                        return Err(e);
-                    }
                     warn!("{context} decode error for {}: {e}", self.path.display());
-                    break;
+                    return Err(e);
                 }
             }
         }
@@ -294,13 +298,16 @@ impl OpenedDecoder {
         Ok(())
     }
 
-    pub(crate) fn seek_relative_ms(&mut self, rel_ms: u64) {
+    pub(crate) fn seek_relative_ms(&mut self, rel_ms: u64) -> bool {
         let abs_ms = self.start_offset_ms + rel_ms;
         if self.backend.seek_ms(abs_ms) {
             self.resampler.reset();
             self.out_pending.clear();
             self.out_pending_pos = 0;
             self.frames_decoded = (abs_ms * self.src_rate as u64) / 1000;
+            true
+        } else {
+            false
         }
     }
 

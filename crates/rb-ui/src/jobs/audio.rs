@@ -1,4 +1,4 @@
-use super::{AudioToolsJobMsg, BgJobMsg, TaggingJobMsg};
+use super::{AudioToolsJobMsg, BgJobMsg, DbWriteMsg, DbWriter, TaggingJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{debug, warn};
 
 pub(crate) fn spawn_album_rg_scan(
-    db_path: PathBuf,
+    db_writer: DbWriter,
     album_tracks: Vec<Track>,
     tx: Sender<BgJobMsg>,
 ) {
@@ -49,23 +49,13 @@ pub(crate) fn spawn_album_rg_scan(
                         updated_tracks.push(updated);
                     }
                 }
-                match LibraryDb::open(&db_path) {
-                    Ok(mut db) => {
-                        if let Err(e) = db.upsert_tracks_batch(&updated_tracks) {
-                            warn!("Failed to persist Album ReplayGain batch in DB: {e}");
-                            send_bg(
-                                tx,
-                                BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Failed to open library DB for Album ReplayGain: {e}");
-                        send_bg(
-                            tx,
-                            BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
-                        );
-                    }
+                let batch = updated_tracks.clone();
+                if let Err(e) = db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
+                    warn!("Failed to persist Album ReplayGain batch in DB: {e}");
+                    send_bg(
+                        tx,
+                        BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                    );
                 }
                 send_bg(
                     tx,
@@ -81,7 +71,7 @@ pub(crate) fn spawn_album_rg_scan(
     });
 }
 
-pub(crate) fn spawn_track_rg_scan(db_path: PathBuf, mut track: Track, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_track_rg_scan(db_writer: DbWriter, mut track: Track, tx: Sender<BgJobMsg>) {
     spawn_worker("rb-rg-track", tx, BgJobMsg::TrackedJobError, move |tx| {
         match scan_replay_gain(&track.path) {
             Ok((gain_db, peak)) => {
@@ -101,19 +91,11 @@ pub(crate) fn spawn_track_rg_scan(db_path: PathBuf, mut track: Track, tx: Sender
                         )),
                     );
                 }
-                match LibraryDb::open(&db_path) {
-                    Ok(mut db) => match db.upsert_single_track(&track) {
-                        Ok(tid) => track.id = tid,
-                        Err(e) => {
-                            warn!("Failed to persist ReplayGain in DB: {e}");
-                            send_bg(
-                                tx,
-                                BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
-                            );
-                        }
-                    },
+                let trk_clone = track.clone();
+                match db_writer.exec_sync(move |db| db.upsert_single_track(&trk_clone)) {
+                    Ok(tid) => track.id = tid,
                     Err(e) => {
-                        warn!("Failed to open library DB for ReplayGain: {e}");
+                        warn!("Failed to persist ReplayGain in DB: {e}");
                         send_bg(
                             tx,
                             BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
@@ -240,7 +222,12 @@ pub(crate) fn spawn_converter(
     });
 }
 
-pub(crate) fn spawn_load_waveform(db_path: PathBuf, track: Track, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_load_waveform(
+    db_path: PathBuf,
+    db_writer: DbWriter,
+    track: Track,
+    tx: Sender<BgJobMsg>,
+) {
     let tid = track.id;
     spawn_worker(
         "rb-waveform",
@@ -278,16 +265,10 @@ pub(crate) fn spawn_load_waveform(db_path: PathBuf, track: Track, tx: Sender<BgJ
                 400,
             ) {
                 Ok(peaks) => {
-                    match LibraryDb::open(&db_path) {
-                        Ok(db) => {
-                            if let Err(e) = db.save_waveform(tid, &peaks) {
-                                warn!("Failed to cache waveform peaks for track {}: {e}", tid.0);
-                            }
-                        }
-                        Err(e) => {
-                            warn!("Failed to open library DB to save waveform: {e}");
-                        }
-                    }
+                    db_writer.send(DbWriteMsg::SaveWaveform {
+                        track_id: tid,
+                        peaks: peaks.clone(),
+                    });
                     send_bg(
                         tx,
                         AudioToolsJobMsg::WaveformDone {

@@ -1,7 +1,8 @@
 use crate::KassetteApp;
-use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
+use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::visualizers::VuMeterStyle;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::Instant;
@@ -12,7 +13,6 @@ pub(crate) fn show_vumeter_pane(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let show_close = pane_count_in_tree(&app.tree) > 1;
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();
@@ -27,20 +27,16 @@ pub(crate) fn show_vumeter_pane(
     app.visualizers.vu_ballistics.last_update = Some(now);
     app.visualizers.vu_ballistics.step(rms_l, rms_r, dt);
 
-    ui.horizontal(|ui| {
+    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::VuMeter);
+    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
         for mode in [VuMeterStyle::DigitalAndScope, VuMeterStyle::AnalogNeedles] {
-            if ui
-                .selectable_label(app.visualizers.vu_meter_style == mode, mode.label())
+            if pane_pill_button(ui, mode.label(), app.visualizers.vu_meter_style == mode, tokens)
                 .clicked()
             {
                 app.visualizers.vu_meter_style = mode;
             }
         }
-        if show_close {
-            pane_close_button(ui, action, tokens, PaneKind::VuMeter);
-        }
     });
-    ui.separator();
 
     if app.visualizers.vu_meter_style == VuMeterStyle::AnalogNeedles {
         let avail = ui.available_size().max(Vec2::new(140.0, 90.0));

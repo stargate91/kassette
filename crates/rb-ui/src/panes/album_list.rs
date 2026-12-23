@@ -6,7 +6,7 @@ use crate::panes::{
 };
 use crate::library_tree::{LibraryTreeNode, LibraryViewMode};
 use crate::theme::ThemeTokens;
-use crate::widgets::clear_icon_button;
+use crate::widgets::search_filter_input;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
@@ -244,31 +244,31 @@ pub(crate) fn show_album_list(
             });
     });
 
-    ui.horizontal(|ui| {
-        ui.label("Filter:");
-        let resp = ui
-            .add_sized(
-                [(ui.available_width() - 32.0).max(32.0), 22.0],
-                egui::TextEdit::singleline(&mut app.browser.search_query)
-                    .id(egui::Id::unique("library_tree_filter"))
-                    .hint_text("Filter library..."),
-            )
-            .on_hover_text("Filter by text or titleformat query (e.g. %artist% HAS ...)");
-        if resp.changed() {
-            if app.catalog.tracks.len() > 1500 {
-                app.browser.pending_filter_at =
-                    Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
-            } else {
-                app.browser.applied_search_query = app.browser.search_query.clone();
-                app.browser.pending_filter_at = None;
-            }
-        }
-        if clear_icon_button(ui, "Clear Library Filter").clicked() {
-            app.browser.search_query.clear();
-            app.browser.applied_search_query.clear();
+    let filter_sr = search_filter_input(
+        ui,
+        "library_tree_filter",
+        &mut app.browser.search_query,
+        "Filter library...",
+        ui.available_width().max(80.0),
+        false,
+        "Clear Library Filter",
+        &tokens,
+    );
+    filter_sr
+        .response
+        .on_hover_text("Filter by text or titleformat query (e.g. %artist% HAS ...)");
+    if filter_sr.cleared {
+        app.browser.applied_search_query.clear();
+        app.browser.pending_filter_at = None;
+    } else if filter_sr.changed {
+        if app.catalog.tracks.len() > 1500 {
+            app.browser.pending_filter_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+        } else {
+            app.browser.applied_search_query = app.browser.search_query.clone();
             app.browser.pending_filter_at = None;
         }
-    });
+    }
     ui.separator();
 
     app.ensure_album_tree();

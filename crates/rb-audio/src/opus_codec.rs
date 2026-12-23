@@ -54,8 +54,10 @@ impl OpusSymphoniaDecoder {
             .map(|c| c.count())
             .unwrap_or(2)
             .clamp(1, 2);
-        let decoder = OpusDecoder::new(48_000, ch_count)
-            .map_err(|_| symphonia::core::errors::Error::Unsupported("opus: init failed"))?;
+        let decoder = OpusDecoder::new(48_000, ch_count).map_err(|e| {
+            tracing::warn!("OpusDecoder::new failed ({ch_count} ch): {e:?}");
+            symphonia::core::errors::Error::Unsupported("opus: init failed")
+        })?;
         let channels = if ch_count == 1 {
             Channels::Positioned(Position::FRONT_LEFT)
         } else {
@@ -75,8 +77,9 @@ impl OpusSymphoniaDecoder {
 
 impl AudioDecoder for OpusSymphoniaDecoder {
     fn reset(&mut self) {
-        if let Ok(fresh) = OpusDecoder::new(48_000, self.channels) {
-            self.decoder = fresh;
+        match OpusDecoder::new(48_000, self.channels) {
+            Ok(fresh) => self.decoder = fresh,
+            Err(e) => tracing::warn!("OpusDecoder::reset failed: {e:?}"),
         }
         self.buf.clear();
     }
@@ -94,7 +97,10 @@ impl AudioDecoder for OpusSymphoniaDecoder {
         let samples_per_ch = self
             .decoder
             .decode_float(packet.data, &mut self.pcm_scratch, false)
-            .map_err(|_| symphonia::core::errors::Error::DecodeError("opus: decode failed"))?;
+            .map_err(|e| {
+                tracing::debug!("Opus decode_float error: {e:?}");
+                symphonia::core::errors::Error::DecodeError("opus: decode failed")
+            })?;
         if samples_per_ch == 0 {
             return Ok(self.buf.as_generic_audio_buffer_ref());
         }

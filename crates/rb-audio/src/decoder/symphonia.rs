@@ -2,6 +2,7 @@ use crate::{AudioError, opus_codec};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
@@ -65,6 +66,14 @@ impl SymphoniaDecoder {
             };
             (st.id, params, st.num_frames.unwrap_or(0))
         };
+
+        if audio_params.codec == CODEC_ID_OPUS
+            && rb_core::tools::find_existing_tool_binary("ffmpeg", None).is_some()
+        {
+            return Err(AudioError::Decode(
+                "prefer FFmpeg libopus decoder for Opus stream".into(),
+            ));
+        }
 
         let src_rate = audio_params
             .sample_rate

@@ -62,9 +62,28 @@ impl WavPackFileDecoder {
             match File::open(&wvc_path) {
                 Ok(mut cf) => match scan_wv_entries(&mut cf) {
                     Ok(ce) if !ce.is_empty() => (Some(cf), ce),
-                    _ => (None, Vec::new()),
+                    Ok(_) => {
+                        tracing::warn!(
+                            "WavPack correction file '{}' contained no audio blocks; decoding lossy layer only",
+                            wvc_path.display()
+                        );
+                        (None, Vec::new())
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to scan WavPack correction file '{}': {e}; decoding lossy layer only",
+                            wvc_path.display()
+                        );
+                        (None, Vec::new())
+                    }
                 },
-                Err(_) => (None, Vec::new()),
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to open WavPack correction file '{}': {e}; decoding lossy layer only",
+                        wvc_path.display()
+                    );
+                    (None, Vec::new())
+                }
             }
         } else {
             (None, Vec::new())
@@ -242,16 +261,21 @@ fn scan_wv_entries(file: &mut File) -> Result<Vec<WvBlockEntry>, AudioError> {
 
     while offset + HEADER_LEN as u64 <= file_len {
         file.seek(SeekFrom::Start(offset))?;
-        if file.read_exact(&mut hdr_buf).is_err() {
+        if let Err(e) = file.read_exact(&mut hdr_buf) {
+            tracing::warn!("WavPack scan stopped at offset {offset}/{file_len}: {e}");
             break;
         }
         if &hdr_buf[..4] != MAGIC {
+            tracing::debug!("WavPack scan stopped at non-wvpk block offset {offset}/{file_len}");
             break;
         }
         let (hdr, _) = parse_block_header(&hdr_buf)
             .map_err(|e| AudioError::Decode(format!("WavPack header parse error: {e}")))?;
         let total_block_len = 8_u64 + hdr.ck_size as u64;
         if total_block_len < HEADER_LEN as u64 || offset + total_block_len > file_len {
+            tracing::warn!(
+                "WavPack scan encountered invalid block length {total_block_len} at offset {offset} (file len {file_len})"
+            );
             break;
         }
         if hdr.is_audio_block() {

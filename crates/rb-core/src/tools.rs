@@ -60,12 +60,11 @@ pub fn resolve_tool_binary(tool_name: &str, configured_path: Option<&str>) -> Pa
 }
 
 /// Returns the on-disk path of an existing binary if found in config, local folders, or `PATH`.
+/// If `configured_path` is explicitly set, fails fast instead of silently masking a broken path.
 pub fn find_existing_tool_binary(tool_name: &str, configured_path: Option<&str>) -> Option<PathBuf> {
     if let Some(custom) = configured_path.map(str::trim).filter(|s| !s.is_empty()) {
         let p = PathBuf::from(custom);
-        if p.is_file() {
-            return Some(p);
-        }
+        return p.is_file().then_some(p);
     }
     let bin_name = platform_exe_name(tool_name);
     let managed = managed_tools_dir();
@@ -97,6 +96,7 @@ mod tests {
             resolve_tool_binary("ffmpeg", Some("  C:/custom/ffmpeg.exe  ")),
             PathBuf::from("C:/custom/ffmpeg.exe")
         );
+        assert!(find_existing_tool_binary("ffmpeg", Some("C:/definitely/missing_ffmpeg_12345.exe")).is_none());
 
         let bin = platform_exe_name("ffmpeg");
         let managed = PathBuf::from("/app/data/tools");

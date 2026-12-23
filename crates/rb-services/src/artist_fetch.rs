@@ -68,7 +68,13 @@ fn valid_deezer_pic_url(url: &str) -> bool {
 }
 
 pub fn extract_deezer_artist_image_url(json_body: &str, target_artist: &str) -> Option<String> {
-    let resp: DeezerSearchResp = serde_json::from_str(json_body).ok()?;
+    let resp: DeezerSearchResp = match serde_json::from_str(json_body) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("Failed parsing Deezer artist search JSON for '{target_artist}': {e}");
+            return None;
+        }
+    };
     let target_key = normalize_artist_key(target_artist);
     if target_key.is_empty() {
         return None;
@@ -85,7 +91,13 @@ pub fn extract_deezer_artist_image_url(json_body: &str, target_artist: &str) -> 
 }
 
 pub fn extract_mb_artist_id(json_body: &str, target_artist: &str) -> Option<String> {
-    let resp: MbArtistSearchResp = serde_json::from_str(json_body).ok()?;
+    let resp: MbArtistSearchResp = match serde_json::from_str(json_body) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("Failed parsing MusicBrainz artist search JSON for '{target_artist}': {e}");
+            return None;
+        }
+    };
     let target_key = normalize_artist_key(target_artist);
     if target_key.is_empty() {
         return None;
@@ -97,7 +109,13 @@ pub fn extract_mb_artist_id(json_body: &str, target_artist: &str) -> Option<Stri
 }
 
 pub fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
-    let resp: MbArtistDetailResp = serde_json::from_str(json_body).ok()?;
+    let resp: MbArtistDetailResp = match serde_json::from_str(json_body) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("Failed parsing MusicBrainz artist relations JSON: {e}");
+            return None;
+        }
+    };
     for rel in resp.relations {
         if rel.rel_type.eq_ignore_ascii_case("wikidata")
             && let Some(url) = rel.url
@@ -112,7 +130,13 @@ pub fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
 }
 
 pub fn extract_p18_filename_from_wikidata(json_body: &str, qid: &str) -> Option<String> {
-    let root: serde_json::Value = serde_json::from_str(json_body).ok()?;
+    let root: serde_json::Value = match serde_json::from_str(json_body) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("Failed parsing Wikidata entity JSON for {qid}: {e}");
+            return None;
+        }
+    };
     let claims = root.get("entities")?.get(qid)?.get("claims")?.get("P18")?.as_array()?;
     let filename = claims
         .first()?
@@ -153,10 +177,28 @@ fn try_deezer_artist_photo(agent: &ureq::Agent, artist: &str) -> Option<Vec<u8>>
         "https://api.deezer.com/search/artist?q={}&limit=6",
         url_encode_component(artist)
     );
-    let mut resp = agent.get(&url).call().ok()?;
-    let body = resp.body_mut().read_to_string().ok()?;
+    let mut resp = match agent.get(&url).call() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::debug!("Deezer artist search request failed for '{artist}': {e}");
+            return None;
+        }
+    };
+    let body = match resp.body_mut().read_to_string() {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("Failed reading Deezer response body for '{artist}': {e}");
+            return None;
+        }
+    };
     let pic_url = extract_deezer_artist_image_url(&body, artist)?;
-    download_image_bytes(agent, &pic_url).ok()
+    match download_image_bytes(agent, &pic_url) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            tracing::warn!("Deezer portrait download failed for '{artist}' ({pic_url}): {e}");
+            None
+        }
+    }
 }
 
 fn try_mb_wikidata_artist_photo(artist: &str) -> Result<Option<Vec<u8>>, String> {

@@ -232,6 +232,10 @@ pub(crate) enum MediaJobMsg {
         url: String,
         result: Result<rb_services::ytdlp::YtdlpResolvedStreams, String>,
     },
+    YoutubeClipsSaved {
+        saved_tracks: Vec<Track>,
+        errors: Vec<String>,
+    },
     ToolsInstallProgress(String),
     ToolsInstallDone(Result<Vec<String>, String>),
 }

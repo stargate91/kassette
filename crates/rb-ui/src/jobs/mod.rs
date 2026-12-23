@@ -24,7 +24,7 @@ pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
     spawn_load_waveform, spawn_track_rg_scan,
 };
-pub(crate) use db_writer::{DbWriteMsg, spawn_playlist_writer};
+pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};
 pub(crate) use identification::{
     spawn_acoustid_identify, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
 };
@@ -47,5 +47,6 @@ pub(crate) use ui_cache::{
     spawn_rebuild_facets, spawn_rebuild_insights,
 };
 pub(crate) use video::{
-    spawn_install_external_tools, spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,
+    spawn_install_external_tools, spawn_save_youtube_clips, spawn_ytdlp_metadata,
+    spawn_ytdlp_resolve_streams,
 };

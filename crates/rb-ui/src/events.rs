@@ -145,7 +145,23 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                         .resolved_youtube
                         .get(&tid)
                         .and_then(|(u, _, st)| {
-                            (u == &t.path.to_string_lossy()).then(|| st.video_url.clone()).flatten()
+                            (u == &t.path.to_string_lossy())
+                                .then(|| st.video_url.clone())
+                                .flatten()
+                        })
+                        .or_else(|| {
+                            let url = t.path.to_string_lossy().into_owned();
+                            rb_services::ytdlp::is_youtube_url(&url)
+                                .then(|| app.cached_youtube_streams(tid, &url))
+                                .flatten()
+                                .and_then(|streams| {
+                                    let vid = streams.video_url.clone();
+                                    app.resolved_youtube.insert(
+                                        tid,
+                                        (url, Instant::now(), streams),
+                                    );
+                                    vid
+                                })
                         });
                     app.video_player.start_for_track(&t, yt_video.as_deref(), 0);
                     if let Some(done) = app.playback.play_tracker.on_track_started(&t) {

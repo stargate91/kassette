@@ -1,12 +1,103 @@
 use crate::KassetteApp;
-use crate::icons::{IconKind, icon_button, paint_icon};
+use crate::icons::{IconKind, contrast_ink, icon_button};
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::playlist_state::PlaylistSortField;
 use crate::theme::ThemeTokens;
-use crate::widgets::clear_icon_button;
+use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
-use egui::{Pos2, Sense, Vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
+
+fn draw_playlist_tab(
+    ui: &mut egui::Ui,
+    name: &str,
+    active: bool,
+    is_auto: bool,
+    tokens: ThemeTokens,
+) -> egui::Response {
+    let name_font = egui::TextStyle::Button.resolve(ui.style());
+    let name_col = if active { tokens.accent } else { tokens.text_primary };
+    let name_galley = ui.fonts_mut(|f| f.layout_no_wrap(name.to_string(), name_font, name_col));
+
+    let badge_font = egui::FontId::proportional(9.0);
+    let badge_galley = is_auto.then(|| {
+        let fg = if active {
+            contrast_ink(tokens.accent)
+        } else {
+            tokens.accent
+        };
+        let g = ui.fonts_mut(|f| f.layout_no_wrap("AUTO".to_string(), badge_font, fg));
+        (g, fg)
+    });
+
+    let badge_w = badge_galley
+        .as_ref()
+        .map_or(0.0, |(g, _)| g.size().x + 8.0 + 5.0);
+    let total_w = (badge_w + name_galley.size().x + 16.0).max(36.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, 22.0), Sense::click_and_drag());
+    let hovered = resp.hovered();
+
+    let fill = if active {
+        tokens.accent.gamma_multiply(0.18)
+    } else if hovered {
+        tokens.bg_elevated
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if active {
+        Stroke::new(1.0, tokens.accent.gamma_multiply(0.65))
+    } else if hovered {
+        Stroke::new(1.0, tokens.border_subtle)
+    } else {
+        Stroke::NONE
+    };
+    let p = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, 4.0, fill);
+    }
+    if stroke != Stroke::NONE {
+        p.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
+    }
+
+    let mut x = rect.left() + 8.0;
+    if let Some((bg, fg)) = badge_galley {
+        let pill_w = bg.size().x + 8.0;
+        let pill_rect = Rect::from_center_size(
+            Pos2::new(x + pill_w * 0.5, rect.center().y),
+            Vec2::new(pill_w, 14.0),
+        );
+        let pill_fill = if active {
+            tokens.accent
+        } else {
+            tokens.accent.gamma_multiply(0.20)
+        };
+        p.rect_filled(pill_rect, 3.0, pill_fill);
+        if !active {
+            p.rect_stroke(
+                pill_rect,
+                3.0,
+                Stroke::new(0.8, tokens.accent.gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        p.galley(
+            Pos2::new(
+                pill_rect.center().x - bg.size().x * 0.5,
+                pill_rect.center().y - bg.size().y * 0.5,
+            ),
+            bg,
+            fg,
+        );
+        x += pill_w + 5.0;
+    }
+
+    p.galley(
+        Pos2::new(x, rect.center().y - name_galley.size().y * 0.5),
+        name_galley,
+        name_col,
+    );
+    resp
+}
 
 pub(super) fn draw_playlist_tab_bar(
     app: &mut KassetteApp,
@@ -24,14 +115,13 @@ pub(super) fn draw_playlist_tab_bar(
         let pl_count = app.playlist.playlists.len();
         for (idx, pl) in app.playlist.playlists.iter().enumerate() {
             let is_auto = pl.auto_query.is_some();
-            let label = if is_auto {
-                format!("* {}", pl.name)
-            } else {
-                pl.name.clone()
-            };
-            let tab_btn = egui::Button::selectable(idx == app.playlist.active_idx, label)
-                .sense(Sense::click_and_drag());
-            let resp = ui.add(tab_btn);
+            let resp = draw_playlist_tab(
+                ui,
+                &pl.name,
+                idx == app.playlist.active_idx,
+                is_auto,
+                tokens,
+            );
             if resp.clicked() {
                 action.playlist.switch_playlist = Some(idx);
             }
@@ -171,48 +261,44 @@ pub(super) fn draw_playlist_tab_bar(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let grp_resp = ui
-                .selectable_label(app.playlist.group_by_album, "Group Albums")
-                .on_hover_text("Show visual album group headers inside the playlist");
+            let grp_resp =
+                pane_pill_button(ui, "Group Albums", app.playlist.group_by_album, tokens)
+                    .on_hover_text("Show visual album group headers inside the playlist");
             if grp_resp.clicked() {
                 action.playlist.toggle_group_albums = true;
             }
 
-            // Inline Quick Filter (works in all layouts, even when AlbumList is closed)
-            if !app.playlist.search_query.trim().is_empty() {
-                if ui
-                    .small_button("+ Auto")
+            if !app.playlist.search_query.trim().is_empty()
+                && pane_pill_button(ui, "+ Auto", false, tokens)
                     .on_hover_text("Save current filter as Autoplaylist")
                     .clicked()
-                {
-                    action.playlist.save_filter_as_autoplaylist =
-                        Some(app.playlist.search_query.clone());
-                }
-                if clear_icon_button(ui, "Clear Filter (Esc)").clicked() {
-                    app.playlist.search_query.clear();
-                    action.playlist.rebuild_filter = true;
-                }
+            {
+                action.playlist.save_filter_as_autoplaylist =
+                    Some(app.playlist.search_query.clone());
             }
-            let filter_w = (ui.available_width() * 0.42).clamp(110.0, 230.0);
-            let search_resp = ui.add_sized(
-                [filter_w, 22.0],
-                egui::TextEdit::singleline(&mut app.playlist.search_query)
-                    .id(egui::Id::unique("playlist_quick_filter"))
-                    .hint_text("Filter playlist (Ctrl+F)..."),
+
+            let req_focus = app.browser.focus_search_requested;
+            app.browser.focus_search_requested = false;
+            let filter_w = (ui.available_width() * 0.48).clamp(130.0, 250.0);
+            let filter_sr = search_filter_input(
+                ui,
+                "playlist_quick_filter",
+                &mut app.playlist.search_query,
+                "Filter playlist (Ctrl+F)...",
+                filter_w,
+                req_focus,
+                "Clear Filter (Esc)",
+                &tokens,
             );
-            if app.browser.focus_search_requested {
-                search_resp.request_focus();
-                app.browser.focus_search_requested = false;
-            }
-            if search_resp.changed() {
+            if filter_sr.cleared {
+                action.playlist.rebuild_filter = true;
+            } else if filter_sr.changed {
                 if app.catalog.tracks.len() > 1500 {
                     action.playlist.schedule_filter_debounce = true;
                 } else {
                     action.playlist.rebuild_filter = true;
                 }
             }
-            let (ico_r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
-            paint_icon(ui.painter(), ico_r, IconKind::Search, tokens.text_muted);
         });
     });
 

@@ -18,7 +18,6 @@ pub(crate) struct AudioChainConfig {
     pub(crate) crossfeed: CrossfeedConfig,
     pub(crate) skip_silence: SkipSilenceConfig,
     pub(crate) downmix_mode: DownmixMode,
-    #[serde(default = "default_dsp_order")]
     pub(crate) dsp_order: Vec<DspKind>,
     pub(crate) limiter_enabled: bool,
     pub(crate) track_crossfade: TrackCrossfadeConfig,

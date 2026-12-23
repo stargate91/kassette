@@ -62,7 +62,7 @@ pub(crate) fn show_properties_window(
         tokens,
         [580.0, 560.0],
         true,
-        Some("kassette_properties_v2"),
+        Some("kassette_properties"),
         |ui| {
             close_after = draw_properties_contents(app, &mut action, *tokens, ui, &target_ids);
         },
@@ -114,6 +114,19 @@ fn draw_properties_contents(
     let Some(first_track_id) = target_ids.first().copied() else {
         return false;
     };
+    let (any_stream, any_clip, any_youtube) = target_ids.iter().fold(
+        (false, false, false),
+        |(st, cl, yt), tid| {
+            if let Some(t) = app.get_track(*tid) {
+                let is_st = t.is_stream();
+                let is_yt = is_st && rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy());
+                let is_cl = is_st || rb_library::metadata::is_video_file(&t.path);
+                (st || is_st, cl || is_cl, yt || is_yt)
+            } else {
+                (st, cl, yt)
+            }
+        },
+    );
 
     ui.horizontal_wrapped(|ui| {
         if is_dirty {
@@ -137,7 +150,7 @@ fn draw_properties_contents(
         if is_dirty && ui.button("Discard").clicked() {
             action.tools.discard_tags = true;
         }
-        if ui.button("Scan RG").clicked() {
+        if !any_stream && ui.button("Scan RG").clicked() {
             let tracks: Vec<Track> = target_ids
                 .iter()
                 .filter_map(|&tid| app.get_track(tid).cloned())
@@ -148,10 +161,25 @@ fn draw_properties_contents(
                 action.tools.scan_rg_tracks.push(first);
             }
         }
+        if any_youtube
+            && ui
+                .button("Keep Clip on Disk...")
+                .on_hover_text("Download/copy clip permanently into a chosen folder and link it in your library")
+                .clicked()
+        {
+            action.tools.save_youtube_clips = Some(target_ids.to_vec());
+        }
         if ui.button("Close").clicked() {
             close_modal = true;
         }
     });
+    if any_clip {
+        ui.label(
+            RichText::new("Clip metadata: tags are saved in the database and counted in Library & Insights stats.")
+                .small()
+                .color(tokens.text_muted),
+        );
+    }
     if editing_other {
         ui.colored_label(
             tokens.warn,
@@ -384,10 +412,11 @@ fn draw_properties_contents(
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("Embed Cover...")
-                        .on_hover_text("Embed JPEG/PNG/WebP cover image into selected file(s)")
-                        .clicked()
+                    if !any_stream
+                        && ui
+                            .small_button("Embed Cover...")
+                            .on_hover_text("Embed JPEG/PNG/WebP cover image into selected file(s)")
+                            .clicked()
                     {
                         let tracks: Vec<Track> = target_ids
                             .iter()

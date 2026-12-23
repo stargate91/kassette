@@ -111,7 +111,11 @@ impl KassetteApp {
             .join("yt_cache")
     }
 
-    fn cached_youtube_streams(&self, tid: TrackId, source_url: &str) -> Option<YtdlpResolvedStreams> {
+    pub(crate) fn cached_youtube_streams(
+        &self,
+        tid: TrackId,
+        source_url: &str,
+    ) -> Option<YtdlpResolvedStreams> {
         if let Some((_, ts, streams)) = self.resolved_youtube.get(&tid).filter(|(u, _, _)| u == source_url)
         {
             if streams.is_cached_local {
@@ -153,8 +157,7 @@ impl KassetteApp {
             track: play_track,
             replay_gain_linear: rg,
         });
-        self.video_player
-            .start_for_track(orig_track, streams.video_url.as_deref(), 0);
+        self.video_player.stop();
         self.playback.playing_track_id = Some(tid);
         self.playback.playing_row_idx = row_idx.or_else(|| {
             self.playlist.visible_track_ids.iter().position(|&id| id == tid)
@@ -214,7 +217,7 @@ impl KassetteApp {
             self.playback.record_history(tid);
         }
         let rg = self.playback.linear_gain_for(&track);
-        self.video_player.start_for_track(&track, None, 0);
+        self.video_player.stop();
         self.audio.send(AudioCommand::PlayTrack {
             track,
             replay_gain_linear: rg,

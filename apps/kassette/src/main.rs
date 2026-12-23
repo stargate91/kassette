@@ -51,11 +51,23 @@ fn init_logging(log_dir: &Path) -> Option<WorkerGuard> {
 }
 
 fn resolve_portable_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let exe_dir = exe.parent()?;
     let flag = std::env::args_os().skip(1).any(|a| a == "--portable");
-    let marker = exe_dir.join("portable").exists() || exe_dir.join("portable.txt").exists();
-    (flag || marker).then(|| exe_dir.to_path_buf())
+    let exe_dir = match std::env::current_exe() {
+        Ok(exe) => exe.parent().map(Path::to_path_buf),
+        Err(e) => {
+            assert!(
+                !flag,
+                "--portable mode requires resolving executable path: {e}"
+            );
+            return None;
+        }
+    };
+    let Some(dir) = exe_dir else {
+        assert!(!flag, "--portable mode requires a valid executable parent directory");
+        return None;
+    };
+    let marker = dir.join("portable").exists() || dir.join("portable.txt").exists();
+    (flag || marker).then_some(dir)
 }
 
 fn collect_startup_paths() -> Vec<PathBuf> {

@@ -1,7 +1,8 @@
 use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
-use crate::panes::{PaneKind, PendingAction, pane_close_icon, pane_count_in_tree};
+use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
+use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
 use egui::{RichText, Sense, Vec2};
 use rb_services::radio::RadioStation;
@@ -57,32 +58,33 @@ pub(crate) fn show_radio_browser_pane(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let show_close = pane_count_in_tree(&app.tree) > 1;
+    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::RadioBrowser);
     let mut trigger_search = false;
-    ui.horizontal(|ui| {
+    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
         ui.strong("Internet Radio Browser");
         if app.radio.searching {
             ui.spinner();
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if show_close {
-                pane_close_icon(ui, action, tokens, PaneKind::RadioBrowser);
-            }
-            if ui.button("Top Popular").clicked() {
-                app.radio.query.clear();
-                app.radio.tag.clear();
-                trigger_search = true;
-            }
-        });
+        if pane_pill_button(ui, "Top Popular", false, tokens).clicked() {
+            app.radio.query.clear();
+            app.radio.tag.clear();
+            trigger_search = true;
+        }
     });
 
     ui.horizontal_wrapped(|ui| {
         let avail = ui.available_width();
-        let name_w = (avail * 0.36).clamp(95.0, 170.0);
-        let tag_w = (avail * 0.28).clamp(80.0, 130.0);
-        let name_resp = ui.add_sized(
-            [name_w, 22.0],
-            egui::TextEdit::singleline(&mut app.radio.query).hint_text("Station name..."),
+        let name_w = (avail * 0.36).clamp(110.0, 185.0);
+        let tag_w = (avail * 0.24).clamp(80.0, 130.0);
+        let name_sr = search_filter_input(
+            ui,
+            "radio_name_filter",
+            &mut app.radio.query,
+            "Station name...",
+            name_w,
+            false,
+            "Clear station query",
+            &tokens,
         );
         let tag_resp = ui.add_sized(
             [tag_w, 22.0],
@@ -109,12 +111,13 @@ pub(crate) fn show_radio_browser_pane(
         .response
         .on_hover_text("Choose country filter");
 
-        if (name_resp.lost_focus() || tag_resp.lost_focus() || cc_resp.lost_focus())
-            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        if name_sr.submitted
+            || ((tag_resp.lost_focus() || cc_resp.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
             trigger_search = true;
         }
-        if ui.button("Search").clicked() {
+        if pane_pill_button(ui, "Search", false, tokens).clicked() {
             trigger_search = true;
         }
     });
@@ -128,7 +131,10 @@ pub(crate) fn show_radio_browser_pane(
             ("Classical", "", "classical"),
             ("Rock", "", "rock"),
         ] {
-            if ui.small_button(lbl).clicked() {
+            let active = app.radio.query.eq_ignore_ascii_case(q)
+                && app.radio.tag.eq_ignore_ascii_case(tag)
+                && (!q.is_empty() || !tag.is_empty());
+            if pane_pill_button(ui, lbl, active, tokens).clicked() {
                 app.radio.query = q.to_string();
                 app.radio.tag = tag.to_string();
                 trigger_search = true;

@@ -1,6 +1,7 @@
 use crate::KassetteApp;
-use crate::panes::{PaneKind, PendingAction, pane_close_button, pane_count_in_tree};
+use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::RichText;
 use tracing::warn;
@@ -11,9 +12,10 @@ pub(crate) fn show_console(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let show_close = pane_count_in_tree(&app.tree) > 1;
-    ui.horizontal(|ui| {
-        if ui.small_button("Open Log Folder").clicked() {
+    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Console);
+    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
+        ui.strong("Console");
+        if pane_pill_button(ui, "Open Log Folder", false, tokens).clicked() {
             let log_dir = app
                 .db_path
                 .parent()
@@ -27,14 +29,10 @@ pub(crate) fn show_console(
                 app.log(format!("Failed to open log folder: {e}"));
             }
         }
-        if ui.small_button("Clear").clicked() {
+        if pane_pill_button(ui, "Clear", false, tokens).clicked() {
             app.console_log.clear();
         }
-        if show_close {
-            pane_close_button(ui, action, tokens, PaneKind::Console);
-        }
     });
-    ui.separator();
     let row_h = ui.text_style_height(&egui::TextStyle::Small).max(16.0);
     let len = app.console_log.len();
     egui::ScrollArea::vertical()

@@ -38,7 +38,8 @@ pub(crate) fn handle_modals_and_dialogs(
                 active_index: None,
                 auto_query: Some(query),
             };
-            match app.db.save_playlist(&pl) {
+            let pl_clone = pl.clone();
+            match app.write_db_sync(move |db| db.save_playlist(&pl_clone)) {
                 Ok(pid) => pl.id = pid,
                 Err(e) => {
                     tracing::error!("Failed to persist autoplaylist '{}': {e}", pl.name);
@@ -63,11 +64,12 @@ pub(crate) fn handle_modals_and_dialogs(
 
     if let Some((base_dir, pattern, tracks)) =
         show_file_ops_dialog(ctx, &mut app.modals.file_ops, &app.bg_tx, tokens)
+        && let Some(writer) = app.db_writer.clone()
     {
         app.active_bg_jobs += 1;
         app.log(format!("Running File Operations on {} track(s)...", tracks.len()));
         spawn_file_ops(
-            app.db_path.clone(),
+            writer,
             base_dir,
             pattern,
             tracks,
@@ -103,28 +105,31 @@ pub(crate) fn handle_modals_and_dialogs(
                 cover_bytes,
                 link_only,
             } => {
-                app.active_bg_jobs += 1;
-                if link_only {
-                    app.log(format!(
-                        "Linking MusicBrainz release '{}' in DB to {} track(s) (files untouched)...",
-                        release.title,
-                        tracks.len()
-                    ));
-                } else {
-                    app.log(format!(
-                        "Applying MusicBrainz release '{}' to {} track(s)...",
-                        release.title,
-                        tracks.len()
-                    ));
+                if let Some(writer) = app.db_writer.clone() {
+                    app.active_bg_jobs += 1;
+                    if link_only {
+                        app.log(format!(
+                            "Linking MusicBrainz release '{}' in DB to {} track(s) (files untouched)...",
+                            release.title,
+                            tracks.len()
+                        ));
+                    } else {
+                        app.log(format!(
+                            "Applying MusicBrainz release '{}' to {} track(s)...",
+                            release.title,
+                            tracks.len()
+                        ));
+                    }
+                    spawn_mb_apply(
+                        app.db_path.clone(),
+                        writer,
+                        tracks,
+                        *release,
+                        cover_bytes,
+                        link_only,
+                        app.bg_tx.clone(),
+                    );
                 }
-                spawn_mb_apply(
-                    app.db_path.clone(),
-                    tracks,
-                    *release,
-                    cover_bytes,
-                    link_only,
-                    app.bg_tx.clone(),
-                );
             }
         }
     }
@@ -153,7 +158,7 @@ pub(crate) fn handle_modals_and_dialogs(
     if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
     {
         if rb_services::ytdlp::is_youtube_url(&url) {
-            app.add_youtube_url(&url, title.as_deref(), true);
+            app.add_youtube_url(&url, true);
         } else {
             app.add_or_insert_stream_track(&url, title.as_deref(), true);
         }

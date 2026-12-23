@@ -4,7 +4,7 @@ use crate::backdrop::BackdropState;
 use crate::facets_state::FacetState;
 use crate::jobs::{
     ScrobbleCmd, send_scrobble_cmd, spawn_artist_image_workers, spawn_artwork_workers,
-    spawn_playlist_writer, spawn_scrobble_worker,
+    spawn_db_writer, spawn_scrobble_worker,
 };
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::library_catalog::LibraryCatalog;
@@ -51,7 +51,7 @@ impl Drop for KassetteApp {
             error!("Last.fm scrobble worker thread panicked during shutdown");
         }
 
-        self.db_writer_tx.take();
+        self.db_writer.take();
         if let Some(j) = self.db_writer_join.take()
             && j.join().is_err()
         {
@@ -157,13 +157,12 @@ impl KassetteApp {
         };
 
         let (bg_tx, bg_rx) = unbounded();
-        let art_tx = spawn_artwork_workers(db_path.clone(), bg_tx.clone());
+        let (db_writer, db_writer_join) = spawn_db_writer(db_path.clone(), bg_tx.clone());
+        let art_tx = spawn_artwork_workers(db_path.clone(), db_writer.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
         let artist_art_tx = spawn_artist_image_workers(bg_tx.clone());
-        let (db_writer_tx, db_writer_join) =
-            spawn_playlist_writer(db_path.clone(), bg_tx.clone());
         let (scrobble_tx, scrobble_join) =
-            spawn_scrobble_worker(db_path.clone(), p.lastfm.clone(), bg_tx.clone());
+            spawn_scrobble_worker(db_path.clone(), db_writer.clone(), p.lastfm.clone(), bg_tx.clone());
         let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
 
@@ -211,6 +210,7 @@ impl KassetteApp {
             theme: p.theme,
             active_tokens,
             last_effective_accent,
+            accent_transition: crate::color_utils::AccentTransition::new(last_effective_accent),
             window_icon_accent: None,
             pending_icon_accent: None,
             adaptive_accent_rgb: None,
@@ -240,7 +240,7 @@ impl KassetteApp {
             scanning: false,
             active_bg_jobs: 0,
             converter_progress: None,
-            db_writer_tx: Some(db_writer_tx),
+            db_writer: Some(db_writer),
             db_writer_join: Some(db_writer_join),
             lastfm: p.lastfm,
             lastfm_status: LastfmUiStatus::default(),

@@ -58,7 +58,10 @@ impl ApeFileDecoder {
                 self.skip_frames = res.skip_samples as usize;
                 true
             }
-            Err(_) => false,
+            Err(e) => {
+                tracing::warn!("APE seek to sample {clamped} failed: {e}");
+                false
+            }
         }
     }
 

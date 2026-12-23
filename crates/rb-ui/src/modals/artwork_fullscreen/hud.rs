@@ -33,6 +33,11 @@ pub(super) fn compute_hud_geometry(bg_rect: Rect, layout_mode: TheaterLayoutMode
     }
 }
 
+pub(super) enum TopBarMode<'a> {
+    Artwork,
+    Video(Option<&'a DockTrackMeta>),
+}
+
 pub(super) fn draw_top_bar(
     app: &mut KassetteApp,
     ctx: &egui::Context,
@@ -40,6 +45,7 @@ pub(super) fn draw_top_bar(
     rect: Rect,
     tokens: &ThemeTokens,
     alpha: f32,
+    mode: TopBarMode<'_>,
 ) -> bool {
     if alpha <= 0.01 {
         return false;
@@ -47,6 +53,43 @@ pub(super) fn draw_top_bar(
     let mut request_close = false;
     let mut top_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     top_ui.set_opacity(alpha);
+
+    if let TopBarMode::Video(Some(meta)) = mode {
+        let title_w = (rect.width() - 230.0).max(120.0);
+        let title_rect = Rect::from_min_size(rect.min, Vec2::new(title_w, rect.height()));
+        let mut title_ui = top_ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(title_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        title_ui.set_clip_rect(title_rect);
+        egui::Frame::new()
+            .fill(tokens.bg_surface.gamma_multiply(0.72))
+            .stroke(Stroke::new(1.0, tokens.border_subtle))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(10, 4))
+            .show(&mut title_ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(meta.title.as_str())
+                            .strong()
+                            .color(tokens.text_primary),
+                    )
+                    .truncate(),
+                );
+                if !meta.sub.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("·  {}", meta.sub))
+                                .small()
+                                .color(tokens.text_muted),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+    }
+
     top_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if icon_button(
             ui,
@@ -71,7 +114,23 @@ pub(super) fn draw_top_bar(
             .clicked()
         {
             let next = !app.artwork_fullscreen.os_fullscreen;
+            app.artwork_fullscreen.os_fullscreen_user_toggled = true;
             app.artwork_fullscreen.set_os(ctx, next);
+        }
+        if matches!(mode, TopBarMode::Video(_)) {
+            let lbl = if app.artwork_fullscreen.video_fill {
+                "Fill"
+            } else {
+                "Fit"
+            };
+            if ui
+                .selectable_label(app.artwork_fullscreen.video_fill, lbl)
+                .on_hover_text("Toggle video framing: Fit (entire frame uncropped) or Fill (edge-to-edge crop)")
+                .clicked()
+            {
+                app.artwork_fullscreen.video_fill = !app.artwork_fullscreen.video_fill;
+            }
+            return;
         }
         if app.artwork_fullscreen.theater
             && ui

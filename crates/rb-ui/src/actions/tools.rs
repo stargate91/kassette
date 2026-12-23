@@ -31,6 +31,7 @@ pub(crate) struct ToolActions {
     pub(crate) pick_artist_image: Option<String>,
     pub(crate) drop_artist_image: Option<(String, Vec<std::path::PathBuf>)>,
     pub(crate) fetch_artist_art: Option<String>,
+    pub(crate) save_youtube_clips: Option<Vec<TrackId>>,
 }
 
 impl ToolActions {
@@ -39,18 +40,22 @@ impl ToolActions {
             app.modals.prefs.tab = tab;
             app.modals.prefs.open = true;
         }
-        if let Some(album_tracks) = self.scan_album_rg_tracks {
+        if let Some(album_tracks) = self.scan_album_rg_tracks
+            && let Some(writer) = app.db_writer.clone()
+        {
             app.active_bg_jobs += 1;
             app.log(format!(
                 "Scanning Album ReplayGain for {} track(s)...",
                 album_tracks.len()
             ));
-            spawn_album_rg_scan(app.db_path.clone(), album_tracks, app.bg_tx.clone());
+            spawn_album_rg_scan(writer, album_tracks, app.bg_tx.clone());
         }
         for track in self.scan_rg_tracks {
-            app.active_bg_jobs += 1;
-            app.log(format!("Scanning ReplayGain for {}...", track.path.display()));
-            spawn_track_rg_scan(app.db_path.clone(), track, app.bg_tx.clone());
+            if let Some(writer) = app.db_writer.clone() {
+                app.active_bg_jobs += 1;
+                app.log(format!("Scanning ReplayGain for {}...", track.path.display()));
+                spawn_track_rg_scan(writer, track, app.bg_tx.clone());
+            }
         }
         if let Some((dr_title, dr_tracks)) = self.analyze_dr_tracks {
             app.active_bg_jobs += 1;
@@ -82,7 +87,9 @@ impl ToolActions {
             if let Some(ref mut d) = app.tag_draft {
                 d.dirty = false;
             }
-            if !updated.is_empty() {
+            if !updated.is_empty()
+                && let Some(writer) = app.db_writer.clone()
+            {
                 app.active_bg_jobs += 1;
                 app.watcher_state
                     .suppress_for(std::time::Duration::from_secs(3));
@@ -91,7 +98,7 @@ impl ToolActions {
                     updated.len()
                 ));
                 spawn_tag_updates(
-                    app.db_path.clone(),
+                    writer,
                     updated,
                     "Tag Editor".to_string(),
                     app.bg_tx.clone(),
@@ -114,6 +121,7 @@ impl ToolActions {
         }
         if let Some(tracks) = self.identify_acoustid_tracks
             && !tracks.is_empty()
+            && let Some(writer) = app.db_writer.clone()
         {
             app.active_bg_jobs += 1;
             app.log(format!(
@@ -122,6 +130,7 @@ impl ToolActions {
             ));
             spawn_acoustid_identify(
                 app.db_path.clone(),
+                writer,
                 app.acoustid.clone(),
                 tracks,
                 app.bg_tx.clone(),
@@ -140,6 +149,7 @@ impl ToolActions {
         if let Some(tid) = self.fetch_lyrics
             && app.lyrics.fetching != Some(tid)
             && let Some(t) = app.get_track(tid).cloned()
+            && let Some(writer) = app.db_writer.clone()
         {
             app.lyrics.fetching = Some(tid);
             app.lyrics.fetch_status = None;
@@ -147,7 +157,7 @@ impl ToolActions {
             let artist = rb_titlefmt::resolve_field("artist", &t).text;
             let title = rb_titlefmt::resolve_field("title", &t).text;
             app.log(format!("Looking up lyrics on LRCLIB for {artist} — {title}..."));
-            spawn_lyrics_fetch(app.db_path.clone(), tid, t, app.bg_tx.clone());
+            spawn_lyrics_fetch(writer, tid, t, app.bg_tx.clone());
         }
         if let Some((query, tag, countrycode)) = self.search_radio
             && !app.radio.searching
@@ -174,6 +184,23 @@ impl ToolActions {
         }
         if let Some(artist) = self.fetch_artist_art {
             app.trigger_fetch_artist_art(artist, false);
+        }
+        if let Some(tids) = self.save_youtube_clips {
+            let yt_ids: Vec<TrackId> = tids
+                .into_iter()
+                .filter(|tid| {
+                    app.get_track(*tid).is_some_and(|t| {
+                        rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy())
+                    })
+                })
+                .collect();
+            if !yt_ids.is_empty() {
+                app.modals.pending_save_clips_ids = yt_ids;
+                crate::file_dialogs::spawn_pick_folder(
+                    crate::file_dialogs::FileDialogTarget::SaveYoutubeClips,
+                    app.bg_tx.clone(),
+                );
+            }
         }
     }
 }

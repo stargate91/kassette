@@ -11,16 +11,62 @@ use tracing::{debug, warn};
 /// longer mixes/concerts or livestreams stream via `m3u8` HLS to avoid multi-hundred-MB waits.
 pub const YTDLP_CACHE_MAX_DURATION_MS: u64 = 15 * 60 * 1000;
 const YTDLP_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const YTDLP_DL_FORMAT: &str =
-    "(bv*[width=1280]/bv*[height=720]/bv*[width<=1920][height<=1080])[vcodec!*=av01]+ba/b[height<=1080]/b";
-const YTDLP_STREAM_FORMAT: &str =
-    "(bv*[width=1280]/bv*[height=720]/bv*[width<=1920][height<=1080])[vcodec!*=av01][protocol*=m3u8]+ba[protocol*=m3u8]/b[height<=1080][protocol*=m3u8]";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum YtdlpVideoQuality {
+    Q1440p,
+    Q1080p,
+    #[default]
+    Q720p,
+    Q480p,
+}
+
+impl YtdlpVideoQuality {
+    pub const ALL: [Self; 4] = [Self::Q1440p, Self::Q1080p, Self::Q720p, Self::Q480p];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Q1440p => "1440p (2K)",
+            Self::Q1080p => "1080p (Full HD)",
+            Self::Q720p => "720p (HD)",
+            Self::Q480p => "480p (SD)",
+        }
+    }
+
+    pub fn max_bounds(self) -> (u32, u32) {
+        match self {
+            Self::Q1440p => (2560, 1440),
+            Self::Q1080p => (1920, 1080),
+            Self::Q720p => (1280, 720),
+            Self::Q480p => (854, 480),
+        }
+    }
+
+    /// Selects the preferred resolution tier or falls back to the highest available below it
+    /// (and finally any best format if none match).
+    pub fn download_format_selector(self) -> String {
+        let (w, h) = self.max_bounds();
+        format!(
+            "bv*[width<={w}][height<={h}][vcodec!*=av01]+ba/b[height<={h}]/bv*[vcodec!*=av01]+ba/b"
+        )
+    }
+
+    /// HLS `m3u8` format selector targeting the preferred resolution with clean fallback.
+    pub fn stream_format_selector(self) -> String {
+        let (w, h) = self.max_bounds();
+        format!(
+            "bv*[width<={w}][height<={h}][vcodec!*=av01][protocol*=m3u8]+ba[protocol*=m3u8]/b[height<={h}][protocol*=m3u8]"
+        )
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct YtdlpConfig {
     pub ytdlp_path: String,
+    pub preferred_quality: YtdlpVideoQuality,
+    pub keep_clips_forever: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,9 +319,15 @@ pub fn find_cached_video_file(cache_dir: &Path, url: &str) -> Option<PathBuf> {
     None
 }
 
-fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path) {
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return;
+fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path, keep_forever: bool) {
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            if cache_dir.exists() {
+                warn!("Failed to read YouTube cache dir '{}': {e}", cache_dir.display());
+            }
+            return;
+        }
     };
     let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut total_bytes: u64 = 0;
@@ -291,9 +343,13 @@ fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path) {
                     .duration_since(modified)
                     .unwrap_or_default()
                     > Duration::from_secs(600)
+                && let Err(e) = std::fs::remove_dir_all(&path)
             {
-                let _ = std::fs::remove_dir_all(&path);
+                warn!("Failed to clean stale YouTube temp dir '{}': {e}", path.display());
             }
+            continue;
+        }
+        if keep_forever {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -308,7 +364,7 @@ fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path) {
         files.push((path, len, modified));
     }
 
-    if total_bytes <= YTDLP_CACHE_LIMIT_BYTES {
+    if keep_forever || total_bytes <= YTDLP_CACHE_LIMIT_BYTES {
         return;
     }
     let target_bytes = (YTDLP_CACHE_LIMIT_BYTES * 85) / 100;
@@ -320,8 +376,9 @@ fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path) {
         if path == keep_path {
             continue;
         }
-        if std::fs::remove_file(&path).is_ok() {
-            total_bytes = total_bytes.saturating_sub(len);
+        match std::fs::remove_file(&path) {
+            Ok(()) => total_bytes = total_bytes.saturating_sub(len),
+            Err(e) => warn!("Failed to evict cached clip '{}': {e}", path.display()),
         }
     }
 }
@@ -382,17 +439,61 @@ pub fn fetch_ytdlp_metadata(
     parse_ytdlp_metadata_json(&stdout, url)
 }
 
-fn try_download_to_cache(
+fn sanitize_clip_stem(artist: &str, title: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+            .trim()
+            .trim_end_matches(['.', ' '])
+            .to_string()
+    };
+    let a = clean(artist);
+    let t = clean(title);
+    let combined = match (a.is_empty(), t.is_empty()) {
+        (false, false) if !t.to_ascii_lowercase().starts_with(&a.to_ascii_lowercase()) => {
+            format!("{a} - {t}")
+        }
+        (_, false) => t,
+        (false, true) => a,
+        (true, true) => "clip".to_string(),
+    };
+    combined.chars().take(120).collect()
+}
+
+fn unique_dest_path(dest_dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dest_dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for idx in 2..=9999_u32 {
+        let cand = dest_dir.join(format!("{stem} ({idx}).{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    dest_dir.join(format!("{stem}_{}.{ext}", std::process::id()))
+}
+
+fn download_ytdlp_clip_atomically(
     cfg: &YtdlpConfig,
     url: &str,
-    cache_dir: &Path,
-    video_id: &str,
+    dest_dir: &Path,
+    dest_stem: &str,
+    unique_dest: bool,
+    tmp_tag: &str,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(cache_dir)
-        .map_err(|e| format!("Failed to create YouTube cache directory: {e}"))?;
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create destination folder: {e}"))?;
 
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = cache_dir.join(format!(".tmp_{video_id}_{}_{seq}", std::process::id()));
+    let tmp_dir = dest_dir.join(format!(".tmp_{tmp_tag}_{}_{seq}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir)
         .map_err(|e| format!("Failed to create YouTube temp directory: {e}"))?;
     struct TmpCleanup(PathBuf);
@@ -403,13 +504,14 @@ fn try_download_to_cache(
     }
     let _cleanup = TmpCleanup(tmp_dir.clone());
 
+    let fmt = cfg.preferred_quality.download_format_selector();
     let out_tmpl = tmp_dir.join("clip.%(ext)s").to_string_lossy().into_owned();
     let ffmpeg_loc = rb_core::tools::find_existing_tool_binary("ffmpeg", None)
         .map(|p| p.to_string_lossy().into_owned());
 
     let mut args: Vec<&str> = vec![
         "-f",
-        YTDLP_DL_FORMAT,
+        &fmt,
         "--no-playlist",
         "--no-warnings",
         "--retries",
@@ -429,19 +531,22 @@ fn try_download_to_cache(
 
     run_ytdlp_command(cfg, &args)?;
 
-    let produced = std::fs::read_dir(&tmp_dir)
-        .ok()
-        .and_then(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .find(|p| {
-                    p.is_file()
-                        && p.file_stem().and_then(|s| s.to_str()) == Some("clip")
-                        && !matches!(
-                            p.extension().and_then(|e| e.to_str()),
-                            Some("part" | "ytdl" | "tmp")
-                        )
-                })
+    let rd = std::fs::read_dir(&tmp_dir).map_err(|e| {
+        format!(
+            "Failed reading yt-dlp temp directory '{}': {e}",
+            tmp_dir.display()
+        )
+    })?;
+    let produced = rd
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.is_file()
+                && p.file_stem().and_then(|s| s.to_str()) == Some("clip")
+                && !matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("part" | "ytdl" | "tmp")
+                )
         })
         .ok_or_else(|| "yt-dlp produced no output media file".to_string())?;
 
@@ -449,13 +554,48 @@ fn try_download_to_cache(
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("mkv");
-    let final_path = cache_dir.join(format!("{video_id}.{ext}"));
+    let final_path = if unique_dest {
+        unique_dest_path(dest_dir, dest_stem, ext)
+    } else {
+        dest_dir.join(format!("{dest_stem}.{ext}"))
+    };
     if std::fs::rename(&produced, &final_path).is_err() {
         std::fs::copy(&produced, &final_path)
-            .map_err(|e| format!("Failed to store cached YouTube clip: {e}"))?;
+            .map_err(|e| format!("Failed to store downloaded clip: {e}"))?;
     }
-    evict_cache_if_needed(cache_dir, &final_path);
     Ok(final_path)
+}
+
+/// Permanently saves a YouTube clip into `dest_dir` (`Artist - Title.mkv`), reusing an existing
+/// cached file from `cache_dir` if present (and moving it out of cache).
+pub fn save_ytdlp_clip_to_folder(
+    cfg: &YtdlpConfig,
+    cache_dir: Option<&Path>,
+    url: &str,
+    dest_dir: &Path,
+    artist: &str,
+    title: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create destination folder: {e}"))?;
+    let stem = sanitize_clip_stem(artist, title);
+    if let Some(dir) = cache_dir
+        && let Some(cached) = find_cached_video_file(dir, url)
+    {
+        let ext = cached
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mkv");
+        let dest = unique_dest_path(dest_dir, &stem, ext);
+        if std::fs::rename(&cached, &dest).is_err() {
+            std::fs::copy(&cached, &dest)
+                .map_err(|e| format!("Failed copying cached clip to {}: {e}", dest.display()))?;
+            let _ = std::fs::remove_file(&cached);
+        }
+        return Ok(dest);
+    }
+    let tmp_tag = extract_youtube_video_id(url).unwrap_or_else(|| "clip".to_string());
+    download_ytdlp_clip_atomically(cfg, url, dest_dir, &stem, true, &tmp_tag)
 }
 
 /// Resolves playback via local cache (for clips <= 15 min) or `m3u8` HLS streaming (longer clips / fallback).
@@ -478,8 +618,9 @@ pub fn resolve_ytdlp_streams(
             && duration_ms <= YTDLP_CACHE_MAX_DURATION_MS
             && let Some(video_id) = extract_youtube_video_id(url)
         {
-            match try_download_to_cache(cfg, url, dir, &video_id) {
+            match download_ytdlp_clip_atomically(cfg, url, dir, &video_id, false, &video_id) {
                 Ok(path) => {
+                    evict_cache_if_needed(dir, &path, cfg.keep_clips_forever);
                     debug!("Cached YouTube clip to {}", path.display());
                     let s = path.to_string_lossy().into_owned();
                     return Ok(YtdlpResolvedStreams {
@@ -495,22 +636,26 @@ pub fn resolve_ytdlp_streams(
         }
     }
 
+    let stream_fmt = cfg.preferred_quality.stream_format_selector();
     let stdout = match run_ytdlp_command(
         cfg,
-        &["-f", YTDLP_STREAM_FORMAT, "-g", "--no-playlist", "--no-warnings", url],
+        &["-f", &stream_fmt, "-g", "--no-playlist", "--no-warnings", url],
     ) {
         Ok(s) => s,
-        Err(_) => run_ytdlp_command(
-            cfg,
-            &[
-                "-f",
-                "ba[protocol*=m3u8]/bestaudio/best",
-                "-g",
-                "--no-playlist",
-                "--no-warnings",
-                url,
-            ],
-        )?,
+        Err(e) => {
+            warn!("yt-dlp primary stream query failed ({stream_fmt}): {e}; trying audio-only selector");
+            run_ytdlp_command(
+                cfg,
+                &[
+                    "-f",
+                    "ba[protocol*=m3u8]/bestaudio/best",
+                    "-g",
+                    "--no-playlist",
+                    "--no-warnings",
+                    url,
+                ],
+            )?
+        }
     };
     parse_ytdlp_stream_urls(&stdout)
 }
@@ -518,16 +663,27 @@ pub fn resolve_ytdlp_streams(
 /// Downloads a small cover thumbnail from a resolved YouTube `thumbnail_url` (capped at 4 MB).
 pub fn fetch_thumbnail_bytes(url: &str) -> Option<Vec<u8>> {
     let agent = build_http_agent(Duration::from_secs(8), "Kassette/0.1 (Desktop Audio Player)");
-    let mut resp = agent.get(url).call().ok()?;
+    let mut resp = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(e) => {
+            warn!("Failed downloading YouTube thumbnail '{url}': {e}");
+            return None;
+        }
+    };
     let mut bytes = Vec::with_capacity(64 * 1024);
-    resp.body_mut()
+    if let Err(e) = resp
+        .body_mut()
         .as_reader()
         .take(4 * 1024 * 1024)
         .read_to_end(&mut bytes)
-        .ok()?;
+    {
+        warn!("Failed reading YouTube thumbnail body '{url}': {e}");
+        return None;
+    }
     if rb_library::cover_art::detect_image_mime(&bytes).is_some() {
         Some(bytes)
     } else {
+        warn!("Downloaded YouTube thumbnail '{url}' has unrecognized image format");
         None
     }
 }
@@ -608,5 +764,17 @@ mod tests {
             None
         );
         assert_eq!(extract_youtube_video_id("https://example.com/v=123456"), None);
+    }
+
+    #[test]
+    fn video_quality_selectors_target_preferred_bounds_with_fallbacks() {
+        let q2k = YtdlpVideoQuality::Q1440p.download_format_selector();
+        assert!(q2k.contains("width<=2560"));
+        assert!(q2k.contains("height<=1440"));
+        let q480 = YtdlpVideoQuality::Q480p.stream_format_selector();
+        assert!(q480.contains("width<=854"));
+        assert!(q480.contains("protocol*=m3u8"));
+        assert_eq!(sanitize_clip_stem("OTYKEN", "STORM: Live?"), "OTYKEN - STORM_ Live_");
+        assert_eq!(sanitize_clip_stem("OTYKEN", "OTYKEN - STORM"), "OTYKEN - STORM");
     }
 }

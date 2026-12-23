@@ -1,9 +1,11 @@
 use crate::KassetteApp;
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
+    pane_header_bar,
 };
 use crate::facets_state::eval_facet_values_into;
 use crate::theme::ThemeTokens;
+use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
@@ -86,9 +88,11 @@ pub(crate) fn show_facets_pane(
     app.ensure_facets();
     let pane_rect = ui.available_rect_before_wrap();
     block_library_os_drop(ui, action, pane_rect, tokens.danger);
-    ui.horizontal_wrapped(|ui| {
+    pane_header_bar(ui, action, tokens, None, |ui, action| {
         ui.strong("Facets");
-        if app.facets.has_active_filter() && ui.small_button("Reset All").clicked() {
+        if app.facets.has_active_filter()
+            && pane_pill_button(ui, "Reset All", true, tokens).clicked()
+        {
             action.library.facet_reset = true;
         }
         ui.label(
@@ -97,7 +101,6 @@ pub(crate) fn show_facets_pane(
                 .weak(),
         );
     });
-    ui.separator();
 
     let col_count = app.facets.patterns.len().max(1);
     ui.columns(col_count, |cols| {

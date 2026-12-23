@@ -1,4 +1,4 @@
-use super::{BgJobMsg, LibraryJobMsg};
+use super::{BgJobMsg, DbWriter, LibraryJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rb_core::Track;
@@ -8,74 +8,66 @@ use std::path::PathBuf;
 
 pub(crate) fn spawn_directory_scan(
     db_path: PathBuf,
+    db_writer: DbWriter,
     roots: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-dir-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
-        match LibraryDb::open(&db_path) {
-            Ok(mut db) => match db.scan_directories(&roots) {
-                Ok(stats) => match db.load_all_tracks() {
-                    Ok(tracks) => {
-                        send_bg(tx, LibraryJobMsg::ScanDone { stats, tracks });
-                    }
-                    Err(e) => {
-                        send_bg(
-                            tx,
-                            LibraryJobMsg::ScanError(format!("Failed to reload tracks after scan: {e}")),
-                        );
-                    }
-                },
-                Err(e) => {
-                    send_bg(tx, LibraryJobMsg::ScanError(e.to_string()));
-                }
-            },
+        let prepared = match LibraryDb::open(&db_path)
+            .and_then(|db| db.prepare_scan_directories(&roots))
+        {
+            Ok(p) => p,
             Err(e) => {
                 send_bg(tx, LibraryJobMsg::ScanError(e.to_string()));
+                return;
             }
+        };
+        match db_writer.exec_sync(move |db| {
+            let (stats, _) = db.commit_prepared_scan(prepared)?;
+            let tracks = db.load_all_tracks()?;
+            Ok((stats, tracks))
+        }) {
+            Ok((stats, tracks)) => send_bg(tx, LibraryJobMsg::ScanDone { stats, tracks }),
+            Err(e) => send_bg(tx, LibraryJobMsg::ScanError(e.to_string())),
         }
     });
 }
 
 pub(crate) fn spawn_incremental_library_scan(
     db_path: PathBuf,
+    db_writer: DbWriter,
     paths: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-inc-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
-        match LibraryDb::open(&db_path) {
-            Ok(mut db) => match db.scan_library_paths_collecting_ids(&paths) {
-                Ok(ids) => match db.load_tracks_by_ids(&ids) {
-                    Ok(tracks) => {
-                        send_bg(tx, LibraryJobMsg::IncrementalLibraryPathsDone { tracks });
-                    }
-                    Err(e) => {
-                        send_bg(
-                            tx,
-                            LibraryJobMsg::ScanError(format!("Incremental reload failed: {e}")),
-                        );
-                    }
-                },
-                Err(e) => {
-                    send_bg(
-                        tx,
-                        LibraryJobMsg::ScanError(format!("Incremental scan failed: {e}")),
-                    );
-                }
-            },
+        let prepared = match LibraryDb::open(&db_path)
+            .and_then(|db| db.prepare_scan_library_paths_collecting_ids(&paths))
+        {
+            Ok(p) => p,
             Err(e) => {
                 send_bg(
                     tx,
-                    LibraryJobMsg::ScanError(format!(
-                        "Failed to open library DB for incremental scan: {e}"
-                    )),
+                    LibraryJobMsg::ScanError(format!("Incremental scan failed: {e}")),
                 );
+                return;
             }
+        };
+        match db_writer.exec_sync(move |db| {
+            let (_, ids) = db.commit_prepared_scan(prepared)?;
+            db.load_tracks_by_ids(&ids)
+        }) {
+            Ok(tracks) => send_bg(tx, LibraryJobMsg::IncrementalLibraryPathsDone { tracks }),
+            Err(e) => send_bg(
+                tx,
+                LibraryJobMsg::ScanError(format!("Incremental scan commit failed: {e}")),
+            ),
         }
     });
 }
 
 pub(crate) fn spawn_import_paths(
     db_path: PathBuf,
+    db_writer: DbWriter,
     playlist_files: Vec<PathBuf>,
     media_paths: Vec<PathBuf>,
     target_playlist_idx: Option<usize>,
@@ -90,7 +82,7 @@ pub(crate) fn spawn_import_paths(
         .to_string();
 
     spawn_worker("rb-import-paths", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let mut db = match LibraryDb::open(&db_path) {
+        let read_db = match LibraryDb::open(&db_path) {
             Ok(db) => db,
             Err(e) => {
                 send_bg(
@@ -118,21 +110,27 @@ pub(crate) fn spawn_import_paths(
                     let mut pl_ids = Vec::new();
                     let mut loaded_tracks = Vec::new();
                     if !local_paths.is_empty() {
-                        match db.scan_paths_collecting_ids(&local_paths) {
-                            Ok(ids) => match db.load_tracks_by_ids(&ids) {
-                                Ok(tracks) => {
-                                    pl_ids.extend(ids);
-                                    loaded_tracks.extend(tracks);
+                        match read_db.prepare_scan_paths_collecting_ids(&local_paths) {
+                            Ok(prepared) => {
+                                match db_writer.exec_sync(move |db| {
+                                    let (_, ids) = db.commit_prepared_scan(prepared)?;
+                                    let tracks = db.load_tracks_by_ids(&ids)?;
+                                    Ok((ids, tracks))
+                                }) {
+                                    Ok((ids, tracks)) => {
+                                        pl_ids.extend(ids);
+                                        loaded_tracks.extend(tracks);
+                                    }
+                                    Err(e) => {
+                                        send_bg(
+                                            tx,
+                                            BgJobMsg::Warning(format!(
+                                                "Failed saving imported playlist tracks: {e}"
+                                            )),
+                                        );
+                                    }
                                 }
-                                Err(e) => {
-                                    send_bg(
-                                        tx,
-                                        BgJobMsg::Warning(format!(
-                                            "Failed to load imported playlist tracks: {e}"
-                                        )),
-                                    );
-                                }
-                            },
+                            }
                             Err(e) => {
                                 send_bg(
                                     tx,
@@ -144,21 +142,29 @@ pub(crate) fn spawn_import_paths(
                             }
                         }
                     }
-                    for entry in stream_entries {
-                        let path_str = entry.path.to_string_lossy().into_owned();
-                        let mut track = Track::new_stream(entry.path, entry.title.as_deref());
-                        match db.upsert_single_track(&track) {
-                            Ok(tid) => {
+                    if !stream_entries.is_empty() {
+                        match db_writer.exec_sync(move |db| {
+                            let mut ids = Vec::with_capacity(stream_entries.len());
+                            let mut trks = Vec::with_capacity(stream_entries.len());
+                            for entry in stream_entries {
+                                let mut track = Track::new_stream(entry.path, entry.title.as_deref());
+                                let tid = db.upsert_single_track(&track)?;
                                 track.id = tid;
-                                pl_ids.push(tid);
-                                loaded_tracks.push(track);
+                                ids.push(tid);
+                                trks.push(track);
+                            }
+                            Ok((ids, trks))
+                        }) {
+                            Ok((ids, trks)) => {
+                                pl_ids.extend(ids);
+                                loaded_tracks.extend(trks);
                             }
                             Err(e) => {
                                 send_bg(
                                     tx,
                                     BgJobMsg::Warning(format!(
-                                        "DB error importing stream {}: {e}",
-                                        path_str
+                                        "DB error importing streams from {}: {e}",
+                                        p.display()
                                     )),
                                 );
                             }
@@ -207,27 +213,35 @@ pub(crate) fn spawn_import_paths(
             return;
         }
 
-        match db.scan_paths_collecting_ids(&media_paths) {
-            Ok(added_ids) => match db.load_tracks_by_ids(&added_ids) {
-                Ok(tracks) => {
-                    send_bg(
-                        tx,
-                        LibraryJobMsg::ImportPathsDone {
-                            target_playlist_idx,
-                            tracks,
-                            added_ids,
-                            label,
-                            auto_play_first,
-                        },
-                    );
+        match read_db.prepare_scan_paths_collecting_ids(&media_paths) {
+            Ok(prepared) => {
+                match db_writer.exec_sync(move |db| {
+                    let (_, added_ids) = db.commit_prepared_scan(prepared)?;
+                    let tracks = db.load_tracks_by_ids(&added_ids)?;
+                    Ok((added_ids, tracks))
+                }) {
+                    Ok((added_ids, tracks)) => {
+                        send_bg(
+                            tx,
+                            LibraryJobMsg::ImportPathsDone {
+                                target_playlist_idx,
+                                tracks,
+                                added_ids,
+                                label,
+                                auto_play_first,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        send_bg(
+                            tx,
+                            BgJobMsg::TrackedJobError(format!(
+                                "Failed to commit imported tracks: {e}"
+                            )),
+                        );
+                    }
                 }
-                Err(e) => {
-                    send_bg(
-                        tx,
-                        BgJobMsg::TrackedJobError(format!("Failed to load imported tracks: {e}")),
-                    );
-                }
-            },
+            }
             Err(e) => {
                 send_bg(
                     tx,

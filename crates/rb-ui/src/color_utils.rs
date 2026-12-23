@@ -1,4 +1,53 @@
 use eframe::egui::{Color32, ColorImage};
+use std::time::Instant;
+
+pub(crate) const ACCENT_TRANSITION_SECS: f32 = 0.35;
+
+/// Smoothly interpolates theme accent colors across track/artwork switches over ~350 ms.
+pub(crate) struct AccentTransition {
+    from: [u8; 3],
+    target: [u8; 3],
+    current: [u8; 3],
+    started_at: Option<Instant>,
+}
+
+impl AccentTransition {
+    pub(crate) fn new(initial: [u8; 3]) -> Self {
+        Self {
+            from: initial,
+            target: initial,
+            current: initial,
+            started_at: None,
+        }
+    }
+
+    pub(crate) fn snap(&mut self, rgb: [u8; 3]) {
+        self.from = rgb;
+        self.target = rgb;
+        self.current = rgb;
+        self.started_at = None;
+    }
+
+    pub(crate) fn step(&mut self, target: [u8; 3], now: Instant) -> ([u8; 3], bool) {
+        if target != self.target {
+            self.from = self.current;
+            self.target = target;
+            self.started_at = Some(now);
+        }
+        let Some(t0) = self.started_at else {
+            return (self.current, false);
+        };
+        let raw_t = (now.saturating_duration_since(t0).as_secs_f32() / ACCENT_TRANSITION_SECS)
+            .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - raw_t).powi(3);
+        self.current = mix_rgb(self.from, self.target, eased);
+        if raw_t >= 1.0 {
+            self.current = self.target;
+            self.started_at = None;
+        }
+        (self.current, self.started_at.is_some())
+    }
+}
 
 pub(crate) fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
@@ -77,6 +126,31 @@ mod tests {
         let img = ColorImage::new([3, 1], pixels);
         let accent = extract_dominant_accent(&img).expect("expected vibrant accent");
         assert!(accent[2] > accent[0], "expected cyan-blue dominant channel: {accent:?}");
+    }
+
+    #[test]
+    fn accent_transition_interpolates_smoothly_and_supports_mid_flight_retarget() {
+        let mut tr = AccentTransition::new([0, 0, 200]);
+        let t0 = Instant::now();
+        let (c0, anim0) = tr.step([200, 100, 0], t0);
+        assert!(anim0);
+        assert_eq!(c0, [0, 0, 200]);
+
+        let t_mid = t0 + std::time::Duration::from_millis(175);
+        let (cmid, anim_mid) = tr.step([200, 100, 0], t_mid);
+        assert!(anim_mid);
+        assert!(cmid[0] > 100 && cmid[0] < 200, "unexpected mid red: {cmid:?}");
+        assert!(cmid[2] < 100 && cmid[2] > 0, "unexpected mid blue: {cmid:?}");
+
+        // Retarget mid-flight starts smoothly from `cmid` instead of snapping
+        let (cretarg, anim_retarg) = tr.step([0, 200, 0], t_mid);
+        assert!(anim_retarg);
+        assert_eq!(cretarg, cmid);
+
+        let t_end = t_mid + std::time::Duration::from_millis(400);
+        let (cend, anim_end) = tr.step([0, 200, 0], t_end);
+        assert!(!anim_end);
+        assert_eq!(cend, [0, 200, 0]);
     }
 }
 

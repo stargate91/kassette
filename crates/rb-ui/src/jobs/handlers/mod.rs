@@ -109,19 +109,26 @@ fn handle_media(app: &mut KassetteApp, ctx: &egui::Context, msg: MediaJobMsg) {
                     let mut tids = Vec::with_capacity(entries.len());
                     for (idx, entry) in entries.iter().enumerate() {
                         if let Some(tid) = app.upsert_ytdlp_entry(entry) {
-                            if let Some(Some(bytes)) = thumbnails.get(idx)
-                                && let Ok(img) = image::load_from_memory(bytes)
-                            {
-                                let rgba = img.to_rgba8();
-                                let cimg = egui::ColorImage::from_rgba_unmultiplied(
-                                    [rgba.width() as usize, rgba.height() as usize],
-                                    rgba.as_raw(),
-                                );
-                                let dom = crate::color_utils::extract_dominant_accent(&cimg);
-                                let key = std::sync::Arc::new(crate::artwork_cache::ArtworkKey::Track(tid));
-                                let mut cache = app.artwork_cache.borrow_mut();
-                                cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
-                                cache.on_full_loaded(ctx, tid, Some(cimg));
+                            if let Some(Some(bytes)) = thumbnails.get(idx) {
+                                match image::load_from_memory(bytes) {
+                                    Ok(img) => {
+                                        let rgba = img.to_rgba8();
+                                        let cimg = egui::ColorImage::from_rgba_unmultiplied(
+                                            [rgba.width() as usize, rgba.height() as usize],
+                                            rgba.as_raw(),
+                                        );
+                                        let dom = crate::color_utils::extract_dominant_accent(&cimg);
+                                        let key = std::sync::Arc::new(
+                                            crate::artwork_cache::ArtworkKey::Track(tid),
+                                        );
+                                        let mut cache = app.artwork_cache.borrow_mut();
+                                        cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
+                                        cache.on_full_loaded(ctx, tid, Some(cimg));
+                                    }
+                                    Err(e) => {
+                                        warn!("Failed decoding YouTube thumbnail for {}: {e}", entry.url);
+                                    }
+                                }
                             }
                             tids.push(tid);
                         }
@@ -159,10 +166,44 @@ fn handle_media(app: &mut KassetteApp, ctx: &egui::Context, msg: MediaJobMsg) {
                 if app.pending_youtube_play == Some((track_id, gen_id)) {
                     app.pending_youtube_play = None;
                 }
+                if app.playback.playing_track_id == Some(track_id) {
+                    app.playback.playing_track_id = None;
+                    app.playback.playing_row_idx = None;
+                }
                 warn!("YouTube stream resolve failed: {e}");
                 app.log(format!("YouTube playback failed: {e}"));
             }
         },
+        MediaJobMsg::YoutubeClipsSaved {
+            saved_tracks,
+            errors,
+        } => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            let saved_n = saved_tracks.len();
+            if saved_n > 0 {
+                for t in saved_tracks {
+                    app.resolved_youtube.remove(&t.id);
+                    app.artwork_cache.borrow_mut().invalidate_track(&t);
+                    app.catalog.upsert_track(t, false);
+                }
+                app.catalog.rebuild_track_index();
+                app.invalidate_all_library_views();
+                app.views.insights.invalidate();
+                app.refresh_autoplaylists();
+                app.rebuild_visible_rows();
+            }
+            app.log(format!(
+                "Saved {saved_n} YouTube clip(s) permanently to library{}.",
+                if errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({} error(s))", errors.len())
+                }
+            ));
+            for e in errors.into_iter().take(5) {
+                app.log(format!("  [Save Clip] {e}"));
+            }
+        }
         MediaJobMsg::ToolsInstallProgress(status) => {
             app.modals.prefs.tools_install_status = Some(status);
         }

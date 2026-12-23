@@ -120,17 +120,28 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
                     entries.push(t);
                 }
                 let (num_str, kind) = split_first_token(rest);
-                if kind.to_ascii_uppercase().contains("AUDIO")
-                    && let Ok(num) = num_str.parse::<u32>()
-                    && let Some(ref f) = current_file
-                {
-                    current = Some(RawCueTrack {
-                        file: f.clone(),
-                        num,
-                        title: None,
-                        performer: None,
-                        index01_ms: None,
-                    });
+                if kind.to_ascii_uppercase().contains("AUDIO") {
+                    match num_str.parse::<u32>() {
+                        Ok(num) => match current_file {
+                            Some(ref f) => {
+                                current = Some(RawCueTrack {
+                                    file: f.clone(),
+                                    num,
+                                    title: None,
+                                    performer: None,
+                                    index01_ms: None,
+                                });
+                            }
+                            None => warn!(
+                                "Ignoring TRACK {num} before any FILE directive in CUE '{}'",
+                                cue_path.display()
+                            ),
+                        },
+                        Err(e) => warn!(
+                            "Ignoring invalid TRACK number '{num_str}' in CUE '{}': {e}",
+                            cue_path.display()
+                        ),
+                    }
                 }
             }
             "TITLE" => {
@@ -154,7 +165,14 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
                 if idx_str == "01"
                     && let Some(ref mut t) = current
                 {
-                    t.index01_ms = parse_cue_timestamp_ms(ts_str);
+                    match parse_cue_timestamp_ms(ts_str) {
+                        Some(ms) => t.index01_ms = Some(ms),
+                        None => warn!(
+                            "Invalid INDEX 01 timestamp '{ts_str}' for track {} in CUE '{}'",
+                            t.num,
+                            cue_path.display()
+                        ),
+                    }
                 }
             }
             _ => {}

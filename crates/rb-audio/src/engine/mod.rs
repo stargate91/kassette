@@ -1,5 +1,6 @@
 mod commands;
 mod crossfade;
+mod diag;
 mod opener;
 
 pub use crossfade::{TrackCrossfadeConfig, equal_power_gains};
@@ -14,6 +15,7 @@ use crate::{
 use commands::coalesce_commands;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, select};
 use crossfade::{CrossfadeMixer, CrossfadeStepOutcome, open_gapless_fallback};
+use diag::{DiagContext, PlaybackDiagTracker};
 use opener::TrackOpener;
 use rb_core::PlaybackState;
 use std::sync::Arc;
@@ -25,14 +27,19 @@ use tracing::{debug, error, warn};
 use crate::emit_audio_event as emit_event;
 
 fn trigger_flush(metrics: &SharedPlaybackMetrics) {
+    let t0 = Instant::now();
     let next = metrics.flush_req.fetch_add(1, Ordering::AcqRel) + 1;
-    let deadline = Instant::now() + Duration::from_millis(45);
+    let deadline = t0 + Duration::from_millis(45);
     while metrics.flush_ack.load(Ordering::Acquire) < next {
         if Instant::now() >= deadline {
-            debug!("Audio ringbuffer flush timed out after 45 ms");
-            break;
+            warn!("Audio ringbuffer flush timed out after 45 ms");
+            return;
         }
         thread::sleep(Duration::from_millis(1));
+    }
+    let elapsed_ms = t0.elapsed().as_millis();
+    if elapsed_ms >= 15 {
+        warn!("Audio ringbuffer flush took {elapsed_ms} ms");
     }
 }
 
@@ -56,6 +63,7 @@ struct DecoderLoopState {
     scrub_active_until: Option<Instant>,
     last_seek_at: Option<Instant>,
     pending_cmd: Option<AudioCommand>,
+    diag: PlaybackDiagTracker,
 }
 
 impl DecoderLoopState {
@@ -88,6 +96,34 @@ impl DecoderLoopState {
             scrub_active_until: None,
             last_seek_at: None,
             pending_cmd: None,
+            diag: PlaybackDiagTracker::default(),
+        }
+    }
+
+    fn current_buffered_samples(&self) -> usize {
+        self.producer
+            .as_ref()
+            .map(|p| RING_CAPACITY.saturating_sub(p.slots()))
+            .unwrap_or(0)
+    }
+
+    fn samples_to_ms(&self, samples: usize) -> u64 {
+        let ch = self.out_channels.max(1) as u64;
+        (samples as u64 * 1000) / (self.out_rate as u64 * ch).max(1)
+    }
+
+    fn diag_context(&self, buffered_samples: usize) -> DiagContext {
+        DiagContext {
+            is_ffmpeg: self.current.as_ref().is_some_and(|c| c.is_ffmpeg()),
+            src_rate: self.current.as_ref().map_or(0, |c| c.src_rate),
+            out_rate: self.out_rate,
+            output_mode: self.output_mode,
+            dsp_mask: self.dsp.active_mask(),
+            crossfade_active: self.crossfade.is_active(),
+            scrubbing: self
+                .scrub_active_until
+                .is_some_and(|until| Instant::now() < until),
+            buffered_ms: self.samples_to_ms(buffered_samples),
         }
     }
 
@@ -197,7 +233,8 @@ impl DecoderLoopState {
     /// Briefly waits for `SwapOutput` after requesting a WASAPI Exclusive rate switch so the
     /// initial 60 ms prefill writes directly to the new sample-rate stream without dropping samples.
     fn wait_for_swap_output(&mut self) -> bool {
-        let deadline = Instant::now() + Duration::from_millis(250);
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(250);
         loop {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 warn!(
@@ -213,6 +250,13 @@ impl DecoderLoopState {
                     out_channels,
                     mode,
                 }) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    if elapsed_ms >= 50 {
+                        warn!(
+                            "Audio output swap took {elapsed_ms} ms ({} Hz -> {out_rate} Hz, {mode:?})",
+                            self.out_rate
+                        );
+                    }
                     self.apply_swap_output(producer, out_rate, out_channels, mode);
                     return true;
                 }
@@ -298,6 +342,12 @@ impl DecoderLoopState {
                 self.metrics.reset_clock(start_ms);
                 self.current = Some(opened);
                 self.prefill_current(60);
+                let buffered = self.current_buffered_samples();
+                let diag_ctx = self.diag_context(buffered);
+                if let Some(ref cur) = self.current {
+                    self.diag
+                        .on_track_started(&cur.track, diag_ctx, &self.metrics);
+                }
                 let paused = self.opener.pending_paused;
                 self.opener.pending_paused = false;
                 self.metrics.set_state(if paused {
@@ -361,12 +411,18 @@ impl DecoderLoopState {
             .playing_uses_ffmpeg
             .store(opened.is_ffmpeg(), Ordering::Relaxed);
         self.current = Some(opened);
+        let diag_ctx = self.diag_context(buffered);
+        if let Some(ref cur) = self.current {
+            self.diag
+                .on_track_started(&cur.track, diag_ctx, &self.metrics);
+        }
         self.metrics.duration_ms.store(dur, Ordering::Relaxed);
         emit_event(&self.evt_tx, AudioEvent::TrackStarted(tid));
         debug!("Transitioned playback to track {}", tid.0);
     }
 
     fn stop_playback(&mut self) {
+        self.diag.on_track_ended("stopped", &self.metrics);
         self.current = None;
         self.next_queued = None;
         self.preloaded_next = None;
@@ -379,6 +435,7 @@ impl DecoderLoopState {
         self.metrics.source_bit_depth.store(0, Ordering::Relaxed);
         self.metrics.resampler_active.store(false, Ordering::Relaxed);
         self.metrics.playing_uses_ffmpeg.store(false, Ordering::Relaxed);
+        self.metrics.ring_buffered_ms.store(0, Ordering::Relaxed);
         self.metrics
             .active_rg_linear_bits
             .store(1.0_f32.to_bits(), Ordering::Relaxed);
@@ -586,8 +643,16 @@ impl DecoderLoopState {
             return;
         }
         let next_opened = self.preloaded_next.take().or_else(|| {
+            if self.next_queued.is_none() {
+                return None;
+            }
+            let t0 = Instant::now();
             match open_gapless_fallback(&mut self.next_queued, self.out_rate) {
-                Ok(opt) => opt,
+                Ok(opt) => {
+                    let ms = t0.elapsed().as_millis();
+                    warn!("Gapless preload miss: synchronously opened next track in {ms} ms");
+                    opt
+                }
                 Err(e) => {
                     error!("Failed to open next gapless track: {e}");
                     emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
@@ -599,9 +664,11 @@ impl DecoderLoopState {
             self.activate_next_track(opened);
             return;
         }
+        self.diag.on_track_ended("eof", &self.metrics);
         self.current = None;
         self.dsp.reset();
         self.metrics.set_state(PlaybackState::Stopped);
+        self.metrics.ring_buffered_ms.store(0, Ordering::Relaxed);
         self.metrics.reset_clock(0);
         self.metrics.playing_uses_ffmpeg.store(false, Ordering::Relaxed);
         self.metrics.clear_meters();
@@ -665,6 +732,7 @@ impl DecoderLoopState {
 
             if let Some(first) = first_cmd {
                 if self.handle_commands(first) {
+                    self.diag.on_track_ended("shutdown", &self.metrics);
                     break;
                 }
                 continue;
@@ -679,7 +747,7 @@ impl DecoderLoopState {
             if self.current.is_none() {
                 continue;
             }
-            let Some(ref producer) = self.producer else {
+            let Some(free_slots) = self.producer.as_ref().map(|p| p.slots()) else {
                 self.stop_playback();
                 continue;
             };
@@ -692,17 +760,34 @@ impl DecoderLoopState {
             let target_ms = if is_scrubbing { 220 } else { 800 };
             let wake_min = if is_scrubbing { 1024 } else { 2048 };
             let ch = self.out_channels.max(1);
-            let free = (producer.slots() / ch) * ch;
+            let free = (free_slots / ch) * ch;
             let target_buffered = ((self.out_rate as usize * ch * target_ms) / 1000)
                 .clamp(4096, RING_CAPACITY.saturating_sub(2048));
-            let buffered = RING_CAPACITY.saturating_sub(producer.slots());
+            let buffered = RING_CAPACITY.saturating_sub(free_slots);
+            let diag_ctx = self.diag_context(buffered);
+            let rem_ms = self.current.as_ref().map_or(0, |c| c.remaining_ms());
+            self.diag
+                .poll_rt_anomalies(&self.metrics, &self.evt_tx, diag_ctx);
+            self.diag
+                .record_buffer_level(&self.metrics, target_ms, rem_ms, diag_ctx);
+
             let headroom = ((target_buffered.saturating_sub(buffered).min(free)) / ch) * ch;
             if headroom < wake_min {
                 let wait_ms = if is_scrubbing { 8 } else { 20 };
+                let sleep_t0 = Instant::now();
                 match self.cmd_rx.recv_timeout(Duration::from_millis(wait_ms)) {
                     Ok(c) => self.pending_cmd = Some(c),
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                        self.diag.on_track_ended("disconnected", &self.metrics);
+                        break;
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        self.diag.record_wake_overshoot(
+                            sleep_t0.elapsed(),
+                            wait_ms,
+                            diag_ctx.buffered_ms,
+                        );
+                    }
                 }
                 continue;
             }
@@ -720,8 +805,17 @@ impl DecoderLoopState {
                 continue;
             };
             if cur.out_pending_pos >= cur.out_pending.len() {
+                let dec_t0 = Instant::now();
                 match cur.decode_more(self.out_channels, &mut self.dsp) {
-                    Ok(true) => {}
+                    Ok(true) => {
+                        let decoded_samples = cur.out_pending.len();
+                        self.diag.record_decode_duration(
+                            dec_t0.elapsed(),
+                            decoded_samples,
+                            &self.evt_tx,
+                            diag_ctx,
+                        );
+                    }
                     Ok(false) => {
                         let finished_id = cur.track.id;
                         self.handle_current_eof(finished_id);
@@ -731,19 +825,28 @@ impl DecoderLoopState {
                         error!("Playback decode error for {}: {e}", cur.track.path.display());
                         self.crossfade.cancel();
                         emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
+                        self.diag.on_track_ended("decode_error", &self.metrics);
                         self.current = None;
                         self.metrics.set_state(PlaybackState::Stopped);
+                        self.metrics.ring_buffered_ms.store(0, Ordering::Relaxed);
                         self.metrics.clear_meters();
                         continue;
                     }
                 }
             }
 
-            if let (Some(cur), Some(producer)) = (self.current.as_mut(), self.producer.as_mut())
-                && let Some(outcome) =
-                    self.crossfade
-                        .pump_step(cur, producer, self.out_channels, headroom, &self.evt_tx)
+            let xf_t0 = Instant::now();
+            let xf_outcome = if let (Some(cur), Some(producer)) =
+                (self.current.as_mut(), self.producer.as_mut())
             {
+                self.crossfade
+                    .pump_step(cur, producer, self.out_channels, headroom, &self.evt_tx)
+            } else {
+                None
+            };
+            if let Some(outcome) = xf_outcome {
+                self.diag
+                    .record_crossfade_duration(xf_t0.elapsed(), diag_ctx.buffered_ms);
                 match outcome {
                     CrossfadeStepOutcome::InProgress {
                         committed_samples,
@@ -773,8 +876,10 @@ impl DecoderLoopState {
                                 rel_pos_ms,
                             );
                         }
-                        let finished_id = cur.track.id;
-                        emit_event(&self.evt_tx, AudioEvent::TrackFinished(finished_id));
+                        if let Some(ref cur) = self.current {
+                            let finished_id = cur.track.id;
+                            emit_event(&self.evt_tx, AudioEvent::TrackFinished(finished_id));
+                        }
                         self.dsp = finished.next_dsp;
                         self.activate_next_track(finished.next);
                     }

@@ -1,5 +1,7 @@
 use crate::http::build_http_agent;
-use rb_core::tools::{find_existing_tool_binary, managed_tools_dir, platform_exe_name};
+use rb_core::tools::{
+    find_existing_shared_library, find_existing_tool_binary, managed_tools_dir, platform_exe_name,
+};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,12 +19,30 @@ const FFMPEG_WIN_LGPL_ZIP_URL: &str =
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip";
 const FFMPEG_LINUX_LGPL_TAR_URL: &str =
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-lgpl.tar.xz";
+const MPV_WIN_RELEASES_API: &str =
+    "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest";
+
+pub fn mpv_library_filenames() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &["libmpv-2.dll", "mpv-2.dll"]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &["libmpv.2.dylib", "libmpv.dylib"]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        &["libmpv.so.2", "libmpv.so"]
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ExternalToolStatus {
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
     pub ytdlp: Option<PathBuf>,
+    pub mpv_lib: Option<PathBuf>,
     pub tools_dir: PathBuf,
 }
 
@@ -31,8 +51,12 @@ impl ExternalToolStatus {
         self.ffmpeg.is_some() && self.ffprobe.is_some()
     }
 
+    pub fn has_mpv(&self) -> bool {
+        self.mpv_lib.is_some()
+    }
+
     pub fn has_all_media_tools(&self) -> bool {
-        self.has_ffmpeg_pair() && self.ytdlp.is_some()
+        self.has_ffmpeg_pair() && self.ytdlp.is_some() && self.has_mpv()
     }
 }
 
@@ -44,6 +68,7 @@ pub fn detect_external_tools(
         ffmpeg: find_existing_tool_binary("ffmpeg", None),
         ffprobe: find_existing_tool_binary("ffprobe", None),
         ytdlp: find_existing_tool_binary("yt-dlp", Some(ytdlp_configured)),
+        mpv_lib: find_existing_shared_library(mpv_library_filenames()),
         tools_dir: managed_tools_dir().unwrap_or_else(|| fallback_tools_dir.to_path_buf()),
     }
 }
@@ -219,11 +244,12 @@ fn install_ffmpeg(agent: &ureq::Agent, tools_dir: &Path) -> Result<(), String> {
     ext_res
 }
 
-/// Downloads and installs FFmpeg (LGPL build) and/or yt-dlp into `tools_dir`.
+/// Downloads and installs FFmpeg (LGPL build), yt-dlp, and/or libmpv into `tools_dir`.
 pub fn install_external_tools(
     tools_dir: &Path,
     need_ffmpeg: bool,
     need_ytdlp: bool,
+    need_mpv: bool,
     mut on_status: impl FnMut(&str),
 ) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(tools_dir)
@@ -243,7 +269,130 @@ pub fn install_external_tools(
         install_ffmpeg(&agent, tools_dir)?;
         installed.push("FFmpeg + FFprobe".to_string());
     }
+    if need_mpv {
+        on_status("Downloading libmpv...");
+        install_libmpv(&agent, tools_dir)?;
+        installed.push("libmpv".to_string());
+    }
     Ok(installed)
+}
+
+#[cfg(target_os = "windows")]
+fn find_7z_binary() -> Option<PathBuf> {
+    if let Some(p) = find_existing_tool_binary("7z", None) {
+        return Some(p);
+    }
+    for cand in [
+        r"C:\Program Files\7-Zip\7z.exe",
+        r"C:\Program Files (x86)\7-Zip\7z.exe",
+    ] {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn install_libmpv(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, String> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        assets: Vec<Asset>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Asset {
+        name: String,
+        browser_download_url: String,
+    }
+
+    let body: String = agent
+        .get(MPV_WIN_RELEASES_API)
+        .call()
+        .map_err(|e| format!("Failed querying libmpv release metadata: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed reading libmpv release JSON: {e}"))?;
+    let rel: Release =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid libmpv release JSON: {e}"))?;
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.starts_with("mpv-dev-x86_64-")
+                && !a.name.contains("-v3-")
+                && a.name.ends_with(".7z")
+        })
+        .or_else(|| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.starts_with("mpv-dev-x86_64") && a.name.ends_with(".7z"))
+        })
+        .ok_or_else(|| "No mpv-dev-x86_64 .7z asset found in latest release".to_string())?;
+
+    let archive_path = tools_dir.join("mpv-dev.7z");
+    if let Err(e) = download_url_to_file(
+        agent,
+        &asset.browser_download_url,
+        &archive_path,
+        250 * 1024 * 1024,
+    ) {
+        let _ = std::fs::remove_file(&archive_path);
+        return Err(e);
+    }
+
+    let extract_res = extract_libmpv_7z(&archive_path, tools_dir);
+    let _ = std::fs::remove_file(&archive_path);
+    extract_res?;
+
+    let dll = tools_dir.join("libmpv-2.dll");
+    if !dll.is_file() {
+        return Err("libmpv-2.dll was not produced after extraction".to_string());
+    }
+    Ok(dll)
+}
+
+#[cfg(target_os = "windows")]
+fn extract_libmpv_7z(archive: &Path, tools_dir: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if let Some(seven_z) = find_7z_binary() {
+        let out = Command::new(&seven_z)
+            .creation_flags(CREATE_NO_WINDOW)
+            .arg("e")
+            .arg(archive)
+            .arg(format!("-o{}", tools_dir.display()))
+            .args(["libmpv-2.dll", "-r", "-y"])
+            .output()
+            .map_err(|e| format!("Failed launching 7z.exe: {e}"))?;
+        if out.status.success() && tools_dir.join("libmpv-2.dll").is_file() {
+            return Ok(());
+        }
+    }
+
+    let out = Command::new("tar")
+        .creation_flags(CREATE_NO_WINDOW)
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(tools_dir)
+        .arg("--wildcards")
+        .arg("*libmpv-2.dll")
+        .output()
+        .map_err(|e| format!("Failed extracting mpv-dev.7z (install 7-Zip or place libmpv-2.dll in tools/): {e}"))?;
+    if !out.status.success() || !tools_dir.join("libmpv-2.dll").is_file() {
+        return Err(
+            "Could not extract libmpv-2.dll from .7z archive (install 7-Zip or copy libmpv-2.dll manually into the tools folder)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_libmpv(_agent: &ureq::Agent, _tools_dir: &Path) -> Result<PathBuf, String> {
+    Err("Install libmpv via your OS package manager (e.g. `apt install libmpv2` or `brew install mpv`).".to_string())
 }
 
 #[cfg(test)]

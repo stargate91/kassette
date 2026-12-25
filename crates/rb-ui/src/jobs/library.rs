@@ -1,27 +1,50 @@
-use super::{BgJobMsg, DbWriter, LibraryJobMsg};
+use super::{BgJobMsg, DbWriter, LibraryJobMsg, TaskProgressTracker};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rb_core::Track;
 use rb_library::LibraryDb;
 use rb_library::m3u::load_playlist_file;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+fn short_scan_name(path: &Path) -> String {
+    path.file_name()
+        .or_else(|| path.file_stem())
+        .and_then(|s| s.to_str())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| path.display().to_string())
+}
 
 pub(crate) fn spawn_directory_scan(
     db_path: PathBuf,
     db_writer: DbWriter,
     roots: Vec<PathBuf>,
+    progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-dir-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
-        let prepared = match LibraryDb::open(&db_path)
-            .and_then(|db| db.prepare_scan_directories(&roots))
-        {
+        let pg = progress.start(3, "Scanning", "Discovering files...");
+        let prepared = match LibraryDb::open(&db_path).and_then(|db| {
+            db.prepare_scan_directories_with_progress(&roots, &|done, total, path| {
+                let name = short_scan_name(path);
+                if total == 0 {
+                    pg.update(name, None, Some(format!("{done} found")));
+                } else {
+                    pg.update(
+                        name,
+                        Some(done as f32 / total.max(1) as f32),
+                        Some(format!("{done}/{total}")),
+                    );
+                }
+            })
+        }) {
             Ok(p) => p,
             Err(e) => {
                 send_bg(tx, LibraryJobMsg::ScanError(e.to_string()));
                 return;
             }
         };
+        pg.update("Saving tracks to database...", Some(0.99), None);
         match db_writer.exec_sync(move |db| {
             let (stats, _) = db.commit_prepared_scan(prepared)?;
             let tracks = db.load_all_tracks()?;
@@ -37,12 +60,25 @@ pub(crate) fn spawn_incremental_library_scan(
     db_path: PathBuf,
     db_writer: DbWriter,
     paths: Vec<PathBuf>,
+    progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-inc-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
-        let prepared = match LibraryDb::open(&db_path)
-            .and_then(|db| db.prepare_scan_library_paths_collecting_ids(&paths))
-        {
+        let pg = progress.start(2, "Updating", "Checking modified files...");
+        let prepared = match LibraryDb::open(&db_path).and_then(|db| {
+            db.prepare_scan_library_paths_with_progress(&paths, &|done, total, path| {
+                let name = short_scan_name(path);
+                if total == 0 {
+                    pg.update(name, None, Some(format!("{done} found")));
+                } else {
+                    pg.update(
+                        name,
+                        Some(done as f32 / total.max(1) as f32),
+                        Some(format!("{done}/{total}")),
+                    );
+                }
+            })
+        }) {
             Ok(p) => p,
             Err(e) => {
                 send_bg(
@@ -52,6 +88,7 @@ pub(crate) fn spawn_incremental_library_scan(
                 return;
             }
         };
+        pg.update("Saving updates...", Some(0.99), None);
         match db_writer.exec_sync(move |db| {
             let (_, ids) = db.commit_prepared_scan(prepared)?;
             db.load_tracks_by_ids(&ids)
@@ -72,6 +109,7 @@ pub(crate) fn spawn_import_paths(
     media_paths: Vec<PathBuf>,
     target_playlist_idx: Option<usize>,
     auto_play_first: bool,
+    progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     let label = media_paths
@@ -80,8 +118,10 @@ pub(crate) fn spawn_import_paths(
         .and_then(|s| s.to_str())
         .unwrap_or("Imported Files")
         .to_string();
+    let initial_label = label.clone();
 
     spawn_worker("rb-import-paths", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let pg = progress.start(3, "Importing", initial_label);
         let read_db = match LibraryDb::open(&db_path) {
             Ok(db) => db,
             Err(e) => {
@@ -110,7 +150,21 @@ pub(crate) fn spawn_import_paths(
                     let mut pl_ids = Vec::new();
                     let mut loaded_tracks = Vec::new();
                     if !local_paths.is_empty() {
-                        match read_db.prepare_scan_paths_collecting_ids(&local_paths) {
+                        match read_db.prepare_scan_paths_with_progress(
+                            &local_paths,
+                            &|done, total, path| {
+                                let name = short_scan_name(path);
+                                if total == 0 {
+                                    pg.update(name, None, Some(format!("{done} found")));
+                                } else {
+                                    pg.update(
+                                        name,
+                                        Some(done as f32 / total.max(1) as f32),
+                                        Some(format!("{done}/{total}")),
+                                    );
+                                }
+                            },
+                        ) {
                             Ok(prepared) => {
                                 match db_writer.exec_sync(move |db| {
                                     let (_, ids) = db.commit_prepared_scan(prepared)?;
@@ -213,8 +267,20 @@ pub(crate) fn spawn_import_paths(
             return;
         }
 
-        match read_db.prepare_scan_paths_collecting_ids(&media_paths) {
+        match read_db.prepare_scan_paths_with_progress(&media_paths, &|done, total, path| {
+            let name = short_scan_name(path);
+            if total == 0 {
+                pg.update(name, None, Some(format!("{done} found")));
+            } else {
+                pg.update(
+                    name,
+                    Some(done as f32 / total.max(1) as f32),
+                    Some(format!("{done}/{total}")),
+                );
+            }
+        }) {
             Ok(prepared) => {
+                pg.update("Saving imported tracks...", Some(0.99), None);
                 match db_writer.exec_sync(move |db| {
                     let (_, added_ids) = db.commit_prepared_scan(prepared)?;
                     let tracks = db.load_tracks_by_ids(&added_ids)?;

@@ -6,7 +6,9 @@ use rb_core::{AudioProperties, Track, TrackId};
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tracing::{info, warn};
 
 enum ScanItem {
@@ -33,34 +35,71 @@ impl LibraryDb {
     }
 
     pub fn prepare_scan_directories(&self, roots: &[PathBuf]) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_flag(roots, true, false)
+        self.prepare_scan_with_progress(roots, true, false, &|_, _, _| {})
+    }
+
+    pub fn prepare_scan_directories_with_progress(
+        &self,
+        roots: &[PathBuf],
+        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
+    ) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_progress(roots, true, false, on_progress)
     }
 
     pub fn prepare_scan_paths_collecting_ids(
         &self,
         paths: &[PathBuf],
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_flag(paths, false, true)
+        self.prepare_scan_with_progress(paths, false, true, &|_, _, _| {})
+    }
+
+    pub fn prepare_scan_paths_with_progress(
+        &self,
+        paths: &[PathBuf],
+        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
+    ) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_progress(paths, false, true, on_progress)
     }
 
     pub fn prepare_scan_library_paths_collecting_ids(
         &self,
         paths: &[PathBuf],
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_flag(paths, true, true)
+        self.prepare_scan_with_progress(paths, true, true, &|_, _, _| {})
     }
 
-    fn prepare_scan_with_flag(
+    pub fn prepare_scan_library_paths_with_progress(
+        &self,
+        paths: &[PathBuf],
+        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
+    ) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_progress(paths, true, true, on_progress)
+    }
+
+    fn prepare_scan_with_progress(
         &self,
         roots: &[PathBuf],
         in_library: bool,
         collect_ids: bool,
+        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
     ) -> Result<PreparedScan, LibraryError> {
         let mut audio_files = Vec::new();
         let mut cue_files = Vec::new();
+        let mut last_discover_emit = Instant::now() - Duration::from_secs(1);
 
         for root in roots {
-            collect_files(root, &mut audio_files, &mut cue_files);
+            on_progress(audio_files.len(), 0, root);
+            collect_files_with_progress(
+                root,
+                &mut audio_files,
+                &mut cue_files,
+                &mut |count, cur_path| {
+                    if last_discover_emit.elapsed() >= Duration::from_millis(60) {
+                        last_discover_emit = Instant::now();
+                        on_progress(count, 0, cur_path);
+                    }
+                },
+            );
         }
 
         let mut stats = ScanStats {
@@ -134,30 +173,61 @@ impl LibraryDb {
             }
         }
 
+        let total_files = audio_files.len();
+        let scanned_done = AtomicUsize::new(0);
+        let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
+        let emit_progress = |done: usize, p: &Path| {
+            if done == total_files
+                || last_emit
+                    .try_lock()
+                    .ok()
+                    .is_some_and(|mut t| {
+                        if t.elapsed() >= Duration::from_millis(60) {
+                            *t = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+            {
+                on_progress(done, total_files, p);
+            }
+        };
+
         let scan_items: Vec<ScanItem> = audio_files
             .par_iter()
             .map(|p| {
-                if cue_backed_paths.contains(p) {
-                    return ScanItem::Skipped(None);
-                }
-                let key = p.to_string_lossy();
-                if let Ok(meta) = std::fs::metadata(p) {
-                    let sz = meta.len();
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    if let Some(&(existing_id, ex_sz, ex_mtime)) = existing.get(key.as_ref())
-                        && (ex_sz, ex_mtime) == (sz, mtime)
-                    {
-                        return ScanItem::Skipped(
-                            collect_ids.then(|| (key.into_owned(), 0, TrackId(existing_id))),
-                        );
+                let item = if cue_backed_paths.contains(p) {
+                    ScanItem::Skipped(None)
+                } else {
+                    let key = p.to_string_lossy();
+                    let mut skipped_existing = None;
+                    if let Ok(meta) = std::fs::metadata(p) {
+                        let sz = meta.len();
+                        let mtime = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        if let Some(&(existing_id, ex_sz, ex_mtime)) = existing.get(key.as_ref())
+                            && (ex_sz, ex_mtime) == (sz, mtime)
+                        {
+                            skipped_existing = Some(ScanItem::Skipped(
+                                collect_ids.then(|| (key.into_owned(), 0, TrackId(existing_id))),
+                            ));
+                        }
                     }
-                }
-                ScanItem::Parsed(read_track_metadata(p).map_err(|e| format!("{}: {e}", p.display())))
+                    match skipped_existing {
+                        Some(s) => s,
+                        None => ScanItem::Parsed(
+                            read_track_metadata(p).map_err(|e| format!("{}: {e}", p.display())),
+                        ),
+                    }
+                };
+                let done = scanned_done.fetch_add(1, Ordering::Relaxed) + 1;
+                emit_progress(done, p);
+                item
             })
             .collect();
 
@@ -302,7 +372,12 @@ impl LibraryDb {
     }
 }
 
-fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) {
+fn collect_files_with_progress(
+    dir: &Path,
+    audio: &mut Vec<PathBuf>,
+    cues: &mut Vec<PathBuf>,
+    on_found: &mut dyn FnMut(usize, &Path),
+) {
     if dir.is_file() {
         if dir
             .extension()
@@ -312,6 +387,7 @@ fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) 
             cues.push(dir.to_path_buf());
         } else if is_audio_file(dir) {
             audio.push(dir.to_path_buf());
+            on_found(audio.len(), dir);
         }
         return;
     }
@@ -339,7 +415,7 @@ fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) 
             }
         };
         if is_dir {
-            collect_files(&path, audio, cues);
+            collect_files_with_progress(&path, audio, cues, on_found);
         } else if path
             .extension()
             .and_then(|e| e.to_str())
@@ -347,7 +423,8 @@ fn collect_files(dir: &Path, audio: &mut Vec<PathBuf>, cues: &mut Vec<PathBuf>) 
         {
             cues.push(path);
         } else if is_audio_file(&path) {
-            audio.push(path);
+            audio.push(path.clone());
+            on_found(audio.len(), &path);
         }
     }
 }

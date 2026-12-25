@@ -155,13 +155,10 @@ pub(crate) fn handle_modals_and_dialogs(
 
     draw_lastfm_popover(app, ctx, tokens);
 
-    if let Some((url, title)) = show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
+    if let Some((url, title, action)) =
+        show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
     {
-        if rb_services::ytdlp::is_youtube_url(&url) {
-            app.add_youtube_url(&url, true);
-        } else {
-            app.add_or_insert_stream_track(&url, title.as_deref(), true);
-        }
+        app.execute_open_url_action(&url, title.as_deref(), action);
     }
 
     if let Some(abx_act) = show_abx_window(
@@ -173,6 +170,7 @@ pub(crate) fn handle_modals_and_dialogs(
     ) {
         match abx_act {
             AbxAction::PlaySlot { track, seek_ms } => {
+                app.mpv.stop();
                 app.playback.abx_playback_active = true;
                 let rg = app.playback.linear_gain_for(&track);
                 app.audio.send(AudioCommand::QueueNext(None));

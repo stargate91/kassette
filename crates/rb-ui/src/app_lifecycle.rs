@@ -89,6 +89,7 @@ impl KassetteApp {
         let mut db = LibraryDb::open(&db_path).expect("failed to open library database");
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
         let os_media = OsMediaControls::new(cc);
+        let os_drop = crate::os_drop::OsDropController::attach(cc);
         let tray = SystemTray::new();
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
@@ -111,6 +112,12 @@ impl KassetteApp {
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         p.audio_cfg.send_all(&audio);
 
+        let gl_get_proc_address = cc.get_proc_address.clone();
+        let mpv = crate::mpv::MpvPlayer::try_new(
+            cc.egui_ctx.clone(),
+            gl_get_proc_address.clone(),
+            &p.ytdlp.ytdlp_path,
+        );
         let tracks = db
             .load_all_tracks()
             .expect("failed to load library tracks from SQLite database");
@@ -189,6 +196,8 @@ impl KassetteApp {
                 p.artist_grid_sort,
                 p.library_view_mode,
             ),
+            os_drop,
+            os_drop_frame: crate::os_drop::OsDropFrame::default(),
             os_drop_consumed: false,
             facets: FacetState::new(p.facet_patterns),
             shortcuts: p.shortcuts,
@@ -229,6 +238,8 @@ impl KassetteApp {
             lyrics: LyricsState::new(p.lyrics_backdrop),
             visualizers: VisualizerState::new(p.spectrum_style, p.vu_meter_style),
             video_player: crate::video_player::VideoPlayerState::default(),
+            mpv,
+            gl_get_proc_address,
             mini_deck: MiniDeckState::default(),
             tag_draft: None,
             modals: ModalState::default(),
@@ -239,6 +250,7 @@ impl KassetteApp {
             bg_rx,
             scanning: false,
             active_bg_jobs: 0,
+            job_progress: crate::jobs::TaskProgressTracker::new(cc.egui_ctx.clone()),
             converter_progress: None,
             db_writer: Some(db_writer),
             db_writer_join: Some(db_writer_join),
@@ -248,6 +260,8 @@ impl KassetteApp {
             ytdlp: p.ytdlp,
             resolved_youtube: std::collections::HashMap::new(),
             pending_youtube_play: None,
+            pending_download_play: None,
+            active_yt_cache_ids: std::collections::HashSet::new(),
             youtube_resolve_gen: 0,
             scrobble_tracker: ScrobbleTracker::default(),
             scrobble_tx: Some(scrobble_tx),

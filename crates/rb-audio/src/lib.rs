@@ -38,7 +38,6 @@ pub const SCOPE_SAMPLES: usize = 128;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use engine::decoder_loop;
 use output::{InitOutputInfo, output_manager_loop};
-pub(crate) use platform::boost_audio_thread_priority;
 use rb_core::{Track, TrackId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -116,6 +115,7 @@ pub enum AudioEvent {
     TrackFinished(TrackId),
     StreamMetadata { track_id: TrackId, title: String },
     OutputDeviceChanged(String),
+    PlaybackDiag(String),
     Error(String),
 }
 

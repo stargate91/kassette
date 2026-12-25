@@ -5,13 +5,14 @@ use rb_core::Track;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use tracing::{error, warn};
+use std::time::Instant;
+use tracing::{debug, error, warn};
 
 pub(crate) type OpenResultMsg = (u64, u32, Result<OpenedDecoder, AudioError>);
 type OpenReq = (u64, Track, f32, u32);
 
 fn spawn_open_worker(
-    name: &str,
+    name: &'static str,
     latest_gen: Arc<AtomicU64>,
 ) -> (Sender<OpenReq>, Receiver<OpenResultMsg>) {
     let (res_tx, res_rx) = unbounded::<OpenResultMsg>();
@@ -21,7 +22,22 @@ fn spawn_open_worker(
             if latest_gen.load(Ordering::Acquire) != gen_id {
                 continue;
             }
+            let is_stream = track.is_stream();
+            let label = track
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| track.path.display().to_string());
+            let t0 = Instant::now();
             let res = OpenedDecoder::open(track, rg, target_rate);
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            let slow_thresh = if is_stream { 2_000 } else { 200 };
+            if elapsed_ms >= slow_thresh {
+                warn!("{name} slow open ({elapsed_ms} ms) for {label}");
+            } else {
+                debug!("{name} opened {label} in {elapsed_ms} ms");
+            }
             if res_tx.send((gen_id, target_rate, res)).is_err() {
                 break;
             }

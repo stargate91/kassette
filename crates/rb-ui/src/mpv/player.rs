@@ -1,0 +1,566 @@
+use super::ffi::{
+    MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR, MPV_END_FILE_REASON_QUIT,
+    MPV_END_FILE_REASON_STOP, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE,
+    MPV_EVENT_NONE, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN, MPV_EVENT_START_FILE,
+    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_STRING, MpvApi, mpv_event,
+    mpv_event_end_file, mpv_event_log_message, mpv_event_property, mpv_handle,
+};
+use super::gl_renderer::{GlGetProcAddress, MpvGlRenderer};
+use eframe::egui::{self, Vec2};
+use rb_core::{PlaybackState, TrackId};
+use rb_services::tools_install::mpv_library_filenames;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::{Arc, Mutex};
+use tracing::{debug, error, info, warn};
+
+const PROP_TIME_POS: u64 = 1;
+const PROP_DURATION: u64 = 2;
+const PROP_PAUSE: u64 = 3;
+const PROP_VIDEO_W: u64 = 4;
+const PROP_VIDEO_H: u64 = 5;
+const PROP_MEDIA_TITLE: u64 = 6;
+
+unsafe extern "C" fn on_mpv_wakeup(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let egui_ctx = unsafe { &*(ctx.cast::<egui::Context>()) };
+    egui_ctx.request_repaint();
+}
+
+#[derive(Default)]
+pub(crate) struct MpvPollOutcome {
+    pub(crate) track_finished: Option<TrackId>,
+    pub(crate) stream_titles: Vec<(TrackId, String)>,
+    pub(crate) errors: Vec<String>,
+}
+
+pub(crate) struct MpvPlayer {
+    api: Option<Arc<MpvApi>>,
+    handle: *mut mpv_handle,
+    wakeup_ctx_box: Option<Box<egui::Context>>,
+    renderer: Option<Arc<Mutex<MpvGlRenderer>>>,
+
+    active_track_id: Option<TrackId>,
+    state: PlaybackState,
+    position_ms: u64,
+    duration_ms: u64,
+    video_size: [u32; 2],
+    ui_frame_seq: u64,
+}
+
+impl MpvPlayer {
+    pub(crate) fn try_new(
+        egui_ctx: egui::Context,
+        get_proc_address: Option<GlGetProcAddress>,
+        ytdlp_configured: &str,
+    ) -> Self {
+        let names = mpv_library_filenames();
+        let api_res = match rb_core::tools::find_existing_shared_library(names) {
+            Some(path) => MpvApi::load_from_path(&path).map(|api| (api, Some(path))),
+            None => MpvApi::load_default(names).map(|api| (api, None)),
+        };
+        let (api, loaded_path) = match api_res {
+            Ok(pair) => (Arc::new(pair.0), pair.1),
+            Err(err) => {
+                info!("libmpv unavailable ({err}); video/YouTube will use fallback until installed");
+                return Self::unavailable();
+            }
+        };
+
+        let handle = unsafe { (api.create)() };
+        if handle.is_null() {
+            warn!("mpv_create returned null");
+            return Self::unavailable();
+        }
+
+        let mut wakeup_box = Box::new(egui_ctx.clone());
+        let init_res = (|| -> Result<(), String> {
+            api.set_option(handle, "vo", "libmpv")?;
+            api.set_option(handle, "hwdec", "auto-safe")?;
+            api.set_option(handle, "keep-open", "no")?;
+            api.set_option(handle, "idle", "yes")?;
+            api.set_option(handle, "ytdl", "yes")?;
+            api.set_option(handle, "audio-client-name", "Kassette")?;
+            api.set_option(handle, "cache", "yes")?;
+            api.set_option(handle, "demuxer-max-bytes", "67108864")?;
+            api.set_option(handle, "demuxer-max-back-bytes", "16777216")?;
+            #[cfg(target_os = "windows")]
+            {
+                let _ = api.set_option(handle, "ao", "wasapi");
+            }
+            if let Some(ytdlp_bin) =
+                rb_core::tools::find_existing_tool_binary("yt-dlp", Some(ytdlp_configured))
+            {
+                let escaped = ytdlp_bin.to_string_lossy().replace('\\', "/");
+                let _ = api.set_option(
+                    handle,
+                    "script-opts",
+                    &format!("ytdl_hook-ytdl_path={escaped}"),
+                );
+            }
+
+            let rc = unsafe { (api.initialize)(handle) };
+            if rc < 0 {
+                return Err(format!("mpv_initialize failed: {}", api.error_text(rc)));
+            }
+
+            let warn_c = c"warn";
+            unsafe {
+                (api.request_log_messages)(handle, warn_c.as_ptr());
+                (api.set_wakeup_callback)(
+                    handle,
+                    Some(on_mpv_wakeup),
+                    (&mut *wakeup_box as *mut egui::Context).cast::<c_void>(),
+                );
+            }
+
+            for (uid, prop, fmt) in [
+                (PROP_TIME_POS, c"time-pos", MPV_FORMAT_DOUBLE),
+                (PROP_DURATION, c"duration", MPV_FORMAT_DOUBLE),
+                (PROP_PAUSE, c"pause", MPV_FORMAT_FLAG),
+                (PROP_VIDEO_W, c"video-params/w", MPV_FORMAT_INT64),
+                (PROP_VIDEO_H, c"video-params/h", MPV_FORMAT_INT64),
+                (PROP_MEDIA_TITLE, c"media-title", MPV_FORMAT_STRING),
+            ] {
+                let rc = unsafe { (api.observe_property)(handle, uid, prop.as_ptr(), fmt) };
+                if rc < 0 {
+                    warn!(
+                        "mpv_observe_property({:?}) failed: {}",
+                        prop,
+                        api.error_text(rc)
+                    );
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = init_res {
+            unsafe { (api.terminate_destroy)(handle) };
+            warn!("libmpv init failed ({err})");
+            return Self::unavailable();
+        }
+
+        if let Some(p) = loaded_path {
+            info!("libmpv initialized from {}", p.display());
+        } else {
+            info!("libmpv initialized from system library");
+        }
+
+        let renderer = Arc::new(Mutex::new(MpvGlRenderer::new(
+            Arc::clone(&api),
+            handle,
+            get_proc_address,
+            egui_ctx,
+        )));
+
+        Self {
+            api: Some(api),
+            handle,
+            wakeup_ctx_box: Some(wakeup_box),
+            renderer: Some(renderer),
+            active_track_id: None,
+            state: PlaybackState::Stopped,
+            position_ms: 0,
+            duration_ms: 0,
+            video_size: [0, 0],
+            ui_frame_seq: 0,
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self {
+            api: None,
+            handle: std::ptr::null_mut(),
+            wakeup_ctx_box: None,
+            renderer: None,
+            active_track_id: None,
+            state: PlaybackState::Stopped,
+            position_ms: 0,
+            duration_ms: 0,
+            video_size: [0, 0],
+            ui_frame_seq: 0,
+        }
+    }
+
+    pub(crate) fn is_available(&self) -> bool {
+        self.api.is_some() && !self.handle.is_null()
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active_track_id.is_some() && self.state != PlaybackState::Stopped
+    }
+
+    pub(crate) fn state(&self) -> PlaybackState {
+        self.state
+    }
+
+    pub(crate) fn position_ms(&self) -> u64 {
+        self.position_ms
+    }
+
+    pub(crate) fn duration_ms(&self) -> u64 {
+        self.duration_ms
+    }
+
+    pub(crate) fn has_video(&self) -> bool {
+        self.is_active() && self.video_size[0] > 0 && self.video_size[1] > 0
+    }
+
+    pub(crate) fn play(
+        &mut self,
+        tid: TrackId,
+        source: &str,
+        external_audio: Option<&str>,
+        duration_hint_ms: u64,
+        volume: f32,
+        muted: bool,
+        ytdl_format: &str,
+        cookies_from_browser: &str,
+    ) -> Result<(), String> {
+        let Some(ref api) = self.api else {
+            return Err("libmpv unavailable".to_string());
+        };
+        if self.handle.is_null() {
+            return Err("libmpv handle closed".to_string());
+        }
+        let _ = api.set_prop_str(self.handle, "ytdl-format", ytdl_format);
+        let mut raw_parts: Vec<String> = Vec::new();
+        if let Some(rt) = rb_services::ytdlp::detect_ytdlp_js_runtime() {
+            raw_parts.push(format!("js-runtimes={rt}"));
+            raw_parts.push("remote-components=ejs:github".to_string());
+        }
+        let browser = cookies_from_browser.trim();
+        if !browser.is_empty() {
+            raw_parts.push(format!("cookies-from-browser={browser}"));
+        }
+        let raw_opts = raw_parts.join(",");
+        if let Err(e) = api.set_prop_str(self.handle, "ytdl-raw-options", &raw_opts) {
+            debug!("mpv ytdl-raw-options set failed: {e}");
+        }
+        let audio_items: Vec<&str> = external_audio.into_iter().collect();
+        if let Err(e) = api.set_prop_str_list(self.handle, "audio-files", &audio_items) {
+            warn!("mpv audio-files set failed: {e}");
+        }
+        self.set_volume(volume, muted);
+        let _ = api.set_prop_flag(self.handle, "pause", false);
+
+        self.active_track_id = Some(tid);
+        self.state = PlaybackState::Playing;
+        self.position_ms = 0;
+        self.duration_ms = duration_hint_ms;
+        self.video_size = [0, 0];
+        if let Some(ref r) = self.renderer
+            && let Ok(guard) = r.lock()
+        {
+            guard.mark_dirty();
+        }
+
+        api.command_args(self.handle, &["loadfile", source, "replace"])?;
+        info!("libmpv loading track #{}: {}", tid.0, source);
+        Ok(())
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(ref api) = self.api
+            && !self.handle.is_null()
+            && self.active_track_id.is_some()
+        {
+            let _ = api.command_args(self.handle, &["stop"]);
+        }
+        self.active_track_id = None;
+        self.state = PlaybackState::Stopped;
+        self.position_ms = 0;
+        self.duration_ms = 0;
+        self.video_size = [0, 0];
+    }
+
+    pub(crate) fn set_paused(&mut self, paused: bool) {
+        let Some(ref api) = self.api else {
+            return;
+        };
+        if self.handle.is_null() || self.active_track_id.is_none() {
+            return;
+        }
+        if let Err(e) = api.set_prop_flag(self.handle, "pause", paused) {
+            warn!("libmpv pause({paused}) failed: {e}");
+        } else {
+            self.state = if paused {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Playing
+            };
+        }
+    }
+
+    pub(crate) fn toggle_pause(&mut self) {
+        let next = self.state == PlaybackState::Playing;
+        self.set_paused(next);
+    }
+
+    pub(crate) fn seek_ms(&mut self, ms: u64) {
+        let Some(ref api) = self.api else {
+            return;
+        };
+        if self.handle.is_null() || self.active_track_id.is_none() {
+            return;
+        }
+        let secs = format!("{:.3}", ms as f64 / 1000.0);
+        if let Err(e) = api.command_args(self.handle, &["seek", &secs, "absolute"]) {
+            warn!("libmpv seek({ms} ms) failed: {e}");
+        } else {
+            self.position_ms = ms;
+        }
+    }
+
+    pub(crate) fn set_volume(&self, volume: f32, muted: bool) {
+        let Some(ref api) = self.api else {
+            return;
+        };
+        if self.handle.is_null() {
+            return;
+        }
+        let pct = (volume.clamp(0.0, 1.0) * 100.0) as f64;
+        let _ = api.set_prop_f64(self.handle, "volume", pct);
+        let _ = api.set_prop_flag(self.handle, "mute", muted);
+    }
+
+    pub(crate) fn prepare_frame(&mut self, frame: &mut eframe::Frame) {
+        self.ui_frame_seq = self.ui_frame_seq.wrapping_add(1);
+        if let Some(ref renderer) = self.renderer
+            && self.is_active()
+            && let Ok(mut guard) = renderer.lock()
+        {
+            guard.ensure_registered_texture(frame);
+        }
+    }
+
+    pub(crate) fn ensure_gl_init_callback(&self) -> Option<egui::PaintCallback> {
+        let renderer = self.renderer.as_ref()?;
+        if renderer.lock().ok()?.is_render_ctx_ready() {
+            return None;
+        }
+        let renderer_arc = Arc::clone(renderer);
+        Some(egui::PaintCallback {
+            rect: egui::Rect::NOTHING,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, _painter| {
+                if let Ok(mut guard) = renderer_arc.lock() {
+                    guard.init_render_context();
+                }
+            })),
+        })
+    }
+
+    pub(crate) fn paint_stage_resources(
+        &self,
+    ) -> Option<(egui::TextureId, Vec2, egui::PaintCallback)> {
+        if !self.has_video() {
+            return None;
+        }
+        let renderer = self.renderer.as_ref()?;
+        let tex_id = renderer.lock().ok()?.tex_id?;
+        let native_sz = Vec2::new(self.video_size[0] as f32, self.video_size[1] as f32);
+        let target_w = (self.video_size[0] as i32).clamp(2, 2560);
+        let target_h = (self.video_size[1] as i32).clamp(2, 1440);
+        let renderer_arc = Arc::clone(renderer);
+        let ui_seq = self.ui_frame_seq;
+        let cb = egui::PaintCallback {
+            rect: egui::Rect::NOTHING,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                if let Ok(mut guard) = renderer_arc.lock() {
+                    guard.render_if_needed(painter, target_w, target_h, ui_seq);
+                }
+            })),
+        };
+        Some((tex_id, native_sz, cb))
+    }
+
+    pub(crate) fn poll_events(&mut self) -> MpvPollOutcome {
+        let mut out = MpvPollOutcome::default();
+        let Some(ref api) = self.api else {
+            return out;
+        };
+        if self.handle.is_null() {
+            return out;
+        }
+
+        loop {
+            let ev_ptr = unsafe { (api.wait_event)(self.handle, 0.0) };
+            if ev_ptr.is_null() {
+                break;
+            }
+            let ev: &mpv_event = unsafe { &*ev_ptr };
+            match ev.event_id {
+                MPV_EVENT_NONE => break,
+                MPV_EVENT_SHUTDOWN => {
+                    self.active_track_id = None;
+                    self.state = PlaybackState::Stopped;
+                    break;
+                }
+                MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
+                    let msg = unsafe { &*(ev.data.cast::<mpv_event_log_message>()) };
+                    let prefix = unsafe { CStr::from_ptr(msg.prefix) }.to_string_lossy();
+                    let level = unsafe { CStr::from_ptr(msg.level) }.to_string_lossy();
+                    let text = unsafe { CStr::from_ptr(msg.text) }.to_string_lossy();
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        if level == "fatal" || level == "error" {
+                            error!("libmpv [{prefix}]: {trimmed}");
+                        } else if level == "warn" {
+                            warn!("libmpv [{prefix}]: {trimmed}");
+                        } else {
+                            debug!("libmpv [{prefix}]: {trimmed}");
+                        }
+                    }
+                }
+                MPV_EVENT_START_FILE => {
+                    debug!("libmpv start file");
+                }
+                MPV_EVENT_FILE_LOADED => {
+                    debug!("libmpv file loaded");
+                }
+                MPV_EVENT_END_FILE if !ev.data.is_null() => {
+                    let end = unsafe { &*(ev.data.cast::<mpv_event_end_file>()) };
+                    let finished_tid = self.active_track_id;
+                    match end.reason {
+                        MPV_END_FILE_REASON_EOF => {
+                            self.active_track_id = None;
+                            self.state = PlaybackState::Stopped;
+                            self.position_ms = 0;
+                            self.video_size = [0, 0];
+                            out.track_finished = finished_tid;
+                        }
+                        MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT => {}
+                        MPV_END_FILE_REASON_ERROR => {
+                            let err = api.error_text(end.error);
+                            self.active_track_id = None;
+                            self.state = PlaybackState::Stopped;
+                            self.video_size = [0, 0];
+                            out.errors.push(format!("libmpv playback error: {err}"));
+                        }
+                        other => {
+                            debug!("libmpv end_file reason={other}");
+                        }
+                    }
+                }
+                MPV_EVENT_PROPERTY_CHANGE if !ev.data.is_null() => {
+                    let prop = unsafe { &*(ev.data.cast::<mpv_event_property>()) };
+                    match ev.reply_userdata {
+                        PROP_TIME_POS if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
+                            let secs = unsafe { *(prop.data.cast::<f64>()) };
+                            if secs.is_finite() && secs >= 0.0 {
+                                self.position_ms = (secs * 1000.0).round() as u64;
+                            }
+                        }
+                        PROP_DURATION if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
+                            let secs = unsafe { *(prop.data.cast::<f64>()) };
+                            if secs.is_finite() && secs > 0.0 {
+                                self.duration_ms = (secs * 1000.0).round() as u64;
+                            }
+                        }
+                        PROP_PAUSE if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
+                            let paused = unsafe { *(prop.data.cast::<c_int>()) } != 0;
+                            if self.active_track_id.is_some() {
+                                self.state = if paused {
+                                    PlaybackState::Paused
+                                } else {
+                                    PlaybackState::Playing
+                                };
+                            }
+                        }
+                        PROP_VIDEO_W if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() => {
+                            let w = unsafe { *(prop.data.cast::<i64>()) };
+                            if w > 0 {
+                                self.video_size[0] = w as u32;
+                            }
+                        }
+                        PROP_VIDEO_H if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() => {
+                            let h = unsafe { *(prop.data.cast::<i64>()) };
+                            if h > 0 {
+                                self.video_size[1] = h as u32;
+                            }
+                        }
+                        PROP_MEDIA_TITLE
+                            if prop.format == MPV_FORMAT_STRING && !prop.data.is_null() =>
+                        {
+                            let ptr = unsafe { *(prop.data.cast::<*const c_char>()) };
+                            if !ptr.is_null()
+                                && let Some(tid) = self.active_track_id
+                            {
+                                let title =
+                                    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().trim().to_string();
+                                if !title.is_empty() && !title.starts_with("http") {
+                                    out.stream_titles.push((tid, title));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub(crate) fn shutdown(&mut self, gl: Option<&glow::Context>) {
+        if let Some(ref renderer) = self.renderer
+            && let Ok(mut guard) = renderer.lock()
+        {
+            guard.destroy(gl);
+        }
+        self.renderer = None;
+        if let Some(ref api) = self.api
+            && !self.handle.is_null()
+        {
+            unsafe {
+                (api.set_wakeup_callback)(self.handle, None, std::ptr::null_mut());
+                (api.terminate_destroy)(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+        self.wakeup_ctx_box = None;
+        self.active_track_id = None;
+        self.state = PlaybackState::Stopped;
+    }
+}
+
+impl Drop for MpvPlayer {
+    fn drop(&mut self) {
+        self.shutdown(None);
+    }
+}
+
+/// Maps Kassette's `YtdlpVideoQuality` bounds to an `mpv` `ytdl-format` string.
+pub(crate) fn mpv_ytdl_format_for_bounds(max_w: u32, max_h: u32) -> String {
+    format!(
+        "bv*[width<={max_w}][height<={max_h}][vcodec!*=av01]+ba/b[height<={max_h}]/bv*[vcodec!*=av01]+ba/b"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mpv_ytdl_format_bounds_match_expected_selector() {
+        assert_eq!(
+            mpv_ytdl_format_for_bounds(1920, 1080),
+            "bv*[width<=1920][height<=1080][vcodec!*=av01]+ba/b[height<=1080]/bv*[vcodec!*=av01]+ba/b"
+        );
+    }
+
+    #[test]
+    fn unavailable_mpv_player_reports_stopped_and_ignores_commands_safely() {
+        let mut mpv = MpvPlayer::unavailable();
+        assert!(!mpv.is_available());
+        assert!(!mpv.is_active());
+        assert!(!mpv.has_video());
+        assert_eq!(mpv.state(), PlaybackState::Stopped);
+        mpv.set_paused(true);
+        mpv.seek_ms(5000);
+        mpv.set_volume(0.5, false);
+        mpv.stop();
+        assert_eq!(mpv.poll_events().track_finished, None);
+    }
+}

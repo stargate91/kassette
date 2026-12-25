@@ -186,20 +186,39 @@ impl ToolActions {
             app.trigger_fetch_artist_art(artist, false);
         }
         if let Some(tids) = self.save_youtube_clips {
-            let yt_ids: Vec<TrackId> = tids
-                .into_iter()
-                .filter(|tid| {
-                    app.get_track(*tid).is_some_and(|t| {
-                        rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy())
-                    })
-                })
+            let tracks: Vec<rb_core::Track> = tids
+                .iter()
+                .filter_map(|tid| app.get_track(*tid).cloned())
+                .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
                 .collect();
-            if !yt_ids.is_empty() {
-                app.modals.pending_save_clips_ids = yt_ids;
-                crate::file_dialogs::spawn_pick_folder(
-                    crate::file_dialogs::FileDialogTarget::SaveYoutubeClips,
-                    app.bg_tx.clone(),
-                );
+            if !tracks.is_empty() {
+                if let Some(dest_dir) = app.ytdlp.effective_download_dir()
+                    && let Some(writer) = app.db_writer.clone()
+                {
+                    app.active_bg_jobs += 1;
+                    app.log(format!(
+                        "Saving {} YouTube clip(s) permanently to {}...",
+                        tracks.len(),
+                        dest_dir.display()
+                    ));
+                    crate::jobs::spawn_save_youtube_clips(
+                        app.ytdlp.clone(),
+                        app.yt_cache_dir(),
+                        writer,
+                        tracks,
+                        dest_dir,
+                        true,
+                        None,
+                        std::sync::Arc::clone(&app.job_progress),
+                        app.bg_tx.clone(),
+                    );
+                } else {
+                    app.modals.pending_save_clips_ids = tracks.into_iter().map(|t| t.id).collect();
+                    crate::file_dialogs::spawn_pick_folder(
+                        crate::file_dialogs::FileDialogTarget::SaveYoutubeClips,
+                        app.bg_tx.clone(),
+                    );
+                }
             }
         }
     }

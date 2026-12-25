@@ -1,17 +1,66 @@
 use crate::http::build_http_agent;
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
-use tracing::{debug, warn};
+use tracing::{info, warn};
 
 /// Clips up to 15 minutes are cached locally for instant replay/seek and waveform support;
 /// longer mixes/concerts or livestreams stream via `m3u8` HLS to avoid multi-hundred-MB waits.
 pub const YTDLP_CACHE_MAX_DURATION_MS: u64 = 15 * 60 * 1000;
-const YTDLP_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const DEFAULT_YTDLP_CACHE_LIMIT_MB: u64 = 2048;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", content = "mb", rename_all = "snake_case")]
+pub enum YtdlpCacheLimit {
+    Off,
+    MaxMb(u64),
+    Unlimited,
+}
+
+impl Default for YtdlpCacheLimit {
+    fn default() -> Self {
+        Self::MaxMb(DEFAULT_YTDLP_CACHE_LIMIT_MB)
+    }
+}
+
+impl YtdlpCacheLimit {
+    pub const PRESETS: [Self; 8] = [
+        Self::Off,
+        Self::MaxMb(512),
+        Self::MaxMb(1024),
+        Self::MaxMb(2048),
+        Self::MaxMb(5120),
+        Self::MaxMb(10240),
+        Self::MaxMb(25600),
+        Self::Unlimited,
+    ];
+
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off | Self::MaxMb(0))
+    }
+
+    pub fn limit_bytes(self) -> Option<u64> {
+        match self {
+            Self::Off | Self::MaxMb(0) => Some(0),
+            Self::MaxMb(mb) => Some(mb.saturating_mul(1024 * 1024)),
+            Self::Unlimited => None,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Off | Self::MaxMb(0) => "0 MB (No Cache - Stream Only)".to_string(),
+            Self::MaxMb(mb) if mb >= 1024 && mb % 1024 == 0 => format!("{} GB", mb / 1024),
+            Self::MaxMb(mb) if mb >= 1024 => format!("{:.1} GB", mb as f64 / 1024.0),
+            Self::MaxMb(mb) => format!("{mb} MB"),
+            Self::Unlimited => "Unlimited (Keep Forever)".to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum YtdlpVideoQuality {
@@ -67,6 +116,42 @@ pub struct YtdlpConfig {
     pub ytdlp_path: String,
     pub preferred_quality: YtdlpVideoQuality,
     pub keep_clips_forever: bool,
+    pub cookies_from_browser: String,
+    pub download_dir: String,
+    pub cache_dir: String,
+    pub cache_limit: YtdlpCacheLimit,
+}
+
+impl YtdlpConfig {
+    pub fn effective_cache_limit(&self) -> YtdlpCacheLimit {
+        if self.keep_clips_forever && self.cache_limit == YtdlpCacheLimit::default() {
+            YtdlpCacheLimit::Unlimited
+        } else {
+            self.cache_limit
+        }
+    }
+
+    pub fn set_cache_limit(&mut self, limit: YtdlpCacheLimit) {
+        self.cache_limit = match limit {
+            YtdlpCacheLimit::MaxMb(0) => YtdlpCacheLimit::Off,
+            other => other,
+        };
+        self.keep_clips_forever = matches!(self.cache_limit, YtdlpCacheLimit::Unlimited);
+    }
+
+    pub fn effective_download_dir(&self) -> Option<PathBuf> {
+        let trimmed = self.download_dir.trim();
+        (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+    }
+
+    pub fn effective_cache_dir(&self, default_cache_dir: &Path) -> PathBuf {
+        let trimmed = self.cache_dir.trim();
+        if trimmed.is_empty() {
+            default_cache_dir.to_path_buf()
+        } else {
+            PathBuf::from(trimmed)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,7 +404,75 @@ pub fn find_cached_video_file(cache_dir: &Path, url: &str) -> Option<PathBuf> {
     None
 }
 
-fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path, keep_forever: bool) {
+/// Computes `(cached_file_count, total_bytes)` inside `cache_dir` (ignoring temp folders).
+pub fn cache_dir_stats(cache_dir: &Path) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(".tmp_"))
+        {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            count += 1;
+            total_bytes = total_bytes.saturating_add(meta.len());
+        }
+    }
+    (count, total_bytes)
+}
+
+/// Deletes all cached media files and temporary subdirectories in `cache_dir`.
+pub fn clear_ytdlp_cache(cache_dir: &Path) -> Result<(usize, u64), String> {
+    if !cache_dir.exists() {
+        return Ok((0, 0));
+    }
+    let entries = std::fs::read_dir(cache_dir)
+        .map_err(|e| format!("Failed reading cache dir '{}': {e}", cache_dir.display()))?;
+    let mut deleted = 0usize;
+    let mut freed = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(".tmp_"))
+        {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            let len = meta.len();
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    deleted += 1;
+                    freed = freed.saturating_add(len);
+                }
+                Err(e) => {
+                    warn!("Failed removing cached clip '{}': {e}", path.display());
+                }
+            }
+        }
+    }
+    Ok((deleted, freed))
+}
+
+/// Enforces `limit` in `cache_dir` using LRU (`mtime`) eviction while optionally keeping `keep_path`.
+pub fn evict_cache_if_needed(
+    cache_dir: &Path,
+    keep_path: Option<&Path>,
+    limit: YtdlpCacheLimit,
+) {
     let entries = match std::fs::read_dir(cache_dir) {
         Ok(rd) => rd,
         Err(e) => {
@@ -329,6 +482,7 @@ fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path, keep_forever: bool)
             return;
         }
     };
+    let max_bytes = limit.limit_bytes();
     let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut total_bytes: u64 = 0;
 
@@ -349,7 +503,7 @@ fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path, keep_forever: bool)
             }
             continue;
         }
-        if keep_forever {
+        if max_bytes.is_none() {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -364,16 +518,23 @@ fn evict_cache_if_needed(cache_dir: &Path, keep_path: &Path, keep_forever: bool)
         files.push((path, len, modified));
     }
 
-    if keep_forever || total_bytes <= YTDLP_CACHE_LIMIT_BYTES {
+    let Some(limit_bytes) = max_bytes else {
+        return;
+    };
+    if total_bytes <= limit_bytes {
         return;
     }
-    let target_bytes = (YTDLP_CACHE_LIMIT_BYTES * 85) / 100;
+    let target_bytes = if limit_bytes == 0 {
+        0
+    } else {
+        (limit_bytes * 90) / 100
+    };
     files.sort_by_key(|(_, _, modified)| *modified);
     for (path, len, _) in files {
         if total_bytes <= target_bytes {
             break;
         }
-        if path == keep_path {
+        if keep_path.is_some_and(|kp| path == kp) {
             continue;
         }
         match std::fs::remove_file(&path) {
@@ -406,7 +567,22 @@ pub fn parse_ytdlp_stream_urls(stdout: &str) -> Result<YtdlpResolvedStreams, Str
     }
 }
 
-fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String> {
+/// Detects an installed JS runtime (`deno`, `node`, `bun`, `quickjs`) for `yt-dlp` YouTube EJS solving.
+pub fn detect_ytdlp_js_runtime() -> Option<&'static str> {
+    if rb_core::tools::find_existing_tool_binary("deno", None).is_some() {
+        Some("deno")
+    } else if rb_core::tools::find_existing_tool_binary("node", None).is_some() {
+        Some("node")
+    } else if rb_core::tools::find_existing_tool_binary("bun", None).is_some() {
+        Some("bun")
+    } else if rb_core::tools::find_existing_tool_binary("qjs", None).is_some() {
+        Some("quickjs")
+    } else {
+        None
+    }
+}
+
+fn build_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Command {
     let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
     let mut cmd = Command::new(&bin);
     #[cfg(windows)]
@@ -415,17 +591,124 @@ fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String>
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd
-        .args(args)
-        .stdin(Stdio::null())
+    if let Some(rt) = detect_ytdlp_js_runtime() {
+        cmd.args(["--js-runtimes", rt, "--remote-components", "ejs:github"]);
+    }
+    let browser = cfg.cookies_from_browser.trim();
+    if !browser.is_empty() {
+        cmd.args(["--cookies-from-browser", browser]);
+    }
+    cmd.args(args).stdin(Stdio::null());
+    cmd
+}
+
+fn format_dl_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn parse_ytdlp_progress_line(line: &str) -> Option<(Option<f32>, String)> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("KASSETTE_DL|") {
+        let mut parts = rest.split('|');
+        let dl = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+        let tot = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0);
+        let est = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0);
+        let pct_str = parts.next().unwrap_or("").trim();
+
+        let denom = tot.or(est);
+        let frac = match (dl, denom) {
+            (Some(d), Some(t)) if t > 0 => Some((d as f64 / t as f64).clamp(0.0, 1.0) as f32),
+            _ => pct_str
+                .trim_end_matches('%')
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .map(|p| (p / 100.0).clamp(0.0, 1.0)),
+        };
+        let detail = match (dl, denom) {
+            (Some(d), Some(t)) => format!("{} / {}", format_dl_mb(d), format_dl_mb(t)),
+            (Some(d), None) => format_dl_mb(d),
+            _ if !pct_str.is_empty() && pct_str != "NA" => pct_str.to_string(),
+            _ => String::new(),
+        };
+        return Some((frac, detail));
+    }
+    if trimmed.contains("[Merger]") || trimmed.contains("Merging formats") {
+        return Some((Some(0.99), "Muxing audio+video...".to_string()));
+    }
+    None
+}
+
+fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String> {
+    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
+    let out = build_ytdlp_command(cfg, args)
         .output()
         .map_err(|e| format!("Failed to launch '{}' (install yt-dlp or set path in Preferences -> Media Library): {e}", bin.display()))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        let trimmed = stderr.trim();
+        if !trimmed.is_empty() {
+            warn!("yt-dlp ({}) failed:\n{}", bin.display(), trimmed);
+        }
         let detail = stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("unknown error");
         return Err(format!("yt-dlp failed: {detail}"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn run_ytdlp_download_with_progress(
+    cfg: &YtdlpConfig,
+    args: &[&str],
+    on_progress: &mut dyn FnMut(Option<f32>, &str),
+) -> Result<(), String> {
+    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
+    let mut cmd = build_ytdlp_command(cfg, args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch '{}' (install yt-dlp or set path in Preferences -> Media Library): {e}", bin.display()))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut se) = stderr {
+            let _ = se.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    if let Some(so) = stdout {
+        let reader = BufReader::new(so);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some((frac, detail)) = parse_ytdlp_progress_line(&line) {
+                on_progress(frac, &detail);
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for yt-dlp: {e}"))?;
+    let stderr_str = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let trimmed = stderr_str.trim();
+        if !trimmed.is_empty() {
+            warn!("yt-dlp ({}) failed:\n{}", bin.display(), trimmed);
+        }
+        let detail = stderr_str
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or("unknown error");
+        return Err(format!("yt-dlp failed: {detail}"));
+    }
+    Ok(())
 }
 
 pub fn fetch_ytdlp_metadata(
@@ -488,6 +771,7 @@ fn download_ytdlp_clip_atomically(
     dest_stem: &str,
     unique_dest: bool,
     tmp_tag: &str,
+    on_progress: &mut dyn FnMut(Option<f32>, &str),
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
@@ -514,6 +798,10 @@ fn download_ytdlp_clip_atomically(
         &fmt,
         "--no-playlist",
         "--no-warnings",
+        "--no-mtime",
+        "--newline",
+        "--progress-template",
+        "download:KASSETTE_DL|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._percent_str)s",
         "--retries",
         "3",
         "--fragment-retries",
@@ -529,7 +817,7 @@ fn download_ytdlp_clip_atomically(
     args.push(&out_tmpl);
     args.push(url);
 
-    run_ytdlp_command(cfg, &args)?;
+    run_ytdlp_download_with_progress(cfg, &args, on_progress)?;
 
     let rd = std::fs::read_dir(&tmp_dir).map_err(|e| {
         format!(
@@ -576,6 +864,27 @@ pub fn save_ytdlp_clip_to_folder(
     artist: &str,
     title: &str,
 ) -> Result<PathBuf, String> {
+    save_ytdlp_clip_to_folder_with_progress(
+        cfg,
+        cache_dir,
+        url,
+        dest_dir,
+        artist,
+        title,
+        &mut |_, _| {},
+    )
+}
+
+/// Same as `save_ytdlp_clip_to_folder`, emitting download progress `(fraction, detail)`.
+pub fn save_ytdlp_clip_to_folder_with_progress(
+    cfg: &YtdlpConfig,
+    cache_dir: Option<&Path>,
+    url: &str,
+    dest_dir: &Path,
+    artist: &str,
+    title: &str,
+    on_progress: &mut dyn FnMut(Option<f32>, &str),
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
     let stem = sanitize_clip_stem(artist, title);
@@ -592,21 +901,130 @@ pub fn save_ytdlp_clip_to_folder(
                 .map_err(|e| format!("Failed copying cached clip to {}: {e}", dest.display()))?;
             let _ = std::fs::remove_file(&cached);
         }
+        on_progress(Some(1.0), "Moved from cache");
         return Ok(dest);
     }
     let tmp_tag = extract_youtube_video_id(url).unwrap_or_else(|| "clip".to_string());
-    download_ytdlp_clip_atomically(cfg, url, dest_dir, &stem, true, &tmp_tag)
+    download_ytdlp_clip_atomically(cfg, url, dest_dir, &stem, true, &tmp_tag, on_progress)
 }
 
-/// Resolves playback via local cache (for clips <= 15 min) or `m3u8` HLS streaming (longer clips / fallback).
+/// Downloads a single clip into `cache_dir` (respecting `cache_limit`), returning `Ok(Some(path))`
+/// when stored or `Ok(None)` if caching is disabled or the clip alone exceeds the cache budget.
+pub fn cache_ytdlp_clip(
+    cfg: &YtdlpConfig,
+    url: &str,
+    cache_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    cache_ytdlp_clip_with_progress(cfg, url, cache_dir, &mut |_, _| {})
+}
+
+/// Same as `cache_ytdlp_clip`, emitting download progress `(fraction, detail)`.
+pub fn cache_ytdlp_clip_with_progress(
+    cfg: &YtdlpConfig,
+    url: &str,
+    cache_dir: &Path,
+    on_progress: &mut dyn FnMut(Option<f32>, &str),
+) -> Result<Option<PathBuf>, String> {
+    let limit = cfg.effective_cache_limit();
+    if !limit.is_enabled() {
+        return Ok(None);
+    }
+    if let Some(existing) = find_cached_video_file(cache_dir, url) {
+        return Ok(Some(existing));
+    }
+    let Some(video_id) = extract_youtube_video_id(url) else {
+        return Ok(None);
+    };
+
+    let path = download_ytdlp_clip_atomically(
+        cfg,
+        url,
+        cache_dir,
+        &video_id,
+        false,
+        &video_id,
+        on_progress,
+    )?;
+    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+    if let Some(max_bytes) = limit.limit_bytes()
+        && size > max_bytes
+    {
+        let _ = std::fs::remove_file(&path);
+        info!(
+            "Skipped caching '{}' ({} bytes exceeds cache limit {} bytes)",
+            url, size, max_bytes
+        );
+        return Ok(None);
+    }
+    evict_cache_if_needed(cache_dir, Some(&path), limit);
+    info!(
+        "Cached YouTube clip to {} ({:.1} MiB, quality={:?})",
+        path.display(),
+        size as f64 / (1024.0 * 1024.0),
+        cfg.preferred_quality
+    );
+    Ok(Some(path))
+}
+
+/// Resolves direct playable stream URLs (or local cached `.mkv` if already downloaded and cache is enabled)
+/// without blocking playback on a full upfront file download. Ideal for `libmpv` streaming.
+pub fn resolve_ytdlp_live_streams(
+    cfg: &YtdlpConfig,
+    url: &str,
+    cache_dir: Option<&Path>,
+) -> Result<YtdlpResolvedStreams, String> {
+    if cfg.effective_cache_limit().is_enabled()
+        && let Some(dir) = cache_dir
+        && let Some(cached) = find_cached_video_file(dir, url)
+    {
+        info!(
+            "YouTube stream resolved from local cache: {}",
+            cached.display()
+        );
+        let s = cached.to_string_lossy().into_owned();
+        return Ok(YtdlpResolvedStreams {
+            audio_url: s.clone(),
+            video_url: Some(s),
+            is_cached_local: true,
+        });
+    }
+    let fmt = cfg.preferred_quality.download_format_selector();
+    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
+    info!(
+        "Resolving direct YouTube streams for libmpv (bin={}, quality={:?}, js_rt={:?}, cookies={})",
+        bin.display(),
+        cfg.preferred_quality,
+        detect_ytdlp_js_runtime(),
+        if cfg.cookies_from_browser.trim().is_empty() {
+            "none"
+        } else {
+            cfg.cookies_from_browser.trim()
+        }
+    );
+    let stdout = run_ytdlp_command(
+        cfg,
+        &["-f", &fmt, "-g", "--no-playlist", "--no-warnings", url],
+    )?;
+    parse_ytdlp_stream_urls(&stdout)
+}
+
+/// Resolves playback via local cache (for clips <= 15 min when cache enabled) or `m3u8` HLS streaming.
 pub fn resolve_ytdlp_streams(
     cfg: &YtdlpConfig,
     url: &str,
     duration_ms: u64,
     cache_dir: Option<&Path>,
 ) -> Result<YtdlpResolvedStreams, String> {
-    if let Some(dir) = cache_dir {
+    let limit = cfg.effective_cache_limit();
+    if limit.is_enabled()
+        && let Some(dir) = cache_dir
+    {
         if let Some(cached) = find_cached_video_file(dir, url) {
+            info!(
+                "YouTube stream resolved from local cache: {} (duration={} ms)",
+                cached.display(),
+                duration_ms
+            );
             let s = cached.to_string_lossy().into_owned();
             return Ok(YtdlpResolvedStreams {
                 audio_url: s.clone(),
@@ -618,16 +1036,36 @@ pub fn resolve_ytdlp_streams(
             && duration_ms <= YTDLP_CACHE_MAX_DURATION_MS
             && let Some(video_id) = extract_youtube_video_id(url)
         {
-            match download_ytdlp_clip_atomically(cfg, url, dir, &video_id, false, &video_id) {
+            match download_ytdlp_clip_atomically(
+                cfg,
+                url,
+                dir,
+                &video_id,
+                false,
+                &video_id,
+                &mut |_, _| {},
+            ) {
                 Ok(path) => {
-                    evict_cache_if_needed(dir, &path, cfg.keep_clips_forever);
-                    debug!("Cached YouTube clip to {}", path.display());
-                    let s = path.to_string_lossy().into_owned();
-                    return Ok(YtdlpResolvedStreams {
-                        audio_url: s.clone(),
-                        video_url: Some(s),
-                        is_cached_local: true,
-                    });
+                    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+                    if let Some(max_bytes) = limit.limit_bytes()
+                        && size > max_bytes
+                    {
+                        let _ = std::fs::remove_file(&path);
+                    } else {
+                        evict_cache_if_needed(dir, Some(&path), limit);
+                        info!(
+                            "Cached YouTube clip to {} (quality={:?}, duration={} ms)",
+                            path.display(),
+                            cfg.preferred_quality,
+                            duration_ms
+                        );
+                        let s = path.to_string_lossy().into_owned();
+                        return Ok(YtdlpResolvedStreams {
+                            audio_url: s.clone(),
+                            video_url: Some(s),
+                            is_cached_local: true,
+                        });
+                    }
                 }
                 Err(e) => {
                     warn!("YouTube cache download failed, falling back to m3u8 stream: {e}");
@@ -637,6 +1075,10 @@ pub fn resolve_ytdlp_streams(
     }
 
     let stream_fmt = cfg.preferred_quality.stream_format_selector();
+    info!(
+        "Resolving live YouTube stream (uncached, duration={} ms, quality={:?}, fmt={stream_fmt})",
+        duration_ms, cfg.preferred_quality
+    );
     let stdout = match run_ytdlp_command(
         cfg,
         &["-f", &stream_fmt, "-g", "--no-playlist", "--no-warnings", url],
@@ -776,5 +1218,69 @@ mod tests {
         assert!(q480.contains("protocol*=m3u8"));
         assert_eq!(sanitize_clip_stem("OTYKEN", "STORM: Live?"), "OTYKEN - STORM_ Live_");
         assert_eq!(sanitize_clip_stem("OTYKEN", "OTYKEN - STORM"), "OTYKEN - STORM");
+    }
+
+    #[test]
+    fn cache_limit_stats_eviction_and_clear_work() {
+        let tmp = std::env::temp_dir().join(format!("kassette_yt_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let p1 = tmp.join("a.mkv");
+        let p2 = tmp.join("b.mkv");
+        std::fs::write(&p1, vec![1u8; 600 * 1024]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&p2, vec![2u8; 600 * 1024]).unwrap();
+
+        assert_eq!(cache_dir_stats(&tmp), (2, 1200 * 1024));
+        evict_cache_if_needed(&tmp, Some(&p2), YtdlpCacheLimit::MaxMb(1));
+        assert!(!p1.exists());
+        assert!(p2.exists());
+
+        let (deleted, freed) = clear_ytdlp_cache(&tmp).unwrap();
+        assert_eq!(deleted, 1);
+        assert_eq!(freed, 600 * 1024);
+        assert_eq!(cache_dir_stats(&tmp), (0, 0));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cache_limit_off_and_custom_dirs_behave_consistently() {
+        let mut cfg = YtdlpConfig::default();
+        assert!(cfg.effective_cache_limit().is_enabled());
+        cfg.set_cache_limit(YtdlpCacheLimit::Off);
+        assert!(!cfg.effective_cache_limit().is_enabled());
+        assert_eq!(cfg.effective_cache_limit().limit_bytes(), Some(0));
+
+        cfg.set_cache_limit(YtdlpCacheLimit::Unlimited);
+        assert!(cfg.keep_clips_forever);
+        assert_eq!(cfg.effective_cache_limit().limit_bytes(), None);
+
+        let fallback = Path::new("/default/yt_cache");
+        assert_eq!(cfg.effective_cache_dir(fallback), fallback);
+        cfg.cache_dir = "D:\\Cache\\YT".to_string();
+        assert_eq!(cfg.effective_cache_dir(fallback), Path::new("D:\\Cache\\YT"));
+        assert!(cfg.effective_download_dir().is_none());
+        cfg.download_dir = "D:\\Downloads".to_string();
+        assert_eq!(cfg.effective_download_dir().as_deref(), Some(Path::new("D:\\Downloads")));
+    }
+
+    #[test]
+    fn parses_ytdlp_progress_lines_and_merger_status() {
+        let (frac, detail) =
+            parse_ytdlp_progress_line("KASSETTE_DL|10485760|20971520|NA| 50.0%").unwrap();
+        assert!((frac.unwrap() - 0.5).abs() < 0.01);
+        assert_eq!(detail, "10.0 MB / 20.0 MB");
+
+        let (frac_pct, detail_pct) =
+            parse_ytdlp_progress_line("KASSETTE_DL|NA|NA|NA| 72.5%").unwrap();
+        assert!((frac_pct.unwrap() - 0.725).abs() < 0.01);
+        assert_eq!(detail_pct, "72.5%");
+
+        let (frac_mux, detail_mux) =
+            parse_ytdlp_progress_line("[Merger] Merging formats into \"clip.mkv\"").unwrap();
+        assert_eq!(frac_mux, Some(0.99));
+        assert!(detail_mux.contains("Muxing"));
     }
 }

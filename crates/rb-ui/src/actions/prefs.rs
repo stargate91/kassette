@@ -37,6 +37,7 @@ pub(crate) fn process_preferences_window(
     } else {
         app.artist_art.index.len()
     };
+    let yt_cache_dir = app.yt_cache_dir();
     let pref_actions = show_preferences_window(
         ctx,
         &mut app.modals.prefs,
@@ -53,6 +54,7 @@ pub(crate) fn process_preferences_window(
         &app.lastfm_status,
         &mut app.acoustid,
         &mut app.ytdlp,
+        &yt_cache_dir,
         tokens,
     );
     apply_preferences_actions(app, ctx, pref_actions, prev_sort_col);
@@ -190,6 +192,51 @@ fn apply_preferences_actions(
         let filter = None;
         spawn_pick_files(FileDialogTarget::PickYtdlpBinary, filter, app.bg_tx.clone());
     }
+    if pref_actions.pick_ytdlp_download_dir {
+        spawn_pick_folder(FileDialogTarget::PickYoutubeDownloadDir, app.bg_tx.clone());
+    }
+    if pref_actions.open_ytdlp_download_dir
+        && let Some(dir) = app.ytdlp.effective_download_dir()
+    {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            app.log(format!("Failed creating download folder: {e}"));
+        } else if let Err(e) = crate::file_dialogs::open_dir_in_os(&dir) {
+            app.log(format!("Failed opening download folder: {e}"));
+        }
+    }
+    if pref_actions.pick_ytdlp_cache_dir {
+        spawn_pick_folder(FileDialogTarget::PickYoutubeCacheDir, app.bg_tx.clone());
+    }
+    if pref_actions.open_ytdlp_cache_dir {
+        let dir = app.yt_cache_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            app.log(format!("Failed creating cache folder: {e}"));
+        } else if let Err(e) = crate::file_dialogs::open_dir_in_os(&dir) {
+            app.log(format!("Failed opening cache folder: {e}"));
+        }
+    }
+    if pref_actions.clear_ytdlp_cache {
+        let dir = app.yt_cache_dir();
+        match rb_services::ytdlp::clear_ytdlp_cache(&dir) {
+            Ok((deleted, freed)) => {
+                app.modals.prefs.cached_yt_cache_stats = Some((0, 0));
+                app.resolved_youtube.retain(|_, (_, _, s)| !s.is_cached_local);
+                app.log(format!(
+                    "Cleared YouTube cache ({deleted} clip(s), {:.1} MiB freed).",
+                    freed as f64 / (1024.0 * 1024.0)
+                ));
+            }
+            Err(e) => app.log(format!("Failed clearing YouTube cache: {e}")),
+        }
+    }
+    if pref_actions.enforce_ytdlp_cache_limit {
+        let limit = app.ytdlp.effective_cache_limit();
+        if matches!(limit, rb_services::ytdlp::YtdlpCacheLimit::MaxMb(_)) {
+            let dir = app.yt_cache_dir();
+            rb_services::ytdlp::evict_cache_if_needed(&dir, None, limit);
+            app.modals.prefs.cached_yt_cache_stats = None;
+        }
+    }
     if pref_actions.install_missing_tools || pref_actions.update_ytdlp {
         let tools_dir = rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
             app.db_path
@@ -200,7 +247,8 @@ fn apply_preferences_actions(
         let status = rb_services::tools_install::detect_external_tools(&app.ytdlp.ytdlp_path, &tools_dir);
         let need_ffmpeg = !status.has_ffmpeg_pair() || pref_actions.update_ytdlp;
         let need_ytdlp = status.ytdlp.is_none() || pref_actions.update_ytdlp;
-        if (need_ffmpeg || need_ytdlp) && !app.modals.prefs.tools_installing {
+        let need_mpv = !status.has_mpv() || pref_actions.update_ytdlp;
+        if (need_ffmpeg || need_ytdlp || need_mpv) && !app.modals.prefs.tools_installing {
             app.modals.prefs.tools_installing = true;
             app.modals.prefs.tools_install_status = Some("Starting tools download...".to_string());
             app.active_bg_jobs += 1;
@@ -208,7 +256,13 @@ fn apply_preferences_actions(
                 "Downloading external media tools into {}...",
                 tools_dir.display()
             ));
-            jobs::spawn_install_external_tools(tools_dir, need_ffmpeg, need_ytdlp, app.bg_tx.clone());
+            jobs::spawn_install_external_tools(
+                tools_dir,
+                need_ffmpeg,
+                need_ytdlp,
+                need_mpv,
+                app.bg_tx.clone(),
+            );
         }
     }
     if pref_actions.open_tools_folder {
@@ -326,6 +380,22 @@ pub(crate) fn apply_file_dialog_paths(
                 app.modals.prefs.cached_tools_status = None;
             }
         }
+        FileDialogTarget::PickYoutubeDownloadDir => {
+            if let Some(dir) = paths.into_iter().next() {
+                app.ytdlp.download_dir = dir.to_string_lossy().into_owned();
+                if let Some((url, action)) = app.modals.pending_url_download.take() {
+                    app.add_youtube_url(&url, action, Some(dir));
+                }
+            } else {
+                app.modals.pending_url_download = None;
+            }
+        }
+        FileDialogTarget::PickYoutubeCacheDir => {
+            if let Some(dir) = paths.into_iter().next() {
+                app.ytdlp.cache_dir = dir.to_string_lossy().into_owned();
+                app.modals.prefs.cached_yt_cache_stats = None;
+            }
+        }
         FileDialogTarget::SaveYoutubeClips => {
             let tids = std::mem::take(&mut app.modals.pending_save_clips_ids);
             if let Some(dest_dir) = paths.into_iter().next() {
@@ -349,6 +419,9 @@ pub(crate) fn apply_file_dialog_paths(
                         writer,
                         tracks,
                         dest_dir,
+                        true,
+                        None,
+                        std::sync::Arc::clone(&app.job_progress),
                         app.bg_tx.clone(),
                     );
                 }

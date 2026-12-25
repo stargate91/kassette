@@ -5,8 +5,8 @@ use eframe::egui::ColorImage;
 use image::AnimationDecoder;
 use rb_core::{Track, TrackId};
 use rb_services::ytdlp::{
-    YtdlpConfig, fetch_thumbnail_bytes, fetch_ytdlp_metadata, resolve_ytdlp_streams,
-    save_ytdlp_clip_to_folder,
+    YtdlpConfig, cache_ytdlp_clip_with_progress, fetch_thumbnail_bytes, fetch_ytdlp_metadata,
+    resolve_ytdlp_streams, save_ytdlp_clip_to_folder_with_progress,
 };
 use std::collections::VecDeque;
 use std::fs::File;
@@ -15,8 +15,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
-use tracing::{debug, warn};
+use std::time::{Duration, Instant};
+use tracing::{debug, info, warn};
 
 const MAX_BUFFERED_VIDEO_FRAMES: usize = 12;
 const TARGET_VIDEO_FPS: u64 = 24;
@@ -283,6 +283,10 @@ fn run_ffmpeg_video_worker(
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let is_http = input.starts_with("http://") || input.starts_with("https://");
+        let is_hls = is_http && input.contains(".m3u8");
+        info!(
+            "Starting video decoder: {w}x{h} @ {TARGET_VIDEO_FPS} fps, start={pass_start_ms} ms, http={is_http}, hls={is_hls}"
+        );
         if pass_start_ms > 0 {
             cmd.args(["-ss", &format!("{:.3}", pass_start_ms as f64 / 1000.0)]);
         }
@@ -290,15 +294,31 @@ fn run_ffmpeg_video_worker(
             cmd.args([
                 "-reconnect",
                 "1",
-                "-reconnect_streamed",
+                "-reconnect_on_network_error",
                 "1",
+                "-reconnect_on_http_error",
+                "4xx,5xx",
                 "-reconnect_delay_max",
                 "2",
             ]);
+            if !is_hls {
+                cmd.args(["-reconnect_streamed", "1"]);
+            }
         }
         let child = match cmd
-            .args(["-v", "error", "-i", &input, "-an", "-sn", "-dn", "-vf"])
-            .arg(format!("scale={w}:{h}"))
+            .args([
+                "-v",
+                "warning",
+                "-fflags",
+                "+discardcorrupt",
+                "-i",
+                &input,
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+            ])
+            .arg(format!("scale={w}:{h}:flags=lanczos"))
             .args([
                 "-r",
                 &TARGET_VIDEO_FPS.to_string(),
@@ -333,17 +353,26 @@ fn run_ffmpeg_video_worker(
                 .spawn(move || {
                     use std::io::BufRead;
                     let reader = BufReader::new(se);
+                    let mut last_msg = String::new();
+                    let mut last_logged = Instant::now() - Duration::from_secs(1);
                     for line in reader.lines() {
                         match line {
                             Ok(l) => {
                                 let trimmed = l.trim();
-                                if !trimmed.is_empty()
-                                    && let Ok(mut t) = tail_ref.lock()
-                                {
-                                    if t.len() >= 24 {
-                                        t.remove(0);
+                                if !trimmed.is_empty() {
+                                    if trimmed != last_msg
+                                        || last_logged.elapsed() >= Duration::from_secs(2)
+                                    {
+                                        warn!("ffmpeg video [{w}x{h}]: {trimmed}");
+                                        last_msg = trimmed.to_string();
+                                        last_logged = Instant::now();
                                     }
-                                    t.push(trimmed.to_string());
+                                    if let Ok(mut t) = tail_ref.lock() {
+                                        if t.len() >= 24 {
+                                            t.remove(0);
+                                        }
+                                        t.push(trimmed.to_string());
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -362,11 +391,16 @@ fn run_ffmpeg_video_worker(
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
+            let read_t0 = Instant::now();
             if let Err(e) = stdout.read_exact(&mut raw) {
                 if e.kind() != std::io::ErrorKind::UnexpectedEof {
                     warn!("ffmpeg video stdout read error for '{input}': {e}");
                 }
                 break;
+            }
+            let read_ms = read_t0.elapsed().as_millis();
+            if read_ms >= 250 {
+                warn!("Slow ffmpeg video frame decode/read: {read_ms} ms ({w}x{h}, frame={frame_idx})");
             }
             let pts_ms = base_pts_ms + (frame_idx * 1000) / TARGET_VIDEO_FPS;
             frame_idx += 1;
@@ -435,10 +469,14 @@ pub(crate) fn spawn_video_decoder(
 pub(crate) fn spawn_ytdlp_metadata(
     cfg: YtdlpConfig,
     url: String,
-    play_first: bool,
+    action: crate::modals::OpenLocationAction,
+    download_dir: Option<std::path::PathBuf>,
+    target_playlist_idx: Option<Option<usize>>,
+    progress: std::sync::Arc<super::TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     super::runtime::spawn_worker("rb-ytdlp-meta", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let _pg = progress.start(3, "YouTube", url.clone());
         let res = fetch_ytdlp_metadata(&cfg, &url);
         let thumbs: Vec<Option<Vec<u8>>> = match &res {
             Ok(entries) => entries
@@ -454,7 +492,9 @@ pub(crate) fn spawn_ytdlp_metadata(
                 url,
                 result: res,
                 thumbnails: thumbs,
-                play_first,
+                action,
+                download_dir,
+                target_playlist_idx,
             },
         );
     });
@@ -467,10 +507,15 @@ pub(crate) fn spawn_ytdlp_resolve_streams(
     gen_id: u64,
     url: String,
     duration_ms: u64,
+    stream_only: bool,
     tx: Sender<BgJobMsg>,
 ) {
     super::runtime::spawn_worker("rb-ytdlp-stream", tx, BgJobMsg::Error, move |tx| {
-        let result = resolve_ytdlp_streams(&cfg, &url, duration_ms, cache_dir.as_deref());
+        let result = if stream_only {
+            rb_services::ytdlp::resolve_ytdlp_live_streams(&cfg, &url, cache_dir.as_deref())
+        } else {
+            resolve_ytdlp_streams(&cfg, &url, duration_ms, cache_dir.as_deref())
+        };
         send_bg(
             tx,
             MediaJobMsg::YtdlpStreamsResolved {
@@ -483,12 +528,49 @@ pub(crate) fn spawn_ytdlp_resolve_streams(
     });
 }
 
+pub(crate) fn spawn_ytdlp_cache_clip(
+    cfg: YtdlpConfig,
+    cache_dir: std::path::PathBuf,
+    url: String,
+    video_id: String,
+    display_title: String,
+    progress: std::sync::Arc<super::TaskProgressTracker>,
+    tx: Sender<BgJobMsg>,
+) {
+    let vid_err = video_id.clone();
+    super::runtime::spawn_worker(
+        "rb-ytdlp-cache",
+        tx,
+        move |err| MediaJobMsg::YtdlpClipCached {
+            video_id: vid_err.clone(),
+            result: Err(err),
+        }
+        .into(),
+        move |tx| {
+            let pg = progress.start(1, "Caching", display_title.clone());
+            let result = cache_ytdlp_clip_with_progress(&cfg, &url, &cache_dir, &mut |frac, detail| {
+                let pct = frac.map(|f| format!("{:.0}%", f * 100.0)).or_else(|| {
+                    (!detail.is_empty()).then(|| detail.to_string())
+                });
+                pg.update(display_title.clone(), frac, pct);
+            });
+            send_bg(
+                tx,
+                MediaJobMsg::YtdlpClipCached { video_id, result },
+            );
+        },
+    );
+}
+
 pub(crate) fn spawn_save_youtube_clips(
     cfg: YtdlpConfig,
     cache_dir: std::path::PathBuf,
     db_writer: DbWriter,
     tracks: Vec<Track>,
     dest_dir: std::path::PathBuf,
+    in_library: bool,
+    play_track_id: Option<(TrackId, u64)>,
+    progress: std::sync::Arc<super::TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     super::runtime::spawn_worker(
@@ -496,13 +578,41 @@ pub(crate) fn spawn_save_youtube_clips(
         tx,
         BgJobMsg::TrackedJobError,
         move |tx| {
+            let total = tracks.len().max(1);
+            let pg = progress.start(4, "Downloading", "Preparing...");
             let mut saved_tracks = Vec::new();
             let mut errors = Vec::new();
-            for mut track in tracks {
+            for (idx, mut track) in tracks.into_iter().enumerate() {
                 let url = track.path.to_string_lossy().into_owned();
                 let artist = rb_titlefmt::resolve_field("artist", &track).text;
                 let title = rb_titlefmt::resolve_field("title", &track).text;
-                match save_ytdlp_clip_to_folder(&cfg, Some(&cache_dir), &url, &dest_dir, &artist, &title) {
+                let item_label = if total > 1 {
+                    format!("({}/{}) {}", idx + 1, total, title)
+                } else {
+                    title.clone()
+                };
+                pg.update(
+                    item_label.clone(),
+                    Some(idx as f32 / total as f32),
+                    None,
+                );
+                match save_ytdlp_clip_to_folder_with_progress(
+                    &cfg,
+                    Some(&cache_dir),
+                    &url,
+                    &dest_dir,
+                    &artist,
+                    &title,
+                    &mut |sub_frac, detail| {
+                        let overall = sub_frac.map(|f| (idx as f32 + f) / total as f32);
+                        let badge = if !detail.is_empty() {
+                            Some(detail.to_string())
+                        } else {
+                            sub_frac.map(|f| format!("{:.0}%", f * 100.0))
+                        };
+                        pg.update(item_label.clone(), overall, badge);
+                    },
+                ) {
                     Ok(saved_path) => {
                         if let Ok(meta) = std::fs::metadata(&saved_path) {
                             track.file_size = meta.len();
@@ -518,7 +628,7 @@ pub(crate) fn spawn_save_youtube_clips(
                             track.audio.codec = ext.to_ascii_uppercase();
                         }
                         track.path = saved_path;
-                        track.in_library = true;
+                        track.in_library = in_library;
                         let trk_clone = track.clone();
                         if let Err(e) = db_writer.exec_sync(move |db| db.promote_saved_clip(&trk_clone)) {
                             errors.push(format!("DB update failed for {}: {e}", track.path.display()));
@@ -534,6 +644,7 @@ pub(crate) fn spawn_save_youtube_clips(
                 MediaJobMsg::YoutubeClipsSaved {
                     saved_tracks,
                     errors,
+                    play_track_id,
                 },
             );
         },
@@ -544,6 +655,7 @@ pub(crate) fn spawn_install_external_tools(
     tools_dir: std::path::PathBuf,
     need_ffmpeg: bool,
     need_ytdlp: bool,
+    need_mpv: bool,
     tx: Sender<BgJobMsg>,
 ) {
     super::runtime::spawn_worker(
@@ -555,6 +667,7 @@ pub(crate) fn spawn_install_external_tools(
                 &tools_dir,
                 need_ffmpeg,
                 need_ytdlp,
+                need_mpv,
                 |msg| {
                     send_bg(tx, MediaJobMsg::ToolsInstallProgress(msg.to_string()));
                 },

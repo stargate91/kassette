@@ -51,7 +51,13 @@ impl KassetteApp {
         if let Some(writer) = self.db_writer.clone() {
             self.scanning = true;
             self.log(format!("Scanning {} root folder(s)...", roots.len()));
-            spawn_directory_scan(self.db_path.clone(), writer, roots, self.bg_tx.clone());
+            spawn_directory_scan(
+                self.db_path.clone(),
+                writer,
+                roots,
+                std::sync::Arc::clone(&self.job_progress),
+                self.bg_tx.clone(),
+            );
         } else {
             self.log("Cannot scan library: DB writer unavailable.");
         }
@@ -74,6 +80,7 @@ impl KassetteApp {
                 self.db_path.clone(),
                 writer.clone(),
                 paths,
+                std::sync::Arc::clone(&self.job_progress),
                 self.bg_tx.clone(),
             );
         }
@@ -197,6 +204,7 @@ impl KassetteApp {
                 media_paths,
                 target_playlist_idx,
                 auto_play_first,
+                std::sync::Arc::clone(&self.job_progress),
                 self.bg_tx.clone(),
             );
         } else {
@@ -242,14 +250,105 @@ impl KassetteApp {
         if play_now {
             self.play_track_id(tid, None, true);
         } else if let Some(lbl) = name {
-            self.log(format!("Added radio station '{lbl}' to playlist."));
+            self.log(format!("Added stream '{lbl}' to playlist."));
+        } else {
+            self.log(format!("Added stream '{url}' to playlist."));
         }
     }
 
-    pub(crate) fn add_youtube_url(&mut self, url: &str, play_first: bool) {
+    pub(crate) fn import_dropped_urls(
+        &mut self,
+        urls: Vec<crate::os_drop::OsDroppedUrl>,
+        target_playlist_idx: Option<Option<usize>>,
+    ) {
+        let mut stream_tids = Vec::new();
+        for item in urls {
+            if rb_services::ytdlp::is_youtube_url(&item.url) {
+                self.add_youtube_url_to_playlist(
+                    &item.url,
+                    crate::modals::OpenLocationAction::Add,
+                    None,
+                    target_playlist_idx,
+                );
+            } else if let Some(tid) =
+                self.upsert_imported_track(Path::new(&item.url), item.title.as_deref())
+            {
+                stream_tids.push(tid);
+            }
+        }
+        if !stream_tids.is_empty() {
+            let count = stream_tids.len();
+            match target_playlist_idx {
+                Some(Some(pl_idx)) => {
+                    self.add_tracks_to_playlist_idx(pl_idx, stream_tids, false);
+                }
+                Some(None) => {
+                    let name = self.playlist.next_default_playlist_name();
+                    self.create_playlist_with_tracks(name.clone(), stream_tids);
+                    self.log(format!("Created playlist '{name}' with {count} stream(s)."));
+                }
+                None => {
+                    self.insert_track_ids_into_manual_playlist(&stream_tids, "Radio Streams");
+                    self.rebuild_visible_rows();
+                    self.log(format!("Added {count} stream(s) to playlist."));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn execute_open_url_action(
+        &mut self,
+        url: &str,
+        title: Option<&str>,
+        action: crate::modals::OpenLocationAction,
+    ) {
+        if !rb_services::ytdlp::is_youtube_url(url) {
+            self.add_or_insert_stream_track(url, title, action.wants_play());
+            return;
+        }
+        if action.is_download() {
+            if let Some(dest_dir) = self.ytdlp.effective_download_dir() {
+                self.add_youtube_url(url, action, Some(dest_dir));
+            } else {
+                self.modals.pending_url_download = Some((url.to_string(), action));
+                self.log("Select a YouTube download folder...");
+                crate::file_dialogs::spawn_pick_folder(
+                    crate::file_dialogs::FileDialogTarget::PickYoutubeDownloadDir,
+                    self.bg_tx.clone(),
+                );
+            }
+        } else {
+            self.add_youtube_url(url, action, None);
+        }
+    }
+
+    pub(crate) fn add_youtube_url(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+    ) {
+        self.add_youtube_url_to_playlist(url, action, download_dir, None);
+    }
+
+    pub(crate) fn add_youtube_url_to_playlist(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
+    ) {
         self.active_bg_jobs += 1;
         self.log(format!("Looking up YouTube metadata for {url}..."));
-        spawn_ytdlp_metadata(self.ytdlp.clone(), url.to_string(), play_first, self.bg_tx.clone());
+        spawn_ytdlp_metadata(
+            self.ytdlp.clone(),
+            url.to_string(),
+            action,
+            download_dir,
+            target_playlist_idx,
+            std::sync::Arc::clone(&self.job_progress),
+            self.bg_tx.clone(),
+        );
     }
 
     pub(crate) fn insert_track_ids_into_manual_playlist(

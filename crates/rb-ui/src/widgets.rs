@@ -131,42 +131,7 @@ pub(crate) fn draw_waveform_seekbar(
     {
         let t = ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let hover_ms = (t as f64 * dur_ms as f64) as u64;
-        let label = rb_core::format_duration_ms(hover_ms);
-        let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Tooltip,
-            egui::Id::unique("waveform_time_tip"),
-        ));
-        let galley = tip_painter.layout_no_wrap(
-            label,
-            egui::FontId::monospace(11.0),
-            tokens.text_primary,
-        );
-        let pill_size = galley.size() + Vec2::new(10.0, 4.0);
-        let screen = ui.ctx().content_rect().shrink(4.0);
-        let half_w = pill_size.x * 0.5;
-        let min_cx = (screen.left() + half_w).min(screen.center().x);
-        let max_cx = (screen.right() - half_w).max(min_cx);
-        let cx = pointer.x.clamp(min_cx, max_cx);
-        let above_cy = rect.top() - pill_size.y * 0.5 - 4.0;
-        let below_cy = rect.bottom() + pill_size.y * 0.5 + 4.0;
-        let cy = if above_cy - pill_size.y * 0.5 < screen.top() + 26.0 {
-            below_cy.min(screen.bottom() - pill_size.y * 0.5)
-        } else {
-            above_cy.max(screen.top() + pill_size.y * 0.5)
-        };
-        let pill = Rect::from_center_size(Pos2::new(cx, cy), pill_size);
-        tip_painter.rect_filled(pill, 4.0, tokens.bg_elevated);
-        tip_painter.rect_stroke(
-            pill,
-            4.0,
-            Stroke::new(1.0, tokens.border_subtle),
-            egui::StrokeKind::Inside,
-        );
-        tip_painter.galley(
-            pill.center() - galley.size() * 0.5,
-            galley,
-            tokens.text_primary,
-        );
+        paint_seek_hover_tooltip(ui, rect, pointer.x, hover_ms, tokens);
     }
 
     if (resp.dragged() || resp.clicked())
@@ -180,6 +145,153 @@ pub(crate) fn draw_waveform_seekbar(
         return Some((pos_ms, true));
     }
     None
+}
+
+fn paint_seek_hover_tooltip(
+    ui: &egui::Ui,
+    rect: Rect,
+    pointer_x: f32,
+    hover_ms: u64,
+    tokens: &ThemeTokens,
+) {
+    let label = rb_core::format_duration_ms(hover_ms);
+    let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("waveform_time_tip"),
+    ));
+    let galley = tip_painter.layout_no_wrap(
+        label,
+        egui::FontId::monospace(11.0),
+        tokens.text_primary,
+    );
+    let pill_size = galley.size() + Vec2::new(10.0, 4.0);
+    let screen = ui.ctx().content_rect().shrink(4.0);
+    let half_w = pill_size.x * 0.5;
+    let min_cx = (screen.left() + half_w).min(screen.center().x);
+    let max_cx = (screen.right() - half_w).max(min_cx);
+    let cx = pointer_x.clamp(min_cx, max_cx);
+    let above_cy = rect.top() - pill_size.y * 0.5 - 4.0;
+    let below_cy = rect.bottom() + pill_size.y * 0.5 + 4.0;
+    let cy = if above_cy - pill_size.y * 0.5 < screen.top() + 26.0 {
+        below_cy.min(screen.bottom() - pill_size.y * 0.5)
+    } else {
+        above_cy.max(screen.top() + pill_size.y * 0.5)
+    };
+    let pill = Rect::from_center_size(Pos2::new(cx, cy), pill_size);
+    tip_painter.rect_filled(pill, 4.0, tokens.bg_elevated);
+    tip_painter.rect_stroke(
+        pill,
+        4.0,
+        Stroke::new(1.0, tokens.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+    tip_painter.galley(
+        pill.center() - galley.size() * 0.5,
+        galley,
+        tokens.text_primary,
+    );
+}
+
+/// Renders a sleek minimal cinema seekbar `[pos] [====o----] [dur]` for fullscreen HUDs.
+pub(crate) fn draw_timed_cinema_seekbar(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    pos_ms: u64,
+    dur_ms: u64,
+    tokens: &ThemeTokens,
+) -> Option<(u64, bool)> {
+    let mut result = None;
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, 22.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let ts_w = if dur_ms >= 3_600_000 { 48.0 } else { 36.0 };
+            ui.allocate_ui_with_layout(
+                Vec2::new(ts_w, 22.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(rb_core::format_duration_ms(pos_ms))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                },
+            );
+
+            let gap_x = ui.spacing().item_spacing.x;
+            let bar_w = (row_w - 2.0 * (ts_w + gap_x)).max(60.0);
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(bar_w, 18.0), egui::Sense::click_and_drag());
+            let active = resp.hovered() || resp.dragged();
+            let painter = ui.painter();
+            let half_h = if active { 2.5 } else { 1.75 };
+            let track_r = Rect::from_min_max(
+                Pos2::new(rect.left() + 4.0, rect.center().y - half_h),
+                Pos2::new(rect.right() - 4.0, rect.center().y + half_h),
+            );
+            let inactive = if tokens.is_dark {
+                Color32::from_white_alpha(54)
+            } else {
+                Color32::from_black_alpha(48)
+            };
+            painter.rect_filled(track_r, half_h, inactive);
+
+            let frac = (pos_ms as f32 / dur_ms.max(1) as f32).clamp(0.0, 1.0);
+            let knob_x = track_r.left() + track_r.width() * frac;
+            let filled = Rect::from_min_max(
+                track_r.min,
+                Pos2::new(knob_x, track_r.bottom()),
+            );
+            painter.rect_filled(filled, half_h, tokens.accent);
+
+            let knob_r = if resp.dragged() {
+                6.0
+            } else if resp.hovered() {
+                5.0
+            } else {
+                3.8
+            };
+            painter.circle_filled(
+                Pos2::new(knob_x, track_r.center().y),
+                knob_r,
+                if tokens.is_dark { Color32::WHITE } else { tokens.accent },
+            );
+
+            if active
+                && let Some(pointer) = ui.ctx().input(|i| i.pointer.hover_pos())
+                && rect.expand(4.0).contains(pointer)
+            {
+                let t = ((pointer.x - track_r.left()) / track_r.width().max(1.0)).clamp(0.0, 1.0);
+                let hover_ms = (t as f64 * dur_ms as f64) as u64;
+                paint_seek_hover_tooltip(ui, rect, pointer.x, hover_ms, tokens);
+            }
+
+            if (resp.dragged() || resp.clicked())
+                && let Some(pointer) = resp.interact_pointer_pos()
+            {
+                let t = ((pointer.x - track_r.left()) / track_r.width().max(1.0)).clamp(0.0, 1.0);
+                let target_ms = (t as f64 * dur_ms as f64) as u64;
+                result = Some((target_ms, !resp.dragged() || resp.drag_stopped()));
+            } else if resp.drag_stopped() {
+                result = Some((pos_ms, true));
+            }
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(ts_w, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(rb_core::format_duration_ms(dur_ms))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                },
+            );
+        },
+    );
+    result
 }
 
 /// Renders `[pos] [==== Waveform Seekbar ====] [dur]` symmetrically centered within `row_w`.

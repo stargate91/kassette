@@ -212,7 +212,7 @@ pub(crate) fn show_lyrics_pane(
     }
 
     let is_active_playing = app.playback.playing_track_id == Some(tid);
-    let pos_ms = app.audio.metrics.position_ms();
+    let pos_ms = app.active_position_ms();
     let active_idx = if app.lyrics.is_synced && is_active_playing {
         let pp = app
             .lyrics

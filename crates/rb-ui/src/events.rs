@@ -10,14 +10,15 @@ use std::path::PathBuf;
 use std::time::Instant;
 use tracing::error;
 
-/// Polls single-instance IPC, system tray, OS media keys, audio engine events, and FS watcher.
+/// Polls single-instance IPC, system tray, OS media keys, audio/mpv engine events, and FS watcher.
 pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     poll_ipc(app, ctx);
     poll_tray(app, ctx);
     poll_media_keys(app);
     poll_audio_events(app, ctx);
+    poll_mpv_events(app, ctx);
 
-    let st = app.audio.metrics.state();
+    let st = app.active_playback_state();
     if st == PlaybackState::Stopped {
         if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
             app.record_completed_play(done);
@@ -38,7 +39,7 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
         send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
     }
     app.os_media
-        .sync_playback(st, app.audio.metrics.position_ms());
+        .sync_playback(st, app.active_position_ms());
 
     tick_filter_debounces(app, ctx);
 
@@ -94,21 +95,33 @@ fn poll_media_keys(app: &mut KassetteApp) {
     let media_events: Vec<MediaControlEvent> = app.os_media.events.try_iter().collect();
     for ev in media_events {
         match ev {
-            MediaControlEvent::Play => match app.audio.metrics.state() {
-                PlaybackState::Paused => app.audio.send(AudioCommand::Resume),
+            MediaControlEvent::Play => match app.active_playback_state() {
+                PlaybackState::Paused => {
+                    if app.mpv.is_active() {
+                        app.mpv.set_paused(false);
+                    } else {
+                        app.audio.send(AudioCommand::Resume);
+                    }
+                }
                 PlaybackState::Stopped => {
                     let row = app.playlist.primary_row.unwrap_or(0);
                     app.play_visible_row(row);
                 }
                 PlaybackState::Playing => {}
             },
-            MediaControlEvent::Pause => app.audio.send(AudioCommand::Pause),
+            MediaControlEvent::Pause => {
+                if app.mpv.is_active() {
+                    app.mpv.set_paused(true);
+                } else {
+                    app.audio.send(AudioCommand::Pause);
+                }
+            }
             MediaControlEvent::Toggle => app.toggle_play_pause(),
-            MediaControlEvent::Stop => app.audio.send(AudioCommand::Stop),
+            MediaControlEvent::Stop => app.stop_playback(),
             MediaControlEvent::Next => app.play_next(),
             MediaControlEvent::Previous => app.play_prev(),
             MediaControlEvent::SeekBy(dir, dur) => {
-                let cur = app.audio.metrics.position_ms();
+                let cur = app.active_position_ms();
                 let delta = dur.as_millis() as u64;
                 let target = match dir {
                     SeekDirection::Forward => cur.saturating_add(delta),
@@ -117,6 +130,39 @@ fn poll_media_keys(app: &mut KassetteApp) {
                 app.seek_to_ms(target);
             }
             _ => {}
+        }
+    }
+}
+
+fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
+    let outcome = app.mpv.poll_events();
+    for (tid, title) in outcome.stream_titles {
+        if let Some(t) = app.catalog.get(tid) {
+            let cur_title = rb_titlefmt::resolve_field("title", t).text;
+            if cur_title.starts_with("http://") || cur_title.starts_with("https://") {
+                app.current_window_title = title.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            }
+        }
+    }
+    for err in outcome.errors {
+        error!("{err}");
+        app.log(err);
+    }
+    if let Some(finished_tid) = outcome.track_finished
+        && app.playback.playing_track_id == Some(finished_tid)
+    {
+        if app.playback.on_track_finished_stop_check() {
+            if let Some(item) = app.scrobble_tracker.on_stop_or_clear(&app.lastfm) {
+                send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
+            }
+            if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
+                app.record_completed_play(done);
+            }
+            app.refresh_active_autoplaylist_if_stale();
+            app.log("Stopped playback (Stop After Current).");
+        } else {
+            app.play_next();
         }
     }
 }
@@ -241,6 +287,9 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
             AudioEvent::OutputDeviceChanged(name) => {
                 app.audio_cfg.active_output_device = Some(name.clone());
                 app.log(format!("Audio output switched to: {name}"));
+            }
+            AudioEvent::PlaybackDiag(msg) => {
+                app.log(format!("[Playback] {msg}"));
             }
             AudioEvent::Error(e) => {
                 error!("Audio error: {e}");

@@ -22,9 +22,14 @@ pub struct SignalPathSnapshot {
     pub dither_active: bool,
     pub is_bit_perfect: bool,
     pub underruns: u64,
+    pub ring_buffered_ms: u32,
+    pub callback_jitters: u64,
+    pub slow_callbacks: u64,
+    pub max_callback_gap_ms: f32,
+    pub max_callback_exec_ms: f32,
 }
 
-/// Lock-free playback telemetry read by the UI thread.
+/// Lock-free playback telemetry read by the UI and decoder diagnostic threads.
 pub struct SharedPlaybackMetrics {
     pub(crate) clock_offset_ms: AtomicI64,
     pub(crate) played_frames: AtomicU64,
@@ -52,6 +57,22 @@ pub struct SharedPlaybackMetrics {
     pub(crate) active_dsp_mask: AtomicU32,
     dither_mode: AtomicU8,
     pub(crate) underrun_count: AtomicU64,
+    pub(crate) underrun_missing_frames: AtomicU64,
+    pub(crate) last_underrun_missing_frames: AtomicU32,
+    pub(crate) last_underrun_avail_frames: AtomicU32,
+    pub(crate) last_underrun_needed_frames: AtomicU32,
+    pub(crate) callback_jitter_count: AtomicU64,
+    pub(crate) last_callback_gap_us: AtomicU64,
+    pub(crate) last_callback_expected_us: AtomicU64,
+    pub(crate) max_callback_gap_us: AtomicU64,
+    pub(crate) slow_callback_count: AtomicU64,
+    pub(crate) last_callback_exec_us: AtomicU64,
+    pub(crate) max_callback_exec_us: AtomicU64,
+    pub(crate) wasapi_wait_timeout_count: AtomicU64,
+    pub(crate) wasapi_slow_write_count: AtomicU64,
+    pub(crate) last_wasapi_write_us: AtomicU64,
+    pub(crate) max_wasapi_write_us: AtomicU64,
+    pub(crate) ring_buffered_ms: AtomicU32,
     pub(crate) spectrum: [AtomicU32; SPECTRUM_BANDS],
     pub(crate) scope: [AtomicU32; SCOPE_SAMPLES],
     spec_ring: [AtomicU32; SPEC_RING_LEN],
@@ -87,6 +108,22 @@ impl Default for SharedPlaybackMetrics {
             active_dsp_mask: AtomicU32::new(0),
             dither_mode: AtomicU8::new(DitherMode::Tpdf.as_u8()),
             underrun_count: AtomicU64::new(0),
+            underrun_missing_frames: AtomicU64::new(0),
+            last_underrun_missing_frames: AtomicU32::new(0),
+            last_underrun_avail_frames: AtomicU32::new(0),
+            last_underrun_needed_frames: AtomicU32::new(0),
+            callback_jitter_count: AtomicU64::new(0),
+            last_callback_gap_us: AtomicU64::new(0),
+            last_callback_expected_us: AtomicU64::new(0),
+            max_callback_gap_us: AtomicU64::new(0),
+            slow_callback_count: AtomicU64::new(0),
+            last_callback_exec_us: AtomicU64::new(0),
+            max_callback_exec_us: AtomicU64::new(0),
+            wasapi_wait_timeout_count: AtomicU64::new(0),
+            wasapi_slow_write_count: AtomicU64::new(0),
+            last_wasapi_write_us: AtomicU64::new(0),
+            max_wasapi_write_us: AtomicU64::new(0),
+            ring_buffered_ms: AtomicU32::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
             spec_ring: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -321,6 +358,11 @@ impl SharedPlaybackMetrics {
         let volume = self.volume();
         let active_dsp_mask = self.active_dsp_mask.load(Ordering::Relaxed);
         let underruns = self.underrun_count.load(Ordering::Relaxed);
+        let ring_buffered_ms = self.ring_buffered_ms.load(Ordering::Relaxed);
+        let callback_jitters = self.callback_jitter_count.load(Ordering::Relaxed);
+        let slow_callbacks = self.slow_callback_count.load(Ordering::Relaxed);
+        let max_callback_gap_ms = self.max_callback_gap_us.load(Ordering::Relaxed) as f32 / 1000.0;
+        let max_callback_exec_ms = self.max_callback_exec_us.load(Ordering::Relaxed) as f32 / 1000.0;
         let is_bit_perfect = Self::compute_is_bit_perfect(
             source_sample_rate,
             output_mode,
@@ -348,11 +390,69 @@ impl SharedPlaybackMetrics {
             dither_active,
             is_bit_perfect,
             underruns,
+            ring_buffered_ms,
+            callback_jitters,
+            slow_callbacks,
+            max_callback_gap_ms,
+            max_callback_exec_ms,
         }
     }
 
     pub fn underruns(&self) -> u64 {
         self.underrun_count.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub(crate) fn record_underrun(&self, avail_frames: u32, needed_frames: u32) {
+        let missing = needed_frames.saturating_sub(avail_frames);
+        self.underrun_count.fetch_add(1, Ordering::Relaxed);
+        self.underrun_missing_frames
+            .fetch_add(missing as u64, Ordering::Relaxed);
+        self.last_underrun_missing_frames
+            .store(missing, Ordering::Relaxed);
+        self.last_underrun_avail_frames
+            .store(avail_frames, Ordering::Relaxed);
+        self.last_underrun_needed_frames
+            .store(needed_frames, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn record_callback_timing(
+        &self,
+        gap_us: Option<u64>,
+        expected_prev_us: u64,
+        exec_us: u64,
+        expected_cur_us: u64,
+    ) {
+        if let Some(gap) = gap_us {
+            self.max_callback_gap_us.fetch_max(gap, Ordering::Relaxed);
+            let jitter_thresh = expected_prev_us.saturating_mul(2).saturating_add(12_000).max(25_000);
+            if gap > jitter_thresh {
+                self.callback_jitter_count.fetch_add(1, Ordering::Relaxed);
+                self.last_callback_gap_us.store(gap, Ordering::Relaxed);
+                self.last_callback_expected_us
+                    .store(expected_prev_us, Ordering::Relaxed);
+            }
+        }
+        self.max_callback_exec_us.fetch_max(exec_us, Ordering::Relaxed);
+        if expected_cur_us > 0 && exec_us > expected_cur_us && exec_us > 5_000 {
+            self.slow_callback_count.fetch_add(1, Ordering::Relaxed);
+            self.last_callback_exec_us.store(exec_us, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_wasapi_timeout(&self) {
+        self.wasapi_wait_timeout_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn record_wasapi_write(&self, write_us: u64) {
+        self.max_wasapi_write_us.fetch_max(write_us, Ordering::Relaxed);
+        if write_us > 15_000 {
+            self.wasapi_slow_write_count.fetch_add(1, Ordering::Relaxed);
+            self.last_wasapi_write_us.store(write_us, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn set_effective_output_mode(&self, mode: OutputMode) {
@@ -463,6 +563,29 @@ mod tests {
         assert_eq!(mono.len(), 4);
         assert!((mono[0] - 0.0).abs() < 1e-5);
         assert!((mono[1] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn playback_anomaly_recorders_track_underruns_and_jitter() {
+        let m = SharedPlaybackMetrics::default();
+        m.record_underrun(128, 512);
+        assert_eq!(m.underruns(), 1);
+        assert_eq!(m.underrun_missing_frames.load(Ordering::Relaxed), 384);
+        assert_eq!(m.last_underrun_avail_frames.load(Ordering::Relaxed), 128);
+        assert_eq!(m.last_underrun_needed_frames.load(Ordering::Relaxed), 512);
+
+        // Normal callback cadence does not increment jitter/slow counts
+        m.record_callback_timing(Some(10_500), 10_000, 800, 10_000);
+        assert_eq!(m.callback_jitter_count.load(Ordering::Relaxed), 0);
+        assert_eq!(m.slow_callback_count.load(Ordering::Relaxed), 0);
+
+        // Severe callback scheduling gap and slow execution are recorded
+        m.record_callback_timing(Some(45_000), 10_000, 12_000, 10_000);
+        let snap = m.signal_path();
+        assert_eq!(snap.callback_jitters, 1);
+        assert_eq!(snap.slow_callbacks, 1);
+        assert!((snap.max_callback_gap_ms - 45.0).abs() < 0.01);
+        assert!((snap.max_callback_exec_ms - 12.0).abs() < 0.01);
     }
 }
 

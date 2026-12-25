@@ -242,15 +242,59 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                 }
                 ui.separator();
                 ui.label(RichText::new(count_summary).small().color(tokens.text_muted));
-                if app.active_bg_jobs > 0 {
+                if let Some(snap) = app.job_progress.snapshot() {
                     ui.separator();
-                    let job_label = if let Some((done, total)) = app.converter_progress {
-                        format!("Converting {done}/{total}...")
+                    let extra = if snap.extra_tasks > 0 {
+                        format!(" (+{})", snap.extra_tasks)
                     } else {
-                        format!("Working ({})...", app.active_bg_jobs)
+                        String::new()
                     };
-                    ui.label(RichText::new(job_label).small());
-                    ui.spinner();
+                    if let Some(frac) = snap.primary.fraction {
+                        let bar_text = snap
+                            .primary
+                            .count_text
+                            .as_deref()
+                            .map(|c| format!("{c}{extra}"))
+                            .unwrap_or_else(|| format!("{:.0}%{extra}", frac * 100.0));
+                        ui.add_sized(
+                            [96.0, 14.0],
+                            egui::ProgressBar::new(frac)
+                                .text(RichText::new(bar_text).small())
+                                .fill(accent),
+                        );
+                    } else {
+                        ui.spinner();
+                        if let Some(ref c) = snap.primary.count_text {
+                            ui.label(RichText::new(format!("{c}{extra}")).small().color(tokens.text_muted));
+                        }
+                    }
+                    let summary = if snap.primary.item.is_empty() {
+                        snap.primary.label.clone()
+                    } else {
+                        format!("{}: {}", snap.primary.label, snap.primary.item)
+                    };
+                    ui.allocate_ui(egui::Vec2::new(210.0, 18.0), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&summary).small().color(tokens.text_primary))
+                                .truncate(),
+                        )
+                        .on_hover_text(summary);
+                    });
+                } else if app.active_bg_jobs > 0 || app.scanning || app.converter_progress.is_some() {
+                    ui.separator();
+                    if let Some((done, total)) = app.converter_progress {
+                        let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                        ui.add_sized(
+                            [96.0, 14.0],
+                            egui::ProgressBar::new(frac)
+                                .text(RichText::new(format!("{done}/{total}")).small())
+                                .fill(accent),
+                        );
+                        ui.label(RichText::new("Converting...").small());
+                    } else {
+                        ui.label(RichText::new(format!("Working ({})...", app.active_bg_jobs.max(1))).small());
+                        ui.spinner();
+                    }
                 }
                 if !app.playback.queue.is_empty() {
                     ui.separator();

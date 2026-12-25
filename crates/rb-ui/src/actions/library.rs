@@ -60,7 +60,7 @@ impl LibraryActions {
     pub(crate) fn apply(self, app: &mut KassetteApp) -> bool {
         if self.reject_library_os_drop {
             app.os_drop_consumed = true;
-            app.log("Library folders can only be added in Preferences -> Media Library.");
+            app.log("Drop folders/files onto a Playlist (or add Library roots in Preferences -> Media Library).");
         }
         if let Some(mode) = self.library_view_mode
             && mode != app.browser.view_mode

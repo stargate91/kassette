@@ -95,7 +95,7 @@ pub(crate) fn draw_mini_deck(
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
 ) {
-    let st = app.audio.metrics.state();
+    let st = app.active_playback_state();
     let now = Instant::now();
     if let Some(prev) = app.mini_deck.last_frame {
         let dt = (now - prev).as_secs_f32().min(0.1);
@@ -319,8 +319,8 @@ pub(crate) fn draw_mini_deck(
             right_ui.add_space(gap_above_seek);
 
             // Row 2: Symmetrical Timed Waveform Seekbar
-            let dur_ms = app.audio.metrics.duration_ms().max(1);
-            let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+            let dur_ms = app.active_duration_ms().max(1);
+            let live_ms = app.active_position_ms().min(dur_ms);
             let pos_ms = app.seeking_ms.unwrap_or(live_ms);
             let peaks = app
                 .playback
@@ -534,7 +534,7 @@ fn draw_cassette_deck_graphic(
     let p = ui.painter_at(rect);
 
     let bass_glow = if app.theme.audio_reactive_glow
-        && app.audio.metrics.state() == PlaybackState::Playing
+        && app.active_playback_state() == PlaybackState::Playing
     {
         app.visualizers.spectrum_visual.bass_energy
     } else {

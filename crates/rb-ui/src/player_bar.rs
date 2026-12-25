@@ -304,7 +304,7 @@ fn draw_dock_transport_and_seek(
         ui.add_space(top_pad);
     }
 
-    let st = app.audio.metrics.state();
+    let st = app.active_playback_state();
     let is_shuffle = matches!(
         app.playback.order,
         PlaybackOrder::Random
@@ -427,8 +427,8 @@ fn draw_dock_transport_and_seek(
     );
 
     // Bottom row: [0:00] [==== Waveform Seekbar ====] [3:45]
-    let dur_ms = app.audio.metrics.duration_ms().max(1);
-    let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+    let dur_ms = app.active_duration_ms().max(1);
+    let live_ms = app.active_position_ms().min(dur_ms);
     let pos_ms = app.seeking_ms.unwrap_or(live_ms);
     let peaks = app
         .playback

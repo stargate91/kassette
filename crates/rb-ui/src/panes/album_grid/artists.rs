@@ -64,7 +64,7 @@ pub(super) fn render_artist_cards_grid(
         return;
     }
 
-    let (img_hovered, img_dropped) = os_image_drop_state(ui);
+    let (img_hovered, img_dropped) = os_image_drop_state(ui, &app.os_drop_frame);
     draw_virtual_card_grid(
         ui,
         "artist_grid_scroll",
@@ -142,7 +142,7 @@ fn draw_artist_card(
     let (card_rect, art_rect, resp, hovered) =
         allocate_card_shell(ui, tokens, card_w, card_h, art_side, is_selected);
 
-    if ui.rect_contains_pointer(card_rect) {
+    if crate::panes::rect_contains_os_pointer(ui, card_rect, app.os_drop_frame.cursor_pos) {
         if img_hovered {
             ui.painter().rect_stroke(
                 card_rect.shrink(1.0),

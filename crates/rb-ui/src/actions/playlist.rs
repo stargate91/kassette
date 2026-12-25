@@ -32,6 +32,7 @@ pub(crate) struct PlaylistActions {
     pub(crate) click_row_range: Option<(std::ops::Range<usize>, bool, bool)>,
     pub(crate) drop_tracks_to_playlist: Option<(Option<usize>, Vec<rb_core::TrackId>)>,
     pub(crate) drop_os_paths_to_playlist: Option<(Option<usize>, Vec<PathBuf>)>,
+    pub(crate) drop_os_urls_to_playlist: Option<(Option<usize>, Vec<crate::os_drop::OsDroppedUrl>)>,
     pub(crate) set_dragging_row: Option<Option<usize>>,
     pub(crate) drag_drop_reorder: Option<(usize, usize)>,
     pub(crate) remove_selected: bool,
@@ -224,6 +225,12 @@ impl PlaylistActions {
         {
             app.os_drop_consumed = true;
             app.import_files_to_playlist(paths, target_pl);
+        }
+        if let Some((target_pl, urls)) = self.drop_os_urls_to_playlist
+            && !urls.is_empty()
+        {
+            app.os_drop_consumed = true;
+            app.import_dropped_urls(urls, Some(target_pl));
         }
         if let Some(dragging) = self.set_dragging_row {
             app.playlist.dragging_row = dragging;

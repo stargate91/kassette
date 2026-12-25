@@ -46,6 +46,7 @@ pub(crate) struct VideoPlayerState {
     tex_size: [usize; 2],
     loop_clock_ms: f64,
     last_sync_at: Option<Instant>,
+    last_resync_at: Option<Instant>,
 }
 
 impl Default for VideoPlayerState {
@@ -61,6 +62,7 @@ impl Default for VideoPlayerState {
             tex_size: [0, 0],
             loop_clock_ms: 0.0,
             last_sync_at: None,
+            last_resync_at: None,
         }
     }
 }
@@ -95,6 +97,7 @@ impl VideoPlayerState {
         self.tex_size = [0, 0];
         self.loop_clock_ms = 0.0;
         self.last_sync_at = None;
+        self.last_resync_at = None;
         self.queue = Arc::new(Mutex::new(VideoQueueState::default()));
         self.wake = Arc::new(Condvar::new());
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -129,12 +132,34 @@ impl VideoPlayerState {
     }
 
     fn start_internal(&mut self, tid: TrackId, source: String, looping: bool, start_ms: u64) {
+        self.restart_worker(tid, source, looping, start_ms, true);
+    }
+
+    fn restart_worker(
+        &mut self,
+        tid: TrackId,
+        source: String,
+        looping: bool,
+        start_ms: u64,
+        clear_texture: bool,
+    ) {
+        let prev_tex = if clear_texture {
+            None
+        } else {
+            self.texture.take()
+        };
+        let prev_sz = self.tex_size;
         self.stop();
+        if let Some(tex) = prev_tex {
+            self.texture = Some(tex);
+            self.tex_size = prev_sz;
+        }
         self.active_track_id = Some(tid);
         self.active_source = Some(source.clone());
         self.looping = looping;
         self.loop_clock_ms = 0.0;
         self.last_sync_at = None;
+        self.last_resync_at = Some(Instant::now());
         spawn_video_decoder(
             source,
             if looping { 0 } else { start_ms },
@@ -150,7 +175,7 @@ impl VideoPlayerState {
             && !self.looping
             && let (Some(tid), Some(source)) = (self.active_track_id, self.active_source.clone())
         {
-            self.start_internal(tid, source, false, new_ms);
+            self.restart_worker(tid, source, false, new_ms, false);
         }
     }
 
@@ -188,25 +213,51 @@ impl VideoPlayerState {
             audio_pos_ms
         };
 
-        let (picked, has_more, eof) = {
+        let (picked, has_more, eof, resync_behind_ms) = {
             let mut guard = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-            let mut latest = None;
-            while let Some(front) = guard.frames.front() {
-                if front.pts_ms <= sync_ms || (self.texture.is_none() && latest.is_none()) {
-                    latest = guard.frames.pop_front();
-                } else {
-                    break;
+            let newest_pts = guard.frames.back().map(|f| f.pts_ms);
+            if should_resync_video(
+                self.looping,
+                state,
+                sync_ms,
+                newest_pts,
+                self.last_resync_at,
+                now,
+            ) && self.active_source.is_some()
+            {
+                let behind = newest_pts.map_or(0, |p| sync_ms.saturating_sub(p));
+                (None, true, guard.eof, Some(behind))
+            } else {
+                let mut latest = None;
+                while let Some(front) = guard.frames.front() {
+                    if front.pts_ms <= sync_ms || (self.texture.is_none() && latest.is_none()) {
+                        latest = guard.frames.pop_front();
+                    } else {
+                        break;
+                    }
                 }
+                let more = !guard.frames.is_empty();
+                let eof = guard.eof;
+                if latest.is_some() {
+                    self.wake.notify_one();
+                }
+                (latest, more, eof, None)
             }
-            let more = !guard.frames.is_empty();
-            let eof = guard.eof;
-            if latest.is_some() {
-                self.wake.notify_one();
-            }
-            (latest, more, eof)
         };
 
+        if let Some(behind_ms) = resync_behind_ms
+            && let (Some(tid), Some(source)) = (self.active_track_id, self.active_source.clone())
+        {
+            tracing::warn!(
+                "Video fell {behind_ms} ms behind audio (at {sync_ms} ms); seeking video decoder directly to current position"
+            );
+            self.restart_worker(tid, source, false, sync_ms, false);
+            ctx.request_repaint_after(Duration::from_millis(20));
+            return;
+        }
+
         if let Some(frame) = picked {
+            let upload_t0 = Instant::now();
             let sz = frame.image.resolution();
             if let Some(ref mut tex) = self.texture
                 && self.tex_size == sz
@@ -221,12 +272,44 @@ impl VideoPlayerState {
                 self.tex_size = sz;
                 self.texture = Some(handle);
             }
+            let upload_ms = upload_t0.elapsed().as_millis();
+            if upload_ms >= 25 {
+                tracing::warn!(
+                    "Slow video frame GPU upload: {upload_ms} ms ({}x{})",
+                    sz[0],
+                    sz[1]
+                );
+            }
         }
 
         if state == PlaybackState::Playing && (has_more || !eof) {
             ctx.request_repaint_after(Duration::from_millis(20));
         }
     }
+}
+
+const VIDEO_RESYNC_BEHIND_MS: u64 = 1_500;
+const VIDEO_RESYNC_COOLDOWN_MS: u64 = 1_500;
+
+fn should_resync_video(
+    looping: bool,
+    state: PlaybackState,
+    sync_ms: u64,
+    newest_queued_pts: Option<u64>,
+    last_resync_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if looping || state != PlaybackState::Playing {
+        return false;
+    }
+    let Some(pts) = newest_queued_pts else {
+        return false;
+    };
+    if sync_ms.saturating_sub(pts) <= VIDEO_RESYNC_BEHIND_MS {
+        return false;
+    }
+    last_resync_at
+        .is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(VIDEO_RESYNC_COOLDOWN_MS))
 }
 
 #[cfg(test)]
@@ -316,5 +399,44 @@ mod tests {
         // Pausing keeps current texture available without clearing queue.
         vp.sync_frame(&ctx, Some(TrackId(7)), 150, PlaybackState::Paused);
         assert!(vp.current_texture().is_some());
+    }
+
+    #[test]
+    fn video_resync_triggers_only_when_non_looping_video_lags_past_threshold() {
+        let now = Instant::now();
+        assert!(!should_resync_video(
+            false,
+            PlaybackState::Playing,
+            2_000,
+            Some(1_000),
+            None,
+            now,
+        ));
+        assert!(should_resync_video(
+            false,
+            PlaybackState::Playing,
+            30_000,
+            Some(1_000),
+            None,
+            now,
+        ));
+        // Cooldown prevents respawn storm while ffmpeg -ss warms up
+        assert!(!should_resync_video(
+            false,
+            PlaybackState::Playing,
+            30_000,
+            Some(1_000),
+            Some(now - Duration::from_millis(500)),
+            now,
+        ));
+        // Looping canvas clips never seek-resync to audio clock
+        assert!(!should_resync_video(
+            true,
+            PlaybackState::Playing,
+            30_000,
+            Some(1_000),
+            None,
+            now,
+        ));
     }
 }

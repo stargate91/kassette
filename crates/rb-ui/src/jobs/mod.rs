@@ -7,6 +7,7 @@ mod identification;
 mod library;
 mod lyrics;
 mod messages;
+mod progress;
 mod radio;
 mod runtime;
 mod scrobble;
@@ -36,6 +37,7 @@ pub(crate) use messages::{
     ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, LastfmJobMsg, LibraryJobMsg, MediaJobMsg,
     TaggingJobMsg, UiCacheJobMsg,
 };
+pub(crate) use progress::TaskProgressTracker;
 pub(crate) use radio::spawn_radio_search;
 pub(crate) use runtime::send_bg;
 pub(crate) use scrobble::{
@@ -47,6 +49,6 @@ pub(crate) use ui_cache::{
     spawn_rebuild_facets, spawn_rebuild_insights,
 };
 pub(crate) use video::{
-    spawn_install_external_tools, spawn_save_youtube_clips, spawn_ytdlp_metadata,
-    spawn_ytdlp_resolve_streams,
+    spawn_install_external_tools, spawn_save_youtube_clips, spawn_ytdlp_cache_clip,
+    spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,
 };

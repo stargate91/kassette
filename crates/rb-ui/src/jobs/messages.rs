@@ -224,7 +224,9 @@ pub(crate) enum MediaJobMsg {
         url: String,
         result: Result<Vec<rb_services::ytdlp::YtdlpTrackEntry>, String>,
         thumbnails: Vec<Option<Vec<u8>>>,
-        play_first: bool,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
     },
     YtdlpStreamsResolved {
         track_id: TrackId,
@@ -232,9 +234,14 @@ pub(crate) enum MediaJobMsg {
         url: String,
         result: Result<rb_services::ytdlp::YtdlpResolvedStreams, String>,
     },
+    YtdlpClipCached {
+        video_id: String,
+        result: Result<Option<PathBuf>, String>,
+    },
     YoutubeClipsSaved {
         saved_tracks: Vec<Track>,
         errors: Vec<String>,
+        play_track_id: Option<(TrackId, u64)>,
     },
     ToolsInstallProgress(String),
     ToolsInstallDone(Result<Vec<String>, String>),

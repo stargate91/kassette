@@ -280,10 +280,20 @@ pub(crate) fn show_artwork_fullscreen(
     let target_tid = resolve_artwork_target_tid(app);
     let target_track = target_tid.and_then(|tid| app.get_track(tid).cloned());
 
-    let live_video = (target_tid.is_some() && target_tid == app.playback.playing_track_id)
-        .then(|| app.video_player.current_texture())
+    let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
+    let mpv_video = is_showing_playing
+        .then(|| app.mpv.paint_stage_resources())
         .flatten();
-    let is_looping_canvas = app.video_player.is_looping_canvas();
+    let (live_video, mpv_cb) = match mpv_video {
+        Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
+        None => (
+            is_showing_playing
+                .then(|| app.video_player.current_texture())
+                .flatten(),
+            None,
+        ),
+    };
+    let is_looping_canvas = mpv_cb.is_none() && app.video_player.is_looping_canvas();
     let video_clip_mode = live_video.filter(|_| !is_looping_canvas);
 
     if video_clip_mode.is_some()
@@ -324,8 +334,8 @@ pub(crate) fn show_artwork_fullscreen(
         } else {
             (None, None, 1.0)
         };
-    let dur_ms = app.audio.metrics.duration_ms().max(1);
-    let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+    let dur_ms = app.active_duration_ms().max(1);
+    let live_ms = app.active_position_ms().min(dur_ms);
     let lyric_line = if video_clip_mode.is_some() || app.artwork_fullscreen.theater {
         app.playback
             .playing_track_id
@@ -336,7 +346,7 @@ pub(crate) fn show_artwork_fullscreen(
     };
 
     let mut request_close = false;
-    let is_playing = app.audio.metrics.state() == PlaybackState::Playing;
+    let is_playing = app.active_playback_state() == PlaybackState::Playing;
     let spectrum_bands = app.visualizers.spectrum_visual.smoothed;
     let dock_meta = target_tid.and_then(|tid| crate::player_bar::cached_dock_meta(app, tid));
 
@@ -379,7 +389,12 @@ pub(crate) fn show_artwork_fullscreen(
             let (bg_rect, bg_resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             let mut double_clicked = bg_resp.double_clicked();
 
+            let mut mpv_cb = mpv_cb;
             if let Some((vid_tex, vid_native)) = video_clip_mode {
+                if let Some(mut cb) = mpv_cb.take() {
+                    cb.rect = egui::Rect::from_min_size(bg_rect.min, Vec2::splat(1.0));
+                    ui.painter().add(cb);
+                }
                 draw_video_stage(
                     ui,
                     bg_rect,

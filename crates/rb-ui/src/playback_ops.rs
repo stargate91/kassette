@@ -13,6 +13,10 @@ const YOUTUBE_CACHE_TTL_SECS: u64 = 3600;
 
 impl KassetteApp {
     pub(crate) fn toggle_play_pause(&mut self) {
+        if self.mpv.is_active() {
+            self.mpv.toggle_pause();
+            return;
+        }
         match self.audio.metrics.state() {
             rb_core::PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
             rb_core::PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
@@ -24,6 +28,10 @@ impl KassetteApp {
     }
 
     pub(crate) fn seek_to_ms(&mut self, new_ms: u64) {
+        if self.mpv.is_active() {
+            self.mpv.seek_ms(new_ms);
+            return;
+        }
         self.audio.send(AudioCommand::SeekMs(new_ms));
         self.video_player.on_seek(new_ms);
     }
@@ -36,11 +44,12 @@ impl KassetteApp {
             self.seeking_ms = None;
         } else {
             self.seeking_ms = Some(new_ms);
-            let (min_interval_ms, min_delta_ms) = if self.audio.metrics.is_ffmpeg_active() {
-                (280, 400)
-            } else {
-                (65, 150)
-            };
+            let (min_interval_ms, min_delta_ms) =
+                if self.mpv.is_active() || self.audio.metrics.is_ffmpeg_active() {
+                    (280, 400)
+                } else {
+                    (65, 150)
+                };
             if self.last_live_seek.elapsed() >= std::time::Duration::from_millis(min_interval_ms)
                 && new_ms.abs_diff(self.last_live_seek_ms) >= min_delta_ms
             {
@@ -59,6 +68,7 @@ impl KassetteApp {
             self.record_completed_play(done);
         }
         self.pending_youtube_play = None;
+        self.mpv.stop();
         self.video_player.stop();
         self.playback.clear_playing();
         self.audio.send(AudioCommand::Stop);
@@ -68,11 +78,13 @@ impl KassetteApp {
     pub(crate) fn toggle_mute(&mut self) {
         let effective = self.playback.toggle_mute();
         self.audio.send(AudioCommand::SetVolume(effective));
+        self.mpv.set_volume(self.playback.volume, self.playback.muted);
     }
 
     pub(crate) fn apply_volume_change(&mut self, new_vol: f32) {
         let effective = self.playback.set_volume(new_vol);
         self.audio.send(AudioCommand::SetVolume(effective));
+        self.mpv.set_volume(self.playback.volume, self.playback.muted);
     }
 
     pub(crate) fn sync_playing_row_idx(&mut self) {
@@ -105,10 +117,12 @@ impl KassetteApp {
     }
 
     pub(crate) fn yt_cache_dir(&self) -> PathBuf {
-        self.db_path
+        let default_dir = self
+            .db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join("yt_cache")
+            .join("yt_cache");
+        self.ytdlp.effective_cache_dir(&default_dir)
     }
 
     pub(crate) fn cached_youtube_streams(
@@ -125,6 +139,9 @@ impl KassetteApp {
             } else if ts.elapsed() < Duration::from_secs(YOUTUBE_CACHE_TTL_SECS) {
                 return Some(streams.clone());
             }
+        }
+        if !self.ytdlp.effective_cache_limit().is_enabled() {
+            return None;
         }
         let disk = find_cached_video_file(&self.yt_cache_dir(), source_url)?;
         let s = disk.to_string_lossy().into_owned();
@@ -165,16 +182,134 @@ impl KassetteApp {
         self.queue_next_track();
     }
 
+    pub(crate) fn start_mpv_track(
+        &mut self,
+        tid: TrackId,
+        row_idx: Option<usize>,
+        record_history: bool,
+        track: &Track,
+        source: &str,
+        external_audio: Option<&str>,
+    ) {
+        self.pending_youtube_play = None;
+        self.playback.abx_playback_active = false;
+        self.playback.queued_next_from_queue = None;
+        self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
+        if record_history {
+            self.playback.record_history(tid);
+        }
+        self.audio.send(AudioCommand::QueueNext(None));
+        self.audio.send(AudioCommand::Stop);
+        self.video_player.stop();
+
+        let (max_w, max_h) = self.ytdlp.preferred_quality.max_bounds();
+        let fmt = crate::mpv::player::mpv_ytdl_format_for_bounds(max_w, max_h);
+        if let Err(e) = self.mpv.play(
+            tid,
+            source,
+            external_audio,
+            track.effective_duration_ms(),
+            self.playback.volume,
+            self.playback.muted,
+            &fmt,
+            &self.ytdlp.cookies_from_browser,
+        ) {
+            tracing::error!("libmpv play failed: {e}");
+            self.log(format!("libmpv playback failed: {e}"));
+            return;
+        }
+
+        self.refresh_active_autoplaylist_if_stale();
+        self.playback
+            .on_track_started(tid, &self.playlist.visible_track_ids);
+        self.playback.playing_row_idx = row_idx.or_else(|| {
+            self.playlist.visible_track_ids.iter().position(|&id| id == tid)
+        });
+        if self.playback.cursor_follows_playback
+            && self.playback.library_play_tracks.is_empty()
+            && let Some(row) = self.playback.playing_row_idx
+        {
+            self.playlist.scroll_to_row = Some((row, None));
+        }
+        self.lyrics.last_scrolled = None;
+        self.ensure_dock_artwork(tid);
+
+        if let Some(done) = self.playback.play_tracker.on_track_started(track) {
+            self.record_completed_play(done);
+        }
+        let tr = self.scrobble_tracker.on_track_started(track, &self.lastfm);
+        crate::jobs::send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
+        if self.theme.auto_fetch_artist_art
+            && let Some(artist) = rb_library::artist_art::primary_artist_for_art(track)
+            && self.artist_art.resolve(&artist, Some(track)).is_empty()
+        {
+            self.trigger_fetch_artist_art(artist, true);
+        }
+        let title_win = self.window_title_pattern.evaluate(track);
+        self.current_window_title = title_win;
+        let title = rb_titlefmt::resolve_field("title", track).text;
+        let artist = rb_titlefmt::resolve_field("artist", track).text;
+        let album = rb_titlefmt::resolve_field("album", track).text;
+        self.os_media.notify_track_started(
+            Some(&title),
+            Some(&artist),
+            (!album.is_empty()).then_some(album.as_str()),
+            track.effective_duration_ms(),
+        );
+        self.queue_next_track();
+    }
+
     pub(crate) fn play_track_id(
         &mut self,
         tid: TrackId,
         row_idx: Option<usize>,
         record_history: bool,
     ) {
+        self.pending_download_play = None;
         let Some(track) = self.get_track(tid).cloned() else {
             return;
         };
         let url_str = track.path.to_string_lossy().into_owned();
+        let cache_dir_opt = self
+            .ytdlp
+            .effective_cache_limit()
+            .is_enabled()
+            .then(|| self.yt_cache_dir());
+        if self.mpv.is_available() {
+            if is_youtube_url(&url_str) {
+                if let Some(streams) = self.cached_youtube_streams(tid, &url_str)
+                    && streams.is_cached_local
+                {
+                    let source = streams.video_url.as_deref().unwrap_or(&streams.audio_url);
+                    self.start_mpv_track(tid, row_idx, record_history, &track, source, None);
+                    return;
+                }
+                self.start_mpv_track(tid, row_idx, record_history, &track, &url_str, None);
+                if self.ytdlp.effective_cache_limit().is_enabled()
+                    && track.audio.duration_ms > 0
+                    && let Some(video_id) = rb_services::ytdlp::extract_youtube_video_id(&url_str)
+                    && self.active_yt_cache_ids.insert(video_id.clone())
+                {
+                    let disp_title = rb_titlefmt::resolve_field("title", &track).text;
+                    crate::jobs::spawn_ytdlp_cache_clip(
+                        self.ytdlp.clone(),
+                        self.yt_cache_dir(),
+                        url_str,
+                        video_id,
+                        disp_title,
+                        std::sync::Arc::clone(&self.job_progress),
+                        self.bg_tx.clone(),
+                    );
+                }
+                return;
+            }
+            if !track.is_stream() && rb_library::metadata::is_video_file(&track.path) {
+                self.start_mpv_track(tid, row_idx, record_history, &track, &url_str, None);
+                return;
+            }
+        }
+
+        self.mpv.stop();
         if is_youtube_url(&url_str) {
             if let Some(streams) = self.cached_youtube_streams(tid, &url_str) {
                 self.resolved_youtube
@@ -190,7 +325,8 @@ impl KassetteApp {
             self.playback.playing_row_idx = row_idx.or_else(|| {
                 self.playlist.visible_track_ids.iter().position(|&id| id == tid)
             });
-            if track.audio.duration_ms > 0
+            if cache_dir_opt.is_some()
+                && track.audio.duration_ms > 0
                 && track.audio.duration_ms <= YTDLP_CACHE_MAX_DURATION_MS
             {
                 self.log("Caching & resolving YouTube clip...");
@@ -199,11 +335,12 @@ impl KassetteApp {
             }
             spawn_ytdlp_resolve_streams(
                 self.ytdlp.clone(),
-                Some(self.yt_cache_dir()),
+                cache_dir_opt,
                 tid,
                 gen_id,
                 url_str,
                 track.audio.duration_ms,
+                false,
                 self.bg_tx.clone(),
             );
             return;
@@ -231,6 +368,11 @@ impl KassetteApp {
 
     pub(crate) fn queue_next_track(&mut self) {
         self.playback.queued_next_unresolved_youtube = false;
+        if self.mpv.is_active() {
+            self.playback.queued_next_from_queue = None;
+            self.audio.send(AudioCommand::QueueNext(None));
+            return;
+        }
         let Some((tid, from_queue)) = self.playback.resolve_next_track_candidate(
             &self.playlist.visible_track_ids,
             self.playlist.primary_row,
@@ -249,7 +391,15 @@ impl KassetteApp {
             return;
         };
         let url_str = track_clone.path.to_string_lossy().into_owned();
-        if is_youtube_url(&url_str) {
+        let is_yt = is_youtube_url(&url_str);
+        let is_vid = !track_clone.is_stream() && rb_library::metadata::is_video_file(&track_clone.path);
+        if self.mpv.is_available() && (is_yt || is_vid) {
+            self.playback.queued_next_from_queue = None;
+            self.playback.queued_next_unresolved_youtube = true;
+            self.audio.send(AudioCommand::QueueNext(None));
+            return;
+        }
+        if is_yt {
             if let Some(streams) = self.cached_youtube_streams(tid, &url_str) {
                 track_clone.path = PathBuf::from(streams.audio_url);
             } else {

@@ -3,7 +3,7 @@ use crate::KassetteApp;
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::player_bar::DockTrackMeta;
 use crate::theme::ThemeTokens;
-use crate::widgets::draw_timed_waveform_seekbar;
+use crate::widgets::{draw_timed_cinema_seekbar, mute_button};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 pub(super) struct HudGeometry {
@@ -18,10 +18,10 @@ pub(super) fn compute_hud_geometry(bg_rect: Rect, layout_mode: TheaterLayoutMode
         Pos2::new(bg_rect.right() - 18.0, bg_rect.top() + 46.0),
     );
     let hud_height = match layout_mode {
-        TheaterLayoutMode::Showcase => 78.0,
-        TheaterLayoutMode::Center => 116.0,
+        TheaterLayoutMode::Showcase => 48.0,
+        TheaterLayoutMode::Center => 74.0,
     };
-    let hud_w = 560.0_f32.min((bg_rect.width() - 32.0).max(260.0));
+    let hud_w = 780.0_f32.min((bg_rect.width() - 32.0).max(320.0));
     let hud_rect = Rect::from_center_size(
         Pos2::new(bg_rect.center().x, bg_rect.bottom() - hud_height * 0.5 - 12.0),
         Vec2::new(hud_w, hud_height),
@@ -217,62 +217,77 @@ pub(super) fn draw_transport_hud(
         tokens.border_subtle.r(),
         tokens.border_subtle.g(),
         tokens.border_subtle.b(),
-        ((tokens.border_subtle.a() as f32) * 0.9).round() as u8,
+        ((tokens.border_subtle.a() as f32) * 0.85).round() as u8,
     );
+    let show_title = matches!(title, HudTitle::Show(_));
+    let corner_r = if show_title { 14.0 } else { 22.0 };
+    let pad_y = if show_title { 6 } else { 5 };
     egui::Frame::new()
-        .fill(tokens.bg_surface.gamma_multiply(0.88))
+        .fill(tokens.bg_surface.gamma_multiply(0.84))
         .stroke(Stroke::new(1.0, border_col))
-        .corner_radius(12.0)
-        .inner_margin(egui::Margin::symmetric(16, 8))
+        .corner_radius(corner_r)
+        .inner_margin(egui::Margin::symmetric(14, pad_y))
         .show(&mut hud_ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if let HudTitle::Show(meta_opt) = title {
                     if let Some(meta) = meta_opt {
+                        let line = if meta.sub.is_empty() {
+                            meta.title.clone()
+                        } else {
+                            format!("{}  ·  {}", meta.title, meta.sub)
+                        };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(meta.title.as_str())
-                                    .size(15.0)
+                                RichText::new(line)
+                                    .size(13.0)
                                     .strong()
                                     .color(tokens.text_primary),
                             )
                             .truncate(),
                         );
-                        if !meta.sub.is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(meta.sub.as_str())
-                                        .small()
-                                        .color(tokens.text_muted),
-                                )
-                                .truncate(),
-                            );
-                        }
                     } else {
                         ui.label(
                             RichText::new("Nothing playing")
+                                .size(13.0)
                                 .strong()
                                 .color(tokens.text_muted),
                         );
                     }
                 }
 
-                let spacing_x = ui.spacing().item_spacing.x;
-                let btns_w = 26.0 + 34.0 + 26.0 + spacing_x * 2.0;
-                let row_w = ui.available_width().max(btns_w);
-                let (btn_row_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(row_w, 30.0), egui::Sense::hover());
-                let btns_rect =
-                    Rect::from_center_size(btn_row_rect.center(), Vec2::new(btns_w, 30.0));
-                let mut btns_ui = ui.new_child(
+                let row_w = ui.available_width().max(260.0);
+                let (row_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
+
+                let left_w = 92.0_f32;
+                let show_vol_pct = row_w >= 520.0;
+                let vol_slider_w = if row_w >= 520.0 { 72.0 } else { 52.0 };
+                let right_w = 24.0 + vol_slider_w + if show_vol_pct { 38.0 } else { 4.0 };
+                let gap = 10.0_f32;
+                let center_w = (row_w - left_w - right_w - gap * 2.0).max(110.0);
+
+                let left_rect = Rect::from_min_size(row_rect.min, Vec2::new(left_w, row_rect.height()));
+                let right_rect = Rect::from_min_size(
+                    Pos2::new(row_rect.right() - right_w, row_rect.top()),
+                    Vec2::new(right_w, row_rect.height()),
+                );
+                let center_rect = Rect::from_min_size(
+                    Pos2::new(left_rect.right() + gap, row_rect.top()),
+                    Vec2::new(center_w, row_rect.height()),
+                );
+
+                // Left: Prev / Play-Pause / Next
+                let mut left_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(btns_rect)
+                        .max_rect(left_rect)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
+                left_ui.spacing_mut().item_spacing.x = 4.0;
                 if icon_button(
-                    &mut btns_ui,
+                    &mut left_ui,
                     IconKind::Prev,
-                    Vec2::new(26.0, 26.0),
+                    Vec2::new(24.0, 24.0),
                     "Previous Track",
                     false,
                     tokens.accent,
@@ -282,7 +297,7 @@ pub(super) fn draw_transport_hud(
                     app.play_prev();
                 }
                 if primary_play_button(
-                    &mut btns_ui,
+                    &mut left_ui,
                     is_playing,
                     tokens.accent,
                     if is_playing {
@@ -296,9 +311,9 @@ pub(super) fn draw_transport_hud(
                     app.toggle_play_pause();
                 }
                 if icon_button(
-                    &mut btns_ui,
+                    &mut left_ui,
                     IconKind::Next,
-                    Vec2::new(26.0, 26.0),
+                    Vec2::new(24.0, 24.0),
                     "Next Track",
                     false,
                     tokens.accent,
@@ -308,19 +323,61 @@ pub(super) fn draw_transport_hud(
                     app.play_next();
                 }
 
-                let seek_row_w = ui.available_width().max(120.0);
-                let dur_ms = app.audio.metrics.duration_ms().max(1);
-                let live_ms = app.audio.metrics.position_ms().min(dur_ms);
+                // Center: Slim Cinema Seekbar
+                let mut center_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(center_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                let dur_ms = app.active_duration_ms().max(1);
+                let live_ms = app.active_position_ms().min(dur_ms);
                 let pos_ms = app.seeking_ms.unwrap_or(live_ms);
-                let peaks = app
-                    .playback
-                    .playing_track_id
-                    .and_then(|tid| app.caches.waveform.get(&tid))
-                    .map(Vec::as_slice);
                 if let Some((new_ms, committed)) =
-                    draw_timed_waveform_seekbar(ui, seek_row_w, pos_ms, dur_ms, peaks, tokens)
+                    draw_timed_cinema_seekbar(&mut center_ui, center_w, pos_ms, dur_ms, tokens)
                 {
                     app.handle_seekbar_interaction(new_ms, committed);
+                }
+
+                // Right: Mute + Volume Slider (+ % on desktop widths)
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                right_ui.spacing_mut().item_spacing.x = 5.0;
+                if show_vol_pct {
+                    let vol_pct = if app.playback.muted {
+                        "Mute".to_string()
+                    } else {
+                        format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
+                    };
+                    right_ui.add_sized(
+                        [32.0, 18.0],
+                        egui::Label::new(
+                            RichText::new(vol_pct)
+                                .monospace()
+                                .size(11.0)
+                                .color(tokens.text_muted),
+                        ),
+                    );
+                }
+                let mut ui_vol = app.playback.volume;
+                let vol_resp = right_ui
+                    .add_sized(
+                        [vol_slider_w, 18.0],
+                        egui::Slider::new(&mut ui_vol, 0.0..=1.0).show_value(false),
+                    )
+                    .on_hover_text(format!(
+                        "Volume: {}%",
+                        (app.playback.volume * 100.0).round() as u32
+                    ));
+                if vol_resp.changed() {
+                    app.apply_volume_change(ui_vol);
+                }
+                if mute_button(&mut right_ui, app.playback.muted, app.playback.volume, tokens)
+                    .clicked()
+                {
+                    app.toggle_mute();
                 }
             });
         });

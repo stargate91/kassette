@@ -30,7 +30,7 @@ use radio::show_radio_browser_pane;
 use serde::{Deserialize, Serialize};
 pub(crate) use shared::{
     DragTracksPayload, block_library_os_drop, draw_library_playlist_menu, os_image_drop_state,
-    pane_header_bar,
+    pane_header_bar, rect_contains_os_pointer,
 };
 use vumeter::show_vumeter_pane;
 

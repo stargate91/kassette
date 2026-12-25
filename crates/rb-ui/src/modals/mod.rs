@@ -17,8 +17,8 @@ pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
 pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
 pub use playlist_dialogs::{
-    AutoplaylistDialog, OpenLocationDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
-    show_open_location_dialog, show_rename_playlist_dialog,
+    AutoplaylistDialog, OpenLocationAction, OpenLocationDialog, RenamePlaylistDialog,
+    show_autoplaylist_dialog, show_open_location_dialog, show_rename_playlist_dialog,
 };
 pub use prefs::{PrefTab, PreferencesState};
 pub(crate) use prefs::{PrefActions, show_preferences_window};
@@ -50,6 +50,7 @@ pub(crate) struct ModalState {
     pub(crate) lastfm_popover_open: bool,
     pub(crate) pending_artist_image_target: Option<String>,
     pub(crate) pending_save_clips_ids: Vec<TrackId>,
+    pub(crate) pending_url_download: Option<(String, OpenLocationAction)>,
     pub(crate) queue_popover_open: bool,
 }
 

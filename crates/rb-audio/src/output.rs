@@ -6,7 +6,7 @@ use crate::{
     SharedPlaybackMetrics,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream, StreamConfig};
+use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -55,7 +55,7 @@ pub(crate) fn output_manager_loop(
         #[cfg(target_os = "windows")]
         wasapi_handle.take();
 
-        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
+        let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
 
         #[cfg(target_os = "windows")]
         let exclusive_attempt = if requested_mode == OutputMode::WasapiExclusive {
@@ -104,13 +104,27 @@ pub(crate) fn output_manager_loop(
                         SampleFormat::I32 | SampleFormat::F32 => 32,
                         _ => 0,
                     };
-                    match build_cpal_stream(
+                    let mut stream_res = build_cpal_stream(
                         &device,
-                        &config,
+                        &with_shared_buffer(&config),
                         sample_format,
                         consumer,
                         Arc::clone(&metrics),
-                    ) {
+                    );
+                    if let Err(e) = stream_res {
+                        debug!("Fixed 80 ms CPAL buffer rejected ({e}); retrying with default buffer");
+                        let (fallback_prod, fallback_cons) =
+                            rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
+                        producer = fallback_prod;
+                        stream_res = build_cpal_stream(
+                            &device,
+                            &config,
+                            sample_format,
+                            fallback_cons,
+                            Arc::clone(&metrics),
+                        );
+                    }
+                    match stream_res {
                         Ok(stream) => {
                             active_stream = Some(stream);
                             info!(
@@ -248,6 +262,13 @@ fn open_cpal_device(
     Ok((device, config, sample_format, label))
 }
 
+fn with_shared_buffer(base: &StreamConfig) -> StreamConfig {
+    let target_frames = ((base.sample_rate as u64 * 80) / 1000).clamp(1024, 16_384) as u32;
+    let mut cfg = *base;
+    cfg.buffer_size = BufferSize::Fixed(target_frames);
+    cfg
+}
+
 fn build_cpal_stream(
     device: &cpal::Device,
     config: &StreamConfig,
@@ -323,6 +344,7 @@ fn build_cpal_stream(
 struct CpalRenderState {
     sink: RingRenderSink,
     scratch: Vec<f32>,
+    thread_boosted: bool,
 }
 
 impl CpalRenderState {
@@ -334,6 +356,7 @@ impl CpalRenderState {
         Self {
             sink: RingRenderSink::new(consumer, metrics, out_ch),
             scratch: Vec::with_capacity(32_768),
+            thread_boosted: false,
         }
     }
 
@@ -347,6 +370,10 @@ impl CpalRenderState {
     }
 
     fn render_slice(&mut self, buf: &mut [f32]) {
+        if !self.thread_boosted {
+            self.thread_boosted = true;
+            crate::platform::boost_cpal_callback_thread();
+        }
         self.sink.render_block(buf);
     }
 }

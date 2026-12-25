@@ -87,7 +87,7 @@ pub(crate) fn show_facets_pane(
 ) {
     app.ensure_facets();
     let pane_rect = ui.available_rect_before_wrap();
-    block_library_os_drop(ui, action, pane_rect, tokens.danger);
+    block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
     pane_header_bar(ui, action, tokens, None, |ui, action| {
         ui.strong("Facets");
         if app.facets.has_active_filter()

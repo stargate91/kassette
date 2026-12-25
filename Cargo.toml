@@ -56,7 +56,10 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls", "g
 
 # UI & OS Integration
 egui = { version = "0.38", features = ["serde"] }
-eframe = { version = "0.38", features = ["persistence"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "persistence", "system_fonts", "wayland", "web_screen_reader", "x11"] }
+egui_glow = "0.38"
+glow = "0.17"
+libloading = "0.8"
 egui_extras = { version = "0.38", features = ["image"] }
 egui_tiles = "0.19"
 egui_table = "0.12"

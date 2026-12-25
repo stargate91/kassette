@@ -25,28 +25,15 @@ pub(crate) fn show_playlist_view(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let (os_hovered, os_dropped): (bool, Vec<std::path::PathBuf>) = ui.input(|i| {
-        let hovered = !i.raw.hovered_files.is_empty();
-        let dropped = if i.raw.dropped_files.is_empty() {
-            Vec::new()
-        } else {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .collect()
-        };
-        (hovered, dropped)
-    });
-
-    tab_bar::draw_playlist_tab_bar(app, action, tokens, ui, os_hovered, &os_dropped);
+    let os_drop = app.os_drop_frame.clone();
+    tab_bar::draw_playlist_tab_bar(app, action, tokens, ui, &os_drop);
     ui.separator();
 
     hero_banner::draw_active_filter_banner(app, action, tokens, ui);
 
     let table_drop_rect = ui.available_rect_before_wrap();
     let active_is_manual = app.playlist.active_is_manual();
-    let pointer_in_table = ui.rect_contains_pointer(table_drop_rect);
+    let pointer_in_table = crate::panes::rect_contains_os_pointer(ui, table_drop_rect, os_drop.cursor_pos);
 
     if pointer_in_table
         && action.playlist.drop_tracks_to_playlist.is_none()
@@ -67,7 +54,7 @@ pub(crate) fn show_playlist_view(
         }
     }
     if pointer_in_table {
-        if os_hovered {
+        if os_drop.hovered {
             ui.painter().rect_stroke(
                 table_drop_rect.shrink(1.0),
                 4.0,
@@ -75,12 +62,18 @@ pub(crate) fn show_playlist_view(
                 egui::StrokeKind::Inside,
             );
         }
-        if !os_dropped.is_empty()
+        if !os_drop.dropped_paths.is_empty()
             && action.playlist.drop_os_paths_to_playlist.is_none()
             && action.tools.drop_artist_image.is_none()
         {
             let target = active_is_manual.then_some(app.playlist.active_idx);
-            action.playlist.drop_os_paths_to_playlist = Some((target, os_dropped));
+            action.playlist.drop_os_paths_to_playlist = Some((target, os_drop.dropped_paths));
+        }
+        if !os_drop.dropped_urls.is_empty()
+            && action.playlist.drop_os_urls_to_playlist.is_none()
+        {
+            let target = active_is_manual.then_some(app.playlist.active_idx);
+            action.playlist.drop_os_urls_to_playlist = Some((target, os_drop.dropped_urls));
         }
     }
 

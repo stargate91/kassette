@@ -191,8 +191,8 @@ pub(super) fn draw_artist_hero_banner(
             });
         },
     );
-    let (img_hovered, img_dropped) = os_image_drop_state(ui);
-    if ui.rect_contains_pointer(frame_rect) {
+    let (img_hovered, img_dropped) = os_image_drop_state(ui, &app.os_drop_frame);
+    if crate::panes::rect_contains_os_pointer(ui, frame_rect, app.os_drop_frame.cursor_pos) {
         if img_hovered {
             ui.painter().rect_stroke(
                 frame_rect.shrink(1.0),

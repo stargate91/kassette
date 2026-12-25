@@ -192,17 +192,30 @@ pub(crate) fn draw_signal_path_popover(
                                 tokens.text_primary
                             },
                         );
+                        let has_health_issue =
+                            snap.underruns > 0 || snap.callback_jitters > 0 || snap.slow_callbacks > 0;
+                        let health_text = if snap.source_sample_rate == 0 {
+                            format!(
+                                "Idle · {} underruns · {} cb jitters",
+                                snap.underruns, snap.callback_jitters
+                            )
+                        } else {
+                            format!(
+                                "{} / 800 ms ringbuffer · {} underruns · {} cb jitters (max gap {:.1} ms, max exec {:.2} ms)",
+                                snap.ring_buffered_ms,
+                                snap.underruns,
+                                snap.callback_jitters,
+                                snap.max_callback_gap_ms,
+                                snap.max_callback_exec_ms
+                            )
+                        };
                         step_row(
                             "Buffer Health",
-                            if snap.underruns == 0 {
-                                "800 ms ringbuffer · 0 underruns".into()
-                            } else {
-                                format!("{} buffer underrun(s) detected", snap.underruns)
-                            },
-                            if snap.underruns == 0 {
-                                tokens.success
-                            } else {
+                            health_text,
+                            if has_health_issue {
                                 tokens.warn
+                            } else {
+                                tokens.success
                             },
                         );
                     });

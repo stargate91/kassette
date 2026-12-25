@@ -1,6 +1,7 @@
 use crate::SharedPlaybackMetrics;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 pub(crate) struct SmoothGain {
     pub(crate) current: f32,
@@ -44,6 +45,8 @@ pub(crate) struct RingRenderSink {
     local_gen: u64,
     out_ch: usize,
     last_frame: [f32; 8],
+    last_active_at: Option<Instant>,
+    last_block_frames: usize,
 }
 
 impl RingRenderSink {
@@ -61,12 +64,15 @@ impl RingRenderSink {
             local_gen,
             out_ch: out_ch.max(1),
             last_frame: [0.0; 8],
+            last_active_at: None,
+            last_block_frames: 0,
         }
     }
 
     /// Pulls and renders the next hardware block into `buf`.
     /// Returns `true` if `buf` may contain non-zero samples, or `false` when gated and already silent.
     pub(crate) fn render_block(&mut self, buf: &mut [f32]) -> bool {
+        let now = Instant::now();
         let len = buf.len();
         let ch = self.out_ch.max(1);
         let req = self.metrics.flush_req.load(Ordering::Acquire);
@@ -79,6 +85,8 @@ impl RingRenderSink {
             }
             self.local_gen = req;
             self.smooth_gain.current = 0.0;
+            self.last_active_at = None;
+            self.last_block_frames = 0;
             self.metrics.played_frames.store(0, Ordering::Release);
             self.metrics.flush_ack.store(req, Ordering::Release);
             buf.fill(0.0);
@@ -88,6 +96,8 @@ impl RingRenderSink {
         }
 
         if self.metrics.paused_gate.load(Ordering::Acquire) {
+            self.last_active_at = None;
+            self.last_block_frames = 0;
             if self.smooth_gain.current > 1e-4 {
                 let avail = (self.consumer.slots().min(len) / ch) * ch;
                 if avail > 0
@@ -120,6 +130,15 @@ impl RingRenderSink {
             return false;
         }
 
+        let block_frames = len / ch;
+        let out_rate = self.metrics.output_sample_rate.load(Ordering::Relaxed).max(1) as u64;
+        let gap_us = self
+            .last_active_at
+            .map(|prev| now.saturating_duration_since(prev).as_micros() as u64);
+        let expected_prev_us = (self.last_block_frames as u64 * 1_000_000) / out_rate;
+        self.last_active_at = Some(now);
+        self.last_block_frames = block_frames;
+
         let avail = (self.consumer.slots().min(len) / ch) * ch;
         if avail > 0
             && let Ok(chunk) = self.consumer.read_chunk(avail)
@@ -137,13 +156,18 @@ impl RingRenderSink {
             self.metrics.publish_output_telemetry(&buf[..avail], ch);
         }
         if avail < len {
-            self.metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .record_underrun((avail / ch) as u32, block_frames as u32);
             buf[avail..].fill(0.0);
             if avail == 0 {
                 self.metrics.clear_meters();
             }
         }
         record_last_frame(buf, ch, &mut self.last_frame);
+        let exec_us = now.elapsed().as_micros() as u64;
+        let expected_cur_us = (block_frames as u64 * 1_000_000) / out_rate;
+        self.metrics
+            .record_callback_timing(gap_us, expected_prev_us, exec_us, expected_cur_us);
         true
     }
 }

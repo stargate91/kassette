@@ -3,6 +3,7 @@ use crate::{AudioError, SharedPlaybackMetrics};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 use tracing::{debug, error, info, warn};
 use wasapi::{
     DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, calculate_period_100ns,
@@ -354,7 +355,7 @@ fn run_wasapi_thread(
         format!("{label} [Exclusive]"),
     )));
 
-    crate::boost_audio_thread_priority(true);
+    let _mmcss_guard = crate::platform::promote_realtime_audio_thread();
 
     let mut sink = RingRenderSink::new(consumer, Arc::clone(&metrics), out_channels);
     let mut ditherer = crate::dither::Pcm16Ditherer::new();
@@ -363,6 +364,9 @@ fn run_wasapi_thread(
 
     while !stop_flag.load(Ordering::Relaxed) {
         if h_event.wait_for_event(250).is_err() {
+            if !metrics.paused_gate.load(Ordering::Relaxed) {
+                metrics.record_wasapi_timeout();
+            }
             continue;
         }
         if stop_flag.load(Ordering::Relaxed) {
@@ -392,10 +396,12 @@ fn run_wasapi_thread(
             byte_buf.fill(0);
         }
 
+        let write_t0 = Instant::now();
         if let Err(e) = render_client.write_to_device(&byte_buf, None) {
             warn!("WASAPI exclusive write error: {e}");
             break;
         }
+        metrics.record_wasapi_write(write_t0.elapsed().as_micros() as u64);
     }
     if let Err(e) = audio_client.stop_stream() {
         warn!("WASAPI stop_stream failed: {e}");

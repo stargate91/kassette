@@ -268,7 +268,7 @@ pub(crate) fn draw_custom_titlebar(
                         ui.label("Scanning...");
                         ui.spinner();
                     }
-                    let title_str = if app.audio.metrics.state() == PlaybackState::Stopped {
+                    let title_str = if app.active_playback_state() == PlaybackState::Stopped {
                         ""
                     } else {
                         app.current_window_title.as_str()

@@ -225,7 +225,7 @@ pub(crate) fn show_album_list(
     ui: &mut egui::Ui,
 ) {
     let pane_rect = ui.available_rect_before_wrap();
-    block_library_os_drop(ui, action, pane_rect, tokens.danger);
+    block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
     ui.horizontal(|ui| {
         ui.label("View:");
         let mut selected_mode = app.browser.view_mode;

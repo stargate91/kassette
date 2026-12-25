@@ -20,9 +20,9 @@ pub(crate) fn show_album_grid(
     ui: &mut egui::Ui,
 ) {
     let pane_rect = ui.available_rect_before_wrap();
-    let (img_hovered, img_dropped) = os_image_drop_state(ui);
+    let (img_hovered, img_dropped) = os_image_drop_state(ui, &app.os_drop_frame);
     if app.browser.grid_mode == GridEntityMode::Albums || (!img_hovered && img_dropped.is_empty()) {
-        block_library_os_drop(ui, action, pane_rect, tokens.danger);
+        block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
     }
     app.ensure_album_cards();
 

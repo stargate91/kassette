@@ -86,6 +86,32 @@ pub fn find_existing_tool_binary(tool_name: &str, configured_path: Option<&str>)
     None
 }
 
+/// Searches managed tools, executable directories (`./`, `./tools/`, `./bin/`), and `PATH`
+/// for a shared library filename (e.g. `libmpv-2.dll`, `libmpv.so.2`).
+pub fn find_existing_shared_library(names: &[&str]) -> Option<PathBuf> {
+    let managed = managed_tools_dir();
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path.as_deref().and_then(Path::parent);
+    for name in names {
+        for candidate in candidate_paths_for(name, managed.as_deref(), exe_dir) {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +132,7 @@ mod tests {
         assert_eq!(cands[1], exe.join(&bin));
         assert_eq!(cands[2], exe.join("tools").join(&bin));
         assert_eq!(cands[3], exe.join("bin").join(&bin));
+        assert!(find_existing_shared_library(&["definitely_missing_kassette_lib_12345.dll"]).is_none());
     }
 }
 

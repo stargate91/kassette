@@ -321,9 +321,9 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
         let next_v = app.playback.volume + vol_delta;
         app.apply_volume_change(next_v);
     }
-    if seek_delta_ms != 0 && app.audio.metrics.state() != PlaybackState::Stopped {
-        let dur = app.audio.metrics.duration_ms();
-        let cur = app.audio.metrics.position_ms() as i64;
+    if seek_delta_ms != 0 && app.active_playback_state() != PlaybackState::Stopped {
+        let dur = app.active_duration_ms();
+        let cur = app.active_position_ms() as i64;
         let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
         app.seek_to_ms(target);
     }

@@ -49,6 +49,7 @@ pub struct PreferencesState {
     pub tools_installing: bool,
     pub tools_install_status: Option<String>,
     pub cached_tools_status: Option<ExternalToolStatus>,
+    pub cached_yt_cache_stats: Option<(usize, u64)>,
 }
 
 #[derive(Default)]
@@ -82,6 +83,12 @@ pub(crate) struct PrefActions {
     pub(crate) lastfm_flush_now: bool,
     pub(crate) pick_fpcalc_binary: bool,
     pub(crate) pick_ytdlp_binary: bool,
+    pub(crate) pick_ytdlp_download_dir: bool,
+    pub(crate) open_ytdlp_download_dir: bool,
+    pub(crate) pick_ytdlp_cache_dir: bool,
+    pub(crate) open_ytdlp_cache_dir: bool,
+    pub(crate) clear_ytdlp_cache: bool,
+    pub(crate) enforce_ytdlp_cache_limit: bool,
     pub(crate) install_missing_tools: bool,
     pub(crate) update_ytdlp: bool,
     pub(crate) open_tools_folder: bool,
@@ -105,11 +112,13 @@ pub(crate) fn show_preferences_window(
     lastfm_status: &LastfmUiStatus,
     acoustid_cfg: &mut AcoustIdConfig,
     ytdlp_cfg: &mut YtdlpConfig,
+    yt_cache_dir: &std::path::Path,
     tokens: &ThemeTokens,
 ) -> PrefActions {
     let mut actions = PrefActions::default();
     if !state.open {
         state.cached_tools_status = None;
+        state.cached_yt_cache_stats = None;
         return actions;
     }
 
@@ -167,6 +176,7 @@ pub(crate) fn show_preferences_window(
                         roots,
                         acoustid_cfg,
                         ytdlp_cfg,
+                        yt_cache_dir,
                         tokens,
                         &mut actions,
                     );

@@ -62,9 +62,18 @@ pub(crate) fn show_artwork(
     let avail = ui.available_size();
     let prefer_full = app.artwork_fullscreen.open || avail.x.max(avail.y) > 170.0;
     let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
-    let live_video = is_showing_playing
-        .then(|| app.video_player.current_texture())
+    let mpv_video = is_showing_playing
+        .then(|| app.mpv.paint_stage_resources())
         .flatten();
+    let (live_video, mpv_cb) = match mpv_video {
+        Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
+        None => (
+            is_showing_playing
+                .then(|| app.video_player.current_texture())
+                .flatten(),
+            None,
+        ),
+    };
     let tex_info = live_video.or_else(|| {
         target_tid.and_then(|tid| {
             app.get_track(tid).and_then(|t| {
@@ -99,6 +108,10 @@ pub(crate) fn show_artwork(
         let pad = if glow_enabled { AURA_CLEARANCE * 2.0 } else { 0.0 };
         let bounds = Vec2::new((avail.x - pad).max(32.0), (avail.y - pad).max(32.0));
         let img_size = fit_size_preserving_aspect(bounds, native_size);
+        if let Some(mut cb) = mpv_cb {
+            cb.rect = egui::Rect::from_min_size(ui.clip_rect().min, Vec2::splat(1.0));
+            ui.painter().add(cb);
+        }
         let resp = ui
             .centered_and_justified(|ui| {
                 ui.add(

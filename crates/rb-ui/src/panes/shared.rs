@@ -1,8 +1,9 @@
 use super::{AlbumContextAction, PaneKind, PendingAction};
 use crate::icons::{IconKind, icon_button};
+use crate::os_drop::OsDropFrame;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::Vec2;
+use egui::{Pos2, Rect, Vec2};
 use rb_core::{Playlist, TrackId};
 
 #[derive(Clone)]
@@ -12,38 +13,49 @@ pub(crate) struct DragTracksPayload {
     pub(crate) label: String,
 }
 
+pub(crate) fn rect_contains_os_pointer(
+    ui: &egui::Ui,
+    rect: Rect,
+    os_pos: Option<Pos2>,
+) -> bool {
+    os_pos.is_some_and(|p| rect.contains(p)) || ui.rect_contains_pointer(rect)
+}
+
 /// Returns `(hovered_images, dropped_image_paths)` for OS file drags containing supported images.
-pub(crate) fn os_image_drop_state(ui: &egui::Ui) -> (bool, Vec<std::path::PathBuf>) {
-    ui.input(|i| {
-        let hovered = i.raw.hovered_files.iter().any(|f| {
+pub(crate) fn os_image_drop_state(
+    ui: &egui::Ui,
+    os_drop: &OsDropFrame,
+) -> (bool, Vec<std::path::PathBuf>) {
+    let raw_img_hovered = ui.input(|i| {
+        i.raw.hovered_files.iter().any(|f| {
             f.path
                 .as_deref()
                 .is_some_and(rb_library::artist_art::is_supported_image)
                 || f.mime.starts_with("image/")
-        });
-        let dropped: Vec<std::path::PathBuf> = i
-            .raw
-            .dropped_files
-            .iter()
-            .map(|f| f.path().to_path_buf())
-            .filter(|p| rb_library::artist_art::is_supported_image(p))
-            .collect();
-        (hovered, dropped)
-    })
+        })
+    });
+    let dropped: Vec<std::path::PathBuf> = os_drop
+        .dropped_paths
+        .iter()
+        .filter(|p| rb_library::artist_art::is_supported_image(p))
+        .cloned()
+        .collect();
+    let hovered = raw_img_hovered || (!dropped.is_empty() && os_drop.hovered);
+    (hovered, dropped)
 }
 
-/// Rejects external OS file drops onto library panes (folders are only added in Preferences).
+/// Rejects external OS file/folder drops onto library panes (URLs still fall through to playlists).
 pub(crate) fn block_library_os_drop(
     ui: &egui::Ui,
+    os_drop: &OsDropFrame,
     action: &mut PendingAction,
-    pane_rect: egui::Rect,
+    pane_rect: Rect,
     danger_col: egui::Color32,
 ) {
-    if !ui.rect_contains_pointer(pane_rect) {
+    if !rect_contains_os_pointer(ui, pane_rect, os_drop.cursor_pos) {
         return;
     }
-    let (hovered, dropped) = ui.input(|i| (!i.raw.hovered_files.is_empty(), !i.raw.dropped_files.is_empty()));
-    if hovered {
+    if os_drop.hovered {
         ui.painter().rect_stroke(
             pane_rect.shrink(1.0),
             4.0,
@@ -51,7 +63,7 @@ pub(crate) fn block_library_os_drop(
             egui::StrokeKind::Inside,
         );
     }
-    if dropped {
+    if !os_drop.dropped_paths.is_empty() {
         action.library.reject_library_os_drop = true;
     }
 }

@@ -37,7 +37,7 @@ try {
         $ToolsDir = Join-Path $StageDir "tools"
         New-Item -ItemType Directory -Path $ToolsDir -Force | Out-Null
 
-        foreach ($tool in @("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe", "fpcalc.exe")) {
+        foreach ($tool in @("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe", "fpcalc.exe", "libmpv-2.dll")) {
             $cmd = Get-Command $tool -ErrorAction SilentlyContinue
             if ($cmd -and (Test-Path $cmd.Source)) {
                 Write-Host "Bundling local $tool from $($cmd.Source)" -ForegroundColor Green

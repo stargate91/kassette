@@ -178,11 +178,36 @@ pub fn show_rename_playlist_dialog(
     result
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenLocationAction {
+    Add,
+    AddAndPlay,
+    DownloadAndAdd,
+    DownloadAddAndPlay,
+    DownloadAndPlay,
+}
+
+impl OpenLocationAction {
+    pub fn is_download(self) -> bool {
+        matches!(
+            self,
+            Self::DownloadAndAdd | Self::DownloadAddAndPlay | Self::DownloadAndPlay
+        )
+    }
+
+    pub fn wants_play(self) -> bool {
+        matches!(
+            self,
+            Self::AddAndPlay | Self::DownloadAddAndPlay | Self::DownloadAndPlay
+        )
+    }
+}
+
 pub fn show_open_location_dialog(
     ctx: &egui::Context,
     dlg: &mut OpenLocationDialog,
     tokens: &ThemeTokens,
-) -> Option<(String, Option<String>)> {
+) -> Option<(String, Option<String>, OpenLocationAction)> {
     if !dlg.open {
         return None;
     }
@@ -193,7 +218,7 @@ pub fn show_open_location_dialog(
         "Open URL (HTTP Stream / YouTube)",
         &mut open,
         tokens,
-        [460.0, 145.0],
+        [510.0, 178.0],
         false,
         None,
         |ui| {
@@ -213,18 +238,70 @@ pub fn show_open_location_dialog(
                 );
             });
             ui.separator();
+            let trimmed_url = dlg.url.trim();
             let valid =
-                dlg.url.trim().starts_with("http://") || dlg.url.trim().starts_with("https://");
+                trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://");
+            let is_yt = valid && rb_services::ytdlp::is_youtube_url(trimmed_url);
+            let make_payload = |action: OpenLocationAction| {
+                let name = dlg.name.trim();
+                (
+                    trimmed_url.to_string(),
+                    (!name.is_empty()).then(|| name.to_string()),
+                    action,
+                )
+            };
             ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Stream:").small().weak());
                 if ui
-                    .add_enabled(valid, egui::Button::new("Add & Play"))
+                    .add_enabled(valid, egui::Button::new("Add"))
+                    .on_hover_text("Add URL to playlist without starting playback")
                     .clicked()
                 {
-                    let name = dlg.name.trim();
-                    submitted = Some((
-                        dlg.url.trim().to_string(),
-                        (!name.is_empty()).then(|| name.to_string()),
-                    ));
+                    submitted = Some(make_payload(OpenLocationAction::Add));
+                }
+                if ui
+                    .add_enabled(valid, egui::Button::new("Add & Play"))
+                    .on_hover_text("Add URL to playlist and start streaming immediately")
+                    .clicked()
+                {
+                    submitted = Some(make_payload(OpenLocationAction::AddAndPlay));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Download:").small().weak());
+                let tip_disabled = "Download actions are available for YouTube URLs";
+                if ui
+                    .add_enabled(is_yt, egui::Button::new("Download + Add"))
+                    .on_hover_text(if is_yt {
+                        "Download clip(s) to Download Folder and add local file to playlist"
+                    } else {
+                        tip_disabled
+                    })
+                    .clicked()
+                {
+                    submitted = Some(make_payload(OpenLocationAction::DownloadAndAdd));
+                }
+                if ui
+                    .add_enabled(is_yt, egui::Button::new("Download + Add + Play"))
+                    .on_hover_text(if is_yt {
+                        "Download clip(s) to Download Folder, add to playlist, and play local file"
+                    } else {
+                        tip_disabled
+                    })
+                    .clicked()
+                {
+                    submitted = Some(make_payload(OpenLocationAction::DownloadAddAndPlay));
+                }
+                if ui
+                    .add_enabled(is_yt, egui::Button::new("Download + Play"))
+                    .on_hover_text(if is_yt {
+                        "Download clip(s) to Download Folder and play without adding to playlist"
+                    } else {
+                        tip_disabled
+                    })
+                    .clicked()
+                {
+                    submitted = Some(make_payload(OpenLocationAction::DownloadAndPlay));
                 }
             });
         });

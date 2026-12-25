@@ -26,6 +26,8 @@ mod media_keys;
 mod menu_bar;
 mod mini_deck;
 mod modals;
+mod mpv;
+mod os_drop;
 mod panes;
 mod playback;
 mod playback_ops;
@@ -152,6 +154,8 @@ pub struct KassetteApp {
     pub(crate) portable_mode: bool,
 
     pub(crate) browser: LibraryBrowserState,
+    pub(crate) os_drop: os_drop::OsDropController,
+    pub(crate) os_drop_frame: os_drop::OsDropFrame,
     pub(crate) os_drop_consumed: bool,
     pub(crate) facets: FacetState,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
@@ -186,6 +190,8 @@ pub struct KassetteApp {
     pub(crate) lyrics: LyricsState,
     pub(crate) visualizers: VisualizerState,
     pub(crate) video_player: video_player::VideoPlayerState,
+    pub(crate) mpv: mpv::MpvPlayer,
+    pub(crate) gl_get_proc_address: Option<mpv::gl_renderer::GlGetProcAddress>,
     pub(crate) mini_deck: MiniDeckState,
     pub(crate) tag_draft: Option<TagEditDraft>,
 
@@ -198,6 +204,7 @@ pub struct KassetteApp {
     pub(crate) bg_rx: Receiver<BgJobMsg>,
     pub(crate) scanning: bool,
     pub(crate) active_bg_jobs: usize,
+    pub(crate) job_progress: std::sync::Arc<jobs::TaskProgressTracker>,
     pub(crate) converter_progress: Option<(usize, usize)>,
 
     pub(crate) db_writer: Option<DbWriter>,
@@ -208,6 +215,8 @@ pub struct KassetteApp {
     pub(crate) ytdlp: YtdlpConfig,
     pub(crate) resolved_youtube: HashMap<TrackId, (String, Instant, YtdlpResolvedStreams)>,
     pub(crate) pending_youtube_play: Option<(TrackId, u64)>,
+    pub(crate) pending_download_play: Option<(TrackId, u64)>,
+    pub(crate) active_yt_cache_ids: std::collections::HashSet<String>,
     pub(crate) youtube_resolve_gen: u64,
     pub(crate) scrobble_tracker: ScrobbleTracker,
     pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
@@ -342,6 +351,37 @@ impl KassetteApp {
             self.console_log.drain(0..50);
         }
     }
+
+    pub(crate) fn active_playback_state(&self) -> PlaybackState {
+        if self.mpv.is_active() {
+            self.mpv.state()
+        } else {
+            self.audio.metrics.state()
+        }
+    }
+
+    pub(crate) fn active_position_ms(&self) -> u64 {
+        if self.mpv.is_active() {
+            self.mpv.position_ms()
+        } else {
+            self.audio.metrics.position_ms()
+        }
+    }
+
+    pub(crate) fn active_duration_ms(&self) -> u64 {
+        if self.mpv.is_active() {
+            let mpv_dur = self.mpv.duration_ms();
+            if mpv_dur > 0 {
+                return mpv_dur;
+            }
+            return self
+                .playback
+                .playing_track_id
+                .and_then(|tid| self.get_track(tid))
+                .map_or(0, rb_core::Track::effective_duration_ms);
+        }
+        self.audio.metrics.duration_ms()
+    }
 }
 
 impl eframe::App for KassetteApp {
@@ -353,22 +393,35 @@ impl eframe::App for KassetteApp {
         self.save_persisted_state(storage);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        self.mpv.shutdown(gl);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.os_drop_consumed = false;
+        self.os_drop_frame = self.os_drop.poll(&ctx);
         self.clamp_startup_window(&ctx);
 
         self.artwork_cache.borrow_mut().begin_frame();
         self.artist_art.begin_frame();
         self.catalog.cell_cache.borrow_mut().begin_frame();
+        self.mpv.prepare_frame(frame);
+        if let Some(mut init_cb) = self.mpv.ensure_gl_init_callback() {
+            init_cb.rect = egui::Rect::from_min_size(ctx.content_rect().min, egui::Vec2::splat(1.0));
+            ctx.layer_painter(egui::LayerId::background()).add(init_cb);
+            ctx.request_repaint();
+        }
         events::poll_external_events(self, &ctx);
         self.poll_bg_jobs(&ctx);
-        self.video_player.sync_frame(
-            &ctx,
-            self.playback.playing_track_id,
-            self.audio.metrics.position_ms(),
-            self.audio.metrics.state(),
-        );
+        if !self.mpv.is_active() {
+            self.video_player.sync_frame(
+                &ctx,
+                self.playback.playing_track_id,
+                self.audio.metrics.position_ms(),
+                self.audio.metrics.state(),
+            );
+        }
         shortcuts::handle_shortcuts(self, &ctx);
 
         let eff_artist_dir = self.effective_artist_art_folder();
@@ -404,7 +457,7 @@ impl eframe::App for KassetteApp {
         }
         let tokens = self.active_tokens;
 
-        let is_playing = self.audio.metrics.state() == PlaybackState::Playing;
+        let is_playing = self.active_playback_state() == PlaybackState::Playing;
         let (has_spec, has_vu, reactive_active, bass_backdrop, border_col) =
             self.sync_spectrum_and_reactive_glow(is_playing, effective_accent);
         handle_window_resize_edges(&ctx, border_col);
@@ -454,16 +507,14 @@ impl eframe::App for KassetteApp {
                 action.apply(self, &ctx);
             });
 
-        if !self.os_drop_consumed {
-            let dropped: Vec<PathBuf> = ctx.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .map(|f| f.path().to_path_buf())
-                    .collect()
-            });
-            if !dropped.is_empty() {
-                self.import_files(dropped);
+        if !self.os_drop_consumed && self.os_drop_frame.has_drops() {
+            let dropped_paths = std::mem::take(&mut self.os_drop_frame.dropped_paths);
+            let dropped_urls = std::mem::take(&mut self.os_drop_frame.dropped_urls);
+            if !dropped_paths.is_empty() {
+                self.import_files(dropped_paths);
+            }
+            if !dropped_urls.is_empty() {
+                self.import_dropped_urls(dropped_urls, None);
             }
         }
 

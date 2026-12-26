@@ -1,8 +1,10 @@
+use crate::auto_dj::AutoDjConfig;
 use crate::playback_order::{build_shuffle_order, mix_seed, next_index_for_order};
 use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
 use rb_services::play_tracker::PlayCountTracker;
+use rb_titlefmt::QueryExpr;
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Owns playback transport state, queue, history, shuffle deck, volume, and ReplayGain settings.
 pub(crate) struct PlaybackController {
@@ -26,10 +28,16 @@ pub(crate) struct PlaybackController {
     pub(crate) shuffle_cursor: usize,
     pub(crate) library_play_tracks: Vec<TrackId>,
     pub(crate) volume: f32,
+    pub(crate) sleep_attenuation: f32,
     pub(crate) muted: bool,
     pub(crate) replay_gain_mode: ReplayGainMode,
     pub(crate) rg_preamp_db: f32,
     pub(crate) rg_prevent_clipping: bool,
+    pub(crate) skip_query_enabled: bool,
+    pub(crate) skip_query: String,
+    pub(crate) compiled_skip_query: Option<QueryExpr>,
+    pub(crate) skip_query_error: Option<String>,
+    pub(crate) auto_dj: AutoDjConfig,
 }
 
 impl PlaybackController {
@@ -65,15 +73,47 @@ impl PlaybackController {
             shuffle_cursor: 0,
             library_play_tracks: Vec::new(),
             volume,
+            sleep_attenuation: 1.0,
             muted,
             replay_gain_mode,
             rg_preamp_db,
             rg_prevent_clipping,
+            skip_query_enabled: false,
+            skip_query: String::new(),
+            compiled_skip_query: None,
+            skip_query_error: None,
+            auto_dj: AutoDjConfig::default(),
         }
     }
 
+    pub(crate) fn set_skip_query(&mut self, query: String) {
+        self.skip_query = query;
+        match QueryExpr::parse(&self.skip_query) {
+            Ok(expr) => {
+                self.compiled_skip_query = expr;
+                self.skip_query_error = None;
+            }
+            Err(e) => {
+                self.compiled_skip_query = None;
+                self.skip_query_error = Some(e.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn should_skip_track(&self, track: &Track) -> bool {
+        self.skip_query_enabled
+            && self
+                .compiled_skip_query
+                .as_ref()
+                .is_some_and(|q| q.matches(track))
+    }
+
     pub(crate) fn effective_volume(&self) -> f32 {
-        if self.muted { 0.0 } else { self.volume }
+        if self.muted {
+            0.0
+        } else {
+            (self.volume * self.sleep_attenuation).clamp(0.0, 1.0)
+        }
     }
 
     pub(crate) fn toggle_mute(&mut self) -> f32 {
@@ -154,22 +194,22 @@ impl PlaybackController {
         self.shuffle_cursor = 0;
     }
 
-    pub(crate) fn next_row_index(&self, current: usize, visible_len: usize) -> Option<usize> {
-        next_index_for_order(
-            self.order,
-            current,
-            visible_len,
-            &self.shuffle_order,
-            self.shuffle_cursor,
-            self.random_seed,
-        )
-    }
-
+    #[cfg(test)]
     pub(crate) fn resolve_next_track_candidate(
         &self,
         visible_track_ids: &[TrackId],
         primary_row: Option<usize>,
         track_index: &HashMap<TrackId, usize>,
+    ) -> Option<(TrackId, bool)> {
+        self.resolve_next_track_candidate_filtered(visible_track_ids, primary_row, track_index, |_| false)
+    }
+
+    pub(crate) fn resolve_next_track_candidate_filtered(
+        &self,
+        visible_track_ids: &[TrackId],
+        primary_row: Option<usize>,
+        track_index: &HashMap<TrackId, usize>,
+        is_skipped: impl Fn(TrackId) -> bool,
     ) -> Option<(TrackId, bool)> {
         if self.stop_after_current {
             return None;
@@ -183,30 +223,85 @@ impl PlaybackController {
             && let Some(cursor_row) = primary_row
             && Some(cursor_row) != self.playing_row_idx
             && let Some(&tid) = visible_track_ids.get(cursor_row)
+            && !is_skipped(tid)
         {
             return Some((tid, false));
         }
         if let Some(cur_row) = self.queue_resume_row.or(self.playing_row_idx)
             && self.library_play_tracks.is_empty()
         {
-            let next_idx = self.next_row_index(cur_row, visible_track_ids.len())?;
+            let next_idx = self.find_unskipped_row(cur_row, visible_track_ids, &is_skipped)?;
             let tid = visible_track_ids.get(next_idx).copied()?;
             return Some((tid, false));
         }
         if !self.library_play_tracks.is_empty()
             && let Some(cur_tid) = self.playing_track_id
             && let Some(lib_pos) = self.library_play_tracks.iter().position(|&id| id == cur_tid)
-            && let Some(next_lib) = next_index_for_order(
-                self.order,
-                lib_pos,
-                self.library_play_tracks.len(),
-                &[],
-                0,
-                self.random_seed,
-            )
-            && let Some(&tid) = self.library_play_tracks.get(next_lib)
         {
-            return Some((tid, false));
+            let len = self.library_play_tracks.len();
+            let mut probe = lib_pos;
+            let mut seed = self.random_seed;
+            let mut visited = HashSet::new();
+            for step in 0..len {
+                let Some(next_lib) = next_index_for_order(self.order, probe, len, &[], 0, seed)
+                else {
+                    break;
+                };
+                if !visited.insert(next_lib) {
+                    break;
+                }
+                let tid = self.library_play_tracks[next_lib];
+                if !is_skipped(tid) {
+                    return Some((tid, false));
+                }
+                if self.order == PlaybackOrder::RepeatTrack {
+                    break;
+                }
+                probe = next_lib;
+                seed = mix_seed(seed ^ (step as u64 + 1));
+            }
+        }
+        None
+    }
+
+    fn find_unskipped_row(
+        &self,
+        start_row: usize,
+        visible_track_ids: &[TrackId],
+        is_skipped: &impl Fn(TrackId) -> bool,
+    ) -> Option<usize> {
+        let len = visible_track_ids.len();
+        if len == 0 {
+            return None;
+        }
+        let mut probe = start_row;
+        let mut seed = self.random_seed;
+        let mut cursor = self.shuffle_cursor;
+        let mut visited = HashSet::new();
+        for step in 0..len {
+            let next_idx = next_index_for_order(
+                self.order,
+                probe,
+                len,
+                &self.shuffle_order,
+                cursor,
+                seed,
+            )?;
+            if !visited.insert(next_idx) {
+                return None;
+            }
+            let tid = visible_track_ids[next_idx];
+            if !is_skipped(tid) {
+                return Some(next_idx);
+            }
+            if self.order == PlaybackOrder::RepeatTrack {
+                return None;
+            }
+            probe = next_idx;
+            if !self.shuffle_order.is_empty() {
+                cursor = (cursor + 1) % self.shuffle_order.len();
+            }
+            seed = mix_seed(seed ^ (step as u64 + 1));
         }
         None
     }
@@ -238,10 +333,11 @@ impl PlaybackController {
         self.queue_labels.get(&tid).map(String::as_str)
     }
 
-    pub(crate) fn resolve_next_play_target(
+    pub(crate) fn resolve_next_play_target_filtered(
         &mut self,
         visible_track_ids: &[TrackId],
         primary_row: Option<usize>,
+        is_skipped: impl Fn(TrackId) -> bool,
     ) -> Option<(TrackId, Option<usize>)> {
         if !self.queue.is_empty() {
             let tid = self.queue.remove(0);
@@ -257,12 +353,13 @@ impl PlaybackController {
             && let Some(cursor_row) = primary_row
             && Some(cursor_row) != self.playing_row_idx
             && let Some(&tid) = visible_track_ids.get(cursor_row)
+            && !is_skipped(tid)
         {
             return Some((tid, Some(cursor_row)));
         }
         if let Some(cur_row) = self.queue_resume_row.or(self.playing_row_idx)
             && self.library_play_tracks.is_empty()
-            && let Some(idx) = self.next_row_index(cur_row, visible_track_ids.len())
+            && let Some(idx) = self.find_unskipped_row(cur_row, visible_track_ids, &is_skipped)
             && let Some(&tid) = visible_track_ids.get(idx)
         {
             return Some((tid, Some(idx)));
@@ -270,19 +367,35 @@ impl PlaybackController {
         if !self.library_play_tracks.is_empty()
             && let Some(cur_tid) = self.playing_track_id
             && let Some(lib_pos) = self.library_play_tracks.iter().position(|&id| id == cur_tid)
-            && let Some(next_lib) = next_index_for_order(
-                self.order,
-                lib_pos,
-                self.library_play_tracks.len(),
-                &[],
-                0,
-                self.random_seed,
-            )
-            && let Some(&tid) = self.library_play_tracks.get(next_lib)
         {
-            return Some((tid, None));
+            let len = self.library_play_tracks.len();
+            let mut probe = lib_pos;
+            let mut seed = self.random_seed;
+            let mut visited = HashSet::new();
+            for step in 0..len {
+                let Some(next_lib) = next_index_for_order(self.order, probe, len, &[], 0, seed)
+                else {
+                    break;
+                };
+                if !visited.insert(next_lib) {
+                    break;
+                }
+                let tid = self.library_play_tracks[next_lib];
+                if !is_skipped(tid) {
+                    return Some((tid, None));
+                }
+                if self.order == PlaybackOrder::RepeatTrack {
+                    break;
+                }
+                probe = next_lib;
+                seed = mix_seed(seed ^ (step as u64 + 1));
+            }
         }
-        visible_track_ids.first().copied().map(|tid| (tid, Some(0)))
+        visible_track_ids
+            .iter()
+            .enumerate()
+            .find(|&(_, &tid)| !is_skipped(tid))
+            .map(|(i, &tid)| (tid, Some(i)))
     }
 
     pub(crate) fn resolve_prev_play_target(
@@ -496,5 +609,38 @@ mod tests {
         pc.order = PlaybackOrder::ShuffleTracks;
         pc.record_history(TrackId(30));
         assert_eq!(pc.resolve_prev_play_target(&visible), Some((TrackId(10), None)));
+    }
+
+    #[test]
+    fn skip_query_skips_matching_tracks_and_guards_all_skipped() {
+        let mut pc = test_controller();
+        pc.skip_query_enabled = true;
+        pc.set_skip_query("%genre% HAS Spoken".into());
+        assert!(pc.skip_query_error.is_none());
+
+        let visible = vec![TrackId(1), TrackId(2), TrackId(3)];
+        let index = HashMap::from([(TrackId(1), 0), (TrackId(2), 1), (TrackId(3), 2)]);
+        pc.playing_track_id = Some(TrackId(1));
+        pc.playing_row_idx = Some(0);
+
+        let is_spoken = |tid: TrackId| tid == TrackId(2);
+        assert_eq!(
+            pc.resolve_next_track_candidate_filtered(&visible, None, &index, is_spoken),
+            Some((TrackId(3), false))
+        );
+        assert_eq!(
+            pc.resolve_next_play_target_filtered(&visible, None, is_spoken),
+            Some((TrackId(3), Some(2)))
+        );
+
+        let all_skipped = |_tid: TrackId| true;
+        assert_eq!(
+            pc.resolve_next_track_candidate_filtered(&visible, None, &index, all_skipped),
+            None
+        );
+        assert_eq!(
+            pc.resolve_next_play_target_filtered(&visible, None, all_skipped),
+            None
+        );
     }
 }

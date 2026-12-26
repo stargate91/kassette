@@ -29,6 +29,14 @@ pub struct ScrobbleTransition {
     pub now_playing: Option<ScrobblePayload>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScrobbleRules {
+    pub enabled: bool,
+    pub send_now_playing: bool,
+    pub scrobble_radio: bool,
+    pub threshold_pct: u8,
+}
+
 #[derive(Default)]
 pub struct ScrobbleTracker {
     active: Option<ActiveScrobbleSession>,
@@ -62,10 +70,28 @@ impl ScrobbleTracker {
     }
 
     pub fn on_track_started(&mut self, track: &Track, cfg: &LastfmConfig) -> ScrobbleTransition {
-        let finalized = self.finalize_pending_stream(cfg);
+        self.on_track_started_rules(
+            track,
+            ScrobbleRules {
+                enabled: cfg.enabled,
+                send_now_playing: cfg.send_now_playing,
+                scrobble_radio: cfg.scrobble_radio,
+                threshold_pct: cfg.threshold_pct,
+            },
+            cfg.is_path_ignored(&track.path),
+        )
+    }
+
+    pub fn on_track_started_rules(
+        &mut self,
+        track: &Track,
+        rules: ScrobbleRules,
+        path_ignored: bool,
+    ) -> ScrobbleTransition {
+        let finalized = self.finalize_pending_stream_rules(rules.enabled);
         self.last_tick = Some(Instant::now());
 
-        if !cfg.enabled || cfg.is_path_ignored(&track.path) {
+        if !rules.enabled || path_ignored {
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -73,7 +99,7 @@ impl ScrobbleTracker {
             };
         }
         let is_stream = track.is_stream();
-        if is_stream && !cfg.scrobble_radio {
+        if is_stream && !rules.scrobble_radio {
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -89,8 +115,8 @@ impl ScrobbleTracker {
         };
 
         let dur_ms = track.effective_duration_ms();
-        let now_playing = cfg.send_now_playing.then(|| payload.clone());
-        let Some(threshold_ms) = compute_threshold_ms(dur_ms, cfg.threshold_pct, is_stream) else {
+        let now_playing = rules.send_now_playing.then(|| payload.clone());
+        let Some(threshold_ms) = compute_threshold_ms(dur_ms, rules.threshold_pct, is_stream) else {
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -114,10 +140,28 @@ impl ScrobbleTracker {
     }
 
     pub fn on_stream_metadata(&mut self, track: &Track, cfg: &LastfmConfig) -> ScrobbleTransition {
-        let finalized = self.finalize_pending_stream(cfg);
+        self.on_stream_metadata_rules(
+            track,
+            ScrobbleRules {
+                enabled: cfg.enabled,
+                send_now_playing: cfg.send_now_playing,
+                scrobble_radio: cfg.scrobble_radio,
+                threshold_pct: cfg.threshold_pct,
+            },
+            cfg.is_path_ignored(&track.path),
+        )
+    }
+
+    pub fn on_stream_metadata_rules(
+        &mut self,
+        track: &Track,
+        rules: ScrobbleRules,
+        path_ignored: bool,
+    ) -> ScrobbleTransition {
+        let finalized = self.finalize_pending_stream_rules(rules.enabled);
         self.last_tick = Some(Instant::now());
 
-        if !cfg.enabled || !cfg.scrobble_radio || cfg.is_path_ignored(&track.path) {
+        if !rules.enabled || !rules.scrobble_radio || path_ignored {
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -132,7 +176,7 @@ impl ScrobbleTracker {
             };
         };
 
-        let now_playing = cfg.send_now_playing.then(|| payload.clone());
+        let now_playing = rules.send_now_playing.then(|| payload.clone());
         self.active = Some(ActiveScrobbleSession {
             payload,
             started_unix: now_unix_secs(),
@@ -154,6 +198,15 @@ impl ScrobbleTracker {
         abx_active: bool,
         cfg: &LastfmConfig,
     ) -> Option<PendingScrobble> {
+        self.tick_enabled(state, abx_active, cfg.enabled)
+    }
+
+    pub fn tick_enabled(
+        &mut self,
+        state: PlaybackState,
+        abx_active: bool,
+        enabled: bool,
+    ) -> Option<PendingScrobble> {
         let now = Instant::now();
         let dt_ms = self
             .last_tick
@@ -162,7 +215,7 @@ impl ScrobbleTracker {
             .unwrap_or(0)
             .min(1000);
 
-        if state != PlaybackState::Playing || abx_active || !cfg.enabled {
+        if state != PlaybackState::Playing || abx_active || !enabled {
             return None;
         }
         let sess = self.active.as_mut()?;
@@ -184,15 +237,19 @@ impl ScrobbleTracker {
     }
 
     pub fn on_stop_or_clear(&mut self, cfg: &LastfmConfig) -> Option<PendingScrobble> {
-        let finalized = self.finalize_pending_stream(cfg);
+        self.on_stop_or_clear_enabled(cfg.enabled)
+    }
+
+    pub fn on_stop_or_clear_enabled(&mut self, enabled: bool) -> Option<PendingScrobble> {
+        let finalized = self.finalize_pending_stream_rules(enabled);
         self.active = None;
         self.last_tick = None;
         finalized
     }
 
-    fn finalize_pending_stream(&mut self, cfg: &LastfmConfig) -> Option<PendingScrobble> {
+    fn finalize_pending_stream_rules(&mut self, enabled: bool) -> Option<PendingScrobble> {
         let sess = self.active.take()?;
-        if !cfg.enabled || sess.scrobbled {
+        if !enabled || sess.scrobbled {
             return None;
         }
         if sess.listened_ms >= sess.threshold_ms {

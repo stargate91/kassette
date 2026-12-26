@@ -3,8 +3,9 @@ use crate::artwork_cache::ArtworkCache;
 use crate::backdrop::BackdropState;
 use crate::facets_state::FacetState;
 use crate::jobs::{
-    ScrobbleCmd, send_scrobble_cmd, spawn_artist_image_workers, spawn_artwork_workers,
-    spawn_db_writer, spawn_scrobble_worker,
+    DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd, send_lb_cmd, send_scrobble_cmd,
+    spawn_artist_image_workers, spawn_artwork_workers, spawn_db_writer, spawn_discord_worker,
+    spawn_listenbrainz_worker, spawn_scrobble_worker,
 };
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::library_catalog::LibraryCatalog;
@@ -38,6 +39,12 @@ impl Drop for KassetteApp {
         if let Some(item) = self.scrobble_tracker.on_stop_or_clear(&self.lastfm) {
             send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
         }
+        if let Some(item) = self
+            .lb_tracker
+            .on_stop_or_clear_enabled(self.listenbrainz.enabled)
+        {
+            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
+        }
         if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
             self.record_completed_play(done);
         }
@@ -49,6 +56,24 @@ impl Drop for KassetteApp {
             && j.join().is_err()
         {
             error!("Last.fm scrobble worker thread panicked during shutdown");
+        }
+        if let Some(ref tx) = self.lb_tx {
+            let _ = tx.send(LbCmd::Shutdown);
+        }
+        self.lb_tx.take();
+        if let Some(j) = self.lb_join.take()
+            && j.join().is_err()
+        {
+            error!("ListenBrainz worker thread panicked during shutdown");
+        }
+        if let Some(ref tx) = self.discord_tx {
+            let _ = tx.send(DiscordCmd::Shutdown);
+        }
+        self.discord_tx.take();
+        if let Some(j) = self.discord_join.take()
+            && j.join().is_err()
+        {
+            error!("Discord RPC worker thread panicked during shutdown");
         }
 
         // Shut down artwork workers before joining db_writer so their cloned DbWriter
@@ -159,7 +184,7 @@ impl KassetteApp {
         install_fonts(egui_ctx);
         let active_tokens = apply_theme(egui_ctx, &p.theme, None);
         let last_effective_accent = p.theme.accent_rgb;
-        let playback = PlaybackController::new(
+        let mut playback = PlaybackController::new(
             p.replay_gain_mode,
             p.rg_preamp_db,
             p.rg_prevent_clipping,
@@ -169,6 +194,9 @@ impl KassetteApp {
             p.playback_follows_cursor,
             p.cursor_follows_playback,
         );
+        playback.skip_query_enabled = p.skip_query_enabled;
+        playback.set_skip_query(p.skip_query);
+        playback.auto_dj = p.auto_dj;
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         p.audio_cfg.send_all(&audio);
 
@@ -222,6 +250,13 @@ impl KassetteApp {
         let artist_art_tx = spawn_artist_image_workers(bg_tx.clone());
         let (scrobble_tx, scrobble_join) =
             spawn_scrobble_worker(db_path.clone(), db_writer.clone(), p.lastfm.clone(), bg_tx.clone());
+        let (lb_tx, lb_join) = spawn_listenbrainz_worker(
+            db_path.clone(),
+            db_writer.clone(),
+            p.listenbrainz.clone(),
+            bg_tx.clone(),
+        );
+        let (discord_tx, discord_join) = spawn_discord_worker(p.discord_rpc.clone());
         let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
 
@@ -253,6 +288,9 @@ impl KassetteApp {
             os_drop_consumed: false,
             facets: FacetState::new(p.facet_patterns),
             shortcuts: p.shortcuts,
+            text_tool_presets: p.text_tool_presets,
+            run_services: p.run_services,
+            masstag_scripts: p.masstag_scripts,
             layout_editing_mode: false,
             always_on_top: false,
             playlist_table_id: None,
@@ -311,12 +349,24 @@ impl KassetteApp {
             art_worker_joins,
             lastfm: p.lastfm,
             lastfm_status: LastfmUiStatus::default(),
+            listenbrainz: p.listenbrainz,
+            lb_status: LbUiStatus::default(),
+            lb_tracker: ScrobbleTracker::default(),
+            lb_tx: Some(lb_tx),
+            lb_join: Some(lb_join),
+            discord_rpc: p.discord_rpc,
+            discord_tx: Some(discord_tx),
+            discord_join: Some(discord_join),
+            last_discord_sig: None,
             acoustid: p.acoustid,
+            discogs: p.discogs,
             ytdlp: p.ytdlp,
             yt_session: crate::youtube_session::YoutubeSessionState::default(),
             scrobble_tracker: ScrobbleTracker::default(),
             scrobble_tx: Some(scrobble_tx),
             scrobble_join: Some(scrobble_join),
+            sleep_timer: crate::scheduler::SleepTimerState::default(),
+            remote: crate::remote::RemoteRuntime::new(p.http_control),
             ipc_rx,
             corrupt_ui_state_backup,
         };
@@ -346,6 +396,9 @@ impl KassetteApp {
             theme: self.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
             cursor_follows_playback: self.playback.cursor_follows_playback,
+            skip_query_enabled: self.playback.skip_query_enabled,
+            skip_query: self.playback.skip_query.clone(),
+            auto_dj: self.playback.auto_dj.clone(),
             group_by_album: self.playlist.group_by_album,
             collapsed_album_groups: self.playlist.collapsed_album_groups.clone(),
             grid_mode: self.browser.grid_mode,
@@ -359,9 +412,16 @@ impl KassetteApp {
             theater_fit_mode: self.artwork_fullscreen.fit_mode,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
+            text_tool_presets: self.text_tool_presets.clone(),
+            run_services: self.run_services.clone(),
+            masstag_scripts: self.masstag_scripts.clone(),
             lastfm: self.lastfm.clone(),
+            listenbrainz: self.listenbrainz.clone(),
+            discord_rpc: self.discord_rpc.clone(),
             acoustid: self.acoustid.clone(),
+            discogs: self.discogs.clone(),
             ytdlp: self.ytdlp.clone(),
+            http_control: self.remote.cfg.clone(),
         };
         state.save_to_storage(storage, &mut self.corrupt_ui_state_backup);
     }

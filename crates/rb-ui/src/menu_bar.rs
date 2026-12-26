@@ -247,6 +247,14 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                 ui.close();
                 pending.tools.open_file_ops = Some(materialize_tracks(app));
             }
+            if ui.button(t("ctx_menu.masstagger")).clicked() {
+                ui.close();
+                pending.tools.open_masstagger = Some(materialize_tracks(app));
+            }
+            if ui.button(t("library.discogs_lookup")).clicked() {
+                ui.close();
+                pending.tools.open_discogs = Some(materialize_tracks(app));
+            }
             if ui.button(t("ctx_menu.convert")).clicked() {
                 ui.close();
                 pending.tools.open_converter = Some(materialize_tracks(app));
@@ -307,6 +315,12 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
             crate::panes::playlist::draw_bpm_scan_submenu(ui, &mut pending.tools, || {
                 materialize_tracks(app)
             });
+            crate::panes::playlist::draw_text_and_run_submenus(
+                ui,
+                app,
+                &mut pending.tools,
+                || materialize_tracks(app),
+            );
             ui.separator();
             if shortcut_menu_button_enabled(
                 ui,
@@ -409,6 +423,11 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
     toggle_pane(ui, app, PaneKind::Console, t("menu.console"));
     if ui.button(t("menu.internet_radio")).clicked() {
         app.focus_or_open_pane(PaneKind::RadioBrowser);
+        ui.close();
+    }
+    if ui.button(t("menu.web_remote")).clicked() {
+        app.modals.prefs.tab = PrefTab::Remote;
+        app.modals.prefs.open = true;
         ui.close();
     }
 
@@ -557,6 +576,22 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
         t("menu.cursor_follows_playback"),
     )
     .on_hover_text(t("menu.cursor_follows_playback_tip"));
+    if ui
+        .checkbox(&mut app.playback.skip_query_enabled, t("menu.skip_matching"))
+        .changed()
+    {
+        app.queue_next_track();
+    }
+    if ui
+        .checkbox(&mut app.playback.auto_dj.enabled, t("menu.auto_dj"))
+        .changed()
+    {
+        app.queue_next_track();
+    }
+    if ui.button(t("menu.sleep_timer")).clicked() {
+        app.modals.sleep_timer.open = true;
+        ui.close();
+    }
 
     let mut scrobble_on = app.lastfm.enabled;
     if ui

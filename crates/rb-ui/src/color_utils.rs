@@ -1,4 +1,5 @@
 use eframe::egui::{Color32, ColorImage};
+use std::collections::HashMap;
 use std::time::Instant;
 
 pub(crate) const ACCENT_TRANSITION_SECS: f32 = 0.35;
@@ -70,46 +71,149 @@ pub(crate) fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Extracts a pleasant, saturated dominant accent color from cover art, avoiding muddy grays.
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = 0.5 * (max + min);
+    let delta = max - min;
+    if delta < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        delta / (2.0 - max - min).max(1e-5)
+    } else {
+        delta / (max + min).max(1e-5)
+    };
+    let h = if (max - r).abs() < 1e-6 {
+        ((g - b) / delta) + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-6 {
+        ((b - r) / delta) + 2.0
+    } else {
+        ((r - g) / delta) + 4.0
+    };
+    (h / 6.0, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
+    if s <= 1e-5 {
+        let v = (l * 255.0).round().clamp(0.0, 255.0) as u8;
+        return [v, v, v];
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let hue_to_chan = |mut t: f32| -> u8 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        let v = if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        };
+        (v * 255.0).round().clamp(32.0, 246.0) as u8
+    };
+    [
+        hue_to_chan(h + 1.0 / 3.0),
+        hue_to_chan(h),
+        hue_to_chan(h - 1.0 / 3.0),
+    ]
+}
+
+fn normalize_accent_for_ui(r: f32, g: f32, b: f32) -> [u8; 3] {
+    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
+    // Keep muted earthy/olive/pastel covers true to their hue while lifting very dark shades
+    // into a legible UI contrast range and taming harsh extremes.
+    l = l.clamp(0.46, 0.68);
+    if s < 0.28 {
+        s = (s * 1.18).min(0.45);
+    } else {
+        s = s.min(0.90);
+    }
+    hsl_to_rgb(h, s, l)
+}
+
+/// Extracts a perceptually dominant, hue-accurate accent color from cover art using 4-bit RGB
+/// clustering, outlier rejection, area-weighted chroma scoring, and hue-preserving HSL normalization.
 pub fn extract_dominant_accent(img: &ColorImage) -> Option<[u8; 3]> {
     let pixels = img.pixels();
     if pixels.is_empty() {
         return None;
     }
-    let step = (pixels.len() / 600).max(1);
-    let mut best_score = 0.0_f32;
-    let mut best_rgb = None;
+    let step = (pixels.len() / 2400).max(1);
+    let mut bins: HashMap<u16, (u32, u32, u32, u32)> = HashMap::with_capacity(256);
+    let mut valid_pixels = 0_u32;
 
     for px in pixels.iter().step_by(step) {
         if px.a() < 180 {
             continue;
         }
-        let r = px.r() as f32 / 255.0;
-        let g = px.g() as f32 / 255.0;
-        let b = px.b() as f32 / 255.0;
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let delta = max - min;
-        if max < 0.22 || max > 0.96 || delta < 0.18 {
-            continue;
-        }
-        let sat = delta / max;
-        let luma: f32 = 0.299 * r + 0.587 * g + 0.114 * b;
-        // Prefer vibrant mid-high brightness accents that stay legible on dark & light UIs.
-        let luma_score: f32 = 1.0 - (luma - 0.62).abs() * 1.4;
-        let score = sat * luma_score.max(0.1);
-        if score > best_score {
-            best_score = score;
-            // Gently boost brightness into a readable UI range
-            let boost: f32 = if luma < 0.48 { 0.52 / luma.max(0.1) } else { 1.0 };
-            best_rgb = Some([
-                (r * boost * 255.0).clamp(40.0, 245.0) as u8,
-                (g * boost * 255.0).clamp(40.0, 245.0) as u8,
-                (b * boost * 255.0).clamp(40.0, 245.0) as u8,
-            ]);
-        }
+        valid_pixels += 1;
+        let key: u16 =
+            ((u16::from(px.r() >> 4)) << 8) | ((u16::from(px.g() >> 4)) << 4) | u16::from(px.b() >> 4);
+        let entry = bins.entry(key).or_insert((0, 0, 0, 0));
+        entry.0 += 1;
+        entry.1 += u32::from(px.r());
+        entry.2 += u32::from(px.g());
+        entry.3 += u32::from(px.b());
     }
-    best_rgb
+
+    if valid_pixels == 0 || bins.is_empty() {
+        return None;
+    }
+
+    let min_cluster_count: u32 = if valid_pixels >= 200 {
+        ((valid_pixels as f32) * 0.005).ceil() as u32
+    } else {
+        1
+    };
+
+    let pick_best = |min_delta: f32, min_max: f32, max_min: f32| -> Option<[u8; 3]> {
+        let mut best_score = 0.0_f32;
+        let mut best_rgb = None;
+
+        for &(count, sr, sg, sb) in bins.values() {
+            if count < min_cluster_count {
+                continue;
+            }
+            let c = count as f32;
+            let r = (sr as f32 / c) / 255.0;
+            let g = (sg as f32 / c) / 255.0;
+            let b = (sb as f32 / c) / 255.0;
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            let delta = max - min;
+            if max < min_max || min > max_min || delta < min_delta {
+                continue;
+            }
+
+            let area_frac = c / valid_pixels as f32;
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let tone_weight = (1.0 - (luma - 0.50).abs() * 0.55).clamp(0.45, 1.0);
+            let score = area_frac.powf(0.70) * delta.powf(1.15) * tone_weight;
+
+            if score > best_score {
+                best_score = score;
+                best_rgb = Some(normalize_accent_for_ui(r, g, b));
+            }
+        }
+        best_rgb
+    };
+
+    // Pass 1: primary chromatic clusters (captures muted olive/earthy/pastel art while ignoring grays).
+    pick_best(0.045, 0.12, 0.92)
+        // Pass 2: subtle warm sepia / cool slate tint fallback on near-monochrome covers.
+        .or_else(|| pick_best(0.025, 0.08, 0.95))
 }
 
 #[cfg(test)]
@@ -126,6 +230,30 @@ mod tests {
         let img = ColorImage::new([3, 1], pixels);
         let accent = extract_dominant_accent(&img).expect("expected vibrant accent");
         assert!(accent[2] > accent[0], "expected cyan-blue dominant channel: {accent:?}");
+    }
+
+    #[test]
+    fn dominant_accent_picks_muted_olive_gold_cover_over_stray_cyan_outlier() {
+        // Simulate an earthy/muted olive-gold album cover with 2 stray bright cyan artifact pixels.
+        let mut pixels = Vec::with_capacity(1000);
+        for _ in 0..550 {
+            pixels.push(Color32::from_rgb(76, 80, 56));
+        }
+        for _ in 0..348 {
+            pixels.push(Color32::from_rgb(142, 134, 92));
+        }
+        for _ in 0..100 {
+            pixels.push(Color32::from_rgb(205, 196, 174));
+        }
+        pixels.push(Color32::from_rgb(20, 215, 250));
+        pixels.push(Color32::from_rgb(25, 210, 248));
+
+        let img = ColorImage::new([40, 25], pixels);
+        let accent = extract_dominant_accent(&img).expect("expected olive-gold accent");
+        assert!(
+            accent[0] > accent[2] && accent[1] > accent[2],
+            "expected warm olive/gold accent rather than cyan outlier: {accent:?}"
+        );
     }
 
     #[test]

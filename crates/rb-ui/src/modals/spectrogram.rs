@@ -29,7 +29,7 @@ impl SpectrogramPalette {
         }
     }
 
-    fn map_norm(self, t: f32, accent: Color32) -> Color32 {
+    pub(crate) fn map_norm(self, t: f32, accent: Color32) -> Color32 {
         let stops: &[(f32, [u8; 3])] = match self {
             Self::SpekClassic => &[
                 (0.00, [4, 4, 12]),

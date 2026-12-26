@@ -177,6 +177,20 @@ fn migrate_v1(conn: &Connection) -> Result<(), LibraryError> {
                 last_attempt_unix INTEGER
             );
 
+            CREATE TABLE IF NOT EXISTS pending_lb_scrobbles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                artist TEXT NOT NULL,
+                track TEXT NOT NULL,
+                album TEXT,
+                track_number INTEGER,
+                duration_secs INTEGER,
+                mbid TEXT,
+                timestamp_unix INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                last_attempt_unix INTEGER
+            );
+
             CREATE TABLE IF NOT EXISTS play_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,

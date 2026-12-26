@@ -8,6 +8,7 @@ use crate::jobs::{
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::tag_draft::TagEditDraft;
+use crate::text_tools::{RunServiceEntry, TextToolPreset, execute_run_service, format_tracks_with_preset};
 use rb_core::{Track, TrackId};
 use rb_library::cover_art::PictureSlot;
 
@@ -21,6 +22,10 @@ pub(crate) struct ToolActions {
     pub(crate) bit_compare_tracks: Option<(Track, Track)>,
     pub(crate) scan_bpm_tracks: Option<(Vec<Track>, rb_audio::BpmRange)>,
     pub(crate) open_spectrogram: Option<Track>,
+    pub(crate) copy_text_preset: Option<(TextToolPreset, Vec<Track>)>,
+    pub(crate) open_text_tools: Option<Vec<Track>>,
+    pub(crate) open_masstagger: Option<Vec<Track>>,
+    pub(crate) run_service: Option<(RunServiceEntry, Vec<Track>)>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) reset_play_count: Option<Vec<TrackId>>,
@@ -29,6 +34,7 @@ pub(crate) struct ToolActions {
     pub(crate) open_converter: Option<Vec<Track>>,
     pub(crate) open_properties: Option<Option<Vec<usize>>>,
     pub(crate) open_musicbrainz: Option<Vec<Track>>,
+    pub(crate) open_discogs: Option<Vec<Track>>,
     pub(crate) identify_acoustid_tracks: Option<Vec<Track>>,
     pub(crate) embed_cover: Option<(Vec<Track>, PictureSlot, Vec<u8>)>,
     pub(crate) remove_artwork_slot: Option<(Vec<Track>, PictureSlot)>,
@@ -43,7 +49,12 @@ pub(crate) struct ToolActions {
 }
 
 impl ToolActions {
+    #[cfg(test)]
     pub(crate) fn apply(self, app: &mut KassetteApp) {
+        self.apply_with_ctx(app, None);
+    }
+
+    pub(crate) fn apply_with_ctx(self, app: &mut KassetteApp, ctx: Option<&eframe::egui::Context>) {
         if let Some(tab) = self.open_prefs_tab {
             app.modals.prefs.tab = tab;
             app.modals.prefs.open = true;
@@ -105,6 +116,29 @@ impl ToolActions {
             app.log(format!("Computing spectrogram for {}...", track.path.display()));
             spawn_spectrogram(track, app.bg_tx.clone());
         }
+        if let Some((preset, tracks)) = self.copy_text_preset {
+            match format_tracks_with_preset(&preset, &tracks) {
+                Ok(text) => {
+                    if let Some(c) = ctx {
+                        c.copy_text(text);
+                    }
+                    app.log(format!("Copied formatted text using '{}'.", preset.name));
+                }
+                Err(e) => app.log(format!("Text Tools error: {e}")),
+            }
+        }
+        if let Some(tracks) = self.open_text_tools {
+            app.modals.text_tools.open_with(tracks, &app.text_tool_presets);
+        }
+        if let Some(tracks) = self.open_masstagger {
+            app.modals.masstagger.open_with(tracks, &app.masstag_scripts);
+        }
+        if let Some((entry, tracks)) = self.run_service {
+            match execute_run_service(&entry, &tracks) {
+                Ok(n) => app.log(format!("Run '{}': launched {n} command(s).", entry.name)),
+                Err(e) => app.log(format!("Run '{}' failed: {e}", entry.name)),
+            }
+        }
         if self.discard_tags {
             app.tag_draft = None;
         }
@@ -158,6 +192,9 @@ impl ToolActions {
         }
         if let Some(tracks) = self.open_musicbrainz {
             app.modals.musicbrainz.open_for_tracks(tracks);
+        }
+        if let Some(tracks) = self.open_discogs {
+            app.modals.discogs.open_for_tracks(tracks);
         }
         if let Some(tracks) = self.identify_acoustid_tracks
             && !tracks.is_empty()

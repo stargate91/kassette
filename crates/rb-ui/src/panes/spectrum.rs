@@ -49,12 +49,19 @@ pub(crate) fn show_spectrum(
     };
     painter.rect_filled(rect, 4.0, bg_col);
 
-    let plot_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
-        Pos2::new(rect.right() - 4.0, rect.bottom() - 16.0),
-    );
+    let plot_rect = if app.visualizers.spectrum_style.is_waterfall() {
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
+            Pos2::new(rect.right() - 34.0, rect.bottom() - 4.0),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
+            Pos2::new(rect.right() - 4.0, rect.bottom() - 16.0),
+        )
+    };
 
-    if !app.visualizers.spectrum_style.is_radial() {
+    if !app.visualizers.spectrum_style.is_radial() && !app.visualizers.spectrum_style.is_waterfall() {
         for frac in [0.25_f32, 0.5, 0.75] {
             let y = plot_rect.bottom() - plot_rect.height() * frac;
             painter.hline(
@@ -295,6 +302,48 @@ pub(crate) fn show_spectrum(
             }
             painter.add(egui::Shape::mesh(glow_mesh));
             painter.add(egui::Shape::mesh(core_mesh));
+        }
+        SpectrumStyle::Waterfall => {
+            if let Some(tex) = app.visualizers.waterfall.ensure_texture(ui.ctx(), tokens.accent) {
+                painter.image(
+                    tex.id(),
+                    plot_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            let max_hz = (app.visualizers.waterfall.sample_rate as f32 * 0.5).clamp(8_000.0, 24_000.0);
+            let font = egui::FontId::monospace(9.0);
+            // Draw cutoff guides at 16 / 18.5 / 20 kHz so lossy transcode shelves stand out cleanly.
+            for (hz, label, col) in [
+                (16_000.0_f32, "16k", tokens.danger.gamma_multiply(0.55)),
+                (18_500.0_f32, "18.5k", tokens.warn.gamma_multiply(0.45)),
+                (20_000.0_f32, "20k", tokens.accent.gamma_multiply(0.50)),
+            ] {
+                if hz <= max_hz * 0.98 {
+                    let y = plot_rect.bottom() - (hz / max_hz) * plot_rect.height();
+                    painter.hline(plot_rect.left()..=plot_rect.right(), y, Stroke::new(1.0, col));
+                    painter.text(
+                        Pos2::new(plot_rect.right() + 3.0, y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        font.clone(),
+                        tokens.text_muted,
+                    );
+                }
+            }
+            for frac in [0.0_f32, 0.35, 1.0] {
+                let y = plot_rect.bottom() - frac * plot_rect.height();
+                let khz = (frac * max_hz / 1000.0).round() as u32;
+                let lbl = if khz == 0 { "0".to_string() } else { format!("{khz}k") };
+                painter.text(
+                    Pos2::new(plot_rect.right() + 3.0, y.clamp(plot_rect.top() + 6.0, plot_rect.bottom() - 6.0)),
+                    egui::Align2::LEFT_CENTER,
+                    lbl,
+                    font.clone(),
+                    tokens.text_muted,
+                );
+            }
         }
     }
 }

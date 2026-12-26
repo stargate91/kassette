@@ -28,6 +28,7 @@ rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 crossbeam-channel = { workspace = true }
+qrcode = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

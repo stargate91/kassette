@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Kassette Remote</title>
+<style>
+:root{--bg:#0c0e13;--card:#151922;--line:#252c3b;--txt:#ebeff7;--muted:#8f9bb3;--acc:#52d691;--warn:#f0b444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:14px;max-width:520px;margin-inline:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.now{display:flex;gap:14px;align-items:center}
+#art{width:84px;height:84px;border-radius:10px;background:#1b202c;object-fit:cover;flex-shrink:0;border:1px solid var(--line)}
+.meta{min-width:0;flex:1}
+.title{font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.badge{display:inline-block;font-size:11px;padding:2px 7px;border-radius:999px;background:#1d2432;color:var(--acc);margin-top:6px}
+.seek-wrap{margin-top:12px}
+input[type=range]{width:100%;accent-color:var(--acc);height:6px;cursor:pointer}
+.times{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.controls{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+button{background:#1d2330;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:11px 8px;font-size:14px;font-weight:600;cursor:pointer}
+button:active{transform:scale(.97)}
+button.primary{background:var(--acc);color:#08120c;border-color:var(--acc)}
+button.on{border-color:var(--acc);color:var(--acc)}
+.row{display:flex;align-items:center;gap:10px;margin-top:10px}
+.tabs{display:flex;gap:8px;margin-bottom:10px}
+.tabs button{flex:1;padding:8px}
+.search{width:100%;background:#0e1118;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:9px 10px;margin-bottom:8px;font-size:14px}
+.list{max-height:42vh;overflow-y:auto;display:flex;flex-direction:column;gap:5px}
+.item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:#10141d;border:1px solid transparent}
+.item.cur{border-color:var(--acc)}
+.item-txt{min-width:0;flex:1;cursor:pointer}
+.item-t{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item-a{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qbtn{padding:6px 10px;font-size:12px;flex-shrink:0}
+#pinbar{display:none;gap:8px;margin-bottom:12px}
+#pinbar input{flex:1;background:#0e1118;border:1px solid var(--warn);color:var(--txt);border-radius:8px;padding:8px}
+</style>
+</head>
+<body>
+<div id="pinbar" class="card">
+  <input id="pin" type="password" placeholder="Enter PIN required by Kassette...">
+  <button onclick="savePin()">Unlock</button>
+</div>
+<div class="card">
+  <div class="now">
+    <img id="art" alt="">
+    <div class="meta">
+      <div class="title" id="title">Nothing playing</div>
+      <div class="sub" id="artist">—</div>
+      <div class="sub" id="album"></div>
+      <span class="badge" id="status">Stopped</span>
+    </div>
+  </div>
+  <div class="seek-wrap">
+    <input id="seek" type="range" min="0" max="1000" value="0">
+    <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+  </div>
+  <div class="controls">
+    <button onclick="cmd('prev')">Prev</button>
+    <button class="primary" id="playbtn" onclick="cmd('toggle')">Play</button>
+    <button onclick="cmd('next')">Next</button>
+    <button onclick="cmd('stop')">Stop</button>
+  </div>
+  <div class="row">
+    <button id="mutebtn" onclick="cmd('mute')" style="padding:8px 12px">Mute</button>
+    <input id="vol" type="range" min="0" max="100" value="100">
+    <span id="volpct" style="min-width:38px;text-align:right;font-size:12px;color:var(--muted)">100%</span>
+  </div>
+  <div class="row">
+    <button id="orderbtn" onclick="cmd('cycle_order')" style="flex:1;padding:7px;font-size:12.5px">Order: Default</button>
+    <button id="adjbtn" onclick="cmd('toggle_auto_dj')" style="padding:7px 12px;font-size:12.5px">Auto-DJ</button>
+  </div>
+</div>
+<div class="card">
+  <div class="tabs">
+    <button id="tab-pl" class="on" onclick="setTab('playlist')">Playlist</button>
+    <button id="tab-q" onclick="setTab('queue')">Queue (<span id="qcount">0</span>)</button>
+  </div>
+  <input id="search" class="search" placeholder="Filter tracks..." oninput="renderList()">
+  <div class="list" id="list"></div>
+</div>
+<script>
+let tab='playlist',st={},pin=localStorage.getItem('kassette_pin')||'',draggingSeek=false,draggingVol=false,lastArtId=null;
+function fmt(ms){let s=Math.floor((ms||0)/1000),m=Math.floor(s/60);s%=60;return m+':'+(s<10?'0':'')+s;}
+function hdr(){return pin?{'Content-Type':'application/json','X-Kassette-Pin':pin}:{'Content-Type':'application/json'};}
+function savePin(){pin=document.getElementById('pin').value.trim();localStorage.setItem('kassette_pin',pin);document.getElementById('pinbar').style.display='none';poll();}
+async function cmd(action,extra){
+  const body=Object.assign({action},extra||{});
+  const r=await fetch('/api/cmd',{method:'POST',headers:hdr(),body:JSON.stringify(body)});
+  if(r.status===401){document.getElementById('pinbar').style.display='flex';return;}
+  setTimeout(poll,80);
+}
+function setTab(t){tab=t;document.getElementById('tab-pl').className=t==='playlist'?'on':'';document.getElementById('tab-q').className=t==='queue'?'on':'';renderList();}
+function renderList(){
+  const q=document.getElementById('search').value.trim().toLowerCase();
+  const items=(tab==='queue'?st.queue:st.playlist)||[];
+  const el=document.getElementById('list');
+  el.innerHTML='';
+  for(const it of items){
+    if(q && !(it.title+' '+it.artist+' '+it.album).toLowerCase().includes(q)) continue;
+    const row=document.createElement('div');
+    row.className='item'+(it.id===st.track_id?' cur':'');
+    const txt=document.createElement('div');
+    txt.className='item-txt';
+    txt.onclick=()=>cmd('play_row',{row:it.row});
+    txt.innerHTML='<div class="item-t"></div><div class="item-a"></div>';
+    txt.children[0].textContent=it.title||'Track';
+    txt.children[1].textContent=[it.artist,it.album,fmt(it.duration_ms)].filter(Boolean).join(' · ');
+    row.appendChild(txt);
+    if(tab==='playlist'){
+      const qb=document.createElement('button');
+      qb.className='qbtn';qb.textContent='+Q';qb.onclick=()=>cmd('queue_add',{track_id:it.id});
+      row.appendChild(qb);
+    }
+    el.appendChild(row);
+  }
+}
+async function poll(){
+  try{
+    const r=await fetch('/api/state',{headers:pin?{'X-Kassette-Pin':pin}:{}});
+    if(r.status===401){document.getElementById('pinbar').style.display='flex';return;}
+    st=await r.json();
+    document.getElementById('title').textContent=st.title||'Nothing playing';
+    document.getElementById('artist').textContent=st.artist||'—';
+    document.getElementById('album').textContent=st.album||'';
+    document.getElementById('status').textContent=st.state||'Stopped';
+    document.getElementById('playbtn').textContent=st.state==='Playing'?'Pause':'Play';
+    document.getElementById('orderbtn').textContent='Order: '+(st.order||'Default');
+    document.getElementById('adjbtn').className=st.auto_dj?'on':'';
+    document.getElementById('qcount').textContent=(st.queue||[]).length;
+    document.getElementById('mutebtn').className=st.muted?'on':'';
+    if(!draggingSeek){
+      const dur=Math.max(1,st.duration_ms||1);
+      const sEl=document.getElementById('seek');
+      sEl.max=dur;sEl.value=Math.min(dur,st.position_ms||0);
+      document.getElementById('pos').textContent=fmt(st.position_ms);
+      document.getElementById('dur').textContent=fmt(st.duration_ms);
+    }
+    if(!draggingVol){
+      const v=Math.round((st.volume||0)*100);
+      document.getElementById('vol').value=v;
+      document.getElementById('volpct').textContent=v+'%';
+    }
+    if(st.track_id!==lastArtId){
+      lastArtId=st.track_id;
+      document.getElementById('art').src=st.track_id?'/api/art?t='+st.track_id:'';
+    }
+    renderList();
+  }catch(_){}
+}
+const sEl=document.getElementById('seek');
+sEl.oninput=()=>{draggingSeek=true;document.getElementById('pos').textContent=fmt(+sEl.value);};
+sEl.onchange=()=>{draggingSeek=false;cmd('seek_ms',{ms:+sEl.value});};
+const vEl=document.getElementById('vol');
+vEl.oninput=()=>{draggingVol=true;document.getElementById('volpct').textContent=vEl.value+'%';cmd('set_volume',{volume:+vEl.value/100});};
+vEl.onchange=()=>{draggingVol=false;};
+poll();setInterval(poll,1000);
+</script>
+</body>
+</html>
+

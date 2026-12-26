@@ -1,9 +1,13 @@
 pub mod acoustid;
 pub mod artist_fetch;
+pub mod discord_rpc;
+pub mod discogs;
 pub mod http;
+pub mod http_control;
 pub mod identification;
 pub mod insights;
 pub mod lastfm;
+pub mod listenbrainz;
 pub mod lyrics;
 pub mod lyrics_fetch;
 mod md5;

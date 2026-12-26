@@ -7,6 +7,7 @@ use crate::i18n::t;
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use rb_services::acoustid::AcoustIdConfig;
+use rb_services::discogs::DiscogsConfig;
 use std::path::PathBuf;
 
 pub(super) use tools::show_external_tools_tab;
@@ -85,5 +86,37 @@ pub(super) fn show_acoustid_tab(
         if ui.button(t("prefs.library.identify_unlinked")).clicked() {
             actions.identify_unlinked_library = true;
         }
+    });
+}
+
+pub(super) fn show_discogs_tab(
+    ui: &mut egui::Ui,
+    discogs: &mut DiscogsConfig,
+    tokens: &ThemeTokens,
+) {
+    pref_section(ui, tokens, t("prefs.library.discogs_heading"), |ui| {
+        ui.label(
+            egui::RichText::new(t("prefs.library.discogs_desc"))
+                .small()
+                .color(tokens.text_muted),
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("discogs_prefs_grid")
+            .num_columns(3)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(t("prefs.library.discogs_token"));
+                ui.add_sized(
+                    [260.0, 20.0],
+                    egui::TextEdit::singleline(&mut discogs.token)
+                        .password(true)
+                        .hint_text(t("prefs.library.discogs_token_hint")),
+                );
+                ui.hyperlink_to(
+                    t("prefs.library.discogs_get_token"),
+                    "https://www.discogs.com/settings/developers",
+                );
+                ui.end_row();
+            });
     });
 }

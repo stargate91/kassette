@@ -3,10 +3,10 @@ use crate::file_dialogs::{
     FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder,
 };
 use crate::i18n::{set_active_locale, t};
-use crate::jobs::{self, DbWriteMsg};
+use crate::jobs::{self, DbWriteMsg, DiscordCmd, LbCmd, send_discord_cmd, send_lb_cmd};
 use crate::modals::prefs::{
-    LastfmPrefActions, LibraryPrefActions, PrefActions, ToolsPrefActions, UiPrefActions,
-    YtdlpPrefActions,
+    LastfmPrefActions, LibraryPrefActions, PrefActions, PresencePrefActions, ToolsPrefActions,
+    UiPrefActions, YtdlpPrefActions,
 };
 use crate::modals::show_preferences_window;
 use crate::panes::playlist::{compile_columns, sync_playlist_table_state};
@@ -57,8 +57,14 @@ pub(crate) fn process_preferences_window(
         app.artist_art.batch_status(),
         &mut app.lastfm,
         &app.lastfm_status,
+        &mut app.listenbrainz,
+        &mut app.lb_status,
+        &mut app.discord_rpc,
+        &mut app.remote,
         &mut app.acoustid,
+        &mut app.discogs,
         &mut app.ytdlp,
+        &mut app.run_services,
         &yt_cache_dir,
         tokens,
     );
@@ -72,6 +78,9 @@ fn apply_preferences_actions(
     prev_sort_col: Option<(String, String, bool)>,
 ) {
     app.audio_cfg.apply_pref_actions(&pref_actions.audio, &app.audio);
+    if pref_actions.audio.requeue_next {
+        app.queue_next_track();
+    }
     if pref_actions.audio.refresh_devices {
         jobs::spawn_list_output_devices(app.bg_tx.clone());
     }
@@ -81,8 +90,36 @@ fn apply_preferences_actions(
     apply_ui_pref_actions(app, ctx, pref_actions.ui, prev_sort_col);
     apply_library_pref_actions(app, pref_actions.library);
     apply_lastfm_pref_actions(app, pref_actions.lastfm);
+    apply_presence_pref_actions(app, pref_actions.presence);
+    if pref_actions.remote_restart {
+        app.remote.restart();
+    }
     apply_ytdlp_pref_actions(app, pref_actions.ytdlp);
     apply_tools_pref_actions(app, pref_actions.tools);
+}
+
+fn apply_presence_pref_actions(app: &mut KassetteApp, actions: PresencePrefActions) {
+    if actions.lb_changed {
+        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::UpdateConfig(app.listenbrainz.clone()));
+    }
+    if actions.lb_validate {
+        send_lb_cmd(
+            app.lb_tx.as_ref(),
+            LbCmd::ValidateToken(app.listenbrainz.clone()),
+        );
+    }
+    if actions.lb_flush {
+        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::FlushNow);
+    }
+    if actions.discord_changed {
+        send_discord_cmd(
+            app.discord_tx.as_ref(),
+            DiscordCmd::UpdateConfig(app.discord_rpc.clone()),
+        );
+        let st = app.active_playback_state();
+        let pos = app.active_position_ms();
+        app.sync_discord_presence(st, pos, true);
+    }
 }
 
 fn apply_ui_pref_actions(

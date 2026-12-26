@@ -87,6 +87,82 @@ pub(super) fn show_playback_tab(
             }
         });
     });
+
+    pref_section(ui, tokens, t("prefs.playback.skip_heading"), |ui| {
+        if ui
+            .checkbox(
+                &mut playback.skip_query_enabled,
+                t("prefs.playback.skip_enable"),
+            )
+            .changed()
+        {
+            actions.requeue_next = true;
+        }
+        let mut query_buf = playback.skip_query.clone();
+        ui.horizontal(|ui| {
+            ui.label(t("prefs.playback.skip_query_label"));
+            let w = (ui.available_width() - 12.0).clamp(160.0, 380.0);
+            if ui
+                .add_sized(
+                    [w, 20.0],
+                    egui::TextEdit::singleline(&mut query_buf)
+                        .hint_text(t("prefs.playback.skip_hint")),
+                )
+                .changed()
+            {
+                playback.set_skip_query(query_buf);
+                actions.requeue_next = true;
+            }
+        });
+        if let Some(ref err) = playback.skip_query_error {
+            ui.label(egui::RichText::new(err).small().color(tokens.danger));
+        } else {
+            ui.label(
+                egui::RichText::new(t("prefs.playback.skip_help"))
+                    .small()
+                    .color(tokens.text_muted),
+            );
+        }
+    });
+
+    pref_section(ui, tokens, t("prefs.playback.auto_dj_heading"), |ui| {
+        if ui
+            .checkbox(
+                &mut playback.auto_dj.enabled,
+                t("prefs.playback.auto_dj_enable"),
+            )
+            .changed()
+        {
+            actions.requeue_next = true;
+        }
+        ui.add_enabled_ui(playback.auto_dj.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut playback.auto_dj.match_genre,
+                    t("prefs.playback.auto_dj_genre"),
+                );
+                ui.checkbox(
+                    &mut playback.auto_dj.match_bpm,
+                    t("prefs.playback.auto_dj_bpm"),
+                );
+            });
+            ui.add(
+                egui::Slider::new(&mut playback.auto_dj.bpm_tolerance_pct, 2.0..=25.0)
+                    .text(t("prefs.playback.auto_dj_bpm_tol"))
+                    .fixed_decimals(0),
+            );
+            let mut avoid = playback.auto_dj.avoid_recent_count as u32;
+            if ui
+                .add(
+                    egui::Slider::new(&mut avoid, 0..=100)
+                        .text(t("prefs.playback.auto_dj_avoid_recent")),
+                )
+                .changed()
+            {
+                playback.auto_dj.avoid_recent_count = avoid as usize;
+            }
+        });
+    });
 }
 
 pub(super) fn show_output_tab(

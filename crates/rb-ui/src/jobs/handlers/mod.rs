@@ -6,7 +6,7 @@ mod media;
 mod tagging;
 mod ytdlp;
 
-use super::messages::{BgJobMsg, UiCacheJobMsg};
+use super::messages::{BgJobMsg, PresenceJobMsg, UiCacheJobMsg};
 use crate::KassetteApp;
 use crate::actions::apply_file_dialog_paths;
 use eframe::egui;
@@ -22,6 +22,7 @@ impl KassetteApp {
                 BgJobMsg::AudioTools(m) => audio_tools::handle(self, m),
                 BgJobMsg::UiCache(m) => handle_ui_cache(self, m),
                 BgJobMsg::Lastfm(m) => lastfm::handle(self, ctx, m),
+                BgJobMsg::Presence(m) => handle_presence(self, m),
                 BgJobMsg::Media(m) => media::handle(self, ctx, m),
                 BgJobMsg::Ytdlp(m) => ytdlp::handle(self, ctx, m),
                 BgJobMsg::FileDialogPaths { target, paths } => {
@@ -41,6 +42,40 @@ impl KassetteApp {
                 BgJobMsg::Error(e) => {
                     error!("Background task error: {e}");
                     self.log(format!("Background task error: {e}"));
+                }
+            }
+        }
+    }
+}
+
+fn handle_presence(app: &mut KassetteApp, msg: PresenceJobMsg) {
+    match msg {
+        PresenceJobMsg::LbStatus {
+            pending_count,
+            last_scrobbled,
+            last_error,
+            auth_invalid,
+        } => {
+            app.lb_status.pending_count = pending_count;
+            app.lb_status.auth_invalid = auth_invalid;
+            if let Some(item) = last_scrobbled {
+                app.lb_status.last_scrobbled = Some(item);
+            }
+            app.lb_status.last_error = last_error;
+        }
+        PresenceJobMsg::LbTokenCheck(res) => {
+            app.lb_status.validating = false;
+            match res {
+                Ok(user) => {
+                    app.lb_status.auth_invalid = false;
+                    app.lb_status.last_error = None;
+                    app.lb_status.validated_user = Some(user.clone());
+                    app.log(format!("ListenBrainz token verified for '{user}'."));
+                }
+                Err(err) => {
+                    app.lb_status.validated_user = None;
+                    app.lb_status.last_error = Some(err.clone());
+                    app.log(format!("ListenBrainz token check failed: {err}"));
                 }
             }
         }

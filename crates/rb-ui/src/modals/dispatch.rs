@@ -2,12 +2,14 @@ use crate::KassetteApp;
 use crate::abx::{AbxAction, show_abx_window};
 use crate::command_palette::show_command_palette;
 use crate::jobs::{
-    spawn_converter, spawn_file_ops, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
+    spawn_converter, spawn_discogs_apply, spawn_discogs_detail, spawn_discogs_search,
+    spawn_file_ops, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
 };
 use crate::modals::{
-    MbDialogAction, draw_lastfm_popover, draw_signal_path_popover, show_autoplaylist_dialog,
-    show_converter_dialog, show_dr_report_dialog, show_file_ops_dialog, show_musicbrainz_dialog,
-    show_open_location_dialog, show_rename_playlist_dialog,
+    DiscogsDialogAction, MbDialogAction, PrefTab, SleepTimerDialogAction, draw_lastfm_popover,
+    draw_signal_path_popover, show_autoplaylist_dialog, show_converter_dialog, show_discogs_dialog,
+    show_dr_report_dialog, show_file_ops_dialog, show_musicbrainz_dialog,
+    show_open_location_dialog, show_rename_playlist_dialog, show_sleep_timer_dialog,
 };
 use crate::panes::queue::show_queue_window;
 use crate::theme::ThemeTokens;
@@ -134,6 +136,60 @@ pub(crate) fn handle_modals_and_dialogs(
         }
     }
 
+    let has_discogs_token = app.discogs.has_token();
+    if let Some(dg_act) = show_discogs_dialog(ctx, &mut app.modals.discogs, has_discogs_token, tokens) {
+        match dg_act {
+            DiscogsDialogAction::Search { artist, query } => {
+                app.modals.discogs.begin_search();
+                app.active_bg_jobs += 1;
+                spawn_discogs_search(app.discogs.clone(), artist, query, app.bg_tx.clone());
+            }
+            DiscogsDialogAction::FetchDetail {
+                release_id,
+                fetch_cover,
+            } => {
+                app.modals.discogs.begin_detail();
+                app.active_bg_jobs += 1;
+                spawn_discogs_detail(
+                    app.discogs.clone(),
+                    release_id,
+                    fetch_cover,
+                    app.bg_tx.clone(),
+                );
+            }
+            DiscogsDialogAction::Apply {
+                tracks,
+                release,
+                cover_bytes,
+                normalize_vinyl_pos,
+            } => {
+                if let Some(writer) = app.db_writer.clone() {
+                    app.active_bg_jobs += 1;
+                    app.watcher_state
+                        .suppress_for(std::time::Duration::from_secs(3));
+                    app.log(format!(
+                        "Applying Discogs release '{}' to {} track(s)...",
+                        release.title,
+                        tracks.len()
+                    ));
+                    spawn_discogs_apply(
+                        app.db_path.clone(),
+                        writer,
+                        tracks,
+                        *release,
+                        cover_bytes,
+                        normalize_vinyl_pos,
+                        app.bg_tx.clone(),
+                    );
+                }
+            }
+            DiscogsDialogAction::OpenSettings => {
+                app.modals.prefs.tab = PrefTab::Discogs;
+                app.modals.prefs.open = true;
+            }
+        }
+    }
+
     show_dr_report_dialog(ctx, &mut app.modals.dr_report, &app.bg_tx, tokens);
     if let Some(tid) = crate::modals::show_verify_report_dialog(
         ctx,
@@ -147,6 +203,103 @@ pub(crate) fn handle_modals_and_dialogs(
         crate::jobs::spawn_spectrogram(track, app.bg_tx.clone());
     }
     crate::modals::show_bit_compare_dialog(ctx, &mut app.modals.bit_compare, tokens);
+    crate::modals::show_text_tools_dialog(
+        ctx,
+        &mut app.modals.text_tools,
+        &mut app.text_tool_presets,
+        tokens,
+    );
+    if let Some((tracks, script)) = crate::modals::show_masstagger_dialog(
+        ctx,
+        &mut app.modals.masstagger,
+        &mut app.masstag_scripts,
+        tokens,
+    ) {
+        let updated: Vec<rb_core::Track> = tracks
+            .into_iter()
+            .filter_map(|mut t| {
+                let new_tags = crate::masstagger::apply_masstag_script(&t, &script);
+                if new_tags == t.tags {
+                    None
+                } else {
+                    t.tags = new_tags;
+                    Some(t)
+                }
+            })
+            .collect();
+        if !updated.is_empty()
+            && let Some(writer) = app.db_writer.clone()
+        {
+            app.active_bg_jobs += 1;
+            app.watcher_state
+                .suppress_for(std::time::Duration::from_secs(3));
+            app.log(format!(
+                "Masstagger '{}': writing tags for {} file(s)...",
+                script.name,
+                updated.len()
+            ));
+            crate::jobs::spawn_tag_updates(
+                writer,
+                updated,
+                "Masstagger".to_string(),
+                app.bg_tx.clone(),
+            );
+        }
+    }
+
+    let has_discogs_token = app.discogs.has_token();
+    if let Some(dg_act) = show_discogs_dialog(ctx, &mut app.modals.discogs, has_discogs_token, tokens) {
+        match dg_act {
+            DiscogsDialogAction::Search { artist, query } => {
+                app.modals.discogs.begin_search();
+                app.active_bg_jobs += 1;
+                spawn_discogs_search(app.discogs.clone(), artist, query, app.bg_tx.clone());
+            }
+            DiscogsDialogAction::FetchDetail {
+                release_id,
+                fetch_cover,
+            } => {
+                app.modals.discogs.begin_detail();
+                app.active_bg_jobs += 1;
+                spawn_discogs_detail(
+                    app.discogs.clone(),
+                    release_id,
+                    fetch_cover,
+                    app.bg_tx.clone(),
+                );
+            }
+            DiscogsDialogAction::Apply {
+                tracks,
+                release,
+                cover_bytes,
+                normalize_vinyl_pos,
+            } => {
+                if let Some(writer) = app.db_writer.clone() {
+                    app.active_bg_jobs += 1;
+                    app.watcher_state
+                        .suppress_for(std::time::Duration::from_secs(3));
+                    app.log(format!(
+                        "Applying Discogs release '{}' to {} track(s)...",
+                        release.title,
+                        tracks.len()
+                    ));
+                    spawn_discogs_apply(
+                        app.db_path.clone(),
+                        writer,
+                        tracks,
+                        *release,
+                        cover_bytes,
+                        normalize_vinyl_pos,
+                        app.bg_tx.clone(),
+                    );
+                }
+            }
+            DiscogsDialogAction::OpenSettings => {
+                app.modals.prefs.tab = PrefTab::Discogs;
+                app.modals.prefs.open = true;
+            }
+        }
+    }
     if let Some(crate::modals::SpectrogramAction::SeekMs(ms)) = crate::modals::show_spectrogram_dialog(
         ctx,
         &mut app.modals.spectrogram,
@@ -210,7 +363,114 @@ pub(crate) fn handle_modals_and_dialogs(
         }
     }
 
+    let has_discogs_token = app.discogs.has_token();
+    if let Some(dg_act) = show_discogs_dialog(ctx, &mut app.modals.discogs, has_discogs_token, tokens) {
+        match dg_act {
+            DiscogsDialogAction::Search { artist, query } => {
+                app.modals.discogs.begin_search();
+                app.active_bg_jobs += 1;
+                spawn_discogs_search(app.discogs.clone(), artist, query, app.bg_tx.clone());
+            }
+            DiscogsDialogAction::FetchDetail {
+                release_id,
+                fetch_cover,
+            } => {
+                app.modals.discogs.begin_detail();
+                app.active_bg_jobs += 1;
+                spawn_discogs_detail(
+                    app.discogs.clone(),
+                    release_id,
+                    fetch_cover,
+                    app.bg_tx.clone(),
+                );
+            }
+            DiscogsDialogAction::Apply {
+                tracks,
+                release,
+                cover_bytes,
+                normalize_vinyl_pos,
+            } => {
+                if let Some(writer) = app.db_writer.clone() {
+                    app.active_bg_jobs += 1;
+                    app.watcher_state
+                        .suppress_for(std::time::Duration::from_secs(3));
+                    app.log(format!(
+                        "Applying Discogs release '{}' to {} track(s)...",
+                        release.title,
+                        tracks.len()
+                    ));
+                    spawn_discogs_apply(
+                        app.db_path.clone(),
+                        writer,
+                        tracks,
+                        *release,
+                        cover_bytes,
+                        normalize_vinyl_pos,
+                        app.bg_tx.clone(),
+                    );
+                }
+            }
+            DiscogsDialogAction::OpenSettings => {
+                app.modals.prefs.tab = PrefTab::Discogs;
+                app.modals.prefs.open = true;
+            }
+        }
+    }
+
     crate::modals::properties::show_properties_window(app, ctx, tokens);
+    if let Some(st_act) =
+        show_sleep_timer_dialog(ctx, &mut app.modals.sleep_timer, &app.sleep_timer, tokens)
+    {
+        match st_act {
+            SleepTimerDialogAction::Start {
+                trigger,
+                minutes,
+                fade_secs,
+                action,
+            } => {
+                let now = std::time::Instant::now();
+                let cur_tid = app.playback.playing_track_id;
+                let cur_album = cur_tid.and_then(|id| app.get_track(id)).map(|t| {
+                    let art = t
+                        .tags
+                        .get_first("ALBUM ARTIST")
+                        .or_else(|| t.tags.get_first("ARTIST"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase();
+                    let alb = t
+                        .tags
+                        .get_first("ALBUM")
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase();
+                    format!("{art}::{alb}")
+                });
+                match trigger {
+                    crate::scheduler::SleepTrigger::AfterMinutes => {
+                        app.sleep_timer.start_minutes(minutes, fade_secs, action, now);
+                        app.log(format!("Sleep timer started: {minutes} min (fade {fade_secs}s)."));
+                    }
+                    crate::scheduler::SleepTrigger::EndOfTrack => {
+                        app.sleep_timer.start_end_of_track(cur_tid, fade_secs, action);
+                        app.log("Sleep timer armed: end of current track.");
+                    }
+                    crate::scheduler::SleepTrigger::EndOfAlbum => {
+                        app.sleep_timer.start_end_of_album(cur_album, fade_secs, action);
+                        app.log("Sleep timer armed: end of current album.");
+                    }
+                }
+            }
+            SleepTimerDialogAction::Cancel => {
+                app.sleep_timer.cancel();
+                app.playback.sleep_attenuation = 1.0;
+                let eff = app.playback.effective_volume();
+                app.audio.send(AudioCommand::SetVolume(eff));
+                app.mpv.set_volume(app.playback.volume, app.playback.muted);
+                app.log("Sleep timer cancelled.");
+            }
+        }
+    }
     crate::modals::show_about_window(ctx, &mut app.modals.about_open, tokens);
     show_queue_window(app, ctx, tokens);
     crate::modals::artwork_fullscreen::show_artwork_fullscreen(app, ctx, tokens);

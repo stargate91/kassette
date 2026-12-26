@@ -8,6 +8,7 @@ mod identification;
 mod library;
 mod lyrics;
 mod messages;
+mod presence;
 mod progress;
 mod radio;
 mod runtime;
@@ -32,7 +33,8 @@ pub(crate) use audio::{
 pub(crate) use backdrop::{BackdropSource, spawn_load_backdrop};
 pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};
 pub(crate) use identification::{
-    spawn_acoustid_identify, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
+    spawn_acoustid_identify, spawn_discogs_apply, spawn_discogs_detail, spawn_discogs_search,
+    spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
 };
 pub(crate) use library::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
@@ -41,6 +43,10 @@ pub(crate) use lyrics::{spawn_load_local_lyrics, spawn_lyrics_fetch};
 pub(crate) use messages::{
     ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, LastfmJobMsg, LibraryJobMsg, MediaJobMsg,
     TaggingJobMsg, UiCacheJobMsg, YtdlpJobMsg,
+};
+pub(crate) use presence::{
+    DiscordCmd, LbCmd, LbUiStatus, send_discord_cmd, send_lb_cmd, send_lb_transition,
+    spawn_discord_worker, spawn_listenbrainz_worker,
 };
 pub(crate) use progress::TaskProgressTracker;
 pub(crate) use radio::spawn_radio_search;

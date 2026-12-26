@@ -4,8 +4,10 @@ use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
 use rb_library::{LibraryDb, LibraryError, TrackEntityLink};
 use rb_services::acoustid::{self, AcoustIdConfig};
+use rb_services::discogs::{self, DiscogsConfig, DiscogsReleaseDetail};
 use rb_services::identification::{
-    IdentificationStore, apply_musicbrainz_release_with_store, identify_tracks_acoustid_with_store,
+    IdentificationStore, apply_discogs_release_with_store, apply_musicbrainz_release_with_store,
+    identify_tracks_acoustid_with_store,
 };
 use rb_services::musicbrainz::{self, MbReleaseCandidate};
 use std::collections::HashSet;
@@ -165,6 +167,82 @@ pub(crate) fn spawn_acoustid_identify(
                 fingerprinted: outcome.fingerprinted,
                 linked: outcome.linked,
                 skipped: outcome.skipped,
+                errors: outcome.errors,
+            },
+        );
+    });
+}
+
+pub(crate) fn spawn_discogs_search(
+    cfg: DiscogsConfig,
+    artist: String,
+    query: String,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker(
+        "rb-discogs-search",
+        tx,
+        |err| TaggingJobMsg::DiscogsSearch(Err(err)).into(),
+        move |tx| {
+            let res = discogs::search_releases(&cfg, &artist, &query);
+            send_bg(tx, TaggingJobMsg::DiscogsSearch(res));
+        },
+    );
+}
+
+pub(crate) fn spawn_discogs_detail(
+    cfg: DiscogsConfig,
+    release_id: u64,
+    fetch_cover: bool,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker(
+        "rb-discogs-detail",
+        tx,
+        |err| TaggingJobMsg::DiscogsDetail(Err(err)).into(),
+        move |tx| {
+            let res = discogs::fetch_release_details_and_cover(&cfg, release_id, fetch_cover);
+            send_bg(tx, TaggingJobMsg::DiscogsDetail(res));
+        },
+    );
+}
+
+pub(crate) fn spawn_discogs_apply(
+    db_path: PathBuf,
+    db_writer: DbWriter,
+    mut tracks: Vec<Track>,
+    release: DiscogsReleaseDetail,
+    cover_bytes: Option<Vec<u8>>,
+    normalize_vinyl_pos: bool,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker("rb-discogs-apply", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let mut open_err = None;
+        let mut store_opt = match LibraryDb::open(&db_path) {
+            Ok(read_db) => Some(FifoIdentStore {
+                read_db,
+                writer: db_writer,
+            }),
+            Err(e) => {
+                error!("Discogs apply failed to open library DB: {e}");
+                open_err = Some(format!("DB open error: {e}"));
+                None
+            }
+        };
+        let mut outcome = apply_discogs_release_with_store(
+            store_opt.as_mut(),
+            &mut tracks,
+            &release,
+            cover_bytes.as_deref(),
+            normalize_vinyl_pos,
+        );
+        if let Some(err) = open_err {
+            outcome.errors.insert(0, err);
+        }
+        send_bg(
+            tx,
+            TaggingJobMsg::DiscogsApply {
+                updated_tracks: outcome.updated_tracks,
                 errors: outcome.errors,
             },
         );

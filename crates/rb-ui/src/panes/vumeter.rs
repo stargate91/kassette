@@ -27,9 +27,14 @@ pub(crate) fn show_vumeter_pane(
     app.visualizers.vu_ballistics.last_update = Some(now);
     app.visualizers.vu_ballistics.step(rms_l, rms_r, dt);
 
+    let (scope_l, scope_r) = app.audio.metrics.stereo_scope_samples();
+    if app.visualizers.vu_meter_style == VuMeterStyle::PhaseScope {
+        app.visualizers.phase_scope.push_frame(&scope_l, &scope_r);
+    }
+
     let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::VuMeter);
     pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
-        for mode in [VuMeterStyle::DigitalAndScope, VuMeterStyle::AnalogNeedles] {
+        for mode in VuMeterStyle::ALL {
             if pane_pill_button(ui, mode.label(), app.visualizers.vu_meter_style == mode, tokens)
                 .clicked()
             {
@@ -37,6 +42,11 @@ pub(crate) fn show_vumeter_pane(
             }
         }
     });
+
+    if app.visualizers.vu_meter_style == VuMeterStyle::PhaseScope {
+        draw_phase_scope_view(ui, app, tokens);
+        return;
+    }
 
     if app.visualizers.vu_meter_style == VuMeterStyle::AnalogNeedles {
         let avail = ui.available_size().max(Vec2::new(140.0, 90.0));
@@ -260,5 +270,108 @@ fn draw_analog_vu_gauge(
         Stroke::new(2.0, needle_col),
     );
     p.circle_filled(pivot, 4.5, tokens.text_primary);
+}
+
+fn draw_phase_scope_view(ui: &mut egui::Ui, app: &KassetteApp, tokens: ThemeTokens) {
+    let avail = ui.available_size().max(Vec2::new(110.0, 110.0));
+    let corr_h = 26.0;
+    let scope_size = Vec2::new(avail.x, (avail.y - corr_h - 6.0).max(76.0));
+    let (rect, _) = ui.allocate_exact_size(scope_size, Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, tokens.bg_canvas);
+    p.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, tokens.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+
+    let center = rect.center();
+    let rad = (rect.width().min(rect.height()) * 0.44).max(24.0);
+    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+
+    // 45-degree rotated Goniometer diamond (+M top, +L top-left, +R top-right, -S/+S sides)
+    let top = center + Vec2::new(0.0, -rad);
+    let bottom = center + Vec2::new(0.0, rad);
+    let left = center + Vec2::new(-rad, 0.0);
+    let right = center + Vec2::new(rad, 0.0);
+    let grid_col = tokens.border_subtle.gamma_multiply(0.8);
+    p.line_segment([top, right], Stroke::new(1.0, grid_col));
+    p.line_segment([right, bottom], Stroke::new(1.0, grid_col));
+    p.line_segment([bottom, left], Stroke::new(1.0, grid_col));
+    p.line_segment([left, top], Stroke::new(1.0, grid_col));
+    p.line_segment([left, right], Stroke::new(1.0, grid_col));
+    p.line_segment([top, bottom], Stroke::new(1.0, grid_col));
+
+    let axis_font = egui::FontId::monospace(9.5);
+    for (pos, lbl) in [
+        (center + Vec2::new(0.0, -rad - 6.0), "+M"),
+        (center + Vec2::new(-rad * 0.62, -rad * 0.62), "L"),
+        (center + Vec2::new(rad * 0.62, -rad * 0.62), "R"),
+        (center + Vec2::new(-rad - 9.0, 0.0), "-S"),
+        (center + Vec2::new(rad + 9.0, 0.0), "+S"),
+    ] {
+        if rect.contains(pos) {
+            p.text(
+                pos,
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                axis_font.clone(),
+                tokens.text_muted,
+            );
+        }
+    }
+
+    let trail_len = app.visualizers.phase_scope.trail.len().max(1);
+    for (t_idx, frame) in app.visualizers.phase_scope.trail.iter().enumerate() {
+        let age_alpha = ((t_idx + 1) as f32 / trail_len as f32).powf(1.4);
+        let dot_col = tokens.accent.gamma_multiply(0.22 + 0.68 * age_alpha);
+        let line_col = tokens.accent.gamma_multiply(0.08 + 0.30 * age_alpha);
+        let mut pts = Vec::with_capacity(frame.len());
+        for &(l, r) in frame {
+            let side = (l - r) * inv_sqrt2;
+            let mid = (l + r) * inv_sqrt2;
+            let pt = Pos2::new(
+                center.x - side.clamp(-1.2, 1.2) * rad,
+                center.y - mid.clamp(-1.2, 1.2) * rad,
+            );
+            pts.push(pt);
+            if pt != center {
+                p.circle_filled(pt, 1.3, dot_col);
+            }
+        }
+        if pts.len() >= 2 && t_idx + 1 == trail_len {
+            p.add(egui::Shape::line(pts, Stroke::new(1.0, line_col)));
+        }
+    }
+
+    ui.add_space(4.0);
+    let corr = app.visualizers.phase_scope.correlation;
+    let (c_rect, _) = ui.allocate_exact_size(Vec2::new(avail.x, 20.0), Sense::hover());
+    let cp = ui.painter_at(c_rect);
+    cp.rect_filled(c_rect, 3.0, tokens.bg_canvas);
+    let mid_x = c_rect.center().x;
+    cp.vline(mid_x, c_rect.y_range(), Stroke::new(1.0, tokens.border_subtle));
+    let bar_col = if corr < -0.15 {
+        tokens.danger
+    } else if corr < 0.15 {
+        tokens.warn
+    } else {
+        tokens.success
+    };
+    let end_x = mid_x + (corr * (c_rect.width() * 0.48));
+    let fill_rect = Rect::from_min_max(
+        Pos2::new(mid_x.min(end_x), c_rect.top() + 3.0),
+        Pos2::new(mid_x.max(end_x).max(mid_x.min(end_x) + 2.0), c_rect.bottom() - 3.0),
+    );
+    cp.rect_filled(fill_rect, 2.0, bar_col.gamma_multiply(0.75));
+    let val_s = format!("{corr:+.2}");
+    cp.text(
+        c_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::i18n::tf("vumeter.correlation", &[("val", &val_s)]),
+        egui::FontId::monospace(9.5),
+        tokens.text_primary,
+    );
 }
 

@@ -336,6 +336,34 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                             .color(tokens.warn),
                     );
                 }
+                if let Some(ref active_st) = app.sleep_timer.active {
+                    ui.separator();
+                    let label_txt = match active_st.trigger {
+                        crate::scheduler::SleepTrigger::AfterMinutes => {
+                            let secs = app
+                                .sleep_timer
+                                .remaining_secs(std::time::Instant::now())
+                                .unwrap_or(0);
+                            let tm = format!("{:02}:{:02}", secs / 60, secs % 60);
+                            tf("status_bar.sleep_timer_min", &[("time", &tm)])
+                        }
+                        crate::scheduler::SleepTrigger::EndOfTrack => {
+                            t("status_bar.sleep_timer_track").to_owned()
+                        }
+                        crate::scheduler::SleepTrigger::EndOfAlbum => {
+                            t("status_bar.sleep_timer_album").to_owned()
+                        }
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label_txt).small().color(tokens.warn))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        app.modals.sleep_timer.open = true;
+                    }
+                }
                 if app.portable_mode {
                     ui.separator();
                     ui.label(RichText::new(t("status_bar.portable")).small().color(tokens.text_muted));

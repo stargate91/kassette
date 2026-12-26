@@ -6,6 +6,7 @@ mod artist_art;
 mod artist_art_ops;
 mod artwork_cache;
 mod audio_config;
+mod auto_dj;
 mod backdrop;
 mod cassette_icon;
 mod cell_cache;
@@ -24,6 +25,7 @@ mod library_import;
 mod library_tree;
 mod library_views;
 mod library_watcher;
+mod masstagger;
 mod media_keys;
 mod menu_bar;
 mod mini_deck;
@@ -38,11 +40,14 @@ mod player_bar;
 mod playlist_ops;
 mod playlist_state;
 mod playlist_view;
+mod remote;
+mod scheduler;
 mod settings;
 mod shortcuts;
 mod slideshow;
 mod status_bar;
 mod tag_draft;
+mod text_tools;
 mod theme;
 mod track_ops;
 mod tray;
@@ -73,10 +78,13 @@ use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use egui_tiles::{TileId, Tiles, Tree};
 use facets_state::FacetState;
-use jobs::{BgJobMsg, DbWriter, ScrobbleCmd};
+use jobs::{BgJobMsg, DbWriter, DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd};
 use lastfm_ui::LastfmUiStatus;
 use rb_services::acoustid::AcoustIdConfig;
+use rb_services::discord_rpc::DiscordRpcConfig;
+use rb_services::discogs::DiscogsConfig;
 use rb_services::lastfm::LastfmConfig;
+use rb_services::listenbrainz::ListenBrainzConfig;
 use rb_services::scrobble::ScrobbleTracker;
 use rb_services::ytdlp::YtdlpConfig;
 use media_keys::OsMediaControls;
@@ -169,6 +177,9 @@ pub struct KassetteApp {
     pub(crate) os_drop_consumed: bool,
     pub(crate) facets: FacetState,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
+    pub(crate) text_tool_presets: Vec<text_tools::TextToolPreset>,
+    pub(crate) run_services: Vec<text_tools::RunServiceEntry>,
+    pub(crate) masstag_scripts: Vec<masstagger::MasstagScript>,
     pub(crate) layout_editing_mode: bool,
     pub(crate) always_on_top: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
@@ -224,12 +235,24 @@ pub struct KassetteApp {
     pub(crate) art_worker_joins: Vec<JoinHandle<()>>,
     pub(crate) lastfm: LastfmConfig,
     pub(crate) lastfm_status: LastfmUiStatus,
+    pub(crate) listenbrainz: ListenBrainzConfig,
+    pub(crate) lb_status: LbUiStatus,
+    pub(crate) lb_tracker: ScrobbleTracker,
+    pub(crate) lb_tx: Option<Sender<LbCmd>>,
+    pub(crate) lb_join: Option<JoinHandle<()>>,
+    pub(crate) discord_rpc: DiscordRpcConfig,
+    pub(crate) discord_tx: Option<Sender<DiscordCmd>>,
+    pub(crate) discord_join: Option<JoinHandle<()>>,
+    pub(crate) last_discord_sig: Option<(Option<TrackId>, rb_core::PlaybackState, Option<String>, u64)>,
     pub(crate) acoustid: AcoustIdConfig,
+    pub(crate) discogs: DiscogsConfig,
     pub(crate) ytdlp: YtdlpConfig,
     pub(crate) yt_session: YoutubeSessionState,
     pub(crate) scrobble_tracker: ScrobbleTracker,
     pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
     pub(crate) scrobble_join: Option<JoinHandle<()>>,
+    pub(crate) sleep_timer: scheduler::SleepTimerState,
+    pub(crate) remote: remote::RemoteRuntime,
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     pub(crate) corrupt_ui_state_backup: Option<String>,
 }

@@ -36,7 +36,7 @@ pub use engine::{TrackCrossfadeConfig, equal_power_gains};
 pub use metrics::{SharedPlaybackMetrics, SignalPathSnapshot};
 pub use output::list_output_devices;
 pub use platform::lower_background_thread_priority;
-pub use spectrum::{SPECTRUM_BANDS, SpectrumAnalyzer};
+pub use spectrum::{SPECTRUM_BANDS, SpectrumAnalyzer, WATERFALL_BINS};
 
 pub const SCOPE_SAMPLES: usize = 128;
 

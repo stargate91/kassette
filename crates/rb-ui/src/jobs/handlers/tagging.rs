@@ -74,6 +74,18 @@ pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
         TaggingJobMsg::BpmScanDone { tracks, errors } => {
             handle_bpm_scan_done(app, tracks, errors);
         }
+        TaggingJobMsg::DiscogsSearch(res) => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            app.modals.discogs.on_search_done(res);
+        }
+        TaggingJobMsg::DiscogsDetail(res) => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            app.modals.discogs.on_detail_done(res);
+        }
+        TaggingJobMsg::DiscogsApply {
+            updated_tracks,
+            errors,
+        } => handle_discogs_apply_done(app, updated_tracks, errors),
     }
 }
 
@@ -197,6 +209,33 @@ fn handle_mb_apply_done(
     }
     for e in errors.into_iter().take(5) {
         app.log(format!("  [MusicBrainz] {e}"));
+    }
+}
+
+fn handle_discogs_apply_done(
+    app: &mut KassetteApp,
+    updated_tracks: Vec<Track>,
+    errors: Vec<String>,
+) {
+    app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+    let count = updated_tracks.len();
+    if !updated_tracks.is_empty() {
+        for t in updated_tracks {
+            app.artwork_cache.borrow_mut().invalidate_track(&t);
+            if app.catalog.contains(t.id) {
+                app.catalog.upsert_track(t, false);
+            }
+        }
+        app.views.invalidate_album_views();
+        app.rebuild_visible_rows();
+        app.tag_draft = None;
+    }
+    app.log(format!(
+        "Discogs tagged {count} file(s) ({} error(s)).",
+        errors.len()
+    ));
+    for e in errors.into_iter().take(5) {
+        app.log(format!("  [Discogs] {e}"));
     }
 }
 

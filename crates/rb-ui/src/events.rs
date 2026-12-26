@@ -1,10 +1,14 @@
 use crate::KassetteApp;
-use crate::jobs::{ScrobbleCmd, send_scrobble_cmd, send_scrobble_transition};
+use crate::jobs::{
+    LbCmd, ScrobbleCmd, send_lb_cmd, send_lb_transition, send_scrobble_cmd,
+    send_scrobble_transition,
+};
 use crate::library_watcher::WatcherAction;
 use crate::tray::TrayAction;
 use eframe::egui;
 use rb_audio::{AudioCommand, AudioEvent};
-use rb_core::PlaybackState;
+use rb_core::{PlaybackOrder, PlaybackState, TrackId};
+use rb_services::http_control::RemoteCommand;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -38,9 +42,20 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     ) {
         send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
     }
-    app.os_media
-        .sync_playback(st, app.active_position_ms());
+    if let Some(item) = app.lb_tracker.tick_enabled(
+        st,
+        app.playback.abx_playback_active,
+        app.listenbrainz.enabled,
+    ) {
+        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
+    }
+    let pos_ms = app.active_position_ms();
+    app.os_media.sync_playback(st, pos_ms);
+    app.sync_discord_presence(st, pos_ms, false);
 
+    poll_remote_commands(app);
+    sync_remote_snapshot(app, st, pos_ms);
+    tick_sleep_timer(app, ctx, st);
     tick_filter_debounces(app, ctx);
 
     if let Some(action) = app.watcher_state.poll() {
@@ -49,6 +64,140 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
             WatcherAction::Incremental(paths) => app.trigger_incremental_library_scan(paths),
         }
     }
+}
+
+fn tick_sleep_timer(app: &mut KassetteApp, ctx: &egui::Context, st: PlaybackState) {
+    if !app.sleep_timer.is_active() {
+        if (app.playback.sleep_attenuation - 1.0).abs() > 1e-4 {
+            app.playback.sleep_attenuation = 1.0;
+            let eff = app.playback.effective_volume();
+            app.audio.send(AudioCommand::SetVolume(eff));
+            app.mpv.set_volume(app.playback.volume, app.playback.muted);
+        }
+        return;
+    }
+
+    let now = Instant::now();
+    let cur_tid = app.playback.playing_track_id;
+    let remaining_track_ms = cur_tid
+        .and_then(|id| app.get_track(id))
+        .map(|t| t.effective_duration_ms())
+        .filter(|&d| d > 0)
+        .map(|dur| dur.saturating_sub(app.active_position_ms()));
+    let cur_album_key = cur_tid.and_then(|id| app.get_track(id)).map(|t| {
+        let art = t
+            .tags
+            .get_first("ALBUM ARTIST")
+            .or_else(|| t.tags.get_first("ARTIST"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let alb = t
+            .tags
+            .get_first("ALBUM")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        format!("{art}::{alb}")
+    });
+
+    let outcome = app.sleep_timer.tick(
+        now,
+        st != PlaybackState::Stopped,
+        cur_tid,
+        remaining_track_ms,
+        cur_album_key.as_deref(),
+    );
+
+    if (outcome.attenuation - app.playback.sleep_attenuation).abs() > 0.005 {
+        app.playback.sleep_attenuation = outcome.attenuation;
+        let eff = app.playback.effective_volume();
+        app.audio.send(AudioCommand::SetVolume(eff));
+        app.mpv.set_volume(
+            (app.playback.volume * app.playback.sleep_attenuation).clamp(0.0, 1.0),
+            app.playback.muted,
+        );
+    }
+
+    if let Some(act) = outcome.triggered {
+        app.playback.sleep_attenuation = 1.0;
+        match act {
+            crate::scheduler::SleepAction::StopPlayback => {
+                app.stop_playback();
+                app.log("Sleep timer finished: playback stopped.");
+            }
+            crate::scheduler::SleepAction::PausePlayback => {
+                app.pause_playback();
+                app.log("Sleep timer finished: playback paused.");
+            }
+            crate::scheduler::SleepAction::QuitApp => {
+                app.stop_playback();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        let eff = app.playback.effective_volume();
+        app.audio.send(AudioCommand::SetVolume(eff));
+        app.mpv.set_volume(app.playback.volume, app.playback.muted);
+    }
+
+    if app.sleep_timer.is_active() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+fn poll_remote_commands(app: &mut KassetteApp) {
+    let cmds: Vec<RemoteCommand> = app.remote.cmd_rx.try_iter().collect();
+    for cmd in cmds {
+        match cmd {
+            RemoteCommand::Play => {
+                if app.active_playback_state() != PlaybackState::Playing {
+                    app.toggle_play_pause();
+                }
+            }
+            RemoteCommand::Pause => app.pause_playback(),
+            RemoteCommand::Toggle => app.toggle_play_pause(),
+            RemoteCommand::Stop => app.stop_playback(),
+            RemoteCommand::Next => app.play_next(),
+            RemoteCommand::Prev => app.play_prev(),
+            RemoteCommand::SeekMs(ms) => app.seek_to_ms(ms),
+            RemoteCommand::SetVolume(vol) => app.apply_volume_change(vol),
+            RemoteCommand::ToggleMute => app.toggle_mute(),
+            RemoteCommand::CycleOrder => {
+                let all = PlaybackOrder::ALL;
+                let idx = all
+                    .iter()
+                    .position(|&o| o == app.playback.order)
+                    .unwrap_or(0);
+                app.playback.order = all[(idx + 1) % all.len()];
+                app.rebuild_shuffle_deck();
+                app.queue_next_track();
+            }
+            RemoteCommand::ToggleAutoDj => {
+                app.playback.auto_dj.enabled = !app.playback.auto_dj.enabled;
+                app.queue_next_track();
+            }
+            RemoteCommand::PlayRow(row) => app.play_visible_row(row),
+            RemoteCommand::QueueAdd(id) => app.enqueue_tracks(&[TrackId(id)], false),
+        }
+    }
+}
+
+fn sync_remote_snapshot(app: &mut KassetteApp, st: PlaybackState, pos_ms: u64) {
+    let playing_tid = app.playback.playing_track_id;
+    let playing_track = playing_tid.and_then(|id| app.catalog.get(id));
+    app.remote.sync_snapshot_throttled(
+        st,
+        playing_tid,
+        playing_track,
+        pos_ms,
+        app.playback.volume,
+        app.playback.muted,
+        app.playback.order,
+        app.playback.auto_dj.enabled,
+        &app.playback.queue,
+        &app.playlist.visible_track_ids,
+        &app.catalog,
+    );
 }
 
 fn poll_ipc(app: &mut KassetteApp, ctx: &egui::Context) {
@@ -156,6 +305,12 @@ fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
             if let Some(item) = app.scrobble_tracker.on_stop_or_clear(&app.lastfm) {
                 send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
             }
+            if let Some(item) = app
+                .lb_tracker
+                .on_stop_or_clear_enabled(app.listenbrainz.enabled)
+            {
+                send_lb_cmd(app.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
+            }
             if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
                 app.record_completed_play(done);
             }
@@ -206,7 +361,11 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                         }
                         let tr = app.scrobble_tracker.on_stream_metadata(&t, &app.lastfm);
                         send_scrobble_transition(app.scrobble_tx.as_ref(), tr);
+                        let lb_rules = app.lb_scrobble_rules();
+                        let lb_tr = app.lb_tracker.on_stream_metadata_rules(&t, lb_rules, false);
+                        send_lb_transition(app.lb_tx.as_ref(), lb_tr);
                     }
+                    app.sync_discord_presence(app.active_playback_state(), 0, true);
                     app.sync_artist_art_and_window_title(&t, Some(ctx), !app.playback.abx_playback_active);
                     let md_title = rb_titlefmt::resolve_field("title", &t).text;
                     let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
@@ -224,6 +383,12 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if app.playback.on_track_finished_stop_check() {
                     if let Some(item) = app.scrobble_tracker.on_stop_or_clear(&app.lastfm) {
                         send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
+                    }
+                    if let Some(item) = app
+                        .lb_tracker
+                        .on_stop_or_clear_enabled(app.listenbrainz.enabled)
+                    {
+                        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
                     }
                     if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
                         app.record_completed_play(done);

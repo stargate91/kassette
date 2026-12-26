@@ -1,6 +1,7 @@
 use super::super::section::pref_section;
 use super::super::{PreferencesState, ToolsPrefActions};
 use crate::i18n::t;
+use crate::text_tools::{RunServiceEntry, default_run_services};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_services::tools_install::detect_external_tools;
@@ -9,6 +10,7 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     ytdlp_configured: &str,
+    run_services: &mut Vec<RunServiceEntry>,
     tokens: &ThemeTokens,
     actions: &mut ToolsPrefActions,
 ) {
@@ -90,6 +92,41 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                     .color(tokens.text_muted),
             );
         }
+    });
+
+    pref_section(ui, tokens, t("prefs.library.run_services_heading"), |ui| {
+        ui.label(
+            egui::RichText::new(t("prefs.library.run_services_help"))
+                .small()
+                .color(tokens.text_muted),
+        );
+        let mut remove_idx: Option<usize> = None;
+        for (idx, entry) in run_services.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_sized([130.0, 20.0], egui::TextEdit::singleline(&mut entry.name));
+                let cmd_w = (ui.available_width() - 125.0).clamp(120.0, 340.0);
+                ui.add_sized([cmd_w, 20.0], egui::TextEdit::singleline(&mut entry.command));
+                ui.checkbox(&mut entry.per_track, t("prefs.library.run_per_track"));
+                if ui.small_button("×").clicked() {
+                    remove_idx = Some(idx);
+                }
+            });
+        }
+        if let Some(idx) = remove_idx {
+            run_services.remove(idx);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(t("prefs.library.run_add")).clicked() {
+                run_services.push(RunServiceEntry {
+                    name: "New Tool".into(),
+                    command: r#""tool.exe" "%path%""#.into(),
+                    per_track: false,
+                });
+            }
+            if ui.button(t("common.reset")).clicked() {
+                *run_services = default_run_services();
+            }
+        });
     });
 }
 

@@ -27,7 +27,7 @@ impl PendingAction {
     pub(crate) fn apply(self, app: &mut KassetteApp, ctx: &egui::Context) {
         let library_filter_updated = self.library.apply(app);
         self.playlist.apply(app, ctx, library_filter_updated);
-        self.tools.apply(app);
+        self.tools.apply_with_ctx(app, Some(ctx));
         self.queue.apply(app);
     }
 }

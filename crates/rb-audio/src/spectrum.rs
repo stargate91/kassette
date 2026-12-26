@@ -3,9 +3,10 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 pub const SPECTRUM_BANDS: usize = 32;
+pub const WATERFALL_BINS: usize = 96;
 const FFT_SIZE: usize = 2048;
 
-/// Computes 32 logarithmic FFT spectrum bands from interleaved audio.
+/// Computes 32 logarithmic FFT spectrum bands and 96 linear waterfall bins from interleaved audio.
 pub struct SpectrumAnalyzer {
     fft: Arc<dyn RealToComplex<f32>>,
     window: Vec<f32>,
@@ -14,7 +15,9 @@ pub struct SpectrumAnalyzer {
     input: Vec<f32>,
     spectrum: Vec<realfft::num_complex::Complex<f32>>,
     bands: [f32; SPECTRUM_BANDS],
+    waterfall: [f32; WATERFALL_BINS],
     bin_ranges: [(usize, usize); SPECTRUM_BANDS],
+    wf_ranges: [(usize, usize); WATERFALL_BINS],
     cached_sample_rate: u32,
     frames_since_fft: usize,
 }
@@ -35,7 +38,9 @@ impl SpectrumAnalyzer {
             input: vec![0.0; FFT_SIZE],
             spectrum,
             bands: [0.0; SPECTRUM_BANDS],
+            waterfall: [0.0; WATERFALL_BINS],
             bin_ranges: [(1, 2); SPECTRUM_BANDS],
+            wf_ranges: [(1, 2); WATERFALL_BINS],
             cached_sample_rate: 0,
             frames_since_fft: 0,
         }
@@ -60,28 +65,55 @@ impl SpectrumAnalyzer {
             let bin1 = ((f1 / bin_hz).ceil() as usize).clamp(bin0 + 1, spec_len);
             self.bin_ranges[b] = (bin0, bin1);
         }
+
+        let wf_max_hz = nyquist.min(24_000.0);
+        for w in 0..WATERFALL_BINS {
+            let f0 = (w as f32 / WATERFALL_BINS as f32) * wf_max_hz;
+            let f1 = ((w + 1) as f32 / WATERFALL_BINS as f32) * wf_max_hz;
+            let bin0 = ((f0 / bin_hz).floor() as usize).clamp(1, spec_len - 1);
+            let bin1 = ((f1 / bin_hz).ceil() as usize).clamp(bin0 + 1, spec_len);
+            self.wf_ranges[w] = (bin0, bin1);
+        }
     }
 
     pub fn reset(&mut self) {
         self.ring.fill(0.0);
         self.bands.fill(0.0);
+        self.waterfall.fill(0.0);
         self.frames_since_fft = 0;
     }
 
-    /// Feeds pre-mixed mono samples and returns updated 32 normalized log bands.
-    pub fn push_mono(&mut self, mono_samples: &[f32], sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
+    pub fn waterfall(&self) -> [f32; WATERFALL_BINS] {
+        self.waterfall
+    }
+
+    /// Feeds pre-mixed mono samples and returns updated bands + `true` if a new FFT hop completed.
+    pub fn push_mono_step(
+        &mut self,
+        mono_samples: &[f32],
+        sample_rate: u32,
+    ) -> ([f32; SPECTRUM_BANDS], bool) {
         for &mono in mono_samples {
             self.ring[self.ring_pos] = mono;
             self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
         }
-        self.finish_push(mono_samples.len(), sample_rate)
+        self.finish_push_step(mono_samples.len(), sample_rate)
     }
 
-    fn finish_push(&mut self, pushed_frames: usize, sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
+    /// Feeds pre-mixed mono samples and returns updated 32 normalized log bands.
+    pub fn push_mono(&mut self, mono_samples: &[f32], sample_rate: u32) -> [f32; SPECTRUM_BANDS] {
+        self.push_mono_step(mono_samples, sample_rate).0
+    }
+
+    fn finish_push_step(
+        &mut self,
+        pushed_frames: usize,
+        sample_rate: u32,
+    ) -> ([f32; SPECTRUM_BANDS], bool) {
         const FFT_HOP_FRAMES: usize = 512;
         self.frames_since_fft += pushed_frames;
         if self.frames_since_fft < FFT_HOP_FRAMES {
-            return self.bands;
+            return (self.bands, false);
         }
         self.frames_since_fft = 0;
 
@@ -125,7 +157,20 @@ impl SpectrumAnalyzer {
                 self.bands[b] = self.bands[b] * 0.78 + norm * 0.22;
             }
         }
-        self.bands
+
+        // Raw linear waterfall slice (0 .. nyquist.min(24kHz), -90..0 dB) for crisp cutoff visibility
+        for w in 0..WATERFALL_BINS {
+            let (bin0, bin1) = self.wf_ranges[w];
+            let mut max_mag_sqr = 0.0_f32;
+            for c in &self.spectrum[bin0..bin1] {
+                max_mag_sqr = max_mag_sqr.max(c.norm_sqr());
+            }
+            let max_mag = max_mag_sqr.sqrt() * inv_scale;
+            let db = 20.0 * (max_mag.max(1e-6)).log10();
+            self.waterfall[w] = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
+        }
+
+        (self.bands, true)
     }
 }
 
@@ -157,6 +202,15 @@ mod tests {
             .unwrap();
         // 1 kHz sits near the middle of 30 Hz..18 kHz log scale
         assert!((12..=22).contains(&peak_band), "peak_band={peak_band}");
+        let wf = spec.waterfall();
+        let wf_peak = wf
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(idx, _)| idx)
+            .unwrap();
+        // 1 kHz out of 22.05 kHz Nyquist sits in lower ~4% of linear waterfall bins
+        assert!((2..=8).contains(&wf_peak), "wf_peak={wf_peak}");
     }
 }
 

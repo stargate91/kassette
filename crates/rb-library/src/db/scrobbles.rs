@@ -19,12 +19,15 @@ pub struct PendingScrobble {
 }
 
 impl LibraryDb {
-    pub fn enqueue_scrobble(&self, item: &PendingScrobble) -> Result<i64, LibraryError> {
-        self.conn.execute(
-            "INSERT INTO pending_scrobbles (
+    fn enqueue_scrobble_in(&self, table: &str, item: &PendingScrobble) -> Result<i64, LibraryError> {
+        let sql = format!(
+            "INSERT INTO {table} (
                 artist, track, album, track_number, duration_secs, mbid, timestamp_unix,
                 attempts, last_error, last_attempt_unix
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        );
+        self.conn.execute(
+            &sql,
             params![
                 item.artist,
                 item.track,
@@ -41,14 +44,19 @@ impl LibraryDb {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn load_pending_scrobbles(&self, limit: usize) -> Result<Vec<PendingScrobble>, LibraryError> {
-        let mut stmt = self.conn.prepare(
+    fn load_pending_scrobbles_in(
+        &self,
+        table: &str,
+        limit: usize,
+    ) -> Result<Vec<PendingScrobble>, LibraryError> {
+        let sql = format!(
             "SELECT id, artist, track, album, track_number, duration_secs, mbid,
                     timestamp_unix, attempts, last_error, last_attempt_unix
-             FROM pending_scrobbles
+             FROM {table}
              ORDER BY timestamp_unix ASC, id ASC
-             LIMIT ?1",
-        )?;
+             LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![limit.max(1) as i64], |r| {
             Ok(PendingScrobble {
                 id: r.get(0)?,
@@ -71,13 +79,14 @@ impl LibraryDb {
         Ok(out)
     }
 
-    pub fn delete_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError> {
+    fn delete_scrobbles_in(&mut self, table: &str, ids: &[i64]) -> Result<(), LibraryError> {
         if ids.is_empty() {
             return Ok(());
         }
+        let sql = format!("DELETE FROM {table} WHERE id = ?1");
         let tx = self.conn.transaction()?;
         {
-            let mut stmt = tx.prepare("DELETE FROM pending_scrobbles WHERE id = ?1")?;
+            let mut stmt = tx.prepare(&sql)?;
             for &id in ids {
                 stmt.execute(params![id])?;
             }
@@ -86,8 +95,9 @@ impl LibraryDb {
         Ok(())
     }
 
-    pub fn mark_scrobbles_failed(
+    fn mark_scrobbles_failed_in(
         &mut self,
+        table: &str,
         ids: &[i64],
         err: &str,
         now_unix: i64,
@@ -95,13 +105,14 @@ impl LibraryDb {
         if ids.is_empty() {
             return Ok(());
         }
+        let sql = format!(
+            "UPDATE {table}
+             SET attempts = attempts + 1, last_error = ?2, last_attempt_unix = ?3
+             WHERE id = ?1"
+        );
         let tx = self.conn.transaction()?;
         {
-            let mut stmt = tx.prepare(
-                "UPDATE pending_scrobbles
-                 SET attempts = attempts + 1, last_error = ?2, last_attempt_unix = ?3
-                 WHERE id = ?1",
-            )?;
+            let mut stmt = tx.prepare(&sql)?;
             for &id in ids {
                 stmt.execute(params![id, err, now_unix])?;
             }
@@ -110,13 +121,63 @@ impl LibraryDb {
         Ok(())
     }
 
-    pub fn pending_scrobble_count(&self) -> Result<usize, LibraryError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM pending_scrobbles",
-            [],
-            |r| r.get(0),
-        )?;
+    fn pending_scrobble_count_in(&self, table: &str) -> Result<usize, LibraryError> {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        let count: i64 = self.conn.query_row(&sql, [], |r| r.get(0))?;
         Ok(count.max(0) as usize)
+    }
+
+    pub fn enqueue_scrobble(&self, item: &PendingScrobble) -> Result<i64, LibraryError> {
+        self.enqueue_scrobble_in("pending_scrobbles", item)
+    }
+
+    pub fn load_pending_scrobbles(&self, limit: usize) -> Result<Vec<PendingScrobble>, LibraryError> {
+        self.load_pending_scrobbles_in("pending_scrobbles", limit)
+    }
+
+    pub fn delete_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError> {
+        self.delete_scrobbles_in("pending_scrobbles", ids)
+    }
+
+    pub fn mark_scrobbles_failed(
+        &mut self,
+        ids: &[i64],
+        err: &str,
+        now_unix: i64,
+    ) -> Result<(), LibraryError> {
+        self.mark_scrobbles_failed_in("pending_scrobbles", ids, err, now_unix)
+    }
+
+    pub fn pending_scrobble_count(&self) -> Result<usize, LibraryError> {
+        self.pending_scrobble_count_in("pending_scrobbles")
+    }
+
+    pub fn enqueue_lb_scrobble(&self, item: &PendingScrobble) -> Result<i64, LibraryError> {
+        self.enqueue_scrobble_in("pending_lb_scrobbles", item)
+    }
+
+    pub fn load_pending_lb_scrobbles(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PendingScrobble>, LibraryError> {
+        self.load_pending_scrobbles_in("pending_lb_scrobbles", limit)
+    }
+
+    pub fn delete_lb_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError> {
+        self.delete_scrobbles_in("pending_lb_scrobbles", ids)
+    }
+
+    pub fn mark_lb_scrobbles_failed(
+        &mut self,
+        ids: &[i64],
+        err: &str,
+        now_unix: i64,
+    ) -> Result<(), LibraryError> {
+        self.mark_scrobbles_failed_in("pending_lb_scrobbles", ids, err, now_unix)
+    }
+
+    pub fn pending_lb_scrobble_count(&self) -> Result<usize, LibraryError> {
+        self.pending_scrobble_count_in("pending_lb_scrobbles")
     }
 }
 

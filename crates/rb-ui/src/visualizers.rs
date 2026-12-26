@@ -1,6 +1,11 @@
-use rb_audio::{SPECTRUM_BANDS, SharedPlaybackMetrics, SpectrumAnalyzer};
+use crate::modals::spectrogram::SpectrogramPalette;
+use eframe::egui::{Color32, ColorImage, TextureHandle, TextureOptions};
+use rb_audio::{SPECTRUM_BANDS, SharedPlaybackMetrics, SpectrumAnalyzer, WATERFALL_BINS};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::time::Instant;
+
+pub(crate) const WATERFALL_COLS: usize = 180;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SpectrumStyle {
@@ -10,15 +15,17 @@ pub enum SpectrumStyle {
     MirroredBars,
     GlowBars,
     RadialRing,
+    Waterfall,
 }
 
 impl SpectrumStyle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SegmentedBars,
         Self::SmoothCurve,
         Self::MirroredBars,
         Self::GlowBars,
         Self::RadialRing,
+        Self::Waterfall,
     ];
 
     pub fn label(self) -> &'static str {
@@ -28,11 +35,16 @@ impl SpectrumStyle {
             Self::MirroredBars => crate::i18n::t("enums.spectrum_mirrored"),
             Self::GlowBars => crate::i18n::t("enums.spectrum_glow"),
             Self::RadialRing => crate::i18n::t("enums.spectrum_radial"),
+            Self::Waterfall => crate::i18n::t("enums.spectrum_waterfall"),
         }
     }
 
     pub(crate) fn is_radial(self) -> bool {
         matches!(self, Self::RadialRing)
+    }
+
+    pub(crate) fn is_waterfall(self) -> bool {
+        matches!(self, Self::Waterfall)
     }
 }
 
@@ -115,14 +127,125 @@ pub enum VuMeterStyle {
     #[default]
     DigitalAndScope,
     AnalogNeedles,
+    PhaseScope,
 }
 
 impl VuMeterStyle {
+    pub const ALL: [Self; 3] = [
+        Self::DigitalAndScope,
+        Self::AnalogNeedles,
+        Self::PhaseScope,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::DigitalAndScope => crate::i18n::t("vumeter.digital_scope"),
             Self::AnalogNeedles => crate::i18n::t("vumeter.analog_vu"),
+            Self::PhaseScope => crate::i18n::t("vumeter.phase_scope"),
         }
+    }
+}
+
+pub(crate) struct WaterfallState {
+    columns: VecDeque<[f32; WATERFALL_BINS]>,
+    pub(crate) sample_rate: u32,
+    dirty: bool,
+    pub(crate) texture: Option<TextureHandle>,
+}
+
+impl Default for WaterfallState {
+    fn default() -> Self {
+        Self {
+            columns: VecDeque::with_capacity(WATERFALL_COLS),
+            sample_rate: 44_100,
+            dirty: true,
+            texture: None,
+        }
+    }
+}
+
+impl WaterfallState {
+    pub(crate) fn push_column(&mut self, slice: [f32; WATERFALL_BINS], sample_rate: u32) {
+        if self.columns.len() >= WATERFALL_COLS {
+            self.columns.pop_front();
+        }
+        self.columns.push_back(slice);
+        if sample_rate > 0 {
+            self.sample_rate = sample_rate;
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn ensure_texture(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        accent: Color32,
+    ) -> Option<&TextureHandle> {
+        if !self.dirty && self.texture.is_some() {
+            return self.texture.as_ref();
+        }
+        let w = WATERFALL_COLS;
+        let h = WATERFALL_BINS;
+        let mut pixels = vec![Color32::from_rgb(4, 4, 12); w * h];
+        let pad = w.saturating_sub(self.columns.len());
+        for (col_idx, col) in self.columns.iter().enumerate() {
+            let x = pad + col_idx;
+            for (bin_idx, &val) in col.iter().enumerate() {
+                let y = h - 1 - bin_idx;
+                pixels[y * w + x] = SpectrogramPalette::SpekClassic.map_norm(val, accent);
+            }
+        }
+        let img = ColorImage::new([w, h], pixels);
+        match self.texture {
+            Some(ref mut tex) => tex.set(img, TextureOptions::LINEAR),
+            None => {
+                self.texture = Some(ctx.load_texture(
+                    "kassette_live_waterfall",
+                    img,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
+        self.dirty = false;
+        self.texture.as_ref()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PhaseScopeState {
+    pub(crate) trail: VecDeque<Vec<(f32, f32)>>,
+    pub(crate) correlation: f32,
+}
+
+impl PhaseScopeState {
+    pub(crate) fn push_frame(&mut self, left: &[f32], right: &[f32]) {
+        if self.trail.len() >= 4 {
+            self.trail.pop_front();
+        }
+        let pts: Vec<(f32, f32)> = left.iter().copied().zip(right.iter().copied()).collect();
+        let inst_corr = stereo_correlation(left, right);
+        self.correlation = self.correlation * 0.78 + inst_corr * 0.22;
+        self.trail.push_back(pts);
+    }
+}
+
+/// Computes normalized stereo phase correlation in `[-1.0, +1.0]` (`+1` = mono/in-phase, `-1` = out of phase).
+pub(crate) fn stereo_correlation(left: &[f32], right: &[f32]) -> f32 {
+    let mut sum_lr = 0.0_f64;
+    let mut sum_ll = 0.0_f64;
+    let mut sum_rr = 0.0_f64;
+    for (&l, &r) in left.iter().zip(right.iter()) {
+        let lf = l as f64;
+        let rf = r as f64;
+        sum_lr += lf * rf;
+        sum_ll += lf * lf;
+        sum_rr += rf * rf;
+    }
+    let denom = (sum_ll * sum_rr).sqrt();
+    if denom <= 1e-12 {
+        1.0
+    } else {
+        (sum_lr / denom).clamp(-1.0, 1.0) as f32
     }
 }
 
@@ -159,8 +282,10 @@ pub(crate) struct VisualizerState {
     pub(crate) spectrum_analyzer: SpectrumAnalyzer,
     pub(crate) spectrum_cursor: u64,
     pub(crate) spectrum_scratch: Vec<f32>,
+    pub(crate) waterfall: WaterfallState,
     pub(crate) vu_meter_style: VuMeterStyle,
     pub(crate) vu_ballistics: VuBallistics,
+    pub(crate) phase_scope: PhaseScopeState,
 }
 
 impl VisualizerState {
@@ -171,8 +296,10 @@ impl VisualizerState {
             spectrum_analyzer: SpectrumAnalyzer::new(),
             spectrum_cursor: 0,
             spectrum_scratch: Vec::with_capacity(2048),
+            waterfall: WaterfallState::default(),
             vu_meter_style,
             vu_ballistics: VuBallistics::default(),
+            phase_scope: PhaseScopeState::default(),
         }
     }
 
@@ -184,13 +311,20 @@ impl VisualizerState {
         mini_mode: bool,
     ) {
         if needs_spectrum && !mini_mode {
+            let sr = metrics.output_sample_rate();
             let raw_spec = if is_playing {
                 metrics.drain_spectrum_samples(&mut self.spectrum_cursor, &mut self.spectrum_scratch);
                 if self.spectrum_scratch.is_empty() {
                     self.spectrum_visual.smoothed
                 } else {
-                    self.spectrum_analyzer
-                        .push_mono(&self.spectrum_scratch, metrics.output_sample_rate())
+                    let (bands, step_done) = self
+                        .spectrum_analyzer
+                        .push_mono_step(&self.spectrum_scratch, sr);
+                    if step_done {
+                        self.waterfall
+                            .push_column(self.spectrum_analyzer.waterfall(), sr);
+                    }
+                    bands
                 }
             } else {
                 [0.0; SPECTRUM_BANDS]
@@ -243,6 +377,15 @@ mod tests {
             st.step(&silence, 0.016);
         }
         assert!(st.bass_energy < 0.02, "expected bass energy decay, got {}", st.bass_energy);
+    }
+
+    #[test]
+    fn stereo_correlation_distinguishes_mono_from_inverted_phase() {
+        let mono_l = [0.5_f32, -0.3, 0.8, -0.4];
+        let mono_r = [0.5_f32, -0.3, 0.8, -0.4];
+        let inv_r = [-0.5_f32, 0.3, -0.8, 0.4];
+        assert!((stereo_correlation(&mono_l, &mono_r) - 1.0).abs() < 1e-4);
+        assert!((stereo_correlation(&mono_l, &inv_r) + 1.0).abs() < 1e-4);
     }
 }
 

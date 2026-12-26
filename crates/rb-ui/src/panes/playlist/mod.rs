@@ -8,7 +8,7 @@ mod table;
 pub use columns::ColumnSpec;
 pub(crate) use columns::{compile_columns, sync_playlist_table_state};
 pub(crate) use hero_banner::HeroBannerCache;
-pub(crate) use menus::draw_bpm_scan_submenu;
+pub(crate) use menus::{draw_bpm_scan_submenu, draw_text_and_run_submenus};
 
 use crate::KassetteApp;
 use crate::panes::{DragTracksPayload, PendingAction};

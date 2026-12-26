@@ -9,6 +9,7 @@ use rb_library::ScanStats;
 use rb_library::artist_art::{ArtistArtBundle, ArtistArtIndex};
 use rb_library::cover_art::PictureSlot;
 use rb_services::insights::ListeningInsights;
+use rb_services::discogs::{DiscogsReleaseDetail, DiscogsReleaseSummary};
 use rb_services::lyrics::LyricLine;
 use rb_services::musicbrainz::MbReleaseCandidate;
 use rb_services::radio::RadioStation;
@@ -179,7 +180,15 @@ pub(crate) enum TaggingJobMsg {
         tracks: Vec<Track>,
         errors: Vec<String>,
     },
+    DiscogsSearch(Result<Vec<DiscogsReleaseSummary>, String>),
+    DiscogsDetail(Result<(DiscogsReleaseDetail, Option<Vec<u8>>), String>),
+    DiscogsApply {
+        updated_tracks: Vec<Track>,
+        errors: Vec<String>,
+    },
 }
+
+pub(crate) use crate::jobs::presence::PresenceJobMsg;
 
 pub(crate) enum AudioToolsJobMsg {
     WaveformDone {
@@ -308,6 +317,7 @@ pub(crate) enum BgJobMsg {
     AudioTools(AudioToolsJobMsg),
     UiCache(UiCacheJobMsg),
     Lastfm(LastfmJobMsg),
+    Presence(PresenceJobMsg),
     Media(MediaJobMsg),
     Ytdlp(YtdlpJobMsg),
     FileDialogPaths {
@@ -358,6 +368,11 @@ impl From<MediaJobMsg> for BgJobMsg {
 impl From<YtdlpJobMsg> for BgJobMsg {
     fn from(v: YtdlpJobMsg) -> Self {
         Self::Ytdlp(v)
+    }
+}
+impl From<PresenceJobMsg> for BgJobMsg {
+    fn from(v: PresenceJobMsg) -> Self {
+        Self::Presence(v)
     }
 }
 

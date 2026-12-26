@@ -124,8 +124,16 @@ pub(super) fn draw_group_context_menu(
         action.tools.open_properties = Some(Some(track_rows.clone().collect()));
         ui.close();
     }
+    if track_count > 0 && ui.button(t("ctx_menu.masstagger")).clicked() {
+        action.tools.open_masstagger = Some(collect_album_tracks());
+        ui.close();
+    }
     if track_count > 0 && ui.button(t("library.mb_lookup")).clicked() {
         action.tools.open_musicbrainz = Some(collect_album_tracks());
+        ui.close();
+    }
+    if track_count > 0 && ui.button(t("library.discogs_lookup")).clicked() {
+        action.tools.open_discogs = Some(collect_album_tracks());
         ui.close();
     }
     if track_count > 0 && ui.button(t("ctx_menu.identify_acoustid")).clicked() {
@@ -254,6 +262,10 @@ pub(super) fn draw_track_context_menu(
         action.tools.open_musicbrainz = Some(materialize_tracks());
         ui.close();
     }
+    if ui.button(t("library.discogs_lookup")).clicked() {
+        action.tools.open_discogs = Some(materialize_tracks());
+        ui.close();
+    }
     if ui.button(t("ctx_menu.identify_acoustid")).clicked() {
         action.tools.identify_acoustid_tracks = Some(materialize_tracks());
         ui.close();
@@ -284,10 +296,15 @@ pub(super) fn draw_track_context_menu(
         action.tools.open_file_ops = Some(materialize_tracks());
         ui.close();
     }
+    if ui.button(t("ctx_menu.masstagger")).clicked() {
+        action.tools.open_masstagger = Some(materialize_tracks());
+        ui.close();
+    }
     if ui.button(t("ctx_menu.convert")).clicked() {
         action.tools.open_converter = Some(materialize_tracks());
         ui.close();
     }
+    draw_text_and_run_submenus(ui, app, &mut action.tools, materialize_tracks);
     let has_youtube = sel_ids.iter().any(|id| {
         app.get_track(*id)
             .is_some_and(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
@@ -395,6 +412,55 @@ pub(crate) fn draw_bpm_scan_submenu(
     });
     if let Some(range) = selected_range {
         tools.scan_bpm_tracks = Some((build_tracks(), range));
+    }
+}
+
+pub(crate) fn draw_text_and_run_submenus(
+    ui: &mut egui::Ui,
+    app: &KassetteApp,
+    tools: &mut crate::actions::ToolActions,
+    build_tracks: impl FnOnce() -> Vec<Track>,
+) {
+    let mut picked_preset = None;
+    let mut open_custom_text = false;
+    ui.menu_button(t("ctx_menu.text_tools"), |ui| {
+        for preset in &app.text_tool_presets {
+            if ui.button(&preset.name).clicked() {
+                picked_preset = Some(preset.clone());
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button(t("ctx_menu.text_tools_edit")).clicked() {
+            open_custom_text = true;
+            ui.close();
+        }
+    });
+
+    let mut picked_run = None;
+    let mut open_run_prefs = false;
+    ui.menu_button(t("ctx_menu.run_services"), |ui| {
+        for entry in &app.run_services {
+            if ui.button(&entry.name).clicked() {
+                picked_run = Some(entry.clone());
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button(t("ctx_menu.configure_run")).clicked() {
+            open_run_prefs = true;
+            ui.close();
+        }
+    });
+
+    if let Some(preset) = picked_preset {
+        tools.copy_text_preset = Some((preset, build_tracks()));
+    } else if open_custom_text {
+        tools.open_text_tools = Some(build_tracks());
+    } else if let Some(entry) = picked_run {
+        tools.run_service = Some((entry, build_tracks()));
+    } else if open_run_prefs {
+        tools.open_prefs_tab = Some(PrefTab::ExternalTools);
     }
 }
 

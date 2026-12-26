@@ -75,6 +75,8 @@ pub struct SharedPlaybackMetrics {
     pub(crate) ring_buffered_ms: AtomicU32,
     pub(crate) spectrum: [AtomicU32; SPECTRUM_BANDS],
     pub(crate) scope: [AtomicU32; SCOPE_SAMPLES],
+    pub(crate) scope_left: [AtomicU32; SCOPE_SAMPLES],
+    pub(crate) scope_right: [AtomicU32; SCOPE_SAMPLES],
     spec_ring: [AtomicU32; SPEC_RING_LEN],
     spec_write_pos: AtomicU64,
 }
@@ -126,6 +128,8 @@ impl Default for SharedPlaybackMetrics {
             ring_buffered_ms: AtomicU32::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
             scope: std::array::from_fn(|_| AtomicU32::new(0)),
+            scope_left: std::array::from_fn(|_| AtomicU32::new(0)),
+            scope_right: std::array::from_fn(|_| AtomicU32::new(0)),
             spec_ring: std::array::from_fn(|_| AtomicU32::new(0)),
             spec_write_pos: AtomicU64::new(0),
         }
@@ -199,6 +203,13 @@ impl SharedPlaybackMetrics {
         std::array::from_fn(|i| f32::from_bits(self.scope[i].load(Ordering::Relaxed)))
     }
 
+    pub fn stereo_scope_samples(&self) -> ([f32; SCOPE_SAMPLES], [f32; SCOPE_SAMPLES]) {
+        (
+            std::array::from_fn(|i| f32::from_bits(self.scope_left[i].load(Ordering::Relaxed))),
+            std::array::from_fn(|i| f32::from_bits(self.scope_right[i].load(Ordering::Relaxed))),
+        )
+    }
+
     pub fn spectrum(&self) -> [f32; SPECTRUM_BANDS] {
         std::array::from_fn(|i| f32::from_bits(self.spectrum[i].load(Ordering::Relaxed)))
     }
@@ -266,12 +277,14 @@ impl SharedPlaybackMetrics {
             .store((sum_sq_r * inv_f).sqrt().to_bits(), Ordering::Relaxed);
 
         if self.scope_active.load(Ordering::Relaxed) {
-            for (i, slot) in self.scope.iter().enumerate() {
+            for i in 0..SCOPE_SAMPLES {
                 let f_idx = (i * frames) / SCOPE_SAMPLES;
                 let base = f_idx * ch;
                 let l = slice[base];
                 let r = if ch > 1 { slice[base + 1] } else { l };
-                slot.store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
+                self.scope[i].store((0.5 * (l + r)).to_bits(), Ordering::Relaxed);
+                self.scope_left[i].store(l.to_bits(), Ordering::Relaxed);
+                self.scope_right[i].store(r.to_bits(), Ordering::Relaxed);
             }
         }
     }

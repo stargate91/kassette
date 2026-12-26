@@ -191,11 +191,21 @@ fn load_or_decode_thumb(
     let key_str = db.and(sig_opt).map(|_| artwork_cache_key_str(key));
     if let (Some(db), Some(sig), Some(k)) = (db, sig_opt, key_str.as_deref()) {
         match db.load_artwork_thumb(k, sig) {
-            Ok(Some((png_bytes, dom))) => match image::load_from_memory(&png_bytes) {
+            Ok(Some((png_bytes, cached_dom))) => match image::load_from_memory(&png_bytes) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
-                    return Some((ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), dom));
+                    let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    let dom = extract_dominant_accent(&color_img);
+                    if dom != cached_dom {
+                        db_writer.send(DbWriteMsg::SaveArtworkThumb {
+                            key: k.to_string(),
+                            sig,
+                            png_bytes,
+                            dominant_rgb: dom,
+                        });
+                    }
+                    return Some((color_img, dom));
                 }
                 Err(e) => {
                     warn!("Corrupt cached artwork thumbnail for '{k}': {e}");

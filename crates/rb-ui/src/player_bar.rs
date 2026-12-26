@@ -142,7 +142,7 @@ pub(crate) fn cached_dock_meta(
     let artist = rb_titlefmt::resolve_field("artist", t).text;
     let album = rb_titlefmt::resolve_field("album", t).text;
     let sub = match (artist.is_empty(), album.is_empty()) {
-        (false, false) => format!("{artist} — {album}"),
+        (false, false) => format!("{artist} - {album}"),
         (false, true) => artist.clone(),
         (true, false) => album.clone(),
         (true, true) => t

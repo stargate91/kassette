@@ -243,7 +243,7 @@ pub(crate) fn spawn_scrobble_worker(
                                             LastfmJobMsg::LoveDone {
                                                 track_id,
                                                 loved,
-                                                label: format!("{artist} — {track}"),
+                                                label: format!("{artist} - {track}"),
                                             },
                                         );
                                     }

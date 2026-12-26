@@ -349,12 +349,12 @@ mod tests {
 
     #[test]
     fn template_formatting_replaces_placeholders_in_single_pass() {
-        let s = format_template("{artist} — {title} ({count})", &[
+        let s = format_template("{artist} - {title} ({count})", &[
             ("artist", "A {title} B"),
             ("title", "Track"),
             ("count", "2"),
         ]);
-        assert_eq!(s, "A {title} B — Track (2)");
+        assert_eq!(s, "A {title} B - Track (2)");
     }
 
     #[test]

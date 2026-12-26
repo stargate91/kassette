@@ -358,7 +358,7 @@ pub(crate) fn build_palette_candidates(
                 let count_s = card.track_ids.len().to_string();
                 items.push(PaletteItem {
                     category: PaletteCategory::Album,
-                    label: format!("{} — {}", card.artist, card.album),
+                    label: format!("{} - {}", card.artist, card.album),
                     hint: tf("palette.tracks_count", &[("count", &count_s)]),
                     action: PaletteAction::FilterAlbum {
                         artist: card.artist.clone(),
@@ -405,7 +405,7 @@ pub(crate) fn build_palette_candidates(
                 let label = if artist_buf.is_empty() {
                     title_buf.clone()
                 } else {
-                    format!("{artist_buf} — {title_buf}")
+                    format!("{artist_buf} - {title_buf}")
                 };
                 best_tracks.push((score, idx, label, t.audio.codec.clone()));
             } else if let Some((min_pos, &(min_score, _, _, _))) = best_tracks
@@ -417,7 +417,7 @@ pub(crate) fn build_palette_candidates(
                 let label = if artist_buf.is_empty() {
                     title_buf.clone()
                 } else {
-                    format!("{artist_buf} — {title_buf}")
+                    format!("{artist_buf} - {title_buf}")
                 };
                 best_tracks[min_pos] = (score, idx, label, t.audio.codec.clone());
             }

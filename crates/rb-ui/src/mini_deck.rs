@@ -81,7 +81,11 @@ pub(crate) fn toggle_mini_mode(app: &mut KassetteApp, ctx: &egui::Context) {
             cur_outer,
             mon_size,
         );
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if app.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(640.0, 420.0)));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(restore_size));
         if let Some(pos) = restore_pos {

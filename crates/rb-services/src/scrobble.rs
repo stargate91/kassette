@@ -542,13 +542,13 @@ mod tests {
                 assert_eq!(items.len(), 1);
                 Ok(BatchScrobbleReport {
                     accepted_ids: vec![items[0].id],
-                    accepted_labels: vec!["Burial — Archangel".into()],
+                    accepted_labels: vec!["Burial - Archangel".into()],
                     ..Default::default()
                 })
             },
         );
         assert_eq!(retry2, None);
-        assert_eq!(st.last_scrobbled.as_deref(), Some("Burial — Archangel"));
+        assert_eq!(st.last_scrobbled.as_deref(), Some("Burial - Archangel"));
         assert_eq!(st.last_error, None);
         assert_eq!(db.pending_scrobble_count().unwrap(), 0);
 

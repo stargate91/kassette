@@ -506,7 +506,7 @@ pub fn parse_batch_scrobble_response(
                 .and_then(|t| t.as_str())
                 .unwrap_or("");
             tracing::warn!(
-                "Last.fm ignored scrobble '{} — {}' (code={code_num}): {ignored_text}",
+                "Last.fm ignored scrobble '{} - {}' (code={code_num}): {ignored_text}",
                 item.artist,
                 item.track
             );
@@ -515,7 +515,7 @@ pub fn parse_batch_scrobble_response(
             report.accepted_ids.push(item.id);
             report
                 .accepted_labels
-                .push(format!("{} — {}", item.artist, item.track));
+                .push(format!("{} - {}", item.artist, item.track));
         }
     }
     Ok(report)

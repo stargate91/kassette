@@ -254,6 +254,7 @@ impl KassetteApp {
             facets: FacetState::new(p.facet_patterns),
             shortcuts: p.shortcuts,
             layout_editing_mode: false,
+            always_on_top: false,
             playlist_table_id: None,
             tree: p.tree,
             columns: p.columns,

@@ -828,68 +828,83 @@ fn draw_artwork_slot_row(
             }
 
             ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                match status {
-                    SlotUiStatus::Loading => {
-                        ui.label(
-                            RichText::new(t("modals.properties.art_loading"))
-                                .small()
-                                .color(tokens.text_muted),
-                        );
-                    }
-                    SlotUiStatus::Present {
-                        width,
-                        height,
-                        byte_len,
-                        format_label,
-                        is_embedded,
-                        ..
-                    } => {
-                        ui.label(
-                            RichText::new(format_art_size(*byte_len))
-                                .small()
-                                .color(tokens.text_primary),
-                        );
-                        if *width > 0 && *height > 0 {
+            let line_h = ui.text_style_height(&egui::TextStyle::Small);
+            let spacing_y = 2.0_f32;
+            let lines: usize = match status {
+                SlotUiStatus::Loading | SlotUiStatus::Absent => 1,
+                SlotUiStatus::Multiple { .. } => 2,
+                SlotUiStatus::Present { width, height, .. } => {
+                    if *width > 0 && *height > 0 { 3 } else { 2 }
+                }
+            };
+            let block_h = lines as f32 * line_h + (lines.saturating_sub(1) as f32) * spacing_y;
+            let details_w = (ui.available_width() - 145.0).clamp(90.0, 190.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(details_w, block_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = spacing_y;
+                    match status {
+                        SlotUiStatus::Loading => {
                             ui.label(
-                                RichText::new(format!("{width}x{height}"))
+                                RichText::new(t("modals.properties.art_loading"))
+                                    .small()
+                                    .color(tokens.text_muted),
+                            );
+                        }
+                        SlotUiStatus::Present {
+                            width,
+                            height,
+                            byte_len,
+                            format_label,
+                            is_embedded,
+                            ..
+                        } => {
+                            ui.label(
+                                RichText::new(format_art_size(*byte_len))
                                     .small()
                                     .color(tokens.text_primary),
                             );
+                            if *width > 0 && *height > 0 {
+                                ui.label(
+                                    RichText::new(format!("{width}x{height}"))
+                                        .small()
+                                        .color(tokens.text_primary),
+                                );
+                            }
+                            let fmt_text = if *is_embedded {
+                                format_label.clone()
+                            } else {
+                                tf("modals.properties.art_companion_fmt", &[("fmt", format_label)])
+                            };
+                            ui.label(RichText::new(fmt_text).small().color(tokens.text_muted));
                         }
-                        let fmt_text = if *is_embedded {
-                            format_label.clone()
-                        } else {
-                            tf("modals.properties.art_companion_fmt", &[("fmt", format_label)])
-                        };
-                        ui.label(RichText::new(fmt_text).small().color(tokens.text_muted));
-                    }
-                    SlotUiStatus::Multiple { file_count } => {
-                        let count_s = file_count.to_string();
-                        ui.label(
-                            RichText::new(t("modals.properties.art_multiple"))
-                                .small()
-                                .color(tokens.warn),
-                        );
-                        ui.label(
-                            RichText::new(tf(
-                                "modals.properties.art_multiple_count",
-                                &[("count", &count_s)],
-                            ))
-                            .small()
-                            .color(tokens.text_muted),
-                        );
-                    }
-                    SlotUiStatus::Absent => {
-                        ui.label(
-                            RichText::new(t("modals.properties.art_not_present"))
+                        SlotUiStatus::Multiple { file_count } => {
+                            let count_s = file_count.to_string();
+                            ui.label(
+                                RichText::new(t("modals.properties.art_multiple"))
+                                    .small()
+                                    .color(tokens.warn),
+                            );
+                            ui.label(
+                                RichText::new(tf(
+                                    "modals.properties.art_multiple_count",
+                                    &[("count", &count_s)],
+                                ))
                                 .small()
                                 .color(tokens.text_muted),
-                        );
+                            );
+                        }
+                        SlotUiStatus::Absent => {
+                            ui.label(
+                                RichText::new(t("modals.properties.art_not_present"))
+                                    .small()
+                                    .color(tokens.text_muted),
+                            );
+                        }
                     }
-                }
-            });
+                },
+            );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(10.0);

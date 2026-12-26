@@ -314,6 +314,44 @@ impl KassetteApp {
         self.queue_next_track();
     }
 
+    pub(crate) fn clear_active_playlist(&mut self) {
+        let Some(pl_idx) = self.playlist.clear_active(&self.facets) else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+        self.log("Cleared active playlist.");
+    }
+
+    pub(crate) fn remove_duplicates_from_playlist(&mut self) {
+        let Some((pl_idx, removed)) = self
+            .playlist
+            .remove_duplicates(&self.facets, &self.catalog)
+        else {
+            self.log("No duplicate tracks in active playlist.");
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+        self.log(format!("Removed {removed} duplicate item(s) from playlist."));
+    }
+
+    pub(crate) fn remove_dead_items_from_playlist(&mut self) {
+        let Some((pl_idx, removed)) = self
+            .playlist
+            .remove_dead_items(&self.facets, &self.catalog)
+        else {
+            self.log("No dead items in active playlist.");
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+        self.log(format!("Removed {removed} dead item(s) from playlist."));
+    }
+
     pub(crate) fn move_selected_rows(&mut self, delta: isize) {
         let Some(pl_idx) = self.playlist.move_selected_rows(delta, &self.facets) else {
             return;

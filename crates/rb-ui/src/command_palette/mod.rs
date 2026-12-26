@@ -135,52 +135,7 @@ pub(crate) fn show_command_palette(
                     }
                     for (idx, item) in results.iter().enumerate() {
                         let selected = idx == app.modals.command_palette.selected_idx;
-                        let bg = if selected {
-                            tokens.accent_soft
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        let frame_resp = egui::Frame::NONE
-                            .fill(bg)
-                            .corner_radius(4.0)
-                            .inner_margin(egui::Margin::symmetric(8, 5))
-                            .show(ui, |ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if !item.hint.is_empty() {
-                                            ui.label(
-                                                RichText::new(&item.hint)
-                                                    .small()
-                                                    .monospace()
-                                                    .color(tokens.text_muted),
-                                            );
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "[{}]",
-                                                        item.category.label()
-                                                    ))
-                                                    .monospace()
-                                                    .small()
-                                                    .color(tokens.accent),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&item.label)
-                                                            .color(tokens.text_primary),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                            });
-                        let resp = frame_resp.response.interact(Sense::click());
+                        let resp = draw_palette_row(ui, tokens, item, selected);
                         if selected && (up_pressed || down_pressed) {
                             resp.scroll_to_me(Some(egui::Align::Center));
                         }
@@ -256,6 +211,114 @@ fn execute_palette_action(app: &mut KassetteApp, act: PaletteAction) {
         }
         PaletteAction::PlayTrack(tid) => {
             app.play_track_id(tid, None, true);
+        }
+    }
+}
+
+fn draw_palette_row(
+    ui: &mut egui::Ui,
+    tokens: &ThemeTokens,
+    item: &model::PaletteItem,
+    selected: bool,
+) -> egui::Response {
+    let bg = if selected {
+        tokens.accent_soft
+    } else {
+        Color32::TRANSPARENT
+    };
+    let row_inner_h = (ui.text_style_height(&egui::TextStyle::Body) + 2.0).max(20.0);
+    let frame_resp = egui::Frame::NONE
+        .fill(bg)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            let row_w = ui.available_width().max(80.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(row_w, row_inner_h),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if !item.hint.is_empty() {
+                        ui.label(
+                            RichText::new(&item.hint)
+                                .small()
+                                .monospace()
+                                .color(tokens.text_muted),
+                        );
+                    }
+                    let left_w = ui.available_width().max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, row_inner_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(format!("[{}]", item.category.label()))
+                                    .monospace()
+                                    .small()
+                                    .color(tokens.accent),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.label).color(tokens.text_primary),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                },
+            );
+        });
+    frame_resp.response.interact(Sense::click())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shortcuts::ShortcutAction;
+    use crate::theme::ThemeConfig;
+    use model::{PaletteCategory, PaletteItem};
+
+    #[test]
+    fn palette_rows_keep_compact_single_line_height() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::from_config(&ThemeConfig::default(), None);
+        let item = PaletteItem {
+            category: PaletteCategory::Action,
+            label: "Play / Pause".into(),
+            hint: "Space".into(),
+            action: PaletteAction::Shortcut(ShortcutAction::PlayPause),
+        };
+        let mut row_heights = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 720.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Window::new("palette_test")
+                    .fixed_size(Vec2::new(540.0, 360.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(302.0)
+                            .auto_shrink([false, false])
+                            .show_kassette(ui, |ui| {
+                                for idx in 0..5 {
+                                    let resp = draw_palette_row(ui, &tokens, &item, idx == 0);
+                                    row_heights.push(resp.rect.height());
+                                }
+                            });
+                    });
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(row_heights.len(), 5);
+        for h in &row_heights {
+            assert!(
+                *h <= 36.0,
+                "palette row stretched vertically instead of staying compact: {row_heights:?}"
+            );
         }
     }
 }

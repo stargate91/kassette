@@ -497,7 +497,7 @@ fn draw_recent_plays(
             ""
         };
         let lbl = format!(
-            "{} — {}{}{} · {when}",
+            "{} - {}{}{} · {when}",
             entry.artist, entry.title, src_badge, outcome_badge
         );
         let can_play = entry

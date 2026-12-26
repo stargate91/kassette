@@ -10,16 +10,16 @@ use rb_services::radio::RadioStation;
 
 const COUNTRY_PRESETS: &[(&str, &str)] = &[
     ("", "All Countries"),
-    ("RU", "RU — Russia"),
-    ("HU", "HU — Hungary"),
-    ("US", "US — United States"),
-    ("GB", "GB — United Kingdom"),
-    ("DE", "DE — Germany"),
-    ("FR", "FR — France"),
-    ("NL", "NL — Netherlands"),
-    ("PL", "PL — Poland"),
-    ("UA", "UA — Ukraine"),
-    ("JP", "JP — Japan"),
+    ("RU", "RU - Russia"),
+    ("HU", "HU - Hungary"),
+    ("US", "US - United States"),
+    ("GB", "GB - United Kingdom"),
+    ("DE", "DE - Germany"),
+    ("FR", "FR - France"),
+    ("NL", "NL - Netherlands"),
+    ("PL", "PL - Poland"),
+    ("UA", "UA - Ukraine"),
+    ("JP", "JP - Japan"),
 ];
 
 #[derive(Default)]

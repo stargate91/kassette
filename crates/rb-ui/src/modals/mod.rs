@@ -1,3 +1,4 @@
+pub mod about;
 pub mod artwork_fullscreen;
 pub mod converter;
 pub mod dispatch;
@@ -10,6 +11,7 @@ pub mod prefs;
 pub mod properties;
 pub mod signal_path;
 
+pub(crate) use about::show_about_window;
 pub use converter::{ConverterDialog, show_converter_dialog};
 pub(crate) use dispatch::handle_modals_and_dialogs;
 pub use dr_report::{DrReportDialog, show_dr_report_dialog};
@@ -49,6 +51,7 @@ pub(crate) struct ModalState {
     pub(crate) properties_tab: properties::PropertiesTab,
     pub(crate) properties_artwork: properties::PropertiesArtworkState,
     pub(crate) signal_path_open: bool,
+    pub(crate) about_open: bool,
     pub(crate) lastfm_popover_open: bool,
     pub(crate) pending_artist_image_target: Option<String>,
     pub(crate) pending_save_clips_ids: Vec<TrackId>,

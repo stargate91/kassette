@@ -262,9 +262,9 @@ fn measure_auto_fit_column_width(
                     } = row
                     {
                         let title_line = if date.is_empty() {
-                            format!("{artist} — {album}")
+                            format!("{artist} - {album}")
                         } else {
-                            format!("{artist} — {album} [{date}]")
+                            format!("{artist} - {album} [{date}]")
                         };
                         let title_w = fonts
                             .layout_no_wrap(title_line, body_font.clone(), Color32::WHITE)

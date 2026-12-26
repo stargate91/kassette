@@ -668,7 +668,7 @@ mod tests {
                 |ui| {
                     show_themed_window(
                         ui.ctx(),
-                        "Properties — Something Special",
+                        "Properties - Something Special",
                         &mut open,
                         &tokens,
                         [560.0, 560.0],
@@ -758,7 +758,7 @@ mod tests {
                 |ui| {
                     show_themed_window(
                         ui.ctx(),
-                        "Properties — Something Special",
+                        "Properties - Something Special",
                         &mut open,
                         &tokens,
                         [560.0, 560.0],

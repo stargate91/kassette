@@ -579,6 +579,93 @@ impl PlaylistWorkspace {
         Some(self.active_idx)
     }
 
+    pub(crate) fn clear_active(&mut self, facets: &FacetState) -> Option<usize> {
+        if !self.can_remove_from_active(facets) {
+            return None;
+        }
+        let has_tracks = self
+            .playlists
+            .get(self.active_idx)
+            .is_some_and(|pl| !pl.tracks.is_empty());
+        if !has_tracks {
+            return None;
+        }
+        self.push_undo_snapshot_for(self.active_idx);
+        let pl = self.playlists.get_mut(self.active_idx)?;
+        pl.tracks.clear();
+        self.clear_selection();
+        Some(self.active_idx)
+    }
+
+    pub(crate) fn remove_duplicates(
+        &mut self,
+        facets: &FacetState,
+        catalog: &LibraryCatalog,
+    ) -> Option<(usize, usize)> {
+        if !self.can_remove_from_active(facets) {
+            return None;
+        }
+        let pl_tracks = &self.playlists.get(self.active_idx)?.tracks;
+        if pl_tracks.len() < 2 {
+            return None;
+        }
+        let mut seen_paths: HashSet<(std::path::PathBuf, Option<u32>)> =
+            HashSet::with_capacity(pl_tracks.len());
+        let mut seen_ids: HashSet<TrackId> = HashSet::new();
+        let mut deduped = Vec::with_capacity(pl_tracks.len());
+        for &tid in pl_tracks {
+            let unique = if let Some(t) = catalog.get(tid) {
+                seen_paths.insert((t.path.clone(), t.subsong_index))
+            } else {
+                seen_ids.insert(tid)
+            };
+            if unique {
+                deduped.push(tid);
+            }
+        }
+        let removed = pl_tracks.len().saturating_sub(deduped.len());
+        if removed == 0 {
+            return None;
+        }
+        self.push_undo_snapshot_for(self.active_idx);
+        let pl = self.playlists.get_mut(self.active_idx)?;
+        pl.tracks = deduped;
+        self.clear_selection();
+        Some((self.active_idx, removed))
+    }
+
+    pub(crate) fn remove_dead_items(
+        &mut self,
+        facets: &FacetState,
+        catalog: &LibraryCatalog,
+    ) -> Option<(usize, usize)> {
+        if !self.can_remove_from_active(facets) {
+            return None;
+        }
+        let pl_tracks = &self.playlists.get(self.active_idx)?.tracks;
+        if pl_tracks.is_empty() {
+            return None;
+        }
+        let filtered: Vec<TrackId> = pl_tracks
+            .iter()
+            .copied()
+            .filter(|&tid| {
+                catalog
+                    .get(tid)
+                    .is_some_and(|t| t.is_stream() || t.path.exists())
+            })
+            .collect();
+        let removed = pl_tracks.len().saturating_sub(filtered.len());
+        if removed == 0 {
+            return None;
+        }
+        self.push_undo_snapshot_for(self.active_idx);
+        let pl = self.playlists.get_mut(self.active_idx)?;
+        pl.tracks = filtered;
+        self.clear_selection();
+        Some((self.active_idx, removed))
+    }
+
     pub(crate) fn move_selected_rows(
         &mut self,
         delta: isize,
@@ -831,5 +918,58 @@ mod tests {
 
         ws.playlists.push(mk(3, "Favorites"));
         assert_eq!(ws.next_default_playlist_name(), "Playlist 3");
+    }
+
+    #[test]
+    fn clear_active_remove_duplicates_and_remove_dead_items_support_undo() {
+        let dir = std::env::temp_dir().join(format!(
+            "rb_pl_clean_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let live_path = dir.join("live.flac");
+        std::fs::write(&live_path, b"fLaC").unwrap();
+
+        let mut t1 = make_track(1, "Artist", "Alb", "Live");
+        t1.path = live_path.clone();
+        let mut t2_dup = make_track(2, "Artist", "Alb", "Live Copy");
+        t2_dup.path = live_path.clone();
+        let mut t3_dead = make_track(3, "Artist", "Alb", "Missing");
+        t3_dead.path = dir.join("missing.flac");
+
+        let catalog = LibraryCatalog::new(vec![t1, t2_dup, t3_dead], vec![dir.clone()]);
+        let facets = FacetState::new(Vec::new());
+        let pl = Playlist {
+            id: PlaylistId(1),
+            name: "Manual".into(),
+            tracks: vec![TrackId(1), TrackId(2), TrackId(1), TrackId(3)],
+            active_index: None,
+            auto_query: None,
+        };
+        let mut ws = PlaylistWorkspace::new(vec![pl], false, BTreeSet::new());
+
+        assert_eq!(ws.remove_duplicates(&facets, &catalog), Some((0, 2)));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1), TrackId(3)]);
+
+        assert_eq!(ws.remove_dead_items(&facets, &catalog), Some((0, 1)));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1)]);
+
+        assert_eq!(ws.clear_active(&facets), Some(0));
+        assert!(ws.playlists[0].tracks.is_empty());
+
+        assert_eq!(ws.undo(), Some(0));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1)]);
+        assert_eq!(ws.undo(), Some(0));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(1), TrackId(3)]);
+        assert_eq!(ws.undo(), Some(0));
+        assert_eq!(
+            ws.playlists[0].tracks,
+            vec![TrackId(1), TrackId(2), TrackId(1), TrackId(3)]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

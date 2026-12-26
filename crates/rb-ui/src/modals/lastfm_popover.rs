@@ -73,7 +73,7 @@ pub(crate) fn draw_lastfm_popover(
                 app.scrobble_tracker.active_summary()
             {
                 ui.label(
-                    RichText::new(format!("{} — {}", payload.artist, payload.track))
+                    RichText::new(format!("{} - {}", payload.artist, payload.track))
                         .strong()
                         .color(tokens.text_primary),
                 );

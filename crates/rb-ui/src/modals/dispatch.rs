@@ -190,6 +190,7 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     crate::modals::properties::show_properties_window(app, ctx, tokens);
+    crate::modals::show_about_window(ctx, &mut app.modals.about_open, tokens);
     show_queue_window(app, ctx, tokens);
     crate::modals::artwork_fullscreen::show_artwork_fullscreen(app, ctx, tokens);
     show_command_palette(app, ctx, tokens);

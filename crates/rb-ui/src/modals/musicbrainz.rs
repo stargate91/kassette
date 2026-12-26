@@ -179,7 +179,7 @@ pub(crate) fn show_musicbrainz_dialog(
                         for c in &dlg.candidates {
                             let selected = dlg.selected_mbid.as_deref() == Some(c.mbid.as_str());
                             let lbl = format!(
-                                "{} — {} [{} · {} · {} trk]",
+                                "{} - {} [{} · {} · {} trk]",
                                 c.artist, c.title, c.date, c.country, c.track_count
                             );
                             if ui.selectable_label(selected, lbl).clicked() {

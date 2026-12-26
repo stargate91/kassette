@@ -122,7 +122,7 @@ pub(super) fn draw_group_header_cell(
                         };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(format!("{artist} — {album}{year}"))
+                                RichText::new(format!("{artist} - {album}{year}"))
                                     .strong()
                                     .color(accent),
                             )

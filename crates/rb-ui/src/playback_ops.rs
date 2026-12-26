@@ -477,5 +477,32 @@ impl KassetteApp {
             self.play_track_id(tid, row_opt, false);
         }
     }
+
+    pub(crate) fn play_random(&mut self) {
+        let len = self.playlist.visible_track_ids.len();
+        if len == 0 {
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(1);
+        self.playback.random_seed = mix_seed(self.playback.random_seed ^ nanos);
+        let mut idx = (self.playback.random_seed as usize) % len;
+        if len > 1 && Some(idx) == self.playback.playing_row_idx {
+            idx = (idx + 1) % len;
+        }
+        self.play_visible_row(idx);
+    }
+
+    pub(crate) fn set_always_on_top(&mut self, ctx: &eframe::egui::Context, on_top: bool) {
+        self.always_on_top = on_top;
+        let effective = on_top || self.mini_deck.active;
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::WindowLevel(if effective {
+            eframe::egui::WindowLevel::AlwaysOnTop
+        } else {
+            eframe::egui::WindowLevel::Normal
+        }));
+    }
 }
 

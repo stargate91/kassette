@@ -170,6 +170,7 @@ pub struct KassetteApp {
     pub(crate) facets: FacetState,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) layout_editing_mode: bool,
+    pub(crate) always_on_top: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
 
     pub(crate) tree: Tree<PaneKind>,

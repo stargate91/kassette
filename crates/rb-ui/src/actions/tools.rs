@@ -172,7 +172,7 @@ impl ToolActions {
             app.active_bg_jobs += 1;
             let artist = rb_titlefmt::resolve_field("artist", &t).text;
             let title = rb_titlefmt::resolve_field("title", &t).text;
-            app.log(format!("Looking up lyrics on LRCLIB for {artist} — {title}..."));
+            app.log(format!("Looking up lyrics on LRCLIB for {artist} - {title}..."));
             spawn_lyrics_fetch(writer, tid, t, app.bg_tx.clone());
         }
         if let Some((query, tag, countrycode)) = self.search_radio

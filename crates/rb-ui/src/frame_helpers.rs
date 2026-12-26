@@ -122,13 +122,13 @@ impl KassetteApp {
                                 && !self.manual_reorder_allowed()
                             {
                                 let reason = if self.playlist.sort_col.is_some() {
-                                    "Sorted by column — click header again to clear sort"
+                                    "Sorted by column - click header again to clear sort"
                                 } else if self.playlist.group_by_album {
-                                    "Grouped by album — ungroup to reorder tracks"
+                                    "Grouped by album - ungroup to reorder tracks"
                                 } else if !self.playlist.search_query.trim().is_empty()
                                     || self.has_library_browse_filter()
                                 {
-                                    "Filtered view — clear filter to reorder tracks"
+                                    "Filtered view - clear filter to reorder tracks"
                                 } else {
                                     "Autoplaylist cannot be manually reordered"
                                 };

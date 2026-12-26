@@ -75,6 +75,8 @@ pub(crate) struct ModalState {
     pub(crate) properties_ids: Vec<TrackId>,
     pub(crate) properties_tab: properties::PropertiesTab,
     pub(crate) properties_artwork: properties::PropertiesArtworkState,
+    pub(crate) properties_tags_gen_id: u64,
+    pub(crate) properties_tags_target_ids: Vec<TrackId>,
     pub(crate) signal_path_open: bool,
     pub(crate) about_open: bool,
     pub(crate) lastfm_popover_open: bool,
@@ -82,6 +84,71 @@ pub(crate) struct ModalState {
     pub(crate) pending_save_clips_ids: Vec<TrackId>,
     pub(crate) pending_url_download: Option<(String, OpenLocationAction)>,
     pub(crate) queue_popover_open: bool,
+}
+
+fn closed_layers_id() -> egui::Id {
+    egui::Id::unique("kassette_closed_modal_layers")
+}
+
+pub(crate) fn mark_window_open_state(
+    ctx: &egui::Context,
+    layer_id: egui::LayerId,
+    is_open: bool,
+) {
+    ctx.data_mut(|d| {
+        let closed = d.get_temp_mut_or_default::<std::collections::HashSet<egui::LayerId>>(
+            closed_layers_id(),
+        );
+        if is_open {
+            closed.remove(&layer_id);
+        } else {
+            closed.insert(layer_id);
+        }
+    });
+}
+
+fn is_top_open_window(ctx: &egui::Context, layer_id: egui::LayerId) -> bool {
+    let top = ctx.data(|d| {
+        let closed =
+            d.get_temp::<std::collections::HashSet<egui::LayerId>>(closed_layers_id());
+        ctx.memory(|m| {
+            m.layer_ids()
+                .filter(|l| {
+                    l.order == egui::Order::Middle
+                        && m.areas().is_visible(l)
+                        && !closed.as_ref().is_some_and(|c| c.contains(l))
+                })
+                .last()
+        })
+    });
+    top == Some(layer_id)
+}
+
+impl ModalState {
+    pub(crate) fn any_window_open(&self) -> bool {
+        self.prefs.open
+            || self.autoplaylist.open
+            || self.rename_playlist.open
+            || self.file_ops.open
+            || self.converter.open
+            || self.discogs.open
+            || self.musicbrainz.open
+            || self.open_location.open
+            || self.dr_report.open
+            || self.verify_report.open
+            || self.bit_compare.open
+            || self.spectrogram.open
+            || self.text_tools.open
+            || self.masstagger.open
+            || self.abx.open
+            || self.sleep_timer.open
+            || self.command_palette.open
+            || self.properties_open
+            || self.signal_path_open
+            || self.about_open
+            || self.lastfm_popover_open
+            || self.queue_popover_open
+    }
 }
 
 fn themed_window_frame(ctx: &egui::Context, tokens: &ThemeTokens) -> egui::Frame {
@@ -142,8 +209,9 @@ pub(crate) fn show_themed_window(
         win = win.id(egui::Id::unique(salt));
     }
 
+    let any_popup_open = egui::Popup::is_any_open(ctx);
     let mut close_clicked = false;
-    win.show(ctx, |ui| {
+    let win_resp = win.show(ctx, |ui| {
         let prev_spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -223,7 +291,20 @@ pub(crate) fn show_themed_window(
             .show(ui, add_contents);
     });
 
-    if close_clicked {
+    if let Some(resp) = &win_resp {
+        mark_window_open_state(ctx, resp.response.layer_id, true);
+        let is_top_window = is_top_open_window(ctx, resp.response.layer_id);
+        let escape_close = !any_popup_open
+            && is_top_window
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+
+        if close_clicked || escape_close {
+            *open = false;
+        }
+        if !*open {
+            mark_window_open_state(ctx, resp.response.layer_id, false);
+        }
+    } else if close_clicked {
         *open = false;
     }
 }
@@ -282,5 +363,209 @@ mod tests {
             "window expanded horizontally: width={}",
             win_rect.width()
         );
+    }
+
+    fn escape_input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn plain_input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn show_themed_window_closes_on_escape_even_with_focused_text_edit() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::from_config(&ThemeConfig::default(), None);
+        let mut open = true;
+        let mut text = String::from("hello");
+        let te_id = egui::Id::unique("themed_win_focus_input");
+
+        let mut out = ctx.run_ui(plain_input(), |ui| {
+            show_themed_window(
+                ui.ctx(),
+                "Rename",
+                &mut open,
+                &tokens,
+                [400.0, 200.0],
+                false,
+                Some("test_esc_focused"),
+                |ui| {
+                    let resp = ui.add(egui::TextEdit::singleline(&mut text).id(te_id));
+                    resp.request_focus();
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(open);
+        assert!(ctx.memory(|m| m.has_focus(te_id)));
+
+        let mut out = ctx.run_ui(escape_input(), |ui| {
+            show_themed_window(
+                ui.ctx(),
+                "Rename",
+                &mut open,
+                &tokens,
+                [400.0, 200.0],
+                false,
+                Some("test_esc_focused"),
+                |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(te_id));
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!open, "Escape must close focused themed window");
+    }
+
+    #[test]
+    fn show_themed_window_escape_closes_only_top_window_and_respects_open_popup() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::from_config(&ThemeConfig::default(), None);
+        let mut base_open = true;
+        let mut top_open = true;
+        let combo_id = egui::Id::unique("test_esc_combo");
+        let mut selected = 0usize;
+
+        // Frame 1: open base window, top window, and open ComboBox popup inside top window.
+        let mut out = ctx.run_ui(plain_input(), |ui| {
+            show_themed_window(
+                ui.ctx(),
+                "Base",
+                &mut base_open,
+                &tokens,
+                [400.0, 300.0],
+                false,
+                Some("test_esc_base"),
+                |ui| {
+                    ui.label("Base");
+                },
+            );
+            show_themed_window(
+                ui.ctx(),
+                "Top",
+                &mut top_open,
+                &tokens,
+                [320.0, 240.0],
+                false,
+                Some("test_esc_top"),
+                |ui| {
+                    egui::ComboBox::from_id_salt(combo_id)
+                        .selected_text("A")
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut selected, 0, "A");
+                            ui.selectable_value(&mut selected, 1, "B");
+                        });
+                },
+            );
+            egui::Popup::open_id(ui.ctx(), combo_id);
+        });
+        out.textures_delta.clear();
+        assert!(egui::Popup::is_id_open(&ctx, combo_id));
+
+        // First Escape closes only the open popup; both windows stay open.
+        let mut out = ctx.run_ui(escape_input(), |ui| {
+            show_themed_window(
+                ui.ctx(),
+                "Base",
+                &mut base_open,
+                &tokens,
+                [400.0, 300.0],
+                false,
+                Some("test_esc_base"),
+                |ui| {
+                    ui.label("Base");
+                },
+            );
+            show_themed_window(
+                ui.ctx(),
+                "Top",
+                &mut top_open,
+                &tokens,
+                [320.0, 240.0],
+                false,
+                Some("test_esc_top"),
+                |ui| {
+                    egui::ComboBox::from_id_salt(combo_id)
+                        .selected_text("A")
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut selected, 0, "A");
+                            ui.selectable_value(&mut selected, 1, "B");
+                        });
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!egui::Popup::is_id_open(&ctx, combo_id));
+        assert!(top_open, "top window must remain open when popup consumed Escape");
+        assert!(base_open);
+
+        // Second Escape closes the top window while keeping the base window open.
+        let mut out = ctx.run_ui(escape_input(), |ui| {
+            show_themed_window(
+                ui.ctx(),
+                "Base",
+                &mut base_open,
+                &tokens,
+                [400.0, 300.0],
+                false,
+                Some("test_esc_base"),
+                |ui| {
+                    ui.label("Base");
+                },
+            );
+            show_themed_window(
+                ui.ctx(),
+                "Top",
+                &mut top_open,
+                &tokens,
+                [320.0, 240.0],
+                false,
+                Some("test_esc_top"),
+                |ui| {
+                    ui.label("Top");
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!top_open, "second Escape must close the top window");
+        assert!(base_open, "underlying base window must stay open");
+
+        // Third Escape closes the base window.
+        let mut out = ctx.run_ui(escape_input(), |ui| {
+            show_themed_window(
+                ui.ctx(),
+                "Base",
+                &mut base_open,
+                &tokens,
+                [400.0, 300.0],
+                false,
+                Some("test_esc_base"),
+                |ui| {
+                    ui.label("Base");
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!base_open, "third Escape must close the base window");
     }
 }

@@ -861,3 +861,76 @@ fn e2e_44_shortcuts_respect_text_edit_keyboard_focus() {
     );
     app.stop_playback();
 }
+
+/// E2E-45: Escape closes open floating modals/popovers without wiping active playlist search filters.
+#[test]
+fn e2e_45_escape_closes_floating_modals_without_clearing_search() {
+    let tmp = TempDir::new("e2e45");
+    let (mut app, ctx) = new_app(&tmp, None);
+    let tokens = crate::theme::ThemeTokens::from_config(&app.appearance.theme, None);
+
+    app.playlist.search_query = "floyd".to_string();
+    app.modals.about_open = true;
+    app.modals.queue_popover_open = true;
+
+    let esc_input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1920.0, 1080.0),
+        )),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+
+    // Render once so egui registers both windows and puts queue (drawn after about) on top.
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
+        },
+    )
+    .textures_delta
+    .clear();
+
+    // First Escape closes queue popover only, leaving about and search query intact.
+    ctx.run_ui(esc_input(), |ui| {
+        handle_shortcuts(&mut app, ui.ctx());
+        crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
+    })
+    .textures_delta
+    .clear();
+    assert!(!app.modals.queue_popover_open);
+    assert!(app.modals.about_open);
+    assert_eq!(app.playlist.search_query, "floyd");
+
+    // Second Escape closes about modal, still preserving search query.
+    ctx.run_ui(esc_input(), |ui| {
+        handle_shortcuts(&mut app, ui.ctx());
+        crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
+    })
+    .textures_delta
+    .clear();
+    assert!(!app.modals.about_open);
+    assert_eq!(app.playlist.search_query, "floyd");
+
+    // Third Escape (no modal open) clears the playlist search query.
+    ctx.run_ui(esc_input(), |ui| {
+        handle_shortcuts(&mut app, ui.ctx());
+        crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
+    })
+    .textures_delta
+    .clear();
+    assert!(app.playlist.search_query.is_empty());
+}

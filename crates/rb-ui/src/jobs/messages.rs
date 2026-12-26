@@ -162,6 +162,10 @@ pub(crate) enum TaggingJobMsg {
         errors: usize,
         error_samples: Vec<String>,
     },
+    PropertiesTagsLoaded {
+        gen_id: u64,
+        refreshed: Vec<(TrackId, rb_core::TagMap)>,
+    },
     MbSearch(Result<Vec<MbReleaseCandidate>, String>),
     MbDetail(Result<(MbReleaseCandidate, Option<Vec<u8>>), String>),
     MbApply {

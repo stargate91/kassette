@@ -14,7 +14,7 @@ pub(super) fn show_shortcuts_tab(
     tokens: &ThemeTokens,
 ) {
     if let Some(target_act) = state.capturing_shortcut {
-        let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let cancel = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if cancel {
             state.capturing_shortcut = None;
         } else if let Some(combo) = ctx.input(capture_pressed_combo) {

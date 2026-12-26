@@ -1,7 +1,7 @@
 use super::SlotUiStatus;
 use crate::KassetteApp;
 use crate::i18n::{t, tf};
-use crate::icons::{IconKind, icon_button, paint_icon};
+use crate::icons::{IconKind, paint_icon};
 use crate::panes::PendingAction;
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
@@ -346,21 +346,27 @@ fn draw_artwork_slot_row(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(10.0);
                 ui.spacing_mut().item_spacing.x = 6.0;
+                let has_removable_folder = matches!(
+                    status,
+                    SlotUiStatus::Present {
+                        is_embedded: false,
+                        ..
+                    }
+                ) && tracks
+                    .iter()
+                    .any(|t| !rb_library::metadata::is_video_file(&t.path));
                 if !any_stream
-                    && matches!(
+                    && (matches!(
                         status,
-                        SlotUiStatus::Present { is_embedded: true, .. }
-                            | SlotUiStatus::Multiple { .. }
-                    )
-                    && icon_button(
-                        ui,
-                        IconKind::Close,
-                        Vec2::splat(20.0),
-                        t("modals.properties.remove_artwork_tip"),
-                        false,
-                        tokens.text_muted,
-                    )
-                    .clicked()
+                        SlotUiStatus::Present {
+                            is_embedded: true,
+                            ..
+                        } | SlotUiStatus::Multiple { .. }
+                    ) || has_removable_folder)
+                    && ui
+                        .button(t("modals.properties.art_remove"))
+                        .on_hover_text(t("modals.properties.remove_artwork_tip"))
+                        .clicked()
                 {
                     action.tools.remove_artwork_slot = Some((tracks.to_vec(), slot));
                 }

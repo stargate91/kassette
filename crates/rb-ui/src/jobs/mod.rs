@@ -55,8 +55,8 @@ pub(crate) use scrobble::{
     ScrobbleCmd, send_scrobble_cmd, send_scrobble_transition, spawn_scrobble_worker,
 };
 pub(crate) use tagging::{
-    spawn_cover_embed, spawn_file_ops, spawn_load_properties_artwork, spawn_remove_picture_slot,
-    spawn_tag_updates,
+    spawn_cover_embed, spawn_file_ops, spawn_load_properties_artwork, spawn_load_properties_tags,
+    spawn_remove_picture_slot, spawn_tag_updates,
 };
 pub(crate) use tools::spawn_install_external_tools;
 pub(crate) use ui_cache::{

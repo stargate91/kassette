@@ -1,9 +1,14 @@
 use crate::now_unix_secs;
+use lofty::TextEncoding;
 use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
+use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag};
+use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
+use lofty::ogg::tag::VorbisComments;
 use lofty::prelude::{Accessor, ItemKey, TaggedFileExt};
-use lofty::tag::{ItemValue, Tag, TagItem};
+use lofty::tag::{ItemValue, Tag, TagItem, TagType};
 use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -80,60 +85,7 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     let mut rg = ReplayGainInfo::default();
 
     if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
-        for item in tag.items() {
-            if let Some(val) = item.value().text() {
-                let key_cow = item_key_to_field_name(item.key());
-                match item.key() {
-                    ItemKey::ReplayGainTrackGain => rg.track_gain_db = parse_rg_db(val),
-                    ItemKey::ReplayGainTrackPeak => rg.track_peak = val.trim().parse::<f32>().ok(),
-                    ItemKey::ReplayGainAlbumGain => rg.album_gain_db = parse_rg_db(val),
-                    ItemKey::ReplayGainAlbumPeak => rg.album_peak = val.trim().parse::<f32>().ok(),
-                    _ => {}
-                }
-                tags.add_multi(key_cow.as_ref(), val);
-            }
-        }
-
-        if tags.get_all("TITLE").is_empty()
-            && let Some(v) = tag.title()
-        {
-            tags.add("TITLE", v.as_ref());
-        }
-        if tags.get_all("ARTIST").is_empty()
-            && let Some(v) = tag.artist()
-        {
-            tags.add_multi("ARTIST", v.as_ref());
-        }
-        if tags.get_all("ALBUM").is_empty()
-            && let Some(v) = tag.album()
-        {
-            tags.add("ALBUM", v.as_ref());
-        }
-        if tags.get_all("GENRE").is_empty()
-            && let Some(v) = tag.genre()
-        {
-            tags.add_multi("GENRE", v.as_ref());
-        }
-        if tags.get_all("DATE").is_empty()
-            && let Some(y) = tag.date()
-        {
-            tags.add("DATE", y.year.to_string());
-        }
-        if tags.get_all("TRACKNUMBER").is_empty()
-            && let Some(t) = tag.track()
-        {
-            tags.add("TRACKNUMBER", t.to_string());
-        }
-        if tags.get_all("DISCNUMBER").is_empty()
-            && let Some(d) = tag.disk()
-        {
-            tags.add("DISCNUMBER", d.to_string());
-        }
-        if tags.get_all("ALBUM ARTIST").is_empty()
-            && let Some(aa) = tag.get_string(ItemKey::AlbumArtist)
-        {
-            tags.add_multi("ALBUM ARTIST", aa);
-        }
+        extract_tags_from_lofty_tag(tag, &mut tags, &mut rg);
     }
 
     Ok(Track {
@@ -198,6 +150,249 @@ fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i
         rating: None,
         play_count: 0,
         in_library: false,
+    }
+}
+
+/// Reads the complete `TagMap` (including format-specific custom fields) from an audio file without loading artwork or audio properties.
+pub fn read_file_tag_map(
+    path: &Path,
+) -> Result<TagMap, Box<dyn std::error::Error + Send + Sync>> {
+    let tagged_file = lofty::probe::Probe::open(path)?
+        .options(
+            lofty::config::ParseOptions::new()
+                .read_cover_art(false)
+                .read_properties(false),
+        )
+        .read()?;
+    let mut tags = TagMap::new();
+    let mut rg = ReplayGainInfo::default();
+    if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
+        extract_tags_from_lofty_tag(tag, &mut tags, &mut rg);
+    }
+    Ok(tags)
+}
+
+fn item_value_as_str(val: &ItemValue) -> Option<&str> {
+    match val {
+        ItemValue::Text(s) | ItemValue::Locator(s) => Some(s.as_str()),
+        ItemValue::Binary(_) => None,
+    }
+}
+
+fn record_rg_and_tag(tags: &mut TagMap, rg: &mut ReplayGainInfo, field: &str, val: &str) {
+    match field {
+        "REPLAYGAIN_TRACK_GAIN" => rg.track_gain_db = parse_rg_db(val),
+        "REPLAYGAIN_TRACK_PEAK" => rg.track_peak = val.trim().parse::<f32>().ok(),
+        "REPLAYGAIN_ALBUM_GAIN" => rg.album_gain_db = parse_rg_db(val),
+        "REPLAYGAIN_ALBUM_PEAK" => rg.album_peak = val.trim().parse::<f32>().ok(),
+        _ => {}
+    }
+    tags.add_multi(field, val);
+}
+
+fn extract_tags_from_lofty_tag(tag: &Tag, tags: &mut TagMap, rg: &mut ReplayGainInfo) {
+    for item in tag.items() {
+        if let Some(val) = item_value_as_str(item.value()) {
+            let key_cow = item_key_to_field_name(item.key());
+            record_rg_and_tag(tags, rg, key_cow.as_ref(), val);
+        }
+    }
+
+    if tag.has_format_specific_items() {
+        extract_companion_items(tag, tags, rg);
+    }
+
+    if tags.get_all("TITLE").is_empty()
+        && let Some(v) = tag.title()
+    {
+        tags.add("TITLE", v.as_ref());
+    }
+    if tags.get_all("ARTIST").is_empty()
+        && let Some(v) = tag.artist()
+    {
+        tags.add_multi("ARTIST", v.as_ref());
+    }
+    if tags.get_all("ALBUM").is_empty()
+        && let Some(v) = tag.album()
+    {
+        tags.add("ALBUM", v.as_ref());
+    }
+    if tags.get_all("GENRE").is_empty()
+        && let Some(v) = tag.genre()
+    {
+        tags.add_multi("GENRE", v.as_ref());
+    }
+    if tags.get_all("DATE").is_empty()
+        && let Some(y) = tag.date()
+    {
+        tags.add("DATE", y.year.to_string());
+    }
+    if tags.get_all("TRACKNUMBER").is_empty()
+        && let Some(t) = tag.track()
+    {
+        tags.add("TRACKNUMBER", t.to_string());
+    }
+    if tags.get_all("DISCNUMBER").is_empty()
+        && let Some(d) = tag.disk()
+    {
+        tags.add("DISCNUMBER", d.to_string());
+    }
+    if tags.get_all("ALBUM ARTIST").is_empty()
+        && let Some(aa) = tag.get_string(ItemKey::AlbumArtist)
+    {
+        tags.add_multi("ALBUM ARTIST", aa);
+    }
+}
+
+fn extract_companion_items(tag: &Tag, tags: &mut TagMap, rg: &mut ReplayGainInfo) {
+    match tag.tag_type() {
+        TagType::VorbisComments => {
+            let vc = VorbisComments::from(tag.clone());
+            for (raw_key, val) in vc.items() {
+                if ItemKey::from_key(TagType::VorbisComments, raw_key).is_none() {
+                    let upper = raw_key.to_ascii_uppercase();
+                    let field = canonical_identifier_key(&upper);
+                    if !field.is_empty() {
+                        record_rg_and_tag(tags, rg, field.as_ref(), val);
+                    }
+                }
+            }
+        }
+        TagType::Id3v2 => {
+            let id3 = Id3v2Tag::from(tag.clone());
+            for frame in &id3 {
+                match frame {
+                    Frame::UserText(f) => {
+                        let desc = f.description.trim();
+                        if !desc.is_empty()
+                            && ItemKey::from_key(TagType::Id3v2, desc).is_none()
+                        {
+                            let upper = desc.to_ascii_uppercase();
+                            let field = canonical_identifier_key(&upper);
+                            for part in f.content.split('\0') {
+                                record_rg_and_tag(tags, rg, field.as_ref(), part);
+                            }
+                        }
+                    }
+                    Frame::UserUrl(f) => {
+                        let desc = f.description.trim();
+                        if desc.is_empty() || ItemKey::from_key(TagType::Id3v2, desc).is_none() {
+                            let field = if desc.is_empty() {
+                                std::borrow::Cow::Borrowed("URL")
+                            } else {
+                                std::borrow::Cow::Owned(
+                                    canonical_identifier_key(&desc.to_ascii_uppercase()).into_owned(),
+                                )
+                            };
+                            tags.add_multi(field.as_ref(), &f.content);
+                        }
+                    }
+                    Frame::Text(f) => {
+                        let id = f.id().as_str();
+                        if ItemKey::from_key(TagType::Id3v2, id).is_none() {
+                            for part in f.value.split('\0') {
+                                tags.add_multi(id, part);
+                            }
+                        }
+                    }
+                    Frame::Url(f) => {
+                        let id = f.id().as_str();
+                        if ItemKey::from_key(TagType::Id3v2, id).is_none() {
+                            tags.add_multi(id, f.url());
+                        }
+                    }
+                    Frame::Timestamp(f) => {
+                        let id = f.id().as_str();
+                        if ItemKey::from_key(TagType::Id3v2, id).is_none() {
+                            tags.add_multi(id, &f.timestamp.to_string());
+                        }
+                    }
+                    Frame::KeyValue(f) => {
+                        for (role, person) in f.key_value_pairs.iter() {
+                            let r = role.trim();
+                            let p = person.trim();
+                            if !r.is_empty()
+                                && !p.is_empty()
+                                && ItemKey::from_key(TagType::Id3v2, r).is_none()
+                            {
+                                tags.add_multi(&r.to_ascii_uppercase(), p);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        TagType::Mp4Ilst => {
+            let ilst = Ilst::from(tag.clone());
+            for atom in &ilst {
+                let field_opt: Option<String> = match atom.ident() {
+                    AtomIdent::Freeform { mean, name } => {
+                        let full = format!("----:{mean}:{name}");
+                        if ItemKey::from_key(TagType::Mp4Ilst, &full).is_none() {
+                            let raw = if mean.eq_ignore_ascii_case("com.apple.iTunes") {
+                                name.to_ascii_uppercase()
+                            } else {
+                                format!("{mean}:{name}").to_ascii_uppercase()
+                            };
+                            Some(canonical_identifier_key(&raw).into_owned())
+                        } else {
+                            None
+                        }
+                    }
+                    AtomIdent::Fourcc(cc) => std::str::from_utf8(cc)
+                        .ok()
+                        .filter(|s| ItemKey::from_key(TagType::Mp4Ilst, s).is_none())
+                        .map(|s| s.to_ascii_uppercase()),
+                };
+                if let Some(field) = field_opt
+                    && !field.is_empty()
+                {
+                    for data in atom.data() {
+                        match data {
+                            AtomData::UTF8(s) | AtomData::UTF16(s) => {
+                                record_rg_and_tag(tags, rg, &field, s);
+                            }
+                            AtomData::SignedInteger(n) => {
+                                tags.add_multi(&field, &n.to_string());
+                            }
+                            AtomData::UnsignedInteger(n) => {
+                                tags.add_multi(&field, &n.to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        TagType::Ape => {
+            let ape = lofty::ape::ApeTag::from(tag.clone());
+            for item in &ape {
+                let k = item.key();
+                if ItemKey::from_key(TagType::Ape, k).is_none()
+                    && let Some(val) = item_value_as_str(item.value())
+                {
+                    let upper = k.to_ascii_uppercase();
+                    let field = canonical_identifier_key(&upper);
+                    if !field.is_empty() {
+                        record_rg_and_tag(tags, rg, field.as_ref(), val);
+                    }
+                }
+            }
+        }
+        TagType::RiffInfo => {
+            let riff = lofty::iff::wav::RiffInfoList::from(tag.clone());
+            for (k, v) in &riff {
+                if ItemKey::from_key(TagType::RiffInfo, k).is_none() {
+                    let upper = k.to_ascii_uppercase();
+                    let field = canonical_identifier_key(&upper);
+                    if !field.is_empty() {
+                        tags.add_multi(field.as_ref(), v);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -393,22 +588,163 @@ pub fn write_track_tags(
             tag.remove_key(ik);
         }
     }
+    let mut custom_keys: BTreeSet<String> = BTreeSet::new();
     for (k, vals) in tags.iter() {
         if HANDLED_KEYS.contains(&k) {
             continue;
         }
         if let Some(ik) = ItemKey::from_key(tag_type, k)
-            .or_else(|| ItemKey::from_key(lofty::tag::TagType::VorbisComments, k))
+            .or_else(|| ItemKey::from_key(TagType::VorbisComments, k))
         {
             tag.remove_key(ik);
             for v in vals {
                 tag.push(TagItem::new(ik, ItemValue::Text(v.clone())));
             }
+        } else {
+            custom_keys.insert(k.to_string());
         }
     }
 
+    let prev_tag = tagged_file
+        .remove(tag_type)
+        .into_iter()
+        .next()
+        .ok_or("missing primary tag after update")?;
+    let updated_tag = apply_custom_tags_to_concrete(prev_tag, tag_type, tags, &custom_keys);
+    tagged_file.insert_tag(updated_tag);
+
     tagged_file.save_to_path(path, WriteOptions::default())?;
     Ok(())
+}
+
+fn apply_custom_tags_to_concrete(
+    tag: Tag,
+    tag_type: TagType,
+    tags: &TagMap,
+    custom_keys: &BTreeSet<String>,
+) -> Tag {
+    match tag_type {
+        TagType::VorbisComments => {
+            let mut vc = VorbisComments::from(tag);
+            let stale: Vec<String> = vc
+                .items()
+                .filter_map(|(raw_k, _)| {
+                    if ItemKey::from_key(TagType::VorbisComments, raw_k).is_some() {
+                        return None;
+                    }
+                    let upper = raw_k.to_ascii_uppercase();
+                    let canonical = canonical_identifier_key(&upper);
+                    (custom_keys.contains(canonical.as_ref())
+                        || tags.get_all(canonical.as_ref()).is_empty())
+                    .then(|| raw_k.to_string())
+                })
+                .collect();
+            for raw_k in stale {
+                vc.remove(&raw_k).for_each(drop);
+            }
+            for k in custom_keys {
+                for v in tags.get_all(k) {
+                    vc.push(k.clone(), v.clone());
+                }
+            }
+            Tag::from(vc)
+        }
+        TagType::Id3v2 => {
+            let mut id3 = Id3v2Tag::from(tag);
+            id3.retain(|frame| match frame {
+                Frame::UserText(f)
+                    if !f.description.is_empty()
+                        && ItemKey::from_key(TagType::Id3v2, f.description.trim()).is_none() =>
+                {
+                    let upper = f.description.trim().to_ascii_uppercase();
+                    let canonical = canonical_identifier_key(&upper);
+                    // Remove if deleted from TagMap OR about to be replaced from `custom_keys`
+                    !custom_keys.contains(canonical.as_ref())
+                        && !tags.get_all(canonical.as_ref()).is_empty()
+                }
+                _ => true,
+            });
+            for k in custom_keys {
+                let vals = tags.get_all(k);
+                if !vals.is_empty() {
+                    id3.insert(Frame::UserText(ExtendedTextFrame::new(
+                        TextEncoding::UTF8,
+                        k.clone(),
+                        vals.join("\0"),
+                    )));
+                }
+            }
+            Tag::from(id3)
+        }
+        TagType::Mp4Ilst => {
+            let mut ilst = Ilst::from(tag);
+            ilst.retain(|atom| match atom.ident() {
+                AtomIdent::Freeform { mean, name } => {
+                    let full = format!("----:{mean}:{name}");
+                    if ItemKey::from_key(TagType::Mp4Ilst, &full).is_some() {
+                        return true;
+                    }
+                    let raw = if mean.eq_ignore_ascii_case("com.apple.iTunes") {
+                        name.to_ascii_uppercase()
+                    } else {
+                        format!("{mean}:{name}").to_ascii_uppercase()
+                    };
+                    let canonical = canonical_identifier_key(&raw);
+                    !custom_keys.contains(canonical.as_ref())
+                        && !tags.get_all(canonical.as_ref()).is_empty()
+                }
+                _ => true,
+            });
+            for k in custom_keys {
+                let vals = tags.get_all(k);
+                if let Some((first, rest)) = vals.split_first() {
+                    let mut atom = Atom::new(
+                        AtomIdent::Freeform {
+                            mean: std::borrow::Cow::Borrowed("com.apple.iTunes"),
+                            name: std::borrow::Cow::Owned(k.clone()),
+                        },
+                        AtomData::UTF8(first.clone()),
+                    );
+                    for v in rest {
+                        atom.push_data(AtomData::UTF8(v.clone()));
+                    }
+                    ilst.insert(atom);
+                }
+            }
+            Tag::from(ilst)
+        }
+        TagType::Ape => {
+            let mut ape = lofty::ape::ApeTag::from(tag);
+            let stale: Vec<String> = (&ape)
+                .into_iter()
+                .filter_map(|item| {
+                    let raw_k = item.key();
+                    if ItemKey::from_key(TagType::Ape, raw_k).is_some() {
+                        return None;
+                    }
+                    let upper = raw_k.to_ascii_uppercase();
+                    let canonical = canonical_identifier_key(&upper);
+                    (custom_keys.contains(canonical.as_ref())
+                        || tags.get_all(canonical.as_ref()).is_empty())
+                    .then(|| raw_k.to_string())
+                })
+                .collect();
+            for raw_k in stale {
+                ape.remove(&raw_k);
+            }
+            for k in custom_keys {
+                let vals = tags.get_all(k);
+                if !vals.is_empty()
+                    && let Ok(item) =
+                        lofty::ape::ApeItem::new(k.clone(), ItemValue::Text(vals.join("\0")))
+                {
+                    ape.insert(item);
+                }
+            }
+            Tag::from(ape)
+        }
+        _ => tag,
+    }
 }
 
 /// Applies computed ReplayGain track and optional album values to both `track.replay_gain` and `track.tags`.
@@ -503,6 +839,48 @@ mod tests {
             "ACOUSTID_FINGERPRINT"
         );
         assert_eq!(canonical_identifier_key("CUSTOM_TAG"), "CUSTOM_TAG");
+    }
+
+    #[test]
+    fn read_and_write_preserve_arbitrary_custom_vorbis_and_id3_tags() {
+        let mut vc = VorbisComments::new();
+        vc.set_title(String::from("Track One"));
+        vc.push(String::from("CUSTOM_STYLE"), String::from("Acid Techno"));
+        vc.push(String::from("EDITION"), String::from("White Label"));
+        let vc_tag = Tag::from(vc);
+        let mut vc_map = TagMap::new();
+        let mut rg = ReplayGainInfo::default();
+        extract_tags_from_lofty_tag(&vc_tag, &mut vc_map, &mut rg);
+        assert_eq!(vc_map.get_first("TITLE"), Some("Track One"));
+        assert_eq!(vc_map.get_first("CUSTOM_STYLE"), Some("Acid Techno"));
+        assert_eq!(vc_map.get_first("EDITION"), Some("White Label"));
+
+        let mut custom_keys = BTreeSet::new();
+        custom_keys.insert("ADDED_CUSTOM".to_string());
+        vc_map.set_single("ADDED_CUSTOM", "Value 42");
+        vc_map.set_multi("CUSTOM_STYLE", "");
+        let rewritten_vc = apply_custom_tags_to_concrete(
+            vc_tag,
+            TagType::VorbisComments,
+            &vc_map,
+            &custom_keys,
+        );
+        let mut vc_map2 = TagMap::new();
+        extract_tags_from_lofty_tag(&rewritten_vc, &mut vc_map2, &mut rg);
+        assert_eq!(vc_map2.get_first("CUSTOM_STYLE"), None);
+        assert_eq!(vc_map2.get_first("EDITION"), Some("White Label"));
+        assert_eq!(vc_map2.get_first("ADDED_CUSTOM"), Some("Value 42"));
+
+        let mut id3 = Id3v2Tag::default();
+        id3.insert(Frame::UserText(ExtendedTextFrame::new(
+            TextEncoding::UTF8,
+            "CUSTOM_LABEL_CODE",
+            "LC-9999",
+        )));
+        let id3_tag = Tag::from(id3);
+        let mut id3_map = TagMap::new();
+        extract_tags_from_lofty_tag(&id3_tag, &mut id3_map, &mut rg);
+        assert_eq!(id3_map.get_first("CUSTOM_LABEL_CODE"), Some("LC-9999"));
     }
 }
 

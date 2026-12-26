@@ -117,23 +117,24 @@ fn extract_embedded_picture(
     None
 }
 
+const COMPANION_COVER_CANDIDATES: &[&str] = &[
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.png",
+    "folder.jpg",
+    "folder.jpeg",
+    "folder.png",
+    "front.jpg",
+    "front.png",
+    #[cfg(not(target_os = "windows"))]
+    "Cover.jpg",
+    #[cfg(not(target_os = "windows"))]
+    "Folder.jpg",
+];
+
 fn extract_companion_or_poster_front(path: &Path) -> Option<Vec<u8>> {
     if let Some(dir) = path.parent() {
-        const CANDIDATES: &[&str] = &[
-            "cover.jpg",
-            "cover.jpeg",
-            "cover.png",
-            "folder.jpg",
-            "folder.jpeg",
-            "folder.png",
-            "front.jpg",
-            "front.png",
-            #[cfg(not(target_os = "windows"))]
-            "Cover.jpg",
-            #[cfg(not(target_os = "windows"))]
-            "Folder.jpg",
-        ];
-        for candidate in CANDIDATES {
+        for candidate in COMPANION_COVER_CANDIDATES {
             let p = dir.join(candidate);
             if p.is_file() {
                 match std::fs::read(&p) {
@@ -329,24 +330,50 @@ pub fn embed_picture_slot(
     Ok(())
 }
 
-/// Removes all embedded pictures matching `slot` from an audio file's primary tag.
+/// Removes all embedded pictures matching `slot` from an audio file's tags.
 pub fn remove_picture_slot(
     path: &Path,
     slot: PictureSlot,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let mut tagged_file = lofty::read_from_path(path)?;
-    let Some(tag) = tagged_file.primary_tag_mut() else {
-        return Ok(false);
-    };
     let types = slot.matching_types();
-    if !tag.pictures().iter().any(|p| types.contains(&p.pic_type())) {
+    let tag_types: Vec<_> = tagged_file
+        .tags()
+        .iter()
+        .filter(|t| t.pictures().iter().any(|p| types.contains(&p.pic_type())))
+        .map(|t| t.tag_type())
+        .collect();
+    if tag_types.is_empty() {
         return Ok(false);
     }
-    for &pt in types {
-        tag.remove_picture_type(pt);
+    for tt in tag_types {
+        if let Some(tag) = tagged_file.tag_mut(tt) {
+            for &pt in types {
+                tag.remove_picture_type(pt);
+            }
+        }
     }
     tagged_file.save_to_path(path, WriteOptions::default())?;
     Ok(true)
+}
+
+/// Removes companion front-cover image files (e.g. `cover.jpg`, `folder.jpg`) in `path`'s folder.
+pub fn remove_companion_front_cover(path: &Path) -> std::io::Result<bool> {
+    if crate::metadata::is_video_file(path) {
+        return Ok(false);
+    }
+    let Some(dir) = path.parent() else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    for candidate in COMPANION_COVER_CANDIDATES {
+        let p = dir.join(candidate);
+        if p.is_file() {
+            std::fs::remove_file(&p)?;
+            removed = true;
+        }
+    }
+    Ok(removed)
 }
 
 /// Embeds front-cover artwork bytes directly into an audio file's primary tag via `lofty`.
@@ -397,5 +424,25 @@ mod tests {
         for slot in PictureSlot::ALL {
             assert!(slot.matching_types().contains(&slot.write_type()));
         }
+    }
+
+    #[test]
+    fn remove_companion_front_cover_deletes_folder_cover_file() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rb_cover_rm_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let audio = tmp.join("01.flac");
+        let folder_jpg = tmp.join("folder.jpg");
+        std::fs::write(&audio, b"").unwrap();
+        std::fs::write(&folder_jpg, &[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        assert!(folder_jpg.is_file());
+        assert!(remove_companion_front_cover(&audio).unwrap());
+        assert!(!folder_jpg.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

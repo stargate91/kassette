@@ -4,7 +4,7 @@ mod tabs;
 use crate::KassetteApp;
 use crate::artwork_cache::CoverSelectionState;
 use crate::i18n::{t, tf};
-use crate::jobs::spawn_load_properties_artwork;
+use crate::jobs::{spawn_load_properties_artwork, spawn_load_properties_tags};
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
 use crate::theme::ThemeTokens;
@@ -132,6 +132,7 @@ pub(crate) fn show_properties_window(
     if target_ids.is_empty() {
         app.modals.properties_open = false;
         app.modals.properties_artwork.clear();
+        app.modals.properties_tags_target_ids.clear();
         return;
     }
     let title = if target_ids.len() == 1 {
@@ -167,6 +168,7 @@ pub(crate) fn show_properties_window(
     if !is_open {
         app.modals.properties_ids.clear();
         app.modals.properties_artwork.clear();
+        app.modals.properties_tags_target_ids.clear();
     }
     action.apply(app, ctx);
 }
@@ -284,6 +286,25 @@ fn draw_properties_contents(
     );
 
     let summary = ensure_properties_summary(app, target_ids, first_track_id, &tokens, ui);
+    if app.modals.properties_tags_target_ids != target_ids {
+        app.modals.properties_tags_target_ids = target_ids.to_vec();
+        app.modals.properties_tags_gen_id =
+            app.modals.properties_tags_gen_id.wrapping_add(1).max(1);
+        let tracks: Vec<Track> = target_ids
+            .iter()
+            .filter_map(|&tid| app.get_track(tid).cloned())
+            .collect();
+        if tracks
+            .iter()
+            .any(|t| !t.is_stream() && t.subsong_index.is_none())
+        {
+            spawn_load_properties_tags(
+                app.modals.properties_tags_gen_id,
+                tracks,
+                app.bg_tx.clone(),
+            );
+        }
+    }
     if app.modals.properties_tab == PropertiesTab::Artwork
         && app.modals.properties_artwork.target_ids != target_ids
     {

@@ -971,4 +971,105 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn preferences_escape_cancels_shortcut_capture_before_closing_window() {
+        let ctx = egui::Context::default();
+        let mut locale = Locale::default();
+        let mut audio_cfg = AudioChainConfig::default();
+        let mut playback = PlaybackController::new(
+            ReplayGainMode::Off,
+            0.0,
+            true,
+            PlaybackOrder::Default,
+            1.0,
+            false,
+            false,
+            false,
+        );
+        let mut columns = ColumnSpec::defaults();
+        let mut theme = ThemeConfig::default();
+        let mut shortcuts = default_shortcuts();
+        let roots = vec![PathBuf::from("C:/Music")];
+        let artist_dir = std::env::temp_dir();
+        let mut services = ExternalServices::headless_for_test();
+        let mut remote = RemoteRuntime::new(Default::default());
+        let mut ytdlp_cfg = YtdlpConfig::default();
+        let mut run_services = crate::run_services::default_run_services();
+        let yt_cache = std::env::temp_dir();
+        let tokens = ThemeTokens::from_config(&theme, None);
+        let mut state = PreferencesState {
+            open: true,
+            tab: PrefTab::Shortcuts,
+            capturing_shortcut: Some(ShortcutAction::PlayPause),
+            devices_loaded: true,
+            ..PreferencesState::default()
+        };
+
+        let esc_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        // Frame 1: Escape cancels shortcut capture, keeping Preferences open.
+        ctx.begin_pass(esc_input());
+        let _ = show_preferences_window(
+            &ctx,
+            &mut state,
+            &mut locale,
+            &mut audio_cfg,
+            &mut playback,
+            &mut columns,
+            &mut theme,
+            &mut shortcuts,
+            &roots,
+            &artist_dir,
+            (0, 0),
+            None,
+            &mut services,
+            &mut remote,
+            &mut ytdlp_cfg,
+            &mut run_services,
+            &yt_cache,
+            &tokens,
+        );
+        ctx.end_pass().textures_delta.clear();
+        assert_eq!(state.capturing_shortcut, None);
+        assert!(state.open, "Preferences window must remain open after canceling shortcut capture");
+
+        // Frame 2: Second Escape closes Preferences window.
+        ctx.begin_pass(esc_input());
+        let _ = show_preferences_window(
+            &ctx,
+            &mut state,
+            &mut locale,
+            &mut audio_cfg,
+            &mut playback,
+            &mut columns,
+            &mut theme,
+            &mut shortcuts,
+            &roots,
+            &artist_dir,
+            (0, 0),
+            None,
+            &mut services,
+            &mut remote,
+            &mut ytdlp_cfg,
+            &mut run_services,
+            &yt_cache,
+            &tokens,
+        );
+        ctx.end_pass().textures_delta.clear();
+        assert!(!state.open, "Second Escape must close Preferences window");
+    }
 }

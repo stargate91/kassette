@@ -70,12 +70,12 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
     for act in fired {
         execute_shortcut_action(app, act);
     }
-    if clear_filter_or_sel {
+    if clear_filter_or_sel
+        && !app.modals.any_window_open()
+        && !egui::Popup::is_any_open(ctx)
+    {
         if app.artwork_fullscreen.open {
             app.artwork_fullscreen.close(ctx);
-        } else if app.modals.properties_open {
-            app.modals.properties_open = false;
-            app.modals.properties_ids.clear();
         } else if !app.playlist.search_query.is_empty() || app.has_library_browse_filter() {
             app.playlist.search_query.clear();
             app.clear_library_browse_filters();

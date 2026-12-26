@@ -2,12 +2,13 @@ use super::{ArtworkJobMsg, BgJobMsg, DbWriter, TaggingJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
-use rb_core::Track;
+use rb_core::{TagMap, Track, TrackId};
 use rb_library::cover_art::{
-    PictureSlot, embed_picture_slot, extract_pictures_for_slots, remove_picture_slot,
+    PictureSlot, embed_picture_slot, extract_pictures_for_slots, remove_companion_front_cover,
+    remove_picture_slot,
 };
 use rb_library::file_ops::{move_track_file, preview_target_path};
-use rb_library::metadata::write_track_tags;
+use rb_library::metadata::{read_file_tag_map, write_track_tags};
 use rb_titlefmt::TitleFormat;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -52,21 +53,45 @@ pub(crate) fn spawn_remove_picture_slot(
     spawn_worker("rb-cover-remove", tx, BgJobMsg::TrackedJobError, move |tx| {
         let mut modified_ids = Vec::new();
         let mut removed_count = 0usize;
+        let mut any_embedded_removed = false;
         let mut errors = Vec::new();
+        let mut seen_paths = HashSet::new();
+        let mut candidate_dirs = Vec::new();
+        let mut seen_dirs = HashSet::new();
+
         for t in &tracks {
             if t.subsong_index.is_some() || t.is_stream() {
                 continue;
             }
+            modified_ids.push(t.id);
+            if !seen_paths.insert(t.path.clone()) {
+                continue;
+            }
+            if let Some(dir) = t.path.parent()
+                && seen_dirs.insert(dir.to_path_buf())
+            {
+                candidate_dirs.push(t.path.clone());
+            }
             match remove_picture_slot(&t.path, slot) {
-                Ok(removed) => {
-                    modified_ids.push(t.id);
-                    if removed {
-                        removed_count += 1;
-                    }
+                Ok(true) => {
+                    removed_count += 1;
+                    any_embedded_removed = true;
                 }
+                Ok(false) => {}
                 Err(e) => errors.push(format!("{}: {e}", t.path.display())),
             }
         }
+
+        if slot == PictureSlot::FrontCover && !any_embedded_removed {
+            for sample_path in candidate_dirs {
+                match remove_companion_front_cover(&sample_path) {
+                    Ok(true) => removed_count += 1,
+                    Ok(false) => {}
+                    Err(e) => errors.push(format!("{}: {e}", sample_path.display())),
+                }
+            }
+        }
+
         send_bg(
             tx,
             ArtworkJobMsg::PictureSlotRemoved {
@@ -75,6 +100,27 @@ pub(crate) fn spawn_remove_picture_slot(
                 removed_count,
                 errors,
             },
+        );
+    });
+}
+
+pub(crate) fn spawn_load_properties_tags(
+    gen_id: u64,
+    tracks: Vec<Track>,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker("rb-props-tags", tx, BgJobMsg::Error, move |tx| {
+        let refreshed: Vec<(TrackId, TagMap)> = tracks
+            .par_iter()
+            .filter(|t| !t.is_stream() && t.subsong_index.is_none())
+            .filter_map(|t| match read_file_tag_map(&t.path) {
+                Ok(fresh) if fresh != t.tags => Some((t.id, fresh)),
+                _ => None,
+            })
+            .collect();
+        send_bg(
+            tx,
+            TaggingJobMsg::PropertiesTagsLoaded { gen_id, refreshed },
         );
     });
 }

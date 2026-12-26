@@ -17,23 +17,28 @@ pub(crate) fn show_command_palette(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
+    let pal_id = egui::Id::unique("kassette_command_palette");
+    let pal_layer = egui::LayerId::new(egui::Order::Middle, pal_id);
     if !app.modals.command_palette.open {
+        crate::modals::mark_window_open_state(ctx, pal_layer, false);
         return;
     }
 
-    let (close_pressed, up_pressed, down_pressed, enter_pressed) = ctx.input(|i| {
+    let close_pressed = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    if close_pressed {
+        app.modals.command_palette.open = false;
+        crate::modals::mark_window_open_state(ctx, pal_layer, false);
+        return;
+    }
+    crate::modals::mark_window_open_state(ctx, pal_layer, true);
+
+    let (up_pressed, down_pressed, enter_pressed) = ctx.input(|i| {
         (
-            i.key_pressed(Key::Escape),
             i.key_pressed(Key::ArrowUp),
             i.key_pressed(Key::ArrowDown),
             i.key_pressed(Key::Enter),
         )
     });
-
-    if close_pressed {
-        app.modals.command_palette.open = false;
-        return;
-    }
 
     if app.modals.command_palette.cached_query.as_deref()
         != Some(app.modals.command_palette.query.as_str())
@@ -151,10 +156,12 @@ pub(crate) fn show_command_palette(
 
     if !open {
         app.modals.command_palette.open = false;
+        crate::modals::mark_window_open_state(ctx, pal_layer, false);
     }
 
     if let Some(act) = chosen {
         app.modals.command_palette.open = false;
+        crate::modals::mark_window_open_state(ctx, pal_layer, false);
         execute_palette_action(app, act);
     }
 }

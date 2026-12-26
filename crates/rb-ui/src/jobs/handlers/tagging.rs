@@ -39,6 +39,9 @@ pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
         } => {
             handle_tag_updates_done(app, context_label, saved_tracks, errors, error_samples);
         }
+        TaggingJobMsg::PropertiesTagsLoaded { gen_id, refreshed } => {
+            handle_properties_tags_loaded(app, gen_id, refreshed);
+        }
         TaggingJobMsg::MbSearch(res) => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.modals.musicbrainz.on_search_done(res);
@@ -236,6 +239,54 @@ fn handle_discogs_apply_done(
     ));
     for e in errors.into_iter().take(5) {
         app.log(format!("  [Discogs] {e}"));
+    }
+}
+
+fn handle_properties_tags_loaded(
+    app: &mut KassetteApp,
+    gen_id: u64,
+    refreshed: Vec<(rb_core::TrackId, rb_core::TagMap)>,
+) {
+    if gen_id != app.modals.properties_tags_gen_id || !app.modals.properties_open {
+        return;
+    }
+    let mut to_persist = Vec::new();
+    for (tid, fresh_tags) in refreshed {
+        let Some(existing) = app.catalog.get(tid) else {
+            continue;
+        };
+        if existing.tags == fresh_tags {
+            continue;
+        }
+        let mut updated = existing.clone();
+        updated.tags = fresh_tags;
+        to_persist.push(updated.clone());
+        app.catalog.upsert_track(updated, false);
+    }
+    if !to_persist.is_empty() {
+        app.db
+            .enqueue(crate::jobs::DbWriteMsg::Exec(Box::new(move |db| {
+                if let Err(e) = db.upsert_tracks_batch(&to_persist) {
+                    tracing::warn!("Failed to persist refreshed properties tags: {e}");
+                }
+            })));
+        app.catalog.rebuild_track_index();
+        app.invalidate_all_library_views();
+        app.views.insights.invalidate();
+        app.trigger_facets_rebuild();
+        app.refresh_autoplaylists();
+        app.rebuild_visible_rows();
+        if !app.tag_draft.as_ref().is_some_and(|d| d.dirty)
+            && app.modals.properties_ids == app.modals.properties_tags_target_ids
+        {
+            let target_tracks: Vec<Track> = app
+                .modals
+                .properties_ids
+                .iter()
+                .filter_map(|&tid| app.get_track(tid).cloned())
+                .collect();
+            app.tag_draft = Some(crate::tag_draft::TagEditDraft::from_tracks(&target_tracks));
+        }
     }
 }
 

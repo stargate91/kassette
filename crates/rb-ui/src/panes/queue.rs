@@ -2,7 +2,7 @@ use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Vec2};
@@ -148,7 +148,7 @@ fn draw_queue_contents(
     egui::ScrollArea::vertical()
         .id_salt("playback_queue_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, row_h, len, |ui, row_range| {
+        .show_rows_kassette(ui, row_h, len, |ui, row_range| {
             for idx in row_range {
                 let Some(&tid) = app.playback.queue.get(idx) else {
                     continue;

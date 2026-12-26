@@ -3,7 +3,7 @@ mod ytdlp;
 
 use super::{PrefActions, PreferencesState};
 use crate::i18n::t;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use rb_services::acoustid::AcoustIdConfig;
 use rb_services::ytdlp::YtdlpConfig;
@@ -22,7 +22,7 @@ pub(super) fn show_library_tab(
 ) {
     egui::ScrollArea::vertical()
         .id_salt("prefs_library_tab_scroll")
-        .show(ui, |ui| {
+        .show_kassette(ui, |ui| {
             show_library_folders_and_acoustid(
                 ui,
                 roots,
@@ -70,7 +70,7 @@ fn show_library_folders_and_acoustid(
     egui::ScrollArea::vertical()
         .id_salt("prefs_library_roots")
         .max_height(110.0)
-        .show(ui, |ui| {
+        .show_kassette(ui, |ui| {
             for r in roots {
                 ui.horizontal(|ui| {
                     ui.label(r.to_string_lossy().as_ref());

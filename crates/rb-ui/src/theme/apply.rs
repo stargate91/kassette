@@ -135,7 +135,7 @@ pub fn apply_theme(
             style.spacing.item_spacing = egui::vec2(6.0, 4.0);
             style.spacing.button_padding = egui::vec2(8.0, 4.0);
             style.spacing.window_margin = egui::Margin::same(10);
-            style.spacing.scroll.bar_width = 7.0;
+            style.spacing.scroll = super::kassette_scroll_style();
         },
     );
 

@@ -433,6 +433,23 @@ pub(crate) fn mute_button(
     })
 }
 
+/// Compact volume slider that strictly honors `width` instead of egui's default `100 px` minimum.
+pub(crate) fn volume_slider(
+    ui: &mut egui::Ui,
+    volume: &mut f32,
+    width: f32,
+    height: f32,
+) -> egui::Response {
+    let prev = ui.spacing().slider_width;
+    ui.spacing_mut().slider_width = width;
+    let resp = ui.add_sized(
+        [width, height],
+        egui::Slider::new(volume, 0.0..=1.0).show_value(false),
+    );
+    ui.spacing_mut().slider_width = prev;
+    resp
+}
+
 /// Compact vector clear ("x") button for filter inputs.
 pub(crate) fn clear_icon_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::click());

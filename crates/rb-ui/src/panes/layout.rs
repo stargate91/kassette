@@ -133,6 +133,50 @@ fn dock_below_playlist(tree: &mut Tree<PaneKind>, kind: PaneKind) -> bool {
     true
 }
 
+fn is_tile_on_right_side(tree: &Tree<PaneKind>, tile_id: TileId) -> bool {
+    let mut cur = tile_id;
+    let mut on_right = None;
+    while let Some(parent_id) = tree.tiles.parent_of(cur) {
+        if let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get(parent_id)
+            && linear.dir == LinearDir::Horizontal
+            && linear.children.len() >= 2
+        {
+            on_right = linear.children.last().map(|&last_id| cur == last_id);
+        }
+        cur = parent_id;
+    }
+    on_right.unwrap_or(false)
+}
+
+fn dock_right_edge(tree: &mut Tree<PaneKind>, kind: PaneKind) {
+    let new_id = tree.tiles.insert_pane(kind);
+    if let Some(root_id) = tree.root {
+        if let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get_mut(root_id)
+            && linear.dir == LinearDir::Horizontal
+        {
+            let existing_total: f32 = linear.children.iter().map(|&id| linear.shares[id]).sum();
+            let base = if existing_total > 0.0 {
+                existing_total
+            } else {
+                linear.children.len().max(1) as f32
+            };
+            linear.children.push(new_id);
+            linear.shares.set_share(new_id, (base * 0.36).max(0.25));
+            return;
+        }
+        let horiz_id = tree.tiles.insert_horizontal_tile(Vec::new());
+        if let Some(Tile::Container(Container::Linear(linear))) = tree.tiles.get_mut(horiz_id) {
+            linear.add_child(root_id);
+            linear.add_child(new_id);
+            linear.shares.set_share(root_id, 0.72);
+            linear.shares.set_share(new_id, 0.28);
+        }
+        tree.root = Some(horiz_id);
+    } else {
+        tree.root = Some(new_id);
+    }
+}
+
 pub(crate) fn add_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) {
     if kind.is_bottom_docked() {
         // Tab alongside an existing bottom-docked pane (Spectrum / Console / VuMeter) if present.
@@ -144,17 +188,20 @@ pub(crate) fn add_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) {
             return;
         }
     } else if kind.is_side_tool() {
-        // Tab alongside another tool pane or Artwork (matching Cover Grid / Facets presets),
-        // or dock cleanly below PlaylistView when no side target exists (e.g., Compact Player).
-        if let Some(existing_id) =
-            find_pane_id(tree, |k| k.is_side_tool() || *k == PaneKind::Artwork)
-        {
+        // Group side tools as tabs together, or with right-side Artwork (Cover Grid / Facets
+        // presets), but never dock into a left-column Artwork tile (DefaultSplit).
+        if let Some(existing_id) = find_pane_id(tree, |k| k.is_side_tool()) {
             tab_alongside_tile(tree, existing_id, kind);
             return;
         }
-        if dock_below_playlist(tree, kind) {
+        if let Some(art_id) = find_pane_id(tree, |k| *k == PaneKind::Artwork)
+            && is_tile_on_right_side(tree, art_id)
+        {
+            tab_alongside_tile(tree, art_id, kind);
             return;
         }
+        dock_right_edge(tree, kind);
+        return;
     }
 
     let new_id = tree.tiles.insert_pane(kind);
@@ -364,18 +411,26 @@ mod tests {
     }
 
     #[test]
-    fn toggle_side_tool_tabs_alongside_artwork_and_toggles_off() {
+    fn toggle_side_tools_dock_on_right_edge_without_covering_left_artwork() {
         let mut tree = default_layout_tree();
         let art_id = find_pane_id(&tree, |k| *k == PaneKind::Artwork).expect("artwork exists");
+        let orig_art_parent = tree.tiles.parent_of(art_id);
 
         toggle_pane_in_tree(&mut tree, PaneKind::Lyrics);
         let lyr_id = find_pane_id(&tree, |k| *k == PaneKind::Lyrics).expect("lyrics added");
-        let tabs_id = tree.tiles.parent_of(lyr_id).expect("tabs wrapper");
-        assert_eq!(tree.tiles.parent_of(art_id), Some(tabs_id));
+        assert_eq!(tree.tiles.parent_of(art_id), orig_art_parent);
+        assert!(is_tile_on_right_side(&tree, lyr_id));
+        assert!(!is_tile_on_right_side(&tree, art_id));
+
+        toggle_pane_in_tree(&mut tree, PaneKind::Insights);
+        let ins_id = find_pane_id(&tree, |k| *k == PaneKind::Insights).expect("insights added");
+        let tabs_id = tree.tiles.parent_of(ins_id).expect("tabs wrapper");
+        assert_eq!(tree.tiles.parent_of(lyr_id), Some(tabs_id));
         assert!(matches!(
             tree.tiles.get(tabs_id),
             Some(Tile::Container(Container::Tabs(_)))
         ));
+        assert_eq!(tree.tiles.parent_of(art_id), orig_art_parent);
 
         toggle_pane_in_tree(&mut tree, PaneKind::RadioBrowser);
         let rad_id = find_pane_id(&tree, |k| *k == PaneKind::RadioBrowser).expect("radio added");
@@ -383,6 +438,28 @@ mod tests {
 
         toggle_pane_in_tree(&mut tree, PaneKind::Lyrics);
         assert!(find_pane_id(&tree, |k| *k == PaneKind::Lyrics).is_none());
+    }
+
+    #[test]
+    fn side_tool_tabs_with_right_artwork_or_splits_compact_to_right() {
+        let mut grid_tree = preset_cover_grid_tree();
+        close_pane_in_tree(&mut grid_tree, PaneKind::Lyrics);
+        close_pane_in_tree(&mut grid_tree, PaneKind::Queue);
+        let art_id = find_pane_id(&grid_tree, |k| *k == PaneKind::Artwork).expect("right artwork");
+        assert!(is_tile_on_right_side(&grid_tree, art_id));
+
+        toggle_pane_in_tree(&mut grid_tree, PaneKind::Insights);
+        let ins_id = find_pane_id(&grid_tree, |k| *k == PaneKind::Insights).expect("insights added");
+        assert_eq!(
+            grid_tree.tiles.parent_of(ins_id),
+            grid_tree.tiles.parent_of(art_id)
+        );
+
+        let mut compact = preset_compact_tree();
+        toggle_pane_in_tree(&mut compact, PaneKind::Insights);
+        let c_ins_id =
+            find_pane_id(&compact, |k| *k == PaneKind::Insights).expect("compact insights added");
+        assert!(is_tile_on_right_side(&compact, c_ins_id));
     }
 
     #[test]

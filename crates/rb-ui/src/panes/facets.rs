@@ -5,7 +5,7 @@ use crate::panes::{
     pane_header_bar,
 };
 use crate::facets_state::eval_facet_values_into;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Sense};
@@ -145,7 +145,7 @@ pub(crate) fn show_facets_pane(
             egui::ScrollArea::both()
                 .id_salt(("facet_scroll", col_idx))
                 .auto_shrink([false, false])
-                .show_rows(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
+                .show_rows_kassette(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
                     for r in row_range {
                         if r == 0 {
                             let count_s = total_entries.to_string();

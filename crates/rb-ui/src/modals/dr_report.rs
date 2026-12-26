@@ -1,7 +1,7 @@
 use crate::file_dialogs::spawn_save_dr_report;
 use crate::i18n::{t, tf};
 use crate::jobs::BgJobMsg;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crossbeam_channel::Sender;
 use eframe::egui;
 
@@ -95,7 +95,7 @@ pub fn show_dr_report_dialog(
                 });
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().show_kassette(ui, |ui| {
                 egui::Grid::new("dr_report_grid")
                     .num_columns(4)
                     .striped(true)

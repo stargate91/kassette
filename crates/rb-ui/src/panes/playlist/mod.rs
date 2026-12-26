@@ -12,7 +12,7 @@ pub(crate) use hero_banner::HeroBannerCache;
 use crate::KassetteApp;
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::playlist_state::PlaylistDisplayRow;
-use crate::theme::ThemeTokens;
+use crate::theme::{ThemeTokens, begin_kassette_scrollbar, restore_kassette_scrollbar};
 use columns::{compute_auto_fit_column_width, playlist_col_id, playlist_col_range};
 use eframe::egui;
 use egui::Sense;
@@ -139,6 +139,7 @@ pub(crate) fn show_playlist_view(
         hover_drop_insert: None,
         header_bottom_y: None,
         last_row_bottom: None,
+        saved_scroll_style: None,
     };
 
     let mut table = Table::new()
@@ -152,7 +153,10 @@ pub(crate) fn show_playlist_view(
     }
     let prev_selectable = ui.style().interaction.selectable_labels;
     ui.style_mut().interaction.selectable_labels = false;
+    let saved_scroll = begin_kassette_scrollbar(ui);
+    delegate.saved_scroll_style = Some(saved_scroll);
     table.show(ui, &mut delegate);
+    restore_kassette_scrollbar(ui, &saved_scroll);
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
     let hover_drop_insert = delegate.hover_drop_insert;

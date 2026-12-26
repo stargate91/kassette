@@ -1,6 +1,11 @@
 mod apply;
+mod scrollbar;
 
 pub use apply::{apply_theme, install_fonts};
+pub use scrollbar::{
+    KassetteScrollAreaExt, SavedScrollbarStyle, begin_kassette_scrollbar, kassette_scroll_style,
+    restore_kassette_scrollbar,
+};
 
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};

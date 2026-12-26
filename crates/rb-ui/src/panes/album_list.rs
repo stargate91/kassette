@@ -6,7 +6,7 @@ use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
 };
 use crate::library_tree::{LibraryTreeNode, LibraryViewMode};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::search_filter_input;
 use eframe::egui;
 use egui::{RichText, Sense};
@@ -291,7 +291,7 @@ pub(crate) fn show_album_list(
     egui::ScrollArea::both()
         .id_salt("album_list_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, row_h, total_rows, |ui, row_range| {
+        .show_rows_kassette(ui, row_h, total_rows, |ui, row_range| {
             for r in row_range {
                 if r == 0 {
                     let all_selected = app.browser.selected_key.is_none();

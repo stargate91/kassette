@@ -2,7 +2,7 @@ use super::{AudioPrefActions, PreferencesState};
 use crate::audio_config::AudioChainConfig;
 use crate::i18n::{downmix_mode_label, dsp_kind_label, peq_filter_kind_label, t};
 use crate::icons::{IconKind, icon_button};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use rb_audio::dsp::{
     DownmixMode, DspKind, EQ_BAND_CENTERS_HZ, EqConfig, ParametricBand, ParametricFilterKind,
@@ -55,7 +55,7 @@ pub(super) fn show_equalizer_tab(
 
     egui::ScrollArea::horizontal()
         .id_salt("eq_bands_hscroll")
-        .show(ui, |ui| {
+        .show_kassette(ui, |ui| {
             let n = EQ_BAND_CENTERS_HZ.len() as f32;
             let spacing_x = ui.spacing().item_spacing.x;
             let col_w = ((ui.available_width() - spacing_x * (n - 1.0)) / n).clamp(36.0, 48.0);
@@ -127,7 +127,7 @@ pub(super) fn show_equalizer_tab(
         egui::ScrollArea::vertical()
             .id_salt("peq_bands_scroll")
             .max_height(130.0)
-            .show(ui, |ui| {
+            .show_kassette(ui, |ui| {
                 for (idx, band) in audio_cfg.parametric_eq.bands.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut band.enabled, "").changed() {

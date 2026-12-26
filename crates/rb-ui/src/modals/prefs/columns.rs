@@ -2,7 +2,7 @@ use super::{PreferencesState, UiPrefActions};
 use crate::ColumnSpec;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use rb_titlefmt::TitleFormat;
 
@@ -20,7 +20,7 @@ pub(super) fn show_columns_tab(
     let mut remove_idx: Option<usize> = None;
     let mut swap_indices: Option<(usize, usize)> = None;
     let col_count = columns.len();
-    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_height(210.0).show_kassette(ui, |ui| {
         for (i, col) in columns.iter_mut().enumerate().skip(1) {
             ui.horizontal(|ui| {
                 ui.label(

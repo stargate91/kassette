@@ -1,7 +1,7 @@
 use crate::file_dialogs::{FileDialogTarget, spawn_pick_folder};
 use crate::i18n::{t, tf};
 use crate::jobs::BgJobMsg;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crossbeam_channel::Sender;
 use eframe::egui;
 use rb_core::Track;
@@ -80,7 +80,7 @@ pub fn show_file_ops_dialog(
             ui.strong(t("modals.file_ops.preview"));
             let base = PathBuf::from(dlg.target_dir.trim());
             let mut has_collision = false;
-            egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(190.0).show_kassette(ui, |ui| {
                 if let Ok(ref tf) = compiled {
                     let targets: Vec<PathBuf> = dlg
                         .tracks

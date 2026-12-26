@@ -5,7 +5,7 @@ use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::theme::{PlayerDockPosition, ThemeTokens};
-use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
+use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button, volume_slider};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{PlaybackOrder, PlaybackState};
@@ -476,10 +476,7 @@ fn draw_dock_right_controls(
         meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0 + if show_love { 29.0 } else { 0.0 };
     let vol_w = (right_w - fixed_controls_w).clamp(36.0, 108.0);
     let mut ui_vol = app.playback.volume;
-    let vol_resp = ui.add_sized(
-        [vol_w, 18.0],
-        egui::Slider::new(&mut ui_vol, 0.0..=1.0).show_value(false),
-    );
+    let vol_resp = volume_slider(ui, &mut ui_vol, vol_w, 18.0);
     if vol_resp.changed() {
         app.apply_volume_change(ui_vol);
     }

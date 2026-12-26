@@ -1,6 +1,7 @@
 use super::PreferencesState;
 use crate::i18n::t;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, capture_pressed_combo, default_shortcuts};
+use crate::theme::KassetteScrollAreaExt;
 use eframe::egui;
 use std::collections::BTreeMap;
 
@@ -28,7 +29,7 @@ pub(super) fn show_shortcuts_tab(
         }
     });
     ui.separator();
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    egui::ScrollArea::vertical().show_kassette(ui, |ui| {
         egui::Grid::new("shortcuts_grid")
             .num_columns(3)
             .striped(true)

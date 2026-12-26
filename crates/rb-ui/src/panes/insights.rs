@@ -5,7 +5,7 @@ use crate::panes::{
     DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_count_in_tree,
     pane_header_bar,
 };
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
@@ -65,7 +65,7 @@ pub(crate) fn show_insights_pane(
     egui::ScrollArea::both()
         .id_salt("listening_insights_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_kassette(ui, |ui| {
             draw_top_albums(app, action, tokens, ui, &insights);
             ui.add_space(8.0);
             let col_min_w = ((view_w - 20.0) * 0.48).max(200.0);

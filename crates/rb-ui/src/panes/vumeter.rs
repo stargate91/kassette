@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::visualizers::VuMeterStyle;
 use crate::widgets::pane_pill_button;
 use eframe::egui;
@@ -61,7 +61,7 @@ pub(crate) fn show_vumeter_pane(
             let each_h = ((avail.y - 6.0) * 0.5).max(70.0);
             egui::ScrollArea::vertical()
                 .id_salt("vu_stacked_scroll")
-                .show(ui, |ui| {
+                .show_kassette(ui, |ui| {
                     draw_analog_vu_gauge(
                         ui,
                         "L",

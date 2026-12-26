@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
@@ -243,7 +243,7 @@ pub(crate) fn show_lyrics_pane(
     egui::ScrollArea::vertical()
         .id_salt("lyrics_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, row_h, line_count, |ui, row_range| {
+        .show_rows_kassette(ui, row_h, line_count, |ui, row_range| {
             if let Some(target_idx) = need_scroll
                 && !row_range.contains(&target_idx)
             {

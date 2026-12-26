@@ -1,7 +1,8 @@
 use super::{PreferencesState, UiPrefActions};
 use crate::i18n::{Locale, t, tf};
 use crate::theme::{
-    PlayerDockPosition, ThemeConfig, ThemePreset, ThemeTokens, WorkspaceBackdropMode,
+    KassetteScrollAreaExt, PlayerDockPosition, ThemeConfig, ThemePreset, ThemeTokens,
+    WorkspaceBackdropMode,
 };
 use eframe::egui;
 
@@ -20,7 +21,7 @@ pub(super) fn show_appearance_tab(
 ) {
     let accent = tokens.accent;
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    egui::ScrollArea::vertical().show_kassette(ui, |ui| {
         ui.heading(t("prefs.appearance.theme_layout"));
         ui.horizontal(|ui| {
             ui.label(t("prefs.appearance.language"));

@@ -7,7 +7,7 @@ use crate::i18n::t;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::PaneKind;
 use crate::shortcuts::execute_shortcut_action;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::{Color32, Key, RichText, Sense, Stroke, Vec2};
 use model::{PaletteAction, PaletteQueryInput, build_palette_candidates, filter_palette_items};
@@ -128,7 +128,7 @@ pub(crate) fn show_command_palette(
             egui::ScrollArea::vertical()
                 .max_height((win_h - 58.0).max(100.0))
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_kassette(ui, |ui| {
                     if results.is_empty() {
                         ui.label(RichText::new(t("palette.empty")).color(tokens.text_muted));
                         return;

@@ -9,7 +9,7 @@ use crate::i18n::{t, tf};
 use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{PendingAction, block_library_os_drop, os_image_drop_state};
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -143,7 +143,7 @@ pub(super) fn draw_virtual_card_grid(
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
         .auto_shrink([false, false])
-        .show_rows(ui, card_h + gap, num_rows, |ui, row_range| {
+        .show_rows_kassette(ui, card_h + gap, num_rows, |ui, row_range| {
             for r in row_range {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;

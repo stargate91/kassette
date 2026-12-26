@@ -4,7 +4,7 @@ use crate::KassetteApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::playlist_state::PlaylistDisplayRow;
-use crate::theme::ThemeTokens;
+use crate::theme::{SavedScrollbarStyle, ThemeTokens, restore_kassette_scrollbar};
 use eframe::egui;
 use egui::{Align, Color32, Pos2, Rect, RichText, Sense, Vec2};
 use egui_table::{CellInfo, HeaderCellInfo, TableDelegate};
@@ -27,10 +27,14 @@ pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) hover_drop_insert: Option<(usize, f32)>,
     pub(super) header_bottom_y: Option<f32>,
     pub(super) last_row_bottom: Option<(usize, f32)>,
+    pub(super) saved_scroll_style: Option<SavedScrollbarStyle>,
 }
 
 impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     fn header_cell_ui(&mut self, ui: &mut egui::Ui, cell: &HeaderCellInfo) {
+        if let Some(ref saved) = self.saved_scroll_style {
+            restore_kassette_scrollbar(ui, saved);
+        }
         let col_nr = cell.col_range.start;
         let base_title = self
             .app
@@ -137,6 +141,9 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     }
 
     fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &CellInfo) {
+        if let Some(ref saved) = self.saved_scroll_style {
+            restore_kassette_scrollbar(ui, saved);
+        }
         let display_nr = cell.row_nr as usize;
         if !ui.is_sizing_pass() {
             let row_rect = ui.max_rect();

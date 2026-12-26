@@ -4,7 +4,7 @@ use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::player_bar::DockTrackMeta;
 use crate::theme::ThemeTokens;
-use crate::widgets::{draw_timed_cinema_seekbar, mute_button};
+use crate::widgets::{draw_timed_cinema_seekbar, mute_button, volume_slider};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 pub(super) struct HudGeometry {
@@ -261,22 +261,9 @@ pub(super) fn draw_transport_hud(
                 let (row_rect, _) =
                     ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
 
-                let left_w = 92.0_f32;
-                let show_vol_pct = row_w >= 520.0;
-                let vol_slider_w = if row_w >= 520.0 { 72.0 } else { 52.0 };
-                let right_w = 24.0 + vol_slider_w + if show_vol_pct { 38.0 } else { 4.0 };
-                let gap = 10.0_f32;
-                let center_w = (row_w - left_w - right_w - gap * 2.0).max(110.0);
-
-                let left_rect = Rect::from_min_size(row_rect.min, Vec2::new(left_w, row_rect.height()));
-                let right_rect = Rect::from_min_size(
-                    Pos2::new(row_rect.right() - right_w, row_rect.top()),
-                    Vec2::new(right_w, row_rect.height()),
-                );
-                let center_rect = Rect::from_min_size(
-                    Pos2::new(left_rect.right() + gap, row_rect.top()),
-                    Vec2::new(center_w, row_rect.height()),
-                );
+                let (left_rect, center_rect, right_rect, vol_slider_w, pct_w, show_vol_pct) =
+                    compute_transport_row_layout(row_rect);
+                let center_w = center_rect.width();
 
                 // Left: Prev / Play-Pause / Next
                 let mut left_ui = ui.new_child(
@@ -353,7 +340,7 @@ pub(super) fn draw_transport_hud(
                         format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
                     };
                     right_ui.add_sized(
-                        [32.0, 18.0],
+                        [pct_w, 18.0],
                         egui::Label::new(
                             RichText::new(vol_pct)
                                 .monospace()
@@ -364,11 +351,7 @@ pub(super) fn draw_transport_hud(
                 }
                 let mut ui_vol = app.playback.volume;
                 let vol_s = format!("{}", (app.playback.volume * 100.0).round() as u32);
-                let vol_resp = right_ui
-                    .add_sized(
-                        [vol_slider_w, 18.0],
-                        egui::Slider::new(&mut ui_vol, 0.0..=1.0).show_value(false),
-                    )
+                let vol_resp = volume_slider(&mut right_ui, &mut ui_vol, vol_slider_w, 18.0)
                     .on_hover_text(tf("player.volume_pct", &[("pct", &vol_s)]));
                 if vol_resp.changed() {
                     app.apply_volume_change(ui_vol);
@@ -380,5 +363,89 @@ pub(super) fn draw_transport_hud(
                 }
             });
         });
+}
+
+fn compute_transport_row_layout(row_rect: Rect) -> (Rect, Rect, Rect, f32, f32, bool) {
+    let row_w = row_rect.width();
+    let left_w = 92.0_f32;
+    let show_vol_pct = row_w >= 520.0;
+    let vol_slider_w = if row_w >= 520.0 { 72.0 } else { 52.0 };
+    let mute_w = 22.0_f32;
+    let item_gap = 5.0_f32;
+    let pct_w = 34.0_f32;
+    let right_w = mute_w
+        + item_gap
+        + vol_slider_w
+        + if show_vol_pct { item_gap + pct_w } else { 0.0 };
+    let gap = 12.0_f32;
+    let center_w = (row_w - left_w - right_w - gap * 2.0).max(60.0);
+
+    let left_rect = Rect::from_min_size(row_rect.min, Vec2::new(left_w, row_rect.height()));
+    let right_rect = Rect::from_min_size(
+        Pos2::new(row_rect.right() - right_w, row_rect.top()),
+        Vec2::new(right_w, row_rect.height()),
+    );
+    let center_rect = Rect::from_min_size(
+        Pos2::new(left_rect.right() + gap, row_rect.top()),
+        Vec2::new(center_w, row_rect.height()),
+    );
+    (left_rect, center_rect, right_rect, vol_slider_w, pct_w, show_vol_pct)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeConfig, ThemeTokens};
+
+    #[test]
+    fn transport_hud_right_controls_never_overlap_seekbar_duration() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::from_config(&ThemeConfig::default(), None);
+
+        for row_w in [752.0_f32, 520.0, 340.0, 292.0] {
+            let mut center_right = 0.0_f32;
+            let mut mute_left = 0.0_f32;
+            let mut slider_w = 0.0_f32;
+            let mut spacing_restored = false;
+
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
+                    let (_, center_rect, right_rect, vol_slider_w, pct_w, show_vol_pct) =
+                        compute_transport_row_layout(row_rect);
+                    center_right = center_rect.right();
+
+                    let mut right_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(right_rect)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    right_ui.spacing_mut().item_spacing.x = 5.0;
+                    if show_vol_pct {
+                        right_ui.add_sized([pct_w, 18.0], egui::Label::new("100%"));
+                    }
+                    let orig_slider_w = right_ui.spacing().slider_width;
+                    let mut vol = 1.0_f32;
+                    let s_resp = volume_slider(&mut right_ui, &mut vol, vol_slider_w, 18.0);
+                    slider_w = s_resp.rect.width();
+                    spacing_restored = (right_ui.spacing().slider_width - orig_slider_w).abs() < 0.01;
+                    let m_resp = mute_button(&mut right_ui, false, vol, &tokens);
+                    mute_left = m_resp.rect.left();
+                });
+            });
+            out.textures_delta.clear();
+
+            assert!(spacing_restored, "slider_width not restored at row_w={row_w}");
+            assert!(
+                slider_w <= if row_w >= 520.0 { 72.5 } else { 52.5 },
+                "slider exceeded target width at row_w={row_w}: {slider_w}"
+            );
+            assert!(
+                mute_left >= center_right + 11.0,
+                "mute button overlaps seekbar at row_w={row_w}: mute_left={mute_left} center_right={center_right}"
+            );
+        }
+    }
 }
 

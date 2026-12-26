@@ -2,7 +2,7 @@ use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::jobs::ScrobbleCmd;
 use crate::modals::PrefTab;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::RichText;
 use rb_core::format_duration_ms;
@@ -133,7 +133,7 @@ pub(crate) fn draw_lastfm_popover(
             if !app.lastfm_status.recent_events.is_empty() {
                 ui.add_space(4.0);
                 ui.label(RichText::new(t("modals.lastfm.recent_activity")).small().strong());
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(90.0).show_kassette(ui, |ui| {
                     for ev in &app.lastfm_status.recent_events {
                         ui.label(RichText::new(format!("• {ev}")).small().color(tokens.text_muted));
                     }

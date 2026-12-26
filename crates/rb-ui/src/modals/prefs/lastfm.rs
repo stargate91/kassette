@@ -1,7 +1,7 @@
 use super::LastfmPrefActions;
 use crate::i18n::{t, tf};
 use crate::lastfm_ui::LastfmUiStatus;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::RichText;
 use rb_services::lastfm::LastfmConfig;
@@ -14,7 +14,7 @@ pub(super) fn show_lastfm_tab(
     tokens: &ThemeTokens,
     actions: &mut LastfmPrefActions,
 ) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    egui::ScrollArea::vertical().show_kassette(ui, |ui| {
         ui.heading(t("prefs.lastfm.account_heading"));
         ui.add_space(4.0);
 

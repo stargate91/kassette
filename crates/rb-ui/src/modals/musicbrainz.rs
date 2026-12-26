@@ -1,5 +1,5 @@
 use crate::i18n::{t, tf};
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use rb_core::Track;
 use rb_services::musicbrainz::MbReleaseCandidate;
@@ -175,7 +175,7 @@ pub(crate) fn show_musicbrainz_dialog(
                 egui::ScrollArea::vertical()
                     .id_salt("mb_candidates_scroll")
                     .max_height(list_max_h)
-                    .show(&mut cols[0], |ui| {
+                    .show_kassette(&mut cols[0], |ui| {
                         for c in &dlg.candidates {
                             let selected = dlg.selected_mbid.as_deref() == Some(c.mbid.as_str());
                             let lbl = format!(
@@ -196,7 +196,7 @@ pub(crate) fn show_musicbrainz_dialog(
                 egui::ScrollArea::vertical()
                     .id_salt("mb_detail_scroll")
                     .max_height(list_max_h)
-                    .show(&mut cols[1], |ui| {
+                    .show_kassette(&mut cols[1], |ui| {
                         if let Some((ref rel, ref cov)) = dlg.detail {
                             let cov_note = cov
                                 .as_ref()

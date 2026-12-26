@@ -120,7 +120,7 @@ impl PaneKind {
         matches!(self, Self::Spectrum | Self::Console | Self::VuMeter)
     }
 
-    /// Utility tool panes (Queue, Lyrics, Radio, Insights) tab with peers or Artwork when opened.
+    /// Utility tool panes (Queue, Lyrics, Radio, Insights) dock on the right edge and tab together.
     pub(super) fn is_side_tool(&self) -> bool {
         matches!(
             self,

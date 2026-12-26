@@ -3,7 +3,7 @@ use crate::color_utils::mix_color;
 use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::theme::ThemeTokens;
-use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
+use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button, volume_slider};
 use crate::window_chrome::{compute_restored_window_rect, handle_window_resize_edges};
 use eframe::egui;
 use egui::{Color32, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand};
@@ -493,13 +493,7 @@ pub(crate) fn draw_mini_deck(
             }
             let mut vol = app.playback.volume;
             let vol_w = if right_w >= 330.0 { 62.0 } else { 48.0 };
-            if audio_ui
-                .add_sized(
-                    [vol_w, 16.0],
-                    egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false),
-                )
-                .changed()
-            {
+            if volume_slider(&mut audio_ui, &mut vol, vol_w, 16.0).changed() {
                 app.apply_volume_change(vol);
             }
             if mute_button(&mut audio_ui, app.playback.muted, app.playback.volume, tokens).clicked()

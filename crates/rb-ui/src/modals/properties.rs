@@ -5,7 +5,7 @@ use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
-use crate::theme::ThemeTokens;
+use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
 use egui::RichText;
@@ -189,7 +189,7 @@ fn draw_properties_contents(
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_kassette(ui, |ui| {
         let content_w = ui.available_width();
         let meta_rev = app.catalog.metadata_rev();
         let art_rev = app.artwork_cache.borrow().loaded_rev();
@@ -573,7 +573,7 @@ mod tests {
     use super::wrapped_prop_label;
     use crate::modals::show_themed_window;
     use crate::tag_draft::TagEditDraft;
-    use crate::theme::{ThemeConfig, ThemeTokens};
+    use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
     use eframe::egui;
     use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
     use std::path::PathBuf;
@@ -637,7 +637,7 @@ mod tests {
                             body_rect = ui.max_rect();
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                                .show_kassette(ui, |ui| {
                                     let content_w = ui.available_width();
                                     let label_w = 88.0_f32.min((content_w * 0.34).max(64.0));
                                     let spacing_x = ui.spacing().item_spacing.x;
@@ -742,7 +742,7 @@ mod tests {
                             body_rect = ui.max_rect();
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                                .show_kassette(ui, |ui| {
                                     let content_w = ui.available_width();
                                     let label_w = 88.0_f32.min((content_w * 0.34).max(64.0));
                                     let spacing_x = ui.spacing().item_spacing.x;

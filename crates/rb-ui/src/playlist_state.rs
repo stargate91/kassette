@@ -111,11 +111,59 @@ impl PlaylistWorkspace {
         !self.group_by_album
             && !self.has_browse_filter()
             && !facets.has_active_filter()
-            && self.sort_col.is_none()
             && self.search_query.trim().is_empty()
             && self
                 .active_playlist()
                 .is_some_and(|pl| pl.auto_query.is_none() && pl.tracks.len() >= 2)
+    }
+
+    pub(crate) fn visible_slot_indices(&self, pl_idx: usize) -> Vec<usize> {
+        let Some(pl) = self.playlists.get(pl_idx) else {
+            return Vec::new();
+        };
+        if pl_idx != self.active_idx {
+            return Vec::new();
+        }
+        let mut remaining: HashMap<TrackId, usize> =
+            HashMap::with_capacity(self.visible_track_ids.len());
+        for &tid in &self.visible_track_ids {
+            *remaining.entry(tid).or_insert(0) += 1;
+        }
+        let mut slots = Vec::with_capacity(self.visible_track_ids.len());
+        for (idx, &tid) in pl.tracks.iter().enumerate() {
+            if let Some(cnt) = remaining.get_mut(&tid)
+                && *cnt > 0
+            {
+                *cnt -= 1;
+                slots.push(idx);
+            }
+        }
+        slots
+    }
+
+    /// Commits the current column-sorted display order into `pl.tracks` and clears `sort_col`
+    /// before a positional insert or manual reorder mutates the active manual playlist.
+    pub(crate) fn materialize_sort_if_active(&mut self, pl_idx: usize) -> bool {
+        if self.sort_col.is_none()
+            || pl_idx != self.active_idx
+            || !self
+                .playlists
+                .get(pl_idx)
+                .is_some_and(|pl| pl.auto_query.is_none())
+        {
+            return false;
+        }
+        let slots = self.visible_slot_indices(pl_idx);
+        let vis = &self.visible_track_ids;
+        if let Some(pl) = self.playlists.get_mut(pl_idx)
+            && slots.len() == vis.len()
+        {
+            for (&slot_idx, &tid) in slots.iter().zip(vis.iter()) {
+                pl.tracks[slot_idx] = tid;
+            }
+        }
+        self.sort_col = None;
+        true
     }
 
     pub(crate) fn can_remove_from_active(&self, facets: &FacetState) -> bool {
@@ -681,6 +729,7 @@ impl PlaylistWorkspace {
             sel.insert(r);
         }
         self.push_undo_snapshot_for(self.active_idx);
+        self.materialize_sort_if_active(self.active_idx);
         let Some(pl) = self.playlists.get_mut(self.active_idx) else {
             self.undo_stack.pop();
             return None;
@@ -713,6 +762,7 @@ impl PlaylistWorkspace {
             return None;
         }
         self.push_undo_snapshot_for(self.active_idx);
+        self.materialize_sort_if_active(self.active_idx);
         let Some(pl) = self.playlists.get_mut(self.active_idx) else {
             self.undo_stack.pop();
             return None;

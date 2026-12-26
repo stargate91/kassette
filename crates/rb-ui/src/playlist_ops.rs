@@ -112,30 +112,30 @@ impl KassetteApp {
     }
 
     /// Maps a visual track insertion boundary (`0..=visible_track_ids.len()`) to the target
-    /// index inside `pl.tracks` when manual insertion order is meaningful (active, manual, unsorted).
+    /// index inside `pl.tracks` (materialized if sorted) for an active manual playlist.
     pub(crate) fn resolve_playlist_insert_idx(
         &self,
         pl_idx: usize,
         vis_insert_idx: usize,
     ) -> Option<usize> {
-        if pl_idx != self.playlist.active_idx
-            || !self.playlist.active_is_manual()
-            || self.playlist.sort_col.is_some()
-        {
+        if pl_idx != self.playlist.active_idx || !self.playlist.active_is_manual() {
             return None;
         }
         let pl = self.playlist.playlists.get(pl_idx)?;
-        if self.playlist.search_query.trim().is_empty() && !self.has_library_browse_filter() {
+        if self.playlist.search_query.trim().is_empty()
+            && !self.has_library_browse_filter()
+            && !self.facets.has_active_filter()
+        {
             return Some(vis_insert_idx.min(pl.tracks.len()));
         }
-        if self.playlist.visible_track_ids.is_empty() {
+        let slots = self.playlist.visible_slot_indices(pl_idx);
+        if slots.is_empty() {
             return None;
         }
-        if let Some(&target_tid) = self.playlist.visible_track_ids.get(vis_insert_idx) {
-            pl.tracks.iter().position(|&id| id == target_tid)
+        if let Some(&pos) = slots.get(vis_insert_idx) {
+            Some(pos)
         } else {
-            let last_tid = *self.playlist.visible_track_ids.last()?;
-            pl.tracks.iter().rposition(|&id| id == last_tid).map(|i| i + 1)
+            slots.last().map(|&last| last + 1)
         }
     }
 
@@ -168,8 +168,12 @@ impl KassetteApp {
         let count = ids.len();
         let pl_name = self.playlist.playlists[target_pl_idx].name.clone();
         if replace {
+            if target_pl_idx == self.playlist.active_idx {
+                self.playlist.sort_col = None;
+            }
             self.playlist.playlists[target_pl_idx].tracks = ids;
         } else if let Some(idx) = insert_at {
+            self.playlist.materialize_sort_if_active(target_pl_idx);
             let tracks = &mut self.playlist.playlists[target_pl_idx].tracks;
             let pos = idx.min(tracks.len());
             tracks.splice(pos..pos, ids);
@@ -531,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_playlist_insert_idx_handles_filters_and_sort_guard() {
+    fn resolve_playlist_insert_idx_handles_filters_and_active_sort() {
         let tmp = TestDir::new("resolve");
         let ctx = egui::Context::default();
         let mut app = KassetteApp::new_for_test(
@@ -555,10 +559,73 @@ mod tests {
         assert_eq!(app.resolve_playlist_insert_idx(0, 0), Some(2));
         assert_eq!(app.resolve_playlist_insert_idx(0, 1), Some(3));
 
-        // Active sort disables manual positional insertion (falls back to append).
+        // Active sort still allows positional insertion at the visible sorted boundary.
         app.playlist.search_query.clear();
         app.playlist.sort_col = Some((1, true));
-        assert_eq!(app.resolve_playlist_insert_idx(0, 1), None);
+        app.apply_sort(1, true);
+        assert_eq!(app.resolve_playlist_insert_idx(0, 1), Some(1));
+    }
+
+    #[test]
+    fn dropping_tracks_onto_sorted_playlist_row_materializes_sort_and_inserts_at_row() {
+        let tmp = TestDir::new("sorted_drop");
+        let ctx = egui::Context::default();
+        let mut app = KassetteApp::new_for_test(
+            &ctx,
+            None,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        app.playlist.group_by_album = false;
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 4);
+        app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
+
+        // Sort descending by Title column (col 3): visible becomes [ids[2], ids[1], ids[0]].
+        let title_col = app
+            .columns
+            .iter()
+            .position(|c| c.pattern.contains("%title%"))
+            .expect("title column");
+        app.playlist.sort_col = Some((title_col, false));
+        app.apply_sort(title_col, false);
+        assert_eq!(
+            app.playlist.visible_track_ids,
+            vec![ids[2], ids[1], ids[0]]
+        );
+
+        // Drop ids[3] at visual row 1 (between ids[2] and ids[1]).
+        let insert_at = app.resolve_playlist_insert_idx(0, 1);
+        assert_eq!(insert_at, Some(1));
+        PlaylistActions {
+            drop_tracks_to_playlist: Some((Some(0), vec![ids[3]])),
+            drop_insert_at: insert_at,
+            ..Default::default()
+        }
+        .apply(&mut app, &ctx, false);
+
+        assert!(app.playlist.sort_col.is_none());
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[2], ids[3], ids[1], ids[0]]
+        );
+        assert_eq!(
+            app.playlist.visible_track_ids,
+            vec![ids[2], ids[3], ids[1], ids[0]]
+        );
+
+        // Manual reorder also works right after sorting (foobar2000 behavior).
+        app.playlist.sort_col = Some((title_col, true));
+        app.apply_sort(title_col, true);
+        assert!(app.manual_reorder_allowed());
+        app.playlist.select_single_row(0);
+        app.move_selected_rows(1);
+        assert!(app.playlist.sort_col.is_none());
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[1], ids[0], ids[2], ids[3]]
+        );
     }
 
     #[test]

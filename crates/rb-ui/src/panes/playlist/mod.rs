@@ -32,7 +32,7 @@ pub(crate) fn show_playlist_view(
 
     let table_drop_rect = ui.available_rect_before_wrap();
     let active_is_manual = app.playlist.active_is_manual();
-    let can_insert_at_pos = active_is_manual && app.playlist.sort_col.is_none();
+    let can_insert_at_pos = active_is_manual;
     let internal_drag_active = action.playlist.drop_tracks_to_playlist.is_none()
         && egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
             .is_some_and(|p| p.source_playlist_idx != Some(app.playlist.active_idx));

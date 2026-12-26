@@ -62,6 +62,11 @@ fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
         UiCacheJobMsg::Insights { gen_id, insights } => {
             app.views.on_insights_ready(gen_id, insights);
         }
+        UiCacheJobMsg::InsightsFailed { gen_id, error } => {
+            app.views.on_insights_failed(gen_id);
+            error!("{error}");
+            app.log(error);
+        }
         UiCacheJobMsg::Facets {
             gen_id,
             cols,

@@ -122,7 +122,6 @@ impl YtdlpVideoQuality {
 pub struct YtdlpConfig {
     pub ytdlp_path: String,
     pub preferred_quality: YtdlpVideoQuality,
-    pub keep_clips_forever: bool,
     pub cookies_from_browser: String,
     pub download_dir: String,
     pub cache_dir: String,
@@ -131,11 +130,7 @@ pub struct YtdlpConfig {
 
 impl YtdlpConfig {
     pub fn effective_cache_limit(&self) -> YtdlpCacheLimit {
-        if self.keep_clips_forever && self.cache_limit == YtdlpCacheLimit::default() {
-            YtdlpCacheLimit::Unlimited
-        } else {
-            self.cache_limit
-        }
+        self.cache_limit
     }
 
     pub fn set_cache_limit(&mut self, limit: YtdlpCacheLimit) {
@@ -143,7 +138,6 @@ impl YtdlpConfig {
             YtdlpCacheLimit::MaxMb(0) => YtdlpCacheLimit::Off,
             other => other,
         };
-        self.keep_clips_forever = matches!(self.cache_limit, YtdlpCacheLimit::Unlimited);
     }
 
     pub fn effective_download_dir(&self) -> Option<PathBuf> {
@@ -200,7 +194,7 @@ mod tests {
         assert_eq!(cfg.effective_cache_limit().limit_bytes(), Some(0));
 
         cfg.set_cache_limit(YtdlpCacheLimit::Unlimited);
-        assert!(cfg.keep_clips_forever);
+        assert_eq!(cfg.cache_limit, YtdlpCacheLimit::Unlimited);
         assert_eq!(cfg.effective_cache_limit().limit_bytes(), None);
 
         let fallback = Path::new("/default/yt_cache");

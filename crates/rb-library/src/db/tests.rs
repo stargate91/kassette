@@ -848,8 +848,8 @@ fn track_entity_links_resolve_untagged_plays_and_cascade_cleanly() {
 }
 
 #[test]
-fn pre_play_history_db_with_legacy_user_version_migrates_cleanly() {
-    let tmp = TempDbFile::new("legacy_v2_no_play_history");
+fn pre_play_history_db_with_legacy_user_version_fails_fast() {
+    let tmp = TempDbFile::new("inconsistent_v2_no_play_history");
     let db_path = &tmp.0;
 
     {
@@ -887,32 +887,16 @@ fn pre_play_history_db_with_legacy_user_version_migrates_cleanly() {
                 key TEXT NOT NULL,
                 value TEXT NOT NULL
             );
-            INSERT INTO tracks (
-                path, file_size, modified_unix, sample_rate, channels, duration_ms, codec
-            ) VALUES ('/music/keep.flac', 2048, 1700000000, 44100, 2, 180000, 'FLAC');
             PRAGMA user_version = 2;
             ",
         )
         .unwrap();
     }
 
-    let mut db = LibraryDb::open(db_path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let tracks = db.load_all_tracks().unwrap();
-    assert_eq!(tracks.len(), 1);
-    assert_eq!(tracks[0].path, PathBuf::from("/music/keep.flac"));
-
-    db.record_play_event(&PlayHistoryRecord {
-        track_id: Some(tracks[0].id),
-        artist: "Artist".into(),
-        title: "Keep".into(),
-        duration_ms: 180_000,
-        played_at_unix: 1_700_000_100,
-        source: "local".into(),
-        increment_track: true,
-        ..Default::default()
-    })
-    .unwrap();
-    assert_eq!(db.load_active_play_history(None).unwrap().len(), 1);
+    let err = LibraryDb::open(db_path).err().expect("inconsistent schema must fail fast");
+    assert!(
+        matches!(err, LibraryError::InconsistentSchema(_)),
+        "expected InconsistentSchema, got {err:?}"
+    );
 }
 

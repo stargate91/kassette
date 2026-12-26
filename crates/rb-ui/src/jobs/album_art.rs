@@ -235,7 +235,7 @@ fn load_or_decode_thumb(
             Some((color_img, dom))
         }
         Err(e) => {
-            debug!("Failed to decode thumbnail cover art for {}: {e}", path.display());
+            warn!("Failed to decode thumbnail cover art for {}: {e}", path.display());
             None
         }
     }
@@ -255,7 +255,7 @@ fn decode_full(path: &Path) -> Option<ColorImage> {
             Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
         }
         Err(e) => {
-            debug!("Failed to decode full cover art for {}: {e}", path.display());
+            warn!("Failed to decode full cover art for {}: {e}", path.display());
             None
         }
     }

@@ -190,24 +190,15 @@ impl KassetteApp {
                 active_index: None,
                 auto_query: None,
             };
-            match db.save_playlist(&pl) {
-                Ok(pid) => pl.id = pid,
-                Err(e) => {
-                    error!("Failed to persist default playlist: {e}");
-                    startup_logs.push(format!("Warning: failed to persist default playlist: {e}"));
-                }
-            }
+            pl.id = db
+                .save_playlist(&pl)
+                .expect("failed to persist initial default playlist");
             playlists.push(pl);
         }
 
-        let roots = match db.roots() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("Failed to read library roots: {e}");
-                startup_logs.push(format!("Warning: failed to load library roots: {e}"));
-                Vec::new()
-            }
-        };
+        let roots = db
+            .roots()
+            .expect("failed to load library roots from SQLite database");
         let watcher = if roots.is_empty() {
             None
         } else {
@@ -222,7 +213,8 @@ impl KassetteApp {
         };
 
         let (bg_tx, bg_rx) = unbounded();
-        let (db_writer, db_writer_join) = spawn_db_writer(db_path.clone(), bg_tx.clone());
+        let (db_writer, db_writer_join) =
+            spawn_db_writer(db_path.clone(), bg_tx.clone()).expect("failed to start DB writer");
         let (art_tx, art_worker_joins) =
             spawn_artwork_workers(db_path.clone(), db_writer.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));

@@ -170,6 +170,12 @@ impl LibraryViewCaches {
         self.insights.on_ready(gen_id, insights);
     }
 
+    pub(crate) fn on_insights_failed(&mut self, gen_id: u64) {
+        if self.insights.gen_id == gen_id {
+            self.insights.building = false;
+        }
+    }
+
     pub(crate) fn ensure_album_tree(
         &mut self,
         catalog: &mut LibraryCatalog,

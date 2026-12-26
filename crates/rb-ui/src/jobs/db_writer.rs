@@ -78,18 +78,20 @@ impl DbWriter {
 pub(crate) fn spawn_db_writer(
     db_path: PathBuf,
     bg_tx: Sender<BgJobMsg>,
-) -> (DbWriter, JoinHandle<()>) {
+) -> Result<(DbWriter, JoinHandle<()>), LibraryError> {
     let (tx, rx) = unbounded::<DbWriteMsg>();
+    let (init_tx, init_rx) = bounded::<Result<(), LibraryError>>(1);
     let join = std::thread::Builder::new()
         .name("rb-db-writer".into())
         .spawn(move || {
             let mut db = match LibraryDb::open(&db_path) {
-                Ok(db) => db,
+                Ok(db) => {
+                    let _ = init_tx.send(Ok(()));
+                    db
+                }
                 Err(e) => {
                     error!("DB writer failed to open DB: {e}");
-                    let _ = bg_tx.send(BgJobMsg::Warning(format!(
-                        "Database background writer unavailable: {e}"
-                    )));
+                    let _ = init_tx.send(Err(e));
                     return;
                 }
             };
@@ -196,7 +198,20 @@ pub(crate) fn spawn_db_writer(
                 }
             }
         })
-        .expect("failed to spawn DB writer thread");
-    (DbWriter { tx }, join)
+        .map_err(LibraryError::Io)?;
+    match init_rx.recv() {
+        Ok(Ok(())) => Ok((DbWriter { tx }, join)),
+        Ok(Err(e)) => {
+            let _ = join.join();
+            Err(e)
+        }
+        Err(_) => {
+            let _ = join.join();
+            Err(LibraryError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "DB writer worker exited during initialization",
+            )))
+        }
+    }
 }
 

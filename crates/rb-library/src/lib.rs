@@ -30,6 +30,8 @@ pub enum LibraryError {
     Notify(#[from] notify::Error),
     #[error("unsupported database schema version {found} (max supported {supported}); please upgrade Kassette")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
+    #[error("inconsistent database schema: {0}")]
+    InconsistentSchema(String),
 }
 
 #[derive(Debug, Clone, Default)]

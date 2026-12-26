@@ -17,8 +17,10 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: LastfmJobM
             app.lastfm.username = Some(username.clone());
             app.lastfm.session_key = Some(session_key);
             app.lastfm_status.on_auth_completed();
-            if let Some(ref tx) = app.scrobble_tx {
-                let _ = tx.send(ScrobbleCmd::UpdateConfig(app.lastfm.clone()));
+            if let Some(ref tx) = app.scrobble_tx
+                && let Err(e) = tx.send(ScrobbleCmd::UpdateConfig(app.lastfm.clone()))
+            {
+                warn!("Failed to forward updated Last.fm config to scrobble worker: {e}");
             }
             app.log(format!("Connected Last.fm as '{username}'."));
         }

@@ -135,7 +135,13 @@ pub(crate) fn spawn_scrobble_worker(
                 None
             };
 
-            let init_count = store.read_db.pending_scrobble_count().unwrap_or(0);
+            let init_count = match store.read_db.pending_scrobble_count() {
+                Ok(n) => n,
+                Err(e) => {
+                    warn!("Failed to read initial pending scrobble count: {e}");
+                    0
+                }
+            };
             if init_count > 0 {
                 send_bg(
                     &bg_tx,
@@ -358,7 +364,13 @@ fn publish_status(
     bg_tx: &Sender<BgJobMsg>,
     state: &ScrobbleWorkerState,
 ) {
-    let pending_count = db.pending_scrobble_count().unwrap_or(0);
+    let pending_count = match db.pending_scrobble_count() {
+        Ok(n) => n,
+        Err(e) => {
+            warn!("Failed to query pending scrobble count: {e}");
+            0
+        }
+    };
     send_bg(
         bg_tx,
         LastfmJobMsg::Status {

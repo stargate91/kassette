@@ -38,11 +38,10 @@ impl LibraryDb {
                 supported: CURRENT_SCHEMA_VERSION,
             });
         }
-        // Databases created before the `MIGRATIONS` sequence existed may carry a legacy
-        // `PRAGMA user_version` (e.g. 1 or 2) without `play_history` or later v2+ columns.
-        // All migrations are idempotent, so re-running from v1 safely upgrades them in place.
         if version > 0 && !table_exists(&self.conn, "play_history")? {
-            version = 0;
+            return Err(LibraryError::InconsistentSchema(format!(
+                "user_version is {version}, but required table 'play_history' is missing"
+            )));
         }
 
         for &(target_version, migrate) in MIGRATIONS {

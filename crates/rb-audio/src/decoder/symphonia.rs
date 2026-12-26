@@ -140,7 +140,13 @@ impl SymphoniaDecoder {
     }
 
     pub(super) fn seek_ms(&mut self, abs_ms: u64) -> bool {
-        let time = Time::try_from_secs_f64(abs_ms as f64 / 1000.0).unwrap_or_default();
+        let Some(time) = Time::try_from_secs_f64(abs_ms as f64 / 1000.0) else {
+            warn!(
+                "Invalid Symphonia seek timestamp ({abs_ms} ms) for {}",
+                self.path.display()
+            );
+            return false;
+        };
         match self.reader.seek(
             SeekMode::Accurate,
             SeekTo::Time {

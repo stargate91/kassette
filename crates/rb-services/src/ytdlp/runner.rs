@@ -3,14 +3,17 @@ use super::parse::{
     extract_youtube_video_id, parse_ytdlp_metadata_json, parse_ytdlp_progress_line,
     parse_ytdlp_stream_urls, sanitize_clip_stem,
 };
-use super::{YTDLP_CACHE_MAX_DURATION_MS, YtdlpConfig, YtdlpResolvedStreams, YtdlpTrackEntry};
+use super::{
+    YTDLP_CACHE_MAX_DURATION_MS, YtdlpCacheLimit, YtdlpConfig, YtdlpResolvedStreams,
+    YtdlpTrackEntry,
+};
 use crate::http::build_http_agent;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -96,8 +99,10 @@ fn run_ytdlp_download_with_progress(
     let stderr = child.stderr.take();
     let stderr_handle = std::thread::spawn(move || {
         let mut buf = String::new();
-        if let Some(mut se) = stderr {
-            let _ = se.read_to_string(&mut buf);
+        if let Some(mut se) = stderr
+            && let Err(e) = se.read_to_string(&mut buf)
+        {
+            warn!("Failed reading yt-dlp stderr stream: {e}");
         }
         buf
     });
@@ -114,7 +119,13 @@ fn run_ytdlp_download_with_progress(
     let status = child
         .wait()
         .map_err(|e| format!("Failed waiting for yt-dlp: {e}"))?;
-    let stderr_str = stderr_handle.join().unwrap_or_default();
+    let stderr_str = match stderr_handle.join() {
+        Ok(s) => s,
+        Err(_) => {
+            warn!("yt-dlp stderr reader thread panicked");
+            String::new()
+        }
+    };
     if !status.success() {
         let trimmed = stderr_str.trim();
         if !trimmed.is_empty() {
@@ -223,7 +234,12 @@ fn download_ytdlp_clip_atomically(
     } else {
         dest_dir.join(format!("{dest_stem}.{ext}"))
     };
-    if std::fs::rename(&produced, &final_path).is_err() {
+    if let Err(rename_err) = std::fs::rename(&produced, &final_path) {
+        debug!(
+            "Could not atomically rename '{}' to '{}' ({rename_err}); copying instead",
+            produced.display(),
+            final_path.display()
+        );
         std::fs::copy(&produced, &final_path)
             .map_err(|e| format!("Failed to store downloaded clip: {e}"))?;
     }
@@ -272,16 +288,61 @@ pub fn save_ytdlp_clip_to_folder_with_progress(
             .and_then(|e| e.to_str())
             .unwrap_or("mkv");
         let dest = unique_dest_path(dest_dir, &stem, ext);
-        if std::fs::rename(&cached, &dest).is_err() {
+        if let Err(rename_err) = std::fs::rename(&cached, &dest) {
+            debug!(
+                "Could not move cached clip '{}' to '{}' ({rename_err}); copying instead",
+                cached.display(),
+                dest.display()
+            );
             std::fs::copy(&cached, &dest)
                 .map_err(|e| format!("Failed copying cached clip to {}: {e}", dest.display()))?;
-            let _ = std::fs::remove_file(&cached);
+            if let Err(e) = std::fs::remove_file(&cached) {
+                warn!("Failed removing moved cache file '{}': {e}", cached.display());
+            }
         }
         on_progress(Some(1.0), "Moved from cache");
         return Ok(dest);
     }
     let tmp_tag = extract_youtube_video_id(url).unwrap_or_else(|| "clip".to_string());
     download_ytdlp_clip_atomically(cfg, url, dest_dir, &stem, true, &tmp_tag, on_progress)
+}
+
+fn verify_cached_clip_size(
+    path: &Path,
+    limit: YtdlpCacheLimit,
+    url: &str,
+) -> Result<Option<u64>, String> {
+    let size = match path.metadata() {
+        Ok(m) => m.len(),
+        Err(e) => {
+            if let Err(rm_err) = std::fs::remove_file(path) {
+                warn!(
+                    "Failed removing unreadable cached clip '{}': {rm_err}",
+                    path.display()
+                );
+            }
+            return Err(format!(
+                "Failed inspecting downloaded YouTube clip '{}': {e}",
+                path.display()
+            ));
+        }
+    };
+    if let Some(max_bytes) = limit.limit_bytes()
+        && size > max_bytes
+    {
+        if let Err(rm_err) = std::fs::remove_file(path) {
+            warn!(
+                "Failed removing oversized cached clip '{}': {rm_err}",
+                path.display()
+            );
+        }
+        info!(
+            "Skipped caching '{}' ({} bytes exceeds cache limit {} bytes)",
+            url, size, max_bytes
+        );
+        return Ok(None);
+    }
+    Ok(Some(size))
 }
 
 /// Downloads a single clip into `cache_dir` (respecting `cache_limit`), returning `Ok(Some(path))`
@@ -321,17 +382,10 @@ pub fn cache_ytdlp_clip_with_progress(
         &video_id,
         on_progress,
     )?;
-    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-    if let Some(max_bytes) = limit.limit_bytes()
-        && size > max_bytes
-    {
-        let _ = std::fs::remove_file(&path);
-        info!(
-            "Skipped caching '{}' ({} bytes exceeds cache limit {} bytes)",
-            url, size, max_bytes
-        );
+    let size = verify_cached_clip_size(&path, limit, url)?;
+    let Some(size) = size else {
         return Ok(None);
-    }
+    };
     evict_cache_if_needed(cache_dir, Some(&path), limit);
     info!(
         "Cached YouTube clip to {} ({:.1} MiB, quality={:?})",
@@ -421,13 +475,8 @@ pub fn resolve_ytdlp_streams(
                 &video_id,
                 &mut |_, _| {},
             ) {
-                Ok(path) => {
-                    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-                    if let Some(max_bytes) = limit.limit_bytes()
-                        && size > max_bytes
-                    {
-                        let _ = std::fs::remove_file(&path);
-                    } else {
+                Ok(path) => match verify_cached_clip_size(&path, limit, url) {
+                    Ok(Some(_)) => {
                         evict_cache_if_needed(dir, Some(&path), limit);
                         info!(
                             "Cached YouTube clip to {} (quality={:?}, duration={} ms)",
@@ -441,6 +490,10 @@ pub fn resolve_ytdlp_streams(
                             video_url: Some(s),
                             is_cached_local: true,
                         });
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!("YouTube cache verification failed, falling back to m3u8 stream: {e}");
                     }
                 }
                 Err(e) => {

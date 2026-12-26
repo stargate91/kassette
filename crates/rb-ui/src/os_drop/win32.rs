@@ -93,7 +93,13 @@ impl KassetteDropTarget {
             tymed: TYMED_HGLOBAL.0 as u32,
         };
         unsafe {
-            let mut medium: STGMEDIUM = data.GetData(&fmt).ok()?;
+            let mut medium: STGMEDIUM = match data.GetData(&fmt) {
+                Ok(m) => m,
+                Err(e) => {
+                    debug!("OLE GetData(cf={cf}) failed: {e}");
+                    return None;
+                }
+            };
             let hglobal = medium.u.hGlobal;
             let size = GlobalSize(hglobal);
             let ptr = GlobalLock(hglobal);
@@ -293,11 +299,13 @@ impl IDropTarget_Impl for KassetteDropTarget_Impl {
                     unsafe { *pdweffect }
                 };
                 effect = self.choose_effect(allowed, paths.is_empty());
-                let _ = self.tx.send(OsDropEvent {
+                if let Err(e) = self.tx.send(OsDropEvent {
                     client_px: pos,
                     paths,
                     urls,
-                });
+                }) {
+                    warn!("Failed to forward OS drop event (UI receiver closed): {e}");
+                }
                 self.egui_ctx.request_repaint();
             }
         }

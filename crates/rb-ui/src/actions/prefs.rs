@@ -150,6 +150,9 @@ fn apply_library_pref_actions(app: &mut KassetteApp, actions: LibraryPrefActions
             }
             if let Err(e) = app.db.demote_tracks_outside_roots(&app.catalog.roots) {
                 warn!("Failed to update library membership after root removal: {e}");
+                app.log(format!(
+                    "DB error updating library membership after root removal: {e}"
+                ));
             }
         }
         app.catalog.rebuild_track_index();

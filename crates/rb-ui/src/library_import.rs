@@ -411,10 +411,10 @@ impl KassetteApp {
     pub(crate) fn upsert_ytdlp_entry(
         &mut self,
         entry: &rb_services::ytdlp::YtdlpTrackEntry,
-    ) -> Option<TrackId> {
+    ) -> Result<TrackId, String> {
         let path = PathBuf::from(&entry.url);
         if let Some(&tid) = self.catalog.path_index.get(&path) {
-            return Some(tid);
+            return Ok(tid);
         }
         let mut track = Track::new_stream(path, Some(&entry.title));
         if !entry.artist.trim().is_empty() {
@@ -427,11 +427,12 @@ impl KassetteApp {
             Ok(tid) => {
                 track.id = tid;
                 self.catalog.upsert_track(track, true);
-                Some(tid)
+                Ok(tid)
             }
             Err(e) => {
-                error!("Failed saving YouTube entry '{}': {e}", entry.url);
-                None
+                let msg = format!("Failed saving YouTube entry '{}': {e}", entry.url);
+                error!("{msg}");
+                Err(msg)
             }
         }
     }

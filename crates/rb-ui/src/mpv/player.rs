@@ -86,18 +86,20 @@ impl MpvPlayer {
             api.set_option(handle, "demuxer-max-bytes", "67108864")?;
             api.set_option(handle, "demuxer-max-back-bytes", "16777216")?;
             #[cfg(target_os = "windows")]
-            {
-                let _ = api.set_option(handle, "ao", "wasapi");
+            if let Err(e) = api.set_option(handle, "ao", "wasapi") {
+                debug!("mpv ao=wasapi option failed: {e}");
             }
             if let Some(ytdlp_bin) =
                 rb_core::tools::find_existing_tool_binary("yt-dlp", Some(ytdlp_configured))
             {
                 let escaped = ytdlp_bin.to_string_lossy().replace('\\', "/");
-                let _ = api.set_option(
+                if let Err(e) = api.set_option(
                     handle,
                     "script-opts",
                     &format!("ytdl_hook-ytdl_path={escaped}"),
-                );
+                ) {
+                    warn!("mpv script-opts ytdl_path setup failed: {e}");
+                }
             }
 
             let rc = unsafe { (api.initialize)(handle) };
@@ -224,7 +226,9 @@ impl MpvPlayer {
         if self.handle.is_null() {
             return Err("libmpv handle closed".to_string());
         }
-        let _ = api.set_prop_str(self.handle, "ytdl-format", ytdl_format);
+        if let Err(e) = api.set_prop_str(self.handle, "ytdl-format", ytdl_format) {
+            warn!("mpv ytdl-format set failed: {e}");
+        }
         let mut raw_parts: Vec<String> = Vec::new();
         if let Some(rt) = rb_services::ytdlp::detect_ytdlp_js_runtime() {
             raw_parts.push(format!("js-runtimes={rt}"));
@@ -243,7 +247,9 @@ impl MpvPlayer {
             warn!("mpv audio-files set failed: {e}");
         }
         self.set_volume(volume, muted);
-        let _ = api.set_prop_flag(self.handle, "pause", false);
+        if let Err(e) = api.set_prop_flag(self.handle, "pause", false) {
+            warn!("mpv unpause before loadfile failed: {e}");
+        }
 
         self.active_track_id = Some(tid);
         self.state = PlaybackState::Playing;
@@ -265,8 +271,9 @@ impl MpvPlayer {
         if let Some(ref api) = self.api
             && !self.handle.is_null()
             && self.active_track_id.is_some()
+            && let Err(e) = api.command_args(self.handle, &["stop"])
         {
-            let _ = api.command_args(self.handle, &["stop"]);
+            warn!("mpv stop command failed: {e}");
         }
         self.active_track_id = None;
         self.state = PlaybackState::Stopped;
@@ -321,8 +328,12 @@ impl MpvPlayer {
             return;
         }
         let pct = (volume.clamp(0.0, 1.0) * 100.0) as f64;
-        let _ = api.set_prop_f64(self.handle, "volume", pct);
-        let _ = api.set_prop_flag(self.handle, "mute", muted);
+        if let Err(e) = api.set_prop_f64(self.handle, "volume", pct) {
+            warn!("mpv volume set failed: {e}");
+        }
+        if let Err(e) = api.set_prop_flag(self.handle, "mute", muted) {
+            warn!("mpv mute set failed: {e}");
+        }
     }
 
     pub(crate) fn prepare_frame(&mut self, frame: &mut eframe::Frame) {

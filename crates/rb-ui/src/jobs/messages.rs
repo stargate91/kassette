@@ -180,6 +180,10 @@ pub(crate) enum UiCacheJobMsg {
         gen_id: u64,
         insights: Arc<ListeningInsights>,
     },
+    InsightsFailed {
+        gen_id: u64,
+        error: String,
+    },
     Facets {
         gen_id: u64,
         cols: Vec<Vec<(String, usize)>>,

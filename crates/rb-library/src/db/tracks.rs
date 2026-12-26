@@ -17,10 +17,9 @@ impl LibraryDb {
 
     pub fn remove_root(&self, root: &Path) -> Result<(), LibraryError> {
         let encoded = encode_db_path(self.portable_root.as_deref(), root);
-        let raw = root.to_string_lossy();
         self.conn.execute(
-            "DELETE FROM library_roots WHERE path = ?1 OR path = ?2",
-            params![encoded, raw.as_ref()],
+            "DELETE FROM library_roots WHERE path = ?1",
+            params![encoded],
         )?;
         Ok(())
     }

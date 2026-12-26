@@ -19,32 +19,37 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                 Ok(entries) => {
                     let mut tids = Vec::with_capacity(entries.len());
                     for (idx, entry) in entries.iter().enumerate() {
-                        if let Some(tid) = app.upsert_ytdlp_entry(entry) {
-                            if let Some(Some(bytes)) = thumbnails.get(idx) {
-                                match image::load_from_memory(bytes) {
-                                    Ok(img) => {
-                                        let rgba = img.to_rgba8();
-                                        let cimg = egui::ColorImage::from_rgba_unmultiplied(
-                                            [rgba.width() as usize, rgba.height() as usize],
-                                            rgba.as_raw(),
-                                        );
-                                        let dom = crate::color_utils::extract_dominant_accent(&cimg);
-                                        let key = std::sync::Arc::new(
-                                            crate::artwork_cache::ArtworkKey::Track(tid),
-                                        );
-                                        let mut cache = app.artwork_cache.borrow_mut();
-                                        cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
-                                        cache.on_full_loaded(ctx, tid, Some(cimg));
-                                    }
-                                    Err(e) => {
-                                        warn!(
-                                            "Failed decoding YouTube thumbnail for {}: {e}",
-                                            entry.url
-                                        );
+                        match app.upsert_ytdlp_entry(entry) {
+                            Ok(tid) => {
+                                if let Some(Some(bytes)) = thumbnails.get(idx) {
+                                    match image::load_from_memory(bytes) {
+                                        Ok(img) => {
+                                            let rgba = img.to_rgba8();
+                                            let cimg = egui::ColorImage::from_rgba_unmultiplied(
+                                                [rgba.width() as usize, rgba.height() as usize],
+                                                rgba.as_raw(),
+                                            );
+                                            let dom = crate::color_utils::extract_dominant_accent(&cimg);
+                                            let key = std::sync::Arc::new(
+                                                crate::artwork_cache::ArtworkKey::Track(tid),
+                                            );
+                                            let mut cache = app.artwork_cache.borrow_mut();
+                                            cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
+                                            cache.on_full_loaded(ctx, tid, Some(cimg));
+                                        }
+                                        Err(e) => {
+                                            warn!(
+                                                "Failed decoding YouTube thumbnail for {}: {e}",
+                                                entry.url
+                                            );
+                                        }
                                     }
                                 }
+                                tids.push(tid);
                             }
-                            tids.push(tid);
+                            Err(err) => {
+                                app.log(err);
+                            }
                         }
                     }
                     let insert_tids = |app: &mut KassetteApp, tids: &[TrackId]| {
@@ -182,14 +187,20 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
             app.yt_session.finish_cache_job(&video_id);
             app.modals.prefs.cached_yt_cache_stats = None;
             match result {
-                Ok(Some(path)) => {
-                    if let Ok(meta) = path.metadata() {
+                Ok(Some(path)) => match path.metadata() {
+                    Ok(meta) => {
                         app.log(format!(
                             "Cached YouTube clip ({:.1} MiB) for offline replay.",
                             meta.len() as f64 / (1024.0 * 1024.0)
                         ));
                     }
-                }
+                    Err(e) => {
+                        warn!(
+                            "Failed reading cached YouTube clip metadata '{}': {e}",
+                            path.display()
+                        );
+                    }
+                },
                 Ok(None) => {}
                 Err(e) => {
                     warn!("Background YouTube clip cache failed for {video_id}: {e}");
@@ -236,6 +247,12 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
             {
                 if saved_play_ready {
                     app.play_track_id(play_req.0, None, true);
+                } else {
+                    warn!(
+                        "Skipping pending YouTube playback for track #{}: clip save failed",
+                        play_req.0.0
+                    );
+                    app.log("Could not start YouTube playback because saving the clip failed.");
                 }
             }
         }

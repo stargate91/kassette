@@ -45,8 +45,8 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     {
         Ok(tf) => tf,
         Err(err) if is_video_file(path) && file_size > 0 => {
-            tracing::debug!(
-                "Lofty skipped video container '{}' ({err}); using video fallback metadata",
+            tracing::warn!(
+                "Lofty failed to parse video container '{}' ({err}); using video fallback metadata",
                 path.display()
             );
             return Ok(build_video_fallback_track(path, file_size, modified_unix_secs));
@@ -54,6 +54,26 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
         Err(err) => return Err(Box::new(err)),
     };
     let props = tagged_file.properties();
+    let sample_rate = match props.sample_rate() {
+        Some(sr) if sr > 0 => sr,
+        other => {
+            tracing::warn!(
+                "Missing/zero audio sample rate ({other:?}) in metadata for {}",
+                path.display()
+            );
+            0
+        }
+    };
+    let channels = match props.channels() {
+        Some(ch) if ch > 0 => ch as u16,
+        other => {
+            tracing::warn!(
+                "Missing/zero audio channels ({other:?}) in metadata for {}",
+                path.display()
+            );
+            0
+        }
+    };
     let codec = format!("{:?}", tagged_file.file_type()).to_uppercase();
 
     let mut tags = TagMap::new();
@@ -127,8 +147,8 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
         added_unix_secs: now_unix_secs(),
         last_played_unix_secs: None,
         audio: AudioProperties {
-            sample_rate: props.sample_rate().unwrap_or(0),
-            channels: props.channels().unwrap_or(0) as u16,
+            sample_rate,
+            channels,
             bit_depth: props.bit_depth(),
             bitrate_kbps: props.audio_bitrate(),
             duration_ms: props.duration().as_millis() as u64,

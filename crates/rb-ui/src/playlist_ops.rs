@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::playlist_view::PlaylistSortField;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
-use tracing::error;
+use tracing::{error, warn};
 
 impl KassetteApp {
     pub(crate) fn toggle_album_group(&mut self, key: &str) {
@@ -24,6 +24,10 @@ impl KassetteApp {
             if writer.send(crate::jobs::DbWriteMsg::SavePlaylist(pl_snapshot.clone())) {
                 return;
             }
+            warn!(
+                "DB writer channel closed while queueing save for playlist '{}'; writing synchronously",
+                pl_snapshot.name
+            );
             self.console_log
                 .push("Warning: failed to queue playlist save; writing synchronously.".to_string());
         }

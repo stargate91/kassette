@@ -2,7 +2,7 @@ use super::YtdlpCacheLimit;
 use super::parse::extract_youtube_video_id;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// Checks `cache_dir` for an already downloaded clip for `url` and refreshes its mtime for LRU.
 pub fn find_cached_video_file(cache_dir: &Path, url: &str) -> Option<PathBuf> {
@@ -10,11 +10,24 @@ pub fn find_cached_video_file(cache_dir: &Path, url: &str) -> Option<PathBuf> {
     const EXTS: &[&str] = &["mkv", "mp4", "webm", "m4a", "opus"];
     for ext in EXTS {
         let p = cache_dir.join(format!("{video_id}.{ext}"));
-        if p.is_file() && p.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) {
-                let _ = f.set_modified(SystemTime::now());
+        if p.is_file() {
+            match p.metadata() {
+                Ok(m) if m.len() > 0 => {
+                    match std::fs::OpenOptions::new().write(true).open(&p) {
+                        Ok(f) => {
+                            if let Err(e) = f.set_modified(SystemTime::now()) {
+                                debug!("Failed updating cache mtime for '{}': {e}", p.display());
+                            }
+                        }
+                        Err(e) => {
+                            debug!("Failed opening cached clip '{}' for mtime update: {e}", p.display());
+                        }
+                    }
+                    return Some(p);
+                }
+                Ok(_) => {}
+                Err(e) => warn!("Failed reading metadata for cached clip '{}': {e}", p.display()),
             }
-            return Some(p);
         }
     }
     None
@@ -22,12 +35,25 @@ pub fn find_cached_video_file(cache_dir: &Path, url: &str) -> Option<PathBuf> {
 
 /// Computes `(cached_file_count, total_bytes)` inside `cache_dir` (ignoring temp folders).
 pub fn cache_dir_stats(cache_dir: &Path) -> (usize, u64) {
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return (0, 0);
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            if cache_dir.exists() {
+                warn!("Failed to read YouTube cache dir '{}': {e}", cache_dir.display());
+            }
+            return (0, 0);
+        }
     };
     let mut count = 0usize;
     let mut total_bytes = 0u64;
-    for entry in entries.flatten() {
+    for res in entries {
+        let entry = match res {
+            Ok(e) => e,
+            Err(e) => {
+                warn!("Failed reading YouTube cache entry in '{}': {e}", cache_dir.display());
+                continue;
+            }
+        };
         let path = entry.path();
         if path
             .file_name()
@@ -55,14 +81,23 @@ pub fn clear_ytdlp_cache(cache_dir: &Path) -> Result<(usize, u64), String> {
         .map_err(|e| format!("Failed reading cache dir '{}': {e}", cache_dir.display()))?;
     let mut deleted = 0usize;
     let mut freed = 0u64;
-    for entry in entries.flatten() {
+    for res in entries {
+        let entry = match res {
+            Ok(e) => e,
+            Err(e) => {
+                warn!("Failed reading cache entry during clear in '{}': {e}", cache_dir.display());
+                continue;
+            }
+        };
         let path = entry.path();
         if path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with(".tmp_"))
         {
-            let _ = std::fs::remove_dir_all(&path);
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                warn!("Failed removing YouTube temp dir '{}': {e}", path.display());
+            }
             continue;
         }
         if let Ok(meta) = entry.metadata()

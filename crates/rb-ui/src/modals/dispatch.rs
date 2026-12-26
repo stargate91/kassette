@@ -135,8 +135,27 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     show_dr_report_dialog(ctx, &mut app.modals.dr_report, &app.bg_tx, tokens);
-    crate::modals::show_verify_report_dialog(ctx, &mut app.modals.verify_report, &app.bg_tx, tokens);
+    if let Some(tid) = crate::modals::show_verify_report_dialog(
+        ctx,
+        &mut app.modals.verify_report,
+        &app.bg_tx,
+        tokens,
+    ) && let Some(track) = app.get_track(tid).cloned()
+    {
+        app.active_bg_jobs += 1;
+        app.log(format!("Computing spectrogram for {}...", track.path.display()));
+        crate::jobs::spawn_spectrogram(track, app.bg_tx.clone());
+    }
     crate::modals::show_bit_compare_dialog(ctx, &mut app.modals.bit_compare, tokens);
+    if let Some(crate::modals::SpectrogramAction::SeekMs(ms)) = crate::modals::show_spectrogram_dialog(
+        ctx,
+        &mut app.modals.spectrogram,
+        app.playback.playing_track_id,
+        &app.bg_tx,
+        tokens,
+    ) {
+        app.seek_to_ms(ms);
+    }
 
     if app.modals.signal_path_open {
         let mut sp_open = app.modals.signal_path_open;

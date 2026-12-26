@@ -110,7 +110,11 @@ pub(super) fn draw_group_context_menu(
         ui.close();
     }
     if track_count > 0 && ui.button(t("ctx_menu.verify_integrity")).clicked() {
-        action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks()));
+        action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks(), false));
+        ui.close();
+    }
+    if track_count > 0 && ui.button(t("ctx_menu.verify_transcodes")).clicked() {
+        action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks(), true));
         ui.close();
     }
     if track_count > 0 {
@@ -208,7 +212,22 @@ pub(super) fn draw_track_context_menu(
             let count_s = tracks.len().to_string();
             tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
         };
-        action.tools.verify_tracks = Some((label, tracks));
+        action.tools.verify_tracks = Some((label, tracks, false));
+        ui.close();
+    }
+    if ui.button(t("ctx_menu.verify_transcodes")).clicked() {
+        let tracks = materialize_tracks();
+        let label = if tracks.len() == 1 {
+            tracks[0]
+                .tags
+                .get_first("TITLE")
+                .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
+                .to_string()
+        } else {
+            let count_s = tracks.len().to_string();
+            tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
+        };
+        action.tools.verify_tracks = Some((label, tracks, true));
         ui.close();
     }
     draw_bpm_scan_submenu(ui, &mut action.tools, materialize_tracks);
@@ -237,6 +256,14 @@ pub(super) fn draw_track_context_menu(
     }
     if ui.button(t("ctx_menu.identify_acoustid")).clicked() {
         action.tools.identify_acoustid_tracks = Some(materialize_tracks());
+        ui.close();
+    }
+    if sel_ids.len() == 1
+        && let Some(single) = materialize_tracks().into_iter().next()
+        && !single.is_stream()
+        && ui.button(t("ctx_menu.spectrogram")).clicked()
+    {
+        action.tools.open_spectrogram = Some(single);
         ui.close();
     }
     if sel_ids.len() == 2 && ui.button(t("ctx_menu.abx_comparator")).clicked() {

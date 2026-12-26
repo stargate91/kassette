@@ -207,6 +207,7 @@ pub(crate) enum AudioToolsJobMsg {
         summary: rb_audio::VerifySummary,
     },
     BitCompareDone(rb_audio::BitCompareResult),
+    SpectrogramDone(rb_audio::SpectrogramData),
     AutoEqImported(Result<rb_audio::ParametricEqConfig, String>),
     OutputDevicesLoaded(Vec<String>),
 }

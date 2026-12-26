@@ -2,6 +2,7 @@ mod bit_compare;
 mod bpm;
 mod dynamic_range;
 mod replay_gain;
+mod spectrogram;
 mod verify;
 mod waveform;
 
@@ -12,7 +13,15 @@ pub use dynamic_range::{
     compute_track_dr_range,
 };
 pub use replay_gain::{TrackReplayGainUpdate, scan_album_replay_gain, scan_replay_gain};
-pub use verify::{TrackVerifyResult, VerifyStatus, VerifySummary, verify_tracks};
+pub use spectrogram::{
+    SPECTROGRAM_DB_CEIL, SPECTROGRAM_DB_FLOOR, SpectrogramData, TranscodeAssessment,
+    TranscodeVerdict, assess_transcode_from_grid, compute_spectrogram,
+    compute_spectrogram_from_mono,
+};
+pub use verify::{
+    TrackVerifyResult, VerifyOptions, VerifyStatus, VerifySummary, verify_tracks,
+    verify_tracks_with_options,
+};
 pub use waveform::compute_waveform_peaks_range;
 
 use crate::AudioError;

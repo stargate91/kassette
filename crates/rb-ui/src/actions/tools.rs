@@ -2,7 +2,8 @@ use crate::KassetteApp;
 use crate::jobs::{
     spawn_acoustid_identify, spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan,
     spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch, spawn_radio_search,
-    spawn_remove_picture_slot, spawn_tag_updates, spawn_track_rg_scan, spawn_verify_tracks,
+    spawn_remove_picture_slot, spawn_spectrogram, spawn_tag_updates, spawn_track_rg_scan,
+    spawn_verify_tracks,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -16,9 +17,10 @@ pub(crate) struct ToolActions {
     pub(crate) scan_album_rg_tracks: Option<Vec<Track>>,
     pub(crate) scan_rg_tracks: Vec<Track>,
     pub(crate) analyze_dr_tracks: Option<(String, Vec<Track>)>,
-    pub(crate) verify_tracks: Option<(String, Vec<Track>)>,
+    pub(crate) verify_tracks: Option<(String, Vec<Track>, bool)>,
     pub(crate) bit_compare_tracks: Option<(Track, Track)>,
     pub(crate) scan_bpm_tracks: Option<(Vec<Track>, rb_audio::BpmRange)>,
+    pub(crate) open_spectrogram: Option<Track>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) reset_play_count: Option<Vec<TrackId>>,
@@ -71,15 +73,16 @@ impl ToolActions {
             ));
             spawn_dr_analysis(dr_title, dr_tracks, app.bg_tx.clone());
         }
-        if let Some((verify_title, verify_tracks)) = self.verify_tracks
+        if let Some((verify_title, verify_tracks, check_transcodes)) = self.verify_tracks
             && !verify_tracks.is_empty()
         {
             app.active_bg_jobs += 1;
             app.log(format!(
-                "Verifying file integrity for {} track(s)...",
+                "Verifying integrity{} for {} track(s)...",
+                if check_transcodes { " + transcodes" } else { "" },
                 verify_tracks.len()
             ));
-            spawn_verify_tracks(verify_title, verify_tracks, app.bg_tx.clone());
+            spawn_verify_tracks(verify_title, verify_tracks, check_transcodes, app.bg_tx.clone());
         }
         if let Some((track_a, track_b)) = self.bit_compare_tracks {
             app.active_bg_jobs += 1;
@@ -96,6 +99,11 @@ impl ToolActions {
                 bpm_tracks.len()
             ));
             spawn_bpm_scan(writer, bpm_tracks, range, app.bg_tx.clone());
+        }
+        if let Some(track) = self.open_spectrogram {
+            app.active_bg_jobs += 1;
+            app.log(format!("Computing spectrogram for {}...", track.path.display()));
+            spawn_spectrogram(track, app.bg_tx.clone());
         }
         if self.discard_tags {
             app.tag_draft = None;

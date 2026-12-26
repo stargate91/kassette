@@ -272,7 +272,30 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                     let count_s = tracks.len().to_string();
                     tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
                 };
-                pending.tools.verify_tracks = Some((label, tracks));
+                pending.tools.verify_tracks = Some((label, tracks, false));
+            }
+            if ui.button(t("ctx_menu.verify_transcodes")).clicked() {
+                ui.close();
+                let tracks = materialize_tracks(app);
+                let label = if tracks.len() == 1 {
+                    tracks[0]
+                        .tags
+                        .get_first("TITLE")
+                        .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
+                        .to_string()
+                } else {
+                    let count_s = tracks.len().to_string();
+                    tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
+                };
+                pending.tools.verify_tracks = Some((label, tracks, true));
+            }
+            if sel_ids.len() == 1
+                && let Some(single) = materialize_tracks(app).into_iter().next()
+                && !single.is_stream()
+                && ui.button(t("ctx_menu.spectrogram")).clicked()
+            {
+                ui.close();
+                pending.tools.open_spectrogram = Some(single);
             }
             if sel_ids.len() == 2 && ui.button(t("ctx_menu.bit_compare")).clicked() {
                 ui.close();

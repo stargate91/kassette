@@ -42,11 +42,19 @@ pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
         AudioToolsJobMsg::VerifyDone { title, summary } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.log(format!(
-                "Integrity verification finished ({title}): {} OK, {} warning(s), {} error(s).",
-                summary.ok_count, summary.warn_count, summary.error_count
+                "Verification finished ({title}): {} OK, {} warning(s), {} error(s){}.",
+                summary.ok_count,
+                summary.warn_count,
+                summary.error_count,
+                if summary.transcode_checked {
+                    format!(", {} suspected transcode(s)", summary.suspected_transcodes)
+                } else {
+                    String::new()
+                }
             ));
             app.modals.verify_report.title = title;
-            app.modals.verify_report.issues_only = summary.error_count > 0;
+            app.modals.verify_report.issues_only =
+                summary.error_count > 0 || summary.suspected_transcodes > 0;
             app.modals.verify_report.summary = Some(summary);
             app.modals.verify_report.open = true;
         }
@@ -58,6 +66,14 @@ pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
             ));
             app.modals.bit_compare.result = Some(result);
             app.modals.bit_compare.open = true;
+        }
+        AudioToolsJobMsg::SpectrogramDone(data) => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            app.log(format!(
+                "Spectrogram computed for '{}' ({}x{}).",
+                data.title, data.width, data.height
+            ));
+            app.modals.spectrogram.set_data(data);
         }
         AudioToolsJobMsg::AutoEqImported(res) => match res {
             Ok(parsed) => {

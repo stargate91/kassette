@@ -247,7 +247,9 @@
     "dr_selected_tracks": "{count} Selected Tracks",
     "edit_tags_multi": "Edit Tags ({count} tracks)",
     "edit_tags_single": "Edit Tags / Properties",
+    "spectrogram": "Spectrogram",
     "verify_integrity": "Verify Integrity",
+    "verify_transcodes": "Verify + Check Transcodes",
     "bit_compare": "Bit-Compare Tracks",
     "detect_bpm": "Detect BPM",
     "bpm_auto": "Auto (70-190 BPM)",
@@ -477,7 +479,9 @@
       "title_named": "Verify Integrity - {title}",
       "issues_only": "Issues only",
       "summary_line": "{ok} OK · {warn} warnings · {err} errors",
+      "summary_line_tc": "{ok} OK · {warn} warnings · {err} errors · {tc} suspected transcodes",
       "col_status": "Status",
+      "col_transcode": "Transcode Check",
       "col_codec": "Codec",
       "col_track": "Track",
       "col_details": "Details",
@@ -487,7 +491,12 @@
       "status_md5_mismatch": "MD5 Mismatch",
       "status_decode_err": "Errors ({count})",
       "status_stream": "Stream (Skipped)",
-      "status_failed": "Failed"
+      "status_failed": "Failed",
+      "tc_lossless": "Likely Lossless",
+      "tc_fake_hires": "Fake Hi-Res",
+      "tc_suspected": "Suspected Transcode",
+      "tc_inconclusive": "Inconclusive",
+      "tc_lossy": "Native Lossy"
     },
     "bit_compare": {
       "title": "Bit-Compare Tracks",
@@ -500,6 +509,18 @@
       "differ_heading": "Audio samples differ",
       "failed_heading": "Bit-compare failed",
       "diff_stats_line": "{count} differing frame(s) · First difference at {time} (frame {frame}) · Max diff: {db} dBFS"
+    },
+    "spectrogram": {
+      "title_named": "Spectrogram - {title}",
+      "save_png": "Save PNG",
+      "guides": "Guides",
+      "guides_tip": "Show lossy encoder cutoff reference lines (16k / 18.5k / 20k / CD)",
+      "cutoff": "Cutoff ~{khz} kHz",
+      "verdict_lossless": "Likely Lossless",
+      "verdict_fake_hires": "Fake Hi-Res (CD-capped)",
+      "verdict_suspected": "Suspected Lossy Transcode",
+      "verdict_inconclusive": "Inconclusive / Warm Master",
+      "verdict_native_lossy": "Native Lossy"
     },
     "file_ops": {
       "title": "File Operations - Rename / Move",

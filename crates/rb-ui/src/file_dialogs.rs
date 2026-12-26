@@ -262,6 +262,41 @@ pub(crate) fn spawn_save_text_report(
     });
 }
 
+pub(crate) fn spawn_save_spectrogram_png(
+    raw_title: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    tx: Sender<BgJobMsg>,
+) {
+    let stem = sanitize_filename(&raw_title);
+    let stem = if stem.trim().is_empty() {
+        "spectrogram".to_string()
+    } else {
+        format!("{stem}_spectrogram")
+    };
+    let default_name = format!("{stem}.png");
+    let png_filter = t("menu.images_filter");
+    run_file_dialog_thread(tx, move |tx| {
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter(png_filter, &["png"])
+            .save_file()
+        {
+            let res = image::RgbaImage::from_raw(width, height, rgba)
+                .ok_or_else(|| "Invalid spectrogram RGBA buffer dimensions".to_string())
+                .and_then(|img| img.save(&dest).map_err(|e| e.to_string()));
+            match res {
+                Ok(()) => send_bg(
+                    tx,
+                    BgJobMsg::Info(format!("Saved spectrogram PNG to {}", dest.display())),
+                ),
+                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Save spectrogram PNG failed: {e}"))),
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

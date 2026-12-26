@@ -130,9 +130,17 @@ pub(crate) fn spawn_dr_analysis(title: String, tracks: Vec<Track>, tx: Sender<Bg
     });
 }
 
-pub(crate) fn spawn_verify_tracks(title: String, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_verify_tracks(
+    title: String,
+    tracks: Vec<Track>,
+    check_transcodes: bool,
+    tx: Sender<BgJobMsg>,
+) {
     spawn_worker("rb-verify", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let summary = rb_audio::verify_tracks(&tracks);
+        let summary = rb_audio::verify_tracks_with_options(
+            &tracks,
+            rb_audio::VerifyOptions { check_transcodes },
+        );
         send_bg(tx, AudioToolsJobMsg::VerifyDone { title, summary });
     });
 }
@@ -141,6 +149,18 @@ pub(crate) fn spawn_bit_compare(track_a: Track, track_b: Track, tx: Sender<BgJob
     spawn_worker("rb-bitcmp", tx, BgJobMsg::TrackedJobError, move |tx| {
         let result = rb_audio::bit_compare_tracks(&track_a, &track_b);
         send_bg(tx, AudioToolsJobMsg::BitCompareDone(result));
+    });
+}
+
+pub(crate) fn spawn_spectrogram(track: Track, tx: Sender<BgJobMsg>) {
+    spawn_worker("rb-spectrogram", tx, BgJobMsg::TrackedJobError, move |tx| {
+        match rb_audio::compute_spectrogram(&track, 1024, 512) {
+            Ok(data) => send_bg(tx, AudioToolsJobMsg::SpectrogramDone(data)),
+            Err(e) => send_bg(
+                tx,
+                BgJobMsg::TrackedJobError(format!("Spectrogram failed: {e}")),
+            ),
+        }
     });
 }
 

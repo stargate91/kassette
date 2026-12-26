@@ -1,8 +1,14 @@
+use super::spectrogram::{TranscodeAssessment, TranscodeVerdict, compute_spectrogram};
 use crate::decoder::{TrackPcmStream, verify_symphonia_file};
 use rayon::prelude::*;
 use rb_core::{Track, TrackId};
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VerifyOptions {
+    pub check_transcodes: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyStatus {
@@ -47,6 +53,7 @@ pub struct TrackVerifyResult {
     pub decoded_frames: u64,
     pub duration_ms: u64,
     pub status: VerifyStatus,
+    pub transcode: Option<TranscodeAssessment>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +62,8 @@ pub struct VerifySummary {
     pub ok_count: usize,
     pub warn_count: usize,
     pub error_count: usize,
+    pub transcode_checked: bool,
+    pub suspected_transcodes: usize,
     pub results: Vec<TrackVerifyResult>,
 }
 
@@ -216,6 +225,11 @@ fn track_display_title(t: &Track) -> String {
 
 /// Verifies file integrity across all tracks in parallel (deduplicating CUE subsongs by path).
 pub fn verify_tracks(tracks: &[Track]) -> VerifySummary {
+    verify_tracks_with_options(tracks, VerifyOptions::default())
+}
+
+/// Verifies file integrity and optionally runs spectral transcode detection in parallel.
+pub fn verify_tracks_with_options(tracks: &[Track], opts: VerifyOptions) -> VerifySummary {
     let mut unique_paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashMap<PathBuf, usize> = HashMap::new();
     for t in tracks {
@@ -231,12 +245,33 @@ pub fn verify_tracks(tracks: &[Track]) -> VerifySummary {
         .map(|p| verify_file_path(p))
         .collect();
 
+    let transcode_probes: Vec<Option<TranscodeAssessment>> = if opts.check_transcodes {
+        tracks
+            .par_iter()
+            .map(|t| {
+                if t.is_stream() {
+                    return None;
+                }
+                let probe = &probes[seen[&t.path]];
+                if probe.status.is_error() {
+                    return None;
+                }
+                compute_spectrogram(t, 128, 256)
+                    .ok()
+                    .map(|spec| spec.assessment)
+            })
+            .collect()
+    } else {
+        vec![None; tracks.len()]
+    };
+
     let mut summary = VerifySummary {
         total: tracks.len(),
+        transcode_checked: opts.check_transcodes,
         ..Default::default()
     };
 
-    for t in tracks {
+    for (t_idx, t) in tracks.iter().enumerate() {
         let result = if t.is_stream() {
             summary.warn_count += 1;
             TrackVerifyResult {
@@ -250,6 +285,7 @@ pub fn verify_tracks(tracks: &[Track]) -> VerifySummary {
                 decoded_frames: 0,
                 duration_ms: t.effective_duration_ms(),
                 status: VerifyStatus::SkippedStream,
+                transcode: None,
             }
         } else {
             let idx = seen[&t.path];
@@ -271,6 +307,15 @@ pub fn verify_tracks(tracks: &[Track]) -> VerifySummary {
             } else {
                 t.effective_duration_ms()
             };
+            let transcode = transcode_probes[t_idx].clone();
+            if let Some(ref tc) = transcode
+                && matches!(
+                    tc.verdict,
+                    TranscodeVerdict::SuspectedTranscode | TranscodeVerdict::FakeHiRes
+                )
+            {
+                summary.suspected_transcodes += 1;
+            }
             TrackVerifyResult {
                 track_id: t.id,
                 path: t.path.clone(),
@@ -286,6 +331,7 @@ pub fn verify_tracks(tracks: &[Track]) -> VerifySummary {
                 decoded_frames: probe.decoded_frames,
                 duration_ms,
                 status: probe.status.clone(),
+                transcode,
             }
         };
         summary.results.push(result);

@@ -1,4 +1,4 @@
-use super::LibraryDb;
+use super::{LibraryDb, decode_db_path, encode_db_path};
 use crate::{LibraryError, now_unix_secs};
 use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
 use rusqlite::{OptionalExtension, params};
@@ -7,17 +7,20 @@ use std::path::{Path, PathBuf};
 
 impl LibraryDb {
     pub fn add_root(&self, root: &Path) -> Result<(), LibraryError> {
+        let stored = encode_db_path(self.portable_root.as_deref(), root);
         self.conn.execute(
             "INSERT OR IGNORE INTO library_roots (path) VALUES (?1)",
-            params![root.to_string_lossy().as_ref()],
+            params![stored],
         )?;
         Ok(())
     }
 
     pub fn remove_root(&self, root: &Path) -> Result<(), LibraryError> {
+        let encoded = encode_db_path(self.portable_root.as_deref(), root);
+        let raw = root.to_string_lossy();
         self.conn.execute(
-            "DELETE FROM library_roots WHERE path = ?1",
-            params![root.to_string_lossy().as_ref()],
+            "DELETE FROM library_roots WHERE path = ?1 OR path = ?2",
+            params![encoded, raw.as_ref()],
         )?;
         Ok(())
     }
@@ -29,7 +32,7 @@ impl LibraryDb {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(PathBuf::from(r?));
+            out.push(decode_db_path(self.portable_root.as_deref(), &r?));
         }
         Ok(out)
     }
@@ -47,7 +50,8 @@ impl LibraryDb {
                         added_unix, last_played_unix, in_library
                  FROM tracks ORDER BY path, subsong_index",
             )?;
-            let rows = stmt.query_map([], track_from_row)?;
+            let portable = self.portable_root.as_deref();
+            let rows = stmt.query_map([], |row| track_from_row(row, portable))?;
             for r in rows {
                 let t = r?;
                 let idx = tracks.len();
@@ -92,9 +96,10 @@ impl LibraryDb {
                  FROM tracks WHERE id IN ({placeholders})"
             );
             let mut stmt = self.conn.prepare(&track_sql)?;
+            let portable = self.portable_root.as_deref();
             let rows = stmt.query_map(
                 rusqlite::params_from_iter(chunk.iter().map(|t| t.0)),
-                track_from_row,
+                |row| track_from_row(row, portable),
             )?;
             for r in rows {
                 let t = r?;
@@ -123,8 +128,9 @@ impl LibraryDb {
     }
 
     pub fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError> {
+        let portable = self.portable_root.clone();
         let tx = self.conn.transaction()?;
-        let id = upsert_track_tx(&tx, track)?;
+        let id = upsert_track_tx(&tx, track, portable.as_deref())?;
         tx.commit()?;
         Ok(id)
     }
@@ -133,10 +139,11 @@ impl LibraryDb {
         if tracks.is_empty() {
             return Ok(Vec::new());
         }
+        let portable = self.portable_root.clone();
         let tx = self.conn.transaction()?;
         let mut ids = Vec::with_capacity(tracks.len());
         for track in tracks {
-            ids.push(upsert_track_tx(&tx, track)?);
+            ids.push(upsert_track_tx(&tx, track, portable.as_deref())?);
         }
         tx.commit()?;
         Ok(ids)
@@ -252,9 +259,10 @@ impl LibraryDb {
     }
 
     pub fn update_track_path(&self, track_id: TrackId, new_path: &Path) -> Result<(), LibraryError> {
+        let stored = encode_db_path(self.portable_root.as_deref(), new_path);
         self.conn.execute(
             "UPDATE tracks SET path = ?1 WHERE id = ?2",
-            params![new_path.to_string_lossy().as_ref(), track_id.0],
+            params![stored, track_id.0],
         )?;
         Ok(())
     }
@@ -262,6 +270,7 @@ impl LibraryDb {
     /// Promotes a saved clip on disk to a permanent library row while preserving `track_id`,
     /// user tags, rating, play_count, and playlists.
     pub fn promote_saved_clip(&self, track: &Track) -> Result<(), LibraryError> {
+        let stored = encode_db_path(self.portable_root.as_deref(), &track.path);
         self.conn.execute(
             "UPDATE tracks SET
                 path = ?2,
@@ -273,7 +282,7 @@ impl LibraryDb {
              WHERE id = ?1",
             params![
                 track.id.0,
-                track.path.to_string_lossy().as_ref(),
+                stored,
                 track.file_size as i64,
                 track.modified_unix_secs,
                 track.audio.codec,
@@ -298,7 +307,7 @@ impl LibraryDb {
                 stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
             for r in rows {
                 let (id, path_str) = r?;
-                let p = Path::new(&path_str);
+                let p = decode_db_path(self.portable_root.as_deref(), &path_str);
                 if !remaining_roots.iter().any(|root| p.starts_with(root)) {
                     to_demote.push(id);
                 }
@@ -319,8 +328,9 @@ impl LibraryDb {
 pub(crate) fn upsert_track_tx(
     tx: &rusqlite::Transaction<'_>,
     track: &Track,
+    portable_root: Option<&Path>,
 ) -> Result<TrackId, LibraryError> {
-    let path_str = track.path.to_string_lossy();
+    let path_str = encode_db_path(portable_root, &track.path);
     let subsong = track.subsong_index.unwrap_or(0) as i64;
     let added = if track.added_unix_secs > 0 {
         track.added_unix_secs
@@ -365,7 +375,7 @@ pub(crate) fn upsert_track_tx(
     )?;
     let id: i64 = upsert_stmt.query_row(
         params![
-            path_str.as_ref(),
+            path_str.as_str(),
             subsong,
             track.start_ms.map(|v| v as i64),
             track.end_ms.map(|v| v as i64),
@@ -406,12 +416,12 @@ pub(crate) fn upsert_track_tx(
     Ok(TrackId(id))
 }
 
-fn track_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+fn track_from_row(row: &rusqlite::Row<'_>, portable_root: Option<&Path>) -> rusqlite::Result<Track> {
     let id = row.get::<_, i64>(0)?;
     let sub_idx = row.get::<_, i64>(2)?;
     Ok(Track {
         id: TrackId(id),
-        path: PathBuf::from(row.get_ref(1)?.as_str()?),
+        path: decode_db_path(portable_root, row.get_ref(1)?.as_str()?),
         subsong_index: if sub_idx > 0 { Some(sub_idx as u32) } else { None },
         start_ms: row.get::<_, Option<i64>>(3)?.map(|v| v as u64),
         end_ms: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),

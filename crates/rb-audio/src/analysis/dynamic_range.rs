@@ -18,6 +18,7 @@ pub struct AlbumDrSummary {
     pub album_dr: u8,
     pub album_dr_exact: f32,
     pub tracks: Vec<TrackDrResult>,
+    pub errors: Vec<String>,
 }
 
 fn to_dbfs(amp: f32) -> f32 {
@@ -177,17 +178,42 @@ pub fn compute_track_dr_range(track: &Track) -> Result<TrackDrResult, AudioError
 }
 
 /// Analyzes Dynamic Range across a batch/album of tracks in parallel.
+/// Tracks that fail to decode are recorded in `errors` without aborting valid tracks.
 pub fn analyze_album_dr(tracks: &[Track]) -> Result<AlbumDrSummary, AudioError> {
     if tracks.is_empty() {
         return Err(AudioError::Decode(
             "no tracks selected for DR analysis".into(),
         ));
     }
-    let results: Vec<Result<TrackDrResult, AudioError>> =
-        tracks.par_iter().map(compute_track_dr_range).collect();
+    let results: Vec<(usize, Result<TrackDrResult, AudioError>)> = tracks
+        .par_iter()
+        .enumerate()
+        .map(|(idx, t)| (idx, compute_track_dr_range(t)))
+        .collect();
     let mut ok = Vec::with_capacity(results.len());
-    for r in results {
-        ok.push(r?);
+    let mut errors = Vec::new();
+    let mut first_err: Option<AudioError> = None;
+    for (idx, r) in results {
+        match r {
+            Ok(res) => ok.push(res),
+            Err(e) => {
+                let name = tracks[idx]
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Track");
+                tracing::warn!("Skipping failed track in DR analysis ({name}): {e}");
+                errors.push(format!("{name}: {e}"));
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if ok.is_empty() {
+        return Err(first_err.unwrap_or_else(|| {
+            AudioError::Decode("no valid tracks decoded for DR analysis".into())
+        }));
     }
     let album_dr_exact = ok.iter().map(|r| r.dr_exact).sum::<f32>() / ok.len() as f32;
     let album_dr = album_dr_exact.round().clamp(0.0, 40.0) as u8;
@@ -195,6 +221,7 @@ pub fn analyze_album_dr(tracks: &[Track]) -> Result<AlbumDrSummary, AudioError> 
         album_dr,
         album_dr_exact,
         tracks: ok,
+        errors,
     })
 }
 

@@ -27,11 +27,14 @@ pub(crate) use tracks::upsert_track_tx;
 
 use crate::LibraryError;
 use rusqlite::Connection;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+const PORTABLE_PATH_PREFIX: &str = "$PORTABLE/";
 
 /// SQLite-backed music library store (tracks, tags, playlists, play history, and caches).
 pub struct LibraryDb {
     pub(crate) conn: Connection,
+    pub(crate) portable_root: Option<PathBuf>,
 }
 
 impl LibraryDb {
@@ -39,15 +42,28 @@ impl LibraryDb {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let portable_root = path
+            .parent()
+            .and_then(|dir| {
+                (dir.join("portable").exists() || dir.join("portable.txt").exists())
+                    .then(|| dir.to_path_buf())
+            })
+            .or_else(rb_core::tools::portable_root);
         let conn = Connection::open(path)?;
-        let mut db = Self { conn };
+        let mut db = Self {
+            conn,
+            portable_root,
+        };
         db.init_schema()?;
         Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self, LibraryError> {
         let conn = Connection::open_in_memory()?;
-        let mut db = Self { conn };
+        let mut db = Self {
+            conn,
+            portable_root: None,
+        };
         db.init_schema()?;
         Ok(db)
     }
@@ -58,6 +74,29 @@ impl LibraryDb {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(LibraryError::from)
     }
+}
+
+pub(crate) fn encode_db_path(portable_root: Option<&Path>, path: &Path) -> String {
+    if let Some(base) = portable_root
+        && let Ok(rel) = path.strip_prefix(base)
+    {
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        return format!("{PORTABLE_PATH_PREFIX}{}", rel_norm.trim_start_matches('/'));
+    }
+    path.to_string_lossy().into_owned()
+}
+
+pub(crate) fn decode_db_path(portable_root: Option<&Path>, stored: &str) -> PathBuf {
+    if let Some(rel) = stored.strip_prefix(PORTABLE_PATH_PREFIX)
+        && let Some(base) = portable_root
+    {
+        let mut out = base.to_path_buf();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            out.push(seg);
+        }
+        return out;
+    }
+    PathBuf::from(stored)
 }
 
 pub(super) fn clean_opt(opt: &Option<String>) -> Option<&str> {

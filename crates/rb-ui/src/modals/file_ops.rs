@@ -4,7 +4,7 @@ use crate::theme::ThemeTokens;
 use crossbeam_channel::Sender;
 use eframe::egui;
 use rb_core::Track;
-use rb_library::file_ops::preview_target_path;
+use rb_library::file_ops::{find_target_collisions, preview_target_path};
 use rb_titlefmt::TitleFormat;
 use std::path::PathBuf;
 
@@ -74,26 +74,43 @@ pub fn show_file_ops_dialog(
             ui.separator();
             ui.strong("Preview:");
             let base = PathBuf::from(dlg.target_dir.trim());
+            let mut has_collision = false;
             egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
                 if let Ok(ref tf) = compiled {
-                    for t in dlg.tracks.iter().take(30) {
-                        let dest = preview_target_path(t, &base, tf);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{}  ->  {}",
-                                t.path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
-                                dest.display()
-                            ))
-                            .small()
-                            .monospace(),
+                    let targets: Vec<PathBuf> = dlg
+                        .tracks
+                        .iter()
+                        .map(|t| preview_target_path(t, &base, tf))
+                        .collect();
+                    let collisions = find_target_collisions(&targets);
+                    has_collision = !collisions.is_empty();
+                    if has_collision {
+                        ui.colored_label(
+                            tokens.danger,
+                            "Target path collision detected: multiple tracks map to the same file!",
                         );
+                    }
+                    for (idx, (t, dest)) in dlg.tracks.iter().zip(targets.iter()).take(30).enumerate() {
+                        let text = format!(
+                            "{}  ->  {}",
+                            t.path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                            dest.display()
+                        );
+                        let rich = egui::RichText::new(text).small().monospace();
+                        if collisions.contains(&idx) {
+                            ui.label(rich.color(tokens.danger));
+                        } else {
+                            ui.label(rich);
+                        }
                     }
                 }
             });
 
             ui.separator();
-            let ready =
-                !dlg.target_dir.trim().is_empty() && compiled.is_ok() && !dlg.tracks.is_empty();
+            let ready = !dlg.target_dir.trim().is_empty()
+                && compiled.is_ok()
+                && !dlg.tracks.is_empty()
+                && !has_collision;
             if ui.add_enabled(ready, egui::Button::new("Execute Move / Rename")).clicked()
                 && let Ok(tf) = compiled
             {

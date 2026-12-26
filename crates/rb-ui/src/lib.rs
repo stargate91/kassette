@@ -49,6 +49,11 @@ mod visualizers;
 mod widgets;
 mod window_chrome;
 
+#[cfg(test)]
+mod e2e_tests;
+#[cfg(test)]
+mod gherkin_e2e_tests;
+
 pub use panes::PaneKind;
 pub use panes::playlist::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
@@ -209,6 +214,7 @@ pub struct KassetteApp {
 
     pub(crate) db_writer: Option<DbWriter>,
     pub(crate) db_writer_join: Option<JoinHandle<()>>,
+    pub(crate) art_worker_joins: Vec<JoinHandle<()>>,
     pub(crate) lastfm: LastfmConfig,
     pub(crate) lastfm_status: LastfmUiStatus,
     pub(crate) acoustid: AcoustIdConfig,

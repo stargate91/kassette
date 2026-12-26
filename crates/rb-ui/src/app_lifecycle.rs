@@ -51,6 +51,15 @@ impl Drop for KassetteApp {
             error!("Last.fm scrobble worker thread panicked during shutdown");
         }
 
+        // Shut down artwork workers before joining db_writer so their cloned DbWriter
+        // handles are released and the writer channel closes cleanly without deadlocking.
+        let _ = self.artwork_cache.borrow_mut().shutdown();
+        for j in self.art_worker_joins.drain(..) {
+            if j.join().is_err() {
+                error!("Artwork worker thread panicked during shutdown");
+            }
+        }
+
         self.db_writer.take();
         if let Some(j) = self.db_writer_join.take()
             && j.join().is_err()
@@ -63,6 +72,59 @@ impl Drop for KassetteApp {
 impl KassetteApp {
     pub fn new_with_ipc(
         cc: &eframe::CreationContext<'_>,
+        db_path: PathBuf,
+        startup_paths: Vec<PathBuf>,
+        portable_mode: bool,
+        ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    ) -> Self {
+        let os_media = OsMediaControls::new(cc);
+        let os_drop = crate::os_drop::OsDropController::attach(cc);
+        let tray = SystemTray::new();
+        Self::init_with_platform(
+            &cc.egui_ctx,
+            cc.storage,
+            cc.get_proc_address.clone(),
+            os_media,
+            os_drop,
+            tray,
+            db_path,
+            startup_paths,
+            portable_mode,
+            ipc_rx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        egui_ctx: &egui::Context,
+        storage: Option<&dyn eframe::Storage>,
+        db_path: PathBuf,
+        startup_paths: Vec<PathBuf>,
+        portable_mode: bool,
+        ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    ) -> Self {
+        Self::init_with_platform(
+            egui_ctx,
+            storage,
+            None,
+            OsMediaControls::new_headless(),
+            crate::os_drop::OsDropController::default(),
+            SystemTray::new_headless(),
+            db_path,
+            startup_paths,
+            portable_mode,
+            ipc_rx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn init_with_platform(
+        egui_ctx: &egui::Context,
+        storage: Option<&dyn eframe::Storage>,
+        gl_get_proc_address: Option<crate::mpv::gl_renderer::GlGetProcAddress>,
+        os_media: OsMediaControls,
+        os_drop: crate::os_drop::OsDropController,
+        tray: SystemTray,
         db_path: PathBuf,
         startup_paths: Vec<PathBuf>,
         portable_mode: bool,
@@ -88,16 +150,13 @@ impl KassetteApp {
 
         let mut db = LibraryDb::open(&db_path).expect("failed to open library database");
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
-        let os_media = OsMediaControls::new(cc);
-        let os_drop = crate::os_drop::OsDropController::attach(cc);
-        let tray = SystemTray::new();
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
         let (p, corrupt_ui_state_backup) =
-            PersistedUiState::load_from_storage(cc.storage, &mut startup_logs);
+            PersistedUiState::load_from_storage(storage, &mut startup_logs);
 
-        install_fonts(&cc.egui_ctx);
-        let active_tokens = apply_theme(&cc.egui_ctx, &p.theme, None);
+        install_fonts(egui_ctx);
+        let active_tokens = apply_theme(egui_ctx, &p.theme, None);
         let last_effective_accent = p.theme.accent_rgb;
         let playback = PlaybackController::new(
             p.replay_gain_mode,
@@ -112,9 +171,8 @@ impl KassetteApp {
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         p.audio_cfg.send_all(&audio);
 
-        let gl_get_proc_address = cc.get_proc_address.clone();
         let mpv = crate::mpv::MpvPlayer::try_new(
-            cc.egui_ctx.clone(),
+            egui_ctx.clone(),
             gl_get_proc_address.clone(),
             &p.ytdlp.ytdlp_path,
         );
@@ -165,7 +223,8 @@ impl KassetteApp {
 
         let (bg_tx, bg_rx) = unbounded();
         let (db_writer, db_writer_join) = spawn_db_writer(db_path.clone(), bg_tx.clone());
-        let art_tx = spawn_artwork_workers(db_path.clone(), db_writer.clone(), bg_tx.clone());
+        let (art_tx, art_worker_joins) =
+            spawn_artwork_workers(db_path.clone(), db_writer.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
         let artist_art_tx = spawn_artist_image_workers(bg_tx.clone());
         let (scrobble_tx, scrobble_join) =
@@ -250,10 +309,11 @@ impl KassetteApp {
             bg_rx,
             scanning: false,
             active_bg_jobs: 0,
-            job_progress: crate::jobs::TaskProgressTracker::new(cc.egui_ctx.clone()),
+            job_progress: crate::jobs::TaskProgressTracker::new(egui_ctx.clone()),
             converter_progress: None,
             db_writer: Some(db_writer),
             db_writer_join: Some(db_writer_join),
+            art_worker_joins,
             lastfm: p.lastfm,
             lastfm_status: LastfmUiStatus::default(),
             acoustid: p.acoustid,

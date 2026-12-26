@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub(crate) struct PlaybackController {
     pub(crate) playing_track_id: Option<TrackId>,
     pub(crate) playing_row_idx: Option<usize>,
+    pub(crate) queue_resume_row: Option<usize>,
+    pub(crate) active_from_queue: bool,
     pub(crate) abx_playback_active: bool,
     pub(crate) play_tracker: PlayCountTracker,
     pub(crate) play_history: Vec<TrackId>,
@@ -45,6 +47,8 @@ impl PlaybackController {
         Self {
             playing_track_id: None,
             playing_row_idx: None,
+            queue_resume_row: None,
+            active_from_queue: false,
             abx_playback_active: false,
             play_tracker: PlayCountTracker::default(),
             play_history: Vec::new(),
@@ -97,10 +101,16 @@ impl PlaybackController {
         self.stop_after_current = false;
         self.playing_track_id = None;
         self.playing_row_idx = None;
+        self.queue_resume_row = None;
+        self.active_from_queue = false;
         self.play_tracker.on_stop_or_clear();
     }
 
     pub(crate) fn sync_playing_row(&mut self, visible_track_ids: &[TrackId]) {
+        if !self.library_play_tracks.is_empty() {
+            self.playing_row_idx = None;
+            return;
+        }
         self.playing_row_idx = self
             .playing_track_id
             .and_then(|tid| visible_track_ids.iter().position(|&id| id == tid));
@@ -176,7 +186,9 @@ impl PlaybackController {
         {
             return Some((tid, false));
         }
-        if let Some(cur_row) = self.playing_row_idx {
+        if let Some(cur_row) = self.queue_resume_row.or(self.playing_row_idx)
+            && self.library_play_tracks.is_empty()
+        {
             let next_idx = self.next_row_index(cur_row, visible_track_ids.len())?;
             let tid = visible_track_ids.get(next_idx).copied()?;
             return Some((tid, false));
@@ -234,8 +246,13 @@ impl PlaybackController {
         if !self.queue.is_empty() {
             let tid = self.queue.remove(0);
             self.rebuild_queue_labels();
+            if self.queue_resume_row.is_none() {
+                self.queue_resume_row = self.playing_row_idx;
+            }
+            self.active_from_queue = true;
             return Some((tid, None));
         }
+        self.active_from_queue = false;
         if self.follows_cursor
             && let Some(cursor_row) = primary_row
             && Some(cursor_row) != self.playing_row_idx
@@ -243,7 +260,8 @@ impl PlaybackController {
         {
             return Some((tid, Some(cursor_row)));
         }
-        if let Some(cur_row) = self.playing_row_idx
+        if let Some(cur_row) = self.queue_resume_row.or(self.playing_row_idx)
+            && self.library_play_tracks.is_empty()
             && let Some(idx) = self.next_row_index(cur_row, visible_track_ids.len())
             && let Some(&tid) = visible_track_ids.get(idx)
         {
@@ -378,9 +396,18 @@ impl PlaybackController {
     }
 
     pub(crate) fn on_track_started(&mut self, tid: TrackId, visible_track_ids: &[TrackId]) {
-        if self.queued_next_from_queue == Some(tid) && self.queue.first().copied() == Some(tid) {
-            self.queue.remove(0);
-            self.rebuild_queue_labels();
+        let from_queue = self.queued_next_from_queue == Some(tid);
+        if from_queue {
+            if self.queue.first().copied() == Some(tid) {
+                self.queue.remove(0);
+                self.rebuild_queue_labels();
+            }
+            if self.queue_resume_row.is_none() {
+                self.queue_resume_row = self.playing_row_idx;
+            }
+            self.active_from_queue = true;
+        } else if !self.active_from_queue {
+            self.queue_resume_row = None;
         }
         self.queued_next_from_queue = None;
         self.random_seed = mix_seed(self.random_seed ^ (tid.0 as u64));

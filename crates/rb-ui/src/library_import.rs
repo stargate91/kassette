@@ -261,17 +261,24 @@ impl KassetteApp {
         urls: Vec<crate::os_drop::OsDroppedUrl>,
         target_playlist_idx: Option<Option<usize>>,
     ) {
+        let mut seen_urls = std::collections::HashSet::with_capacity(urls.len());
+        let mut seen_tids = std::collections::HashSet::with_capacity(urls.len());
         let mut stream_tids = Vec::new();
         for item in urls {
-            if rb_services::ytdlp::is_youtube_url(&item.url) {
+            let trimmed = item.url.trim();
+            if trimmed.is_empty() || !seen_urls.insert(trimmed.to_string()) {
+                continue;
+            }
+            if rb_services::ytdlp::is_youtube_url(trimmed) {
                 self.add_youtube_url_to_playlist(
-                    &item.url,
+                    trimmed,
                     crate::modals::OpenLocationAction::Add,
                     None,
                     target_playlist_idx,
                 );
             } else if let Some(tid) =
-                self.upsert_imported_track(Path::new(&item.url), item.title.as_deref())
+                self.upsert_imported_track(Path::new(trimmed), item.title.as_deref())
+                && seen_tids.insert(tid)
             {
                 stream_tids.push(tid);
             }

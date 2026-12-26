@@ -1,5 +1,6 @@
 use rb_core::Track;
 use rb_titlefmt::TitleFormat;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Computes the target path for a File Operations rename/move using a compiled `TitleFormat` pattern.
@@ -18,6 +19,40 @@ pub fn preview_target_path(track: &Track, base_dir: &Path, pattern: &TitleFormat
     out
 }
 
+/// Returns the indices of target paths that collide with another item in `targets`.
+pub fn find_target_collisions(targets: &[PathBuf]) -> HashSet<usize> {
+    let mut seen: HashMap<String, usize> = HashMap::with_capacity(targets.len());
+    let mut colliding = HashSet::new();
+    for (idx, p) in targets.iter().enumerate() {
+        let raw = p.to_string_lossy();
+        let key = if cfg!(any(windows, target_os = "macos")) {
+            raw.to_ascii_lowercase()
+        } else {
+            raw.into_owned()
+        };
+        if let Some(&first_idx) = seen.get(&key) {
+            colliding.insert(first_idx);
+            colliding.insert(idx);
+        } else {
+            seen.insert(key, idx);
+        }
+    }
+    colliding
+}
+
+fn is_case_only_rename(src: &Path, dest: &Path) -> bool {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return false;
+    }
+    match (src.parent(), dest.parent(), src.file_name(), dest.file_name()) {
+        (Some(sp), Some(dp), Some(sf), Some(df)) => {
+            sp.to_string_lossy().eq_ignore_ascii_case(&dp.to_string_lossy())
+                && sf.to_string_lossy().eq_ignore_ascii_case(&df.to_string_lossy())
+        }
+        _ => false,
+    }
+}
+
 fn is_cross_device_error(err: &std::io::Error) -> bool {
     if err.kind() == std::io::ErrorKind::CrossesDevices {
         return true;
@@ -33,10 +68,17 @@ fn is_cross_device_error(err: &std::io::Error) -> bool {
     false
 }
 
-/// Renames or moves `track.path` to `dest_path` (creating parent directories if needed).
+/// Renames or moves `src` to `dest` (creating parent directories if needed), refusing to overwrite
+/// a distinct existing file at `dest`.
 pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     if src == dest {
         return Ok(());
+    }
+    if dest.exists() && !is_case_only_rename(src, dest) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("destination file already exists: {}", dest.display()),
+        ));
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;

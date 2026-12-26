@@ -64,11 +64,25 @@ pub fn detect_external_tools(
     ytdlp_configured: &str,
     fallback_tools_dir: &Path,
 ) -> ExternalToolStatus {
+    let find_in_fallback = |name: &str| {
+        let cand = fallback_tools_dir.join(platform_exe_name(name));
+        cand.is_file().then_some(cand)
+    };
+    let ytdlp = if ytdlp_configured.trim().is_empty() {
+        find_in_fallback("yt-dlp").or_else(|| find_existing_tool_binary("yt-dlp", Some(ytdlp_configured)))
+    } else {
+        find_existing_tool_binary("yt-dlp", Some(ytdlp_configured))
+    };
+    let mpv_lib = mpv_library_filenames()
+        .iter()
+        .map(|n| fallback_tools_dir.join(n))
+        .find(|p| p.is_file())
+        .or_else(|| find_existing_shared_library(mpv_library_filenames()));
     ExternalToolStatus {
-        ffmpeg: find_existing_tool_binary("ffmpeg", None),
-        ffprobe: find_existing_tool_binary("ffprobe", None),
-        ytdlp: find_existing_tool_binary("yt-dlp", Some(ytdlp_configured)),
-        mpv_lib: find_existing_shared_library(mpv_library_filenames()),
+        ffmpeg: find_in_fallback("ffmpeg").or_else(|| find_existing_tool_binary("ffmpeg", None)),
+        ffprobe: find_in_fallback("ffprobe").or_else(|| find_existing_tool_binary("ffprobe", None)),
+        ytdlp,
+        mpv_lib,
         tools_dir: managed_tools_dir().unwrap_or_else(|| fallback_tools_dir.to_path_buf()),
     }
 }

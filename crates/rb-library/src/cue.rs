@@ -186,10 +186,21 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
     for i in 0..entries.len() {
         let entry = &entries[i];
         let start_ms = entry.index01_ms.unwrap_or(0);
-        let end_ms = entries
+        let raw_next_ms = entries
             .get(i + 1)
             .filter(|next| next.file == entry.file)
             .and_then(|next| next.index01_ms);
+        let end_ms = match raw_next_ms {
+            Some(next_ms) if next_ms < start_ms => {
+                warn!(
+                    "CUE '{}' track {} has out-of-order/overlapping INDEX 01 ({start_ms} ms > next {next_ms} ms); clamping range",
+                    cue_path.display(),
+                    entry.num
+                );
+                Some(start_ms)
+            }
+            other => other,
+        };
 
         let mut tags = TagMap::new();
         if let Some(ref t) = entry.title {

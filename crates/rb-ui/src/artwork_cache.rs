@@ -63,6 +63,10 @@ impl Default for ArtworkCache {
 }
 
 impl ArtworkCache {
+    pub(crate) fn shutdown(&mut self) -> bool {
+        self.req_tx.take().is_some()
+    }
+
     pub(crate) fn new(req_tx: Option<ArtworkSender>) -> Self {
         Self {
             thumbs: HashMap::with_capacity(256),

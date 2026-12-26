@@ -66,6 +66,18 @@ impl OsMediaControls {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_headless() -> Self {
+        let (_tx, rx) = unbounded();
+        Self {
+            inner: None,
+            events: rx,
+            last_state: None,
+            last_pos_ms: 0,
+            last_sync: Instant::now(),
+        }
+    }
+
     pub fn set_metadata(
         &mut self,
         title: Option<&str>,

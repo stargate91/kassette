@@ -175,6 +175,7 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                     continue;
                 }
                 app.refresh_active_autoplaylist_if_stale();
+                app.playback.record_history(tid);
                 app.playback
                     .on_track_started(tid, &app.playlist.visible_track_ids);
                 if app.playback.cursor_follows_playback

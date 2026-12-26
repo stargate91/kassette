@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 static MANAGED_TOOLS_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+static PORTABLE_ROOT_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 /// Registers the directory where Kassette stores downloaded/managed external CLI tools.
 pub fn set_managed_tools_dir(dir: PathBuf) {
@@ -9,6 +10,22 @@ pub fn set_managed_tools_dir(dir: PathBuf) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *guard = Some(dir);
+}
+
+/// Registers the portable application root directory when `--portable` mode is active.
+pub fn set_portable_root(dir: Option<PathBuf>) {
+    let mut guard = PORTABLE_ROOT_DIR
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = dir;
+}
+
+/// Returns the configured portable root directory, if active.
+pub fn portable_root() -> Option<PathBuf> {
+    PORTABLE_ROOT_DIR
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Returns the configured managed tools directory, if initialized.

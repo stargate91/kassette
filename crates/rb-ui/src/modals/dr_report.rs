@@ -24,6 +24,12 @@ pub fn format_dr_report_text(title: &str, summary: &rb_audio::AlbumDrSummary) ->
             t.dr_score, t.peak_dbfs, t.rms_top20_dbfs, t.title
         ));
     }
+    if !summary.errors.is_empty() {
+        out.push_str("\nSkipped / Unreadable Tracks:\n");
+        for e in &summary.errors {
+            out.push_str(&format!("  - {e}\n"));
+        }
+    }
     out
 }
 
@@ -110,6 +116,16 @@ pub fn show_dr_report_dialog(
                             ui.end_row();
                         }
                     });
+                if !summary.errors.is_empty() {
+                    ui.add_space(6.0);
+                    ui.colored_label(
+                        tokens.warn,
+                        format!("Skipped {} unreadable track(s):", summary.errors.len()),
+                    );
+                    for err in &summary.errors {
+                        ui.label(egui::RichText::new(err).small().color(tokens.text_muted));
+                    }
+                }
             });
         });
     dlg.open = open;

@@ -303,14 +303,25 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
         return None;
     }
 
-    // Prune items older than Last.fm's 14-day scrobble acceptance window.
+    // Prune items older than Last.fm's 14-day scrobble acceptance window and defer items still in backoff.
     let mut expired_ids = Vec::new();
-    let mut active_rows = Vec::new();
+    let mut ready_rows = Vec::new();
+    let mut min_backoff_secs: Option<u64> = None;
     for item in rows {
         if now_unix.saturating_sub(item.timestamp_unix) > FOURTEEN_DAYS_SECS {
             expired_ids.push(item.id);
+        } else if item.attempts > 0
+            && let Some(last) = item.last_attempt_unix
+        {
+            let wait_until = last.saturating_add(backoff_secs(item.attempts) as i64);
+            if now_unix < wait_until {
+                let rem = (wait_until - now_unix) as u64;
+                min_backoff_secs = Some(min_backoff_secs.map_or(rem, |m| m.min(rem)));
+            } else {
+                ready_rows.push(item);
+            }
         } else {
-            active_rows.push(item);
+            ready_rows.push(item);
         }
     }
     if !expired_ids.is_empty()
@@ -318,14 +329,14 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
     {
         warn!("Failed to delete expired scrobbles: {e}");
     }
-    if active_rows.is_empty() {
-        return None;
+    if ready_rows.is_empty() {
+        return min_backoff_secs.map(|s| Duration::from_secs(s.max(1)));
     }
 
-    let ids: Vec<i64> = active_rows.iter().map(|r| r.id).collect();
-    let max_attempts = active_rows.iter().map(|r| r.attempts).max().unwrap_or(0);
+    let ids: Vec<i64> = ready_rows.iter().map(|r| r.id).collect();
+    let max_attempts = ready_rows.iter().map(|r| r.attempts).max().unwrap_or(0);
 
-    match send_batch(&creds, &active_rows) {
+    match send_batch(&creds, &ready_rows) {
         Ok(report) => {
             if let Some(last_lbl) = report.accepted_labels.last() {
                 state.last_scrobbled = Some(last_lbl.clone());
@@ -522,14 +533,20 @@ mod tests {
         assert!(!st.auth_invalid);
         assert_eq!(db.pending_scrobble_count().unwrap(), 1);
 
-        let retry2 = flush_pending_scrobbles_with(&mut db, &cfg, now, &mut st, |_, items| {
-            assert_eq!(items.len(), 1);
-            Ok(BatchScrobbleReport {
-                accepted_ids: vec![items[0].id],
-                accepted_labels: vec!["Burial — Archangel".into()],
-                ..Default::default()
-            })
-        });
+        let retry2 = flush_pending_scrobbles_with(
+            &mut db,
+            &cfg,
+            now + backoff_secs(1) as i64,
+            &mut st,
+            |_, items| {
+                assert_eq!(items.len(), 1);
+                Ok(BatchScrobbleReport {
+                    accepted_ids: vec![items[0].id],
+                    accepted_labels: vec!["Burial — Archangel".into()],
+                    ..Default::default()
+                })
+            },
+        );
         assert_eq!(retry2, None);
         assert_eq!(st.last_scrobbled.as_deref(), Some("Burial — Archangel"));
         assert_eq!(st.last_error, None);

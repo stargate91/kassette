@@ -62,58 +62,15 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
         for item in tag.items() {
             if let Some(val) = item.value().text() {
-                let key_owned: String;
-                let key_str = match item.key() {
-                    ItemKey::TrackTitle => "TITLE",
-                    ItemKey::TrackArtist => "ARTIST",
-                    ItemKey::AlbumTitle => "ALBUM",
-                    ItemKey::AlbumArtist => "ALBUM ARTIST",
-                    ItemKey::Genre => "GENRE",
-                    ItemKey::RecordingDate | ItemKey::Year => "DATE",
-                    ItemKey::TrackNumber => "TRACKNUMBER",
-                    ItemKey::DiscNumber => "DISCNUMBER",
-                    ItemKey::ReplayGainTrackGain => {
-                        rg.track_gain_db = parse_rg_db(val);
-                        "REPLAYGAIN_TRACK_GAIN"
-                    }
-                    ItemKey::ReplayGainTrackPeak => {
-                        rg.track_peak = val.trim().parse::<f32>().ok();
-                        "REPLAYGAIN_TRACK_PEAK"
-                    }
-                    ItemKey::ReplayGainAlbumGain => {
-                        rg.album_gain_db = parse_rg_db(val);
-                        "REPLAYGAIN_ALBUM_GAIN"
-                    }
-                    ItemKey::ReplayGainAlbumPeak => {
-                        rg.album_peak = val.trim().parse::<f32>().ok();
-                        "REPLAYGAIN_ALBUM_PEAK"
-                    }
-                    ItemKey::Composer => "COMPOSER",
-                    ItemKey::Comment => "COMMENT",
-                    ItemKey::Label => "PUBLISHER",
-                    ItemKey::Conductor => "CONDUCTOR",
-                    ItemKey::Lyrics | ItemKey::UnsyncLyrics => "LYRICS",
-                    ItemKey::MusicBrainzRecordingId => "MUSICBRAINZ_TRACKID",
-                    ItemKey::MusicBrainzTrackId => "MUSICBRAINZ_RELEASETRACKID",
-                    ItemKey::MusicBrainzReleaseId => "MUSICBRAINZ_ALBUMID",
-                    ItemKey::MusicBrainzReleaseGroupId => "MUSICBRAINZ_RELEASEGROUPID",
-                    ItemKey::MusicBrainzArtistId => "MUSICBRAINZ_ARTISTID",
-                    ItemKey::MusicBrainzReleaseArtistId => "MUSICBRAINZ_ALBUMARTISTID",
-                    ItemKey::MusicBrainzWorkId => "MUSICBRAINZ_WORKID",
-                    ItemKey::MusicBrainzReleaseType => "MUSICBRAINZ_ALBUMTYPE",
-                    ItemKey::Isrc => "ISRC",
-                    ItemKey::AcoustId => "ACOUSTID_ID",
-                    ItemKey::AcoustIdFingerprint => "ACOUSTID_FINGERPRINT",
-                    other => {
-                        let raw_upper = other
-                            .map_key(lofty::tag::TagType::VorbisComments)
-                            .map(|s| s.to_ascii_uppercase())
-                            .unwrap_or_else(|| format!("{other:?}").to_ascii_uppercase());
-                        key_owned = canonical_identifier_key(&raw_upper).into_owned();
-                        key_owned.as_str()
-                    }
-                };
-                tags.add_multi(key_str, val);
+                let key_cow = item_key_to_field_name(item.key());
+                match item.key() {
+                    ItemKey::ReplayGainTrackGain => rg.track_gain_db = parse_rg_db(val),
+                    ItemKey::ReplayGainTrackPeak => rg.track_peak = val.trim().parse::<f32>().ok(),
+                    ItemKey::ReplayGainAlbumGain => rg.album_gain_db = parse_rg_db(val),
+                    ItemKey::ReplayGainAlbumPeak => rg.album_peak = val.trim().parse::<f32>().ok(),
+                    _ => {}
+                }
+                tags.add_multi(key_cow.as_ref(), val);
             }
         }
 
@@ -226,6 +183,48 @@ fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i
 
 fn parse_rg_db(s: &str) -> Option<f32> {
     s.split_whitespace().next()?.trim().parse::<f32>().ok()
+}
+
+/// Maps a `lofty::ItemKey` to Kassette's canonical uppercase `TagMap` field name.
+fn item_key_to_field_name(key: ItemKey) -> std::borrow::Cow<'static, str> {
+    let fixed = match key {
+        ItemKey::TrackTitle => "TITLE",
+        ItemKey::TrackArtist => "ARTIST",
+        ItemKey::AlbumTitle => "ALBUM",
+        ItemKey::AlbumArtist => "ALBUM ARTIST",
+        ItemKey::Genre => "GENRE",
+        ItemKey::RecordingDate | ItemKey::Year => "DATE",
+        ItemKey::TrackNumber => "TRACKNUMBER",
+        ItemKey::DiscNumber => "DISCNUMBER",
+        ItemKey::ReplayGainTrackGain => "REPLAYGAIN_TRACK_GAIN",
+        ItemKey::ReplayGainTrackPeak => "REPLAYGAIN_TRACK_PEAK",
+        ItemKey::ReplayGainAlbumGain => "REPLAYGAIN_ALBUM_GAIN",
+        ItemKey::ReplayGainAlbumPeak => "REPLAYGAIN_ALBUM_PEAK",
+        ItemKey::Composer => "COMPOSER",
+        ItemKey::Comment => "COMMENT",
+        ItemKey::Label => "PUBLISHER",
+        ItemKey::Conductor => "CONDUCTOR",
+        ItemKey::Lyrics | ItemKey::UnsyncLyrics => "LYRICS",
+        ItemKey::MusicBrainzRecordingId => "MUSICBRAINZ_TRACKID",
+        ItemKey::MusicBrainzTrackId => "MUSICBRAINZ_RELEASETRACKID",
+        ItemKey::MusicBrainzReleaseId => "MUSICBRAINZ_ALBUMID",
+        ItemKey::MusicBrainzReleaseGroupId => "MUSICBRAINZ_RELEASEGROUPID",
+        ItemKey::MusicBrainzArtistId => "MUSICBRAINZ_ARTISTID",
+        ItemKey::MusicBrainzReleaseArtistId => "MUSICBRAINZ_ALBUMARTISTID",
+        ItemKey::MusicBrainzWorkId => "MUSICBRAINZ_WORKID",
+        ItemKey::MusicBrainzReleaseType => "MUSICBRAINZ_ALBUMTYPE",
+        ItemKey::Isrc => "ISRC",
+        ItemKey::AcoustId => "ACOUSTID_ID",
+        ItemKey::AcoustIdFingerprint => "ACOUSTID_FINGERPRINT",
+        other => {
+            let raw_upper = other
+                .map_key(lofty::tag::TagType::VorbisComments)
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_else(|| format!("{other:?}").to_ascii_uppercase());
+            return std::borrow::Cow::Owned(canonical_identifier_key(&raw_upper).into_owned());
+        }
+    };
+    std::borrow::Cow::Borrowed(fixed)
 }
 
 /// Maps free-form or format-specific MusicBrainz/ISRC/AcoustID tag names to canonical Vorbis-style keys.
@@ -362,10 +361,7 @@ pub fn write_track_tags(
         .items()
         .filter_map(|it| {
             let k = it.key();
-            let name = k
-                .map_key(lofty::tag::TagType::VorbisComments)
-                .map(|s| s.to_ascii_uppercase())
-                .unwrap_or_else(|| format!("{k:?}").to_ascii_uppercase());
+            let name = item_key_to_field_name(k).into_owned();
             (!HANDLED_KEYS.contains(&name.as_str())).then_some((k, name))
         })
         .collect();

@@ -220,7 +220,7 @@ pub(super) fn show_lastfm_tab(
                 .add_sized(
                     [ui.available_width().max(160.0), 20.0],
                     egui::TextEdit::singleline(&mut cfg.ignored_path_patterns)
-                        .hint_text("Comma-separated substrings, e.g. Podcasts, Audiobooks"),
+                        .hint_text("Comma-separated substrings or wildcards, e.g. Podcasts, *\\SFX\\*"),
                 )
                 .changed()
             {

@@ -84,6 +84,19 @@ impl SystemTray {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_headless() -> Self {
+        Self {
+            tray: None,
+            last_accent: None,
+            id_play_pause: MenuId::new("test_pp"),
+            id_next: MenuId::new("test_next"),
+            id_prev: MenuId::new("test_prev"),
+            id_show: MenuId::new("test_show"),
+            id_quit: MenuId::new("test_quit"),
+        }
+    }
+
     pub(crate) fn set_accent_rgba(&mut self, accent_rgb: [u8; 3], rgba_32: Vec<u8>) {
         if self.last_accent == Some(accent_rgb) {
             return;

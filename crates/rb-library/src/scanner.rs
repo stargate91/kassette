@@ -1,4 +1,4 @@
-use crate::db::upsert_track_tx;
+use crate::db::{decode_db_path, encode_db_path, upsert_track_tx};
 use crate::metadata::{is_audio_file, read_track_metadata};
 use crate::{LibraryDb, LibraryError, ScanStats, cue};
 use rayon::prelude::*;
@@ -25,6 +25,9 @@ pub struct PreparedScan {
     cue_audio_props: HashMap<PathBuf, AudioProperties>,
     in_library: bool,
     collect_ids: bool,
+    reconcile_live_roots: Vec<PathBuf>,
+    seen_audio_keys: HashSet<String>,
+    seen_cue_keys: HashSet<(String, i64)>,
 }
 
 impl LibraryDb {
@@ -35,7 +38,7 @@ impl LibraryDb {
     }
 
     pub fn prepare_scan_directories(&self, roots: &[PathBuf]) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_progress(roots, true, false, &|_, _, _| {})
+        self.prepare_scan_with_progress(roots, true, false, true, &|_, _, _| {})
     }
 
     pub fn prepare_scan_directories_with_progress(
@@ -43,14 +46,14 @@ impl LibraryDb {
         roots: &[PathBuf],
         on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_progress(roots, true, false, on_progress)
+        self.prepare_scan_with_progress(roots, true, false, true, on_progress)
     }
 
     pub fn prepare_scan_paths_collecting_ids(
         &self,
         paths: &[PathBuf],
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_progress(paths, false, true, &|_, _, _| {})
+        self.prepare_scan_with_progress(paths, false, true, false, &|_, _, _| {})
     }
 
     pub fn prepare_scan_paths_with_progress(
@@ -58,14 +61,14 @@ impl LibraryDb {
         paths: &[PathBuf],
         on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_progress(paths, false, true, on_progress)
+        self.prepare_scan_with_progress(paths, false, true, false, on_progress)
     }
 
     pub fn prepare_scan_library_paths_collecting_ids(
         &self,
         paths: &[PathBuf],
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_progress(paths, true, true, &|_, _, _| {})
+        self.prepare_scan_with_progress(paths, true, true, false, &|_, _, _| {})
     }
 
     pub fn prepare_scan_library_paths_with_progress(
@@ -73,7 +76,7 @@ impl LibraryDb {
         paths: &[PathBuf],
         on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
     ) -> Result<PreparedScan, LibraryError> {
-        self.prepare_scan_with_progress(paths, true, true, on_progress)
+        self.prepare_scan_with_progress(paths, true, true, false, on_progress)
     }
 
     fn prepare_scan_with_progress(
@@ -81,13 +84,18 @@ impl LibraryDb {
         roots: &[PathBuf],
         in_library: bool,
         collect_ids: bool,
+        reconcile_missing: bool,
         on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
     ) -> Result<PreparedScan, LibraryError> {
         let mut audio_files = Vec::new();
         let mut cue_files = Vec::new();
+        let mut reconcile_live_roots = Vec::new();
         let mut last_discover_emit = Instant::now() - Duration::from_secs(1);
 
         for root in roots {
+            if reconcile_missing && root.is_dir() && std::fs::read_dir(root).is_ok() {
+                reconcile_live_roots.push(root.clone());
+            }
             on_progress(audio_files.len(), 0, root);
             collect_files_with_progress(
                 root,
@@ -139,8 +147,9 @@ impl LibraryDb {
             };
             let mut stmt = self.conn.prepare_cached(sql)?;
             for p in &audio_files {
-                let key = p.to_string_lossy();
-                let mut rows = stmt.query_map(params![key.as_ref()], |row| {
+                let db_key = encode_db_path(self.portable_root.as_deref(), p);
+                let raw_key = p.to_string_lossy();
+                let mut rows = stmt.query_map(params![db_key.as_str()], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, i64>(1)? as u64,
@@ -149,7 +158,7 @@ impl LibraryDb {
                 })?;
                 if let Some(res) = rows.next() {
                     let (id, sz, mtime) = res?;
-                    existing.insert(key.into_owned(), (id, sz, mtime));
+                    existing.insert(raw_key.into_owned(), (id, sz, mtime));
                 }
             }
         } else {
@@ -169,7 +178,8 @@ impl LibraryDb {
             })?;
             for r in rows {
                 let (id, p, sz, mtime) = r?;
-                existing.insert(p, (id, sz, mtime));
+                let decoded = decode_db_path(self.portable_root.as_deref(), &p);
+                existing.insert(decoded.to_string_lossy().into_owned(), (id, sz, mtime));
             }
         }
 
@@ -254,6 +264,26 @@ impl LibraryDb {
             }
         }
 
+        let (seen_audio_keys, seen_cue_keys) = if !reconcile_live_roots.is_empty() {
+            let audio_keys: HashSet<String> = audio_files
+                .iter()
+                .filter(|p| !cue_backed_paths.contains(*p))
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let cue_keys: HashSet<(String, i64)> = all_cue_tracks
+                .iter()
+                .map(|ct| {
+                    (
+                        ct.path.to_string_lossy().into_owned(),
+                        ct.subsong_index.unwrap_or(0) as i64,
+                    )
+                })
+                .collect();
+            (audio_keys, cue_keys)
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
+
         Ok(PreparedScan {
             stats,
             scan_items,
@@ -262,6 +292,9 @@ impl LibraryDb {
             cue_audio_props,
             in_library,
             collect_ids,
+            reconcile_live_roots,
+            seen_audio_keys,
+            seen_cue_keys,
         })
     }
 
@@ -278,6 +311,9 @@ impl LibraryDb {
             cue_audio_props,
             in_library,
             collect_ids,
+            reconcile_live_roots,
+            seen_audio_keys,
+            seen_cue_keys,
         } = prepared;
 
         let mut matched: Vec<(String, i64, TrackId)> = if collect_ids {
@@ -286,6 +322,7 @@ impl LibraryDb {
             Vec::new()
         };
 
+        let portable_root = self.portable_root.clone();
         let tx = self.conn.transaction()?;
         for item in scan_items {
             match item {
@@ -297,7 +334,7 @@ impl LibraryDb {
                 }
                 ScanItem::Parsed(Ok(mut track)) => {
                     track.in_library = in_library;
-                    let tid = upsert_track_tx(&tx, &track)?;
+                    let tid = upsert_track_tx(&tx, &track, portable_root.as_deref())?;
                     if collect_ids {
                         matched.push((track.path.to_string_lossy().into_owned(), 0, tid));
                     }
@@ -312,9 +349,10 @@ impl LibraryDb {
 
         // Remove any raw subsong_index=0 entries now superseded by CUE sheets, then upsert CUE sub-tracks.
         for path in &cue_backed_paths {
+            let db_path = encode_db_path(portable_root.as_deref(), path);
             tx.execute(
                 "DELETE FROM tracks WHERE path = ?1 AND subsong_index = 0",
-                params![path.to_string_lossy().as_ref()],
+                params![db_path],
             )?;
         }
         for mut ct in all_cue_tracks {
@@ -323,11 +361,44 @@ impl LibraryDb {
                 ct.audio = audio.clone();
             }
             let sub_idx = ct.subsong_index.unwrap_or(0) as i64;
-            let tid = upsert_track_tx(&tx, &ct)?;
+            let tid = upsert_track_tx(&tx, &ct, portable_root.as_deref())?;
             if collect_ids {
                 matched.push((ct.path.to_string_lossy().into_owned(), sub_idx, tid));
             }
             stats.cue_tracks_added += 1;
+        }
+
+        // Reconcile files removed/renamed under live, reachable roots without touching disconnected drives.
+        if !reconcile_live_roots.is_empty() {
+            let mut missing_ids: Vec<i64> = Vec::new();
+            {
+                let mut stmt =
+                    tx.prepare("SELECT id, path, subsong_index FROM tracks WHERE in_library = 1")?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                })?;
+                for r in rows {
+                    let (id, stored_path, sub_idx) = r?;
+                    let decoded = decode_db_path(portable_root.as_deref(), &stored_path);
+                    if reconcile_live_roots.iter().any(|root| decoded.starts_with(root)) {
+                        let path_key = decoded.to_string_lossy().into_owned();
+                        let still_present = if sub_idx > 0 {
+                            seen_cue_keys.contains(&(path_key, sub_idx))
+                        } else {
+                            seen_audio_keys.contains(&path_key)
+                        };
+                        if !still_present {
+                            missing_ids.push(id);
+                        }
+                    }
+                }
+            }
+            if !missing_ids.is_empty() {
+                let mut demote = tx.prepare_cached("UPDATE tracks SET in_library = 0 WHERE id = ?1")?;
+                for id in missing_ids {
+                    demote.execute(params![id])?;
+                }
+            }
         }
 
         tx.commit()?;

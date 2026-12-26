@@ -104,6 +104,8 @@ impl KassetteApp {
             return;
         };
         self.playback.library_play_tracks.clear();
+        self.playback.active_from_queue = false;
+        self.playback.queue_resume_row = None;
         self.play_track_id(tid, Some(row_idx), true);
     }
 
@@ -113,6 +115,8 @@ impl KassetteApp {
         }
         let target = start_tid.unwrap_or(ids[0]);
         self.playback.library_play_tracks = ids.to_vec();
+        self.playback.active_from_queue = false;
+        self.playback.queue_resume_row = None;
         self.play_track_id(target, None, true);
     }
 
@@ -152,6 +156,21 @@ impl KassetteApp {
         })
     }
 
+    fn resolve_playing_row_idx(&self, tid: TrackId, row_idx: Option<usize>) -> Option<usize> {
+        row_idx.or_else(|| {
+            self.playback
+                .library_play_tracks
+                .is_empty()
+                .then(|| {
+                    self.playlist
+                        .visible_track_ids
+                        .iter()
+                        .position(|&id| id == tid)
+                })
+                .flatten()
+        })
+    }
+
     pub(crate) fn play_resolved_youtube_track(
         &mut self,
         tid: TrackId,
@@ -163,6 +182,9 @@ impl KassetteApp {
         self.pending_youtube_play = None;
         self.playback.abx_playback_active = false;
         self.playback.queued_next_from_queue = None;
+        if !self.playback.active_from_queue {
+            self.playback.queue_resume_row = None;
+        }
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);
@@ -176,9 +198,7 @@ impl KassetteApp {
         });
         self.video_player.stop();
         self.playback.playing_track_id = Some(tid);
-        self.playback.playing_row_idx = row_idx.or_else(|| {
-            self.playlist.visible_track_ids.iter().position(|&id| id == tid)
-        });
+        self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
         self.queue_next_track();
     }
 
@@ -194,6 +214,9 @@ impl KassetteApp {
         self.pending_youtube_play = None;
         self.playback.abx_playback_active = false;
         self.playback.queued_next_from_queue = None;
+        if !self.playback.active_from_queue {
+            self.playback.queue_resume_row = None;
+        }
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);
@@ -222,9 +245,7 @@ impl KassetteApp {
         self.refresh_active_autoplaylist_if_stale();
         self.playback
             .on_track_started(tid, &self.playlist.visible_track_ids);
-        self.playback.playing_row_idx = row_idx.or_else(|| {
-            self.playlist.visible_track_ids.iter().position(|&id| id == tid)
-        });
+        self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
         if self.playback.cursor_follows_playback
             && self.playback.library_play_tracks.is_empty()
             && let Some(row) = self.playback.playing_row_idx
@@ -322,9 +343,7 @@ impl KassetteApp {
             let gen_id = self.youtube_resolve_gen;
             self.pending_youtube_play = Some((tid, gen_id));
             self.playback.playing_track_id = Some(tid);
-            self.playback.playing_row_idx = row_idx.or_else(|| {
-                self.playlist.visible_track_ids.iter().position(|&id| id == tid)
-            });
+            self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
             if cache_dir_opt.is_some()
                 && track.audio.duration_ms > 0
                 && track.audio.duration_ms <= YTDLP_CACHE_MAX_DURATION_MS
@@ -349,6 +368,9 @@ impl KassetteApp {
         self.pending_youtube_play = None;
         self.playback.abx_playback_active = false;
         self.playback.queued_next_from_queue = None;
+        if !self.playback.active_from_queue {
+            self.playback.queue_resume_row = None;
+        }
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);
@@ -360,9 +382,7 @@ impl KassetteApp {
             replay_gain_linear: rg,
         });
         self.playback.playing_track_id = Some(tid);
-        self.playback.playing_row_idx = row_idx.or_else(|| {
-            self.playlist.visible_track_ids.iter().position(|&id| id == tid)
-        });
+        self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
         self.queue_next_track();
     }
 
@@ -453,6 +473,8 @@ impl KassetteApp {
             if row_opt.is_some() {
                 self.playback.library_play_tracks.clear();
             }
+            self.playback.active_from_queue = false;
+            self.playback.queue_resume_row = None;
             self.play_track_id(tid, row_opt, false);
         }
     }

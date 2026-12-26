@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 use tracing::{debug, error, warn};
 
@@ -64,7 +65,7 @@ pub(crate) fn spawn_artwork_workers(
     db_path: PathBuf,
     db_writer: DbWriter,
     bg_tx: Sender<BgJobMsg>,
-) -> ArtworkSender {
+) -> (ArtworkSender, Vec<JoinHandle<()>>) {
     let inner = Arc::new(ArtworkQueueInner {
         state: Mutex::new(ArtworkQueueState {
             queue: VecDeque::with_capacity(64),
@@ -72,12 +73,13 @@ pub(crate) fn spawn_artwork_workers(
         }),
         cv: Condvar::new(),
     });
+    let mut joins = Vec::with_capacity(2);
     for idx in 0..2 {
         let q = Arc::clone(&inner);
         let tx = bg_tx.clone();
         let worker_db_path = db_path.clone();
         let writer = db_writer.clone();
-        if let Err(e) = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name(format!("rb-art-worker-{idx}"))
             .spawn(move || {
                 let db = match LibraryDb::open(&worker_db_path) {
@@ -148,10 +150,11 @@ pub(crate) fn spawn_artwork_workers(
                 }
             })
         {
-            error!("Failed to spawn artwork worker thread {idx}: {e}");
+            Ok(h) => joins.push(h),
+            Err(e) => error!("Failed to spawn artwork worker thread {idx}: {e}"),
         }
     }
-    ArtworkSender { inner }
+    (ArtworkSender { inner }, joins)
 }
 
 fn artwork_cache_key_str(key: &ArtworkKey) -> String {

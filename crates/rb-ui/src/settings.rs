@@ -8,9 +8,8 @@ use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
 use crate::column_spec::ColumnSpec;
 use crate::panes::{PaneKind, default_layout_tree};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
-use crate::text_tools::{
-    RunServiceEntry, TextToolPreset, default_run_services, default_text_tool_presets,
-};
+use crate::run_services::{RunServiceEntry, default_run_services};
+use crate::text_tools::{TextToolPreset, default_text_tool_presets};
 use crate::masstagger::{MasstagScript, default_masstag_scripts};
 use crate::theme::ThemeConfig;
 use crate::visualizers::{SpectrumStyle, VuMeterStyle};

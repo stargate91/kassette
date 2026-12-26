@@ -1,3 +1,5 @@
+pub use rb_core::utc_year_start_unix;
+
 use rb_core::{TagMap, Track, TrackId};
 use rb_library::{
     LibraryDb, LibraryError, PLAY_OUTCOME_PARTIAL, PLAY_OUTCOME_SKIPPED, PlayHistoryEntry,
@@ -39,30 +41,6 @@ impl InsightRange {
             Self::ThisYear => Some(utc_year_start_unix(now_unix)),
         }
     }
-}
-
-/// Computes Unix timestamp of Jan 1 00:00:00 UTC for the year containing `unix_secs`.
-pub fn utc_year_start_unix(unix_secs: i64) -> i64 {
-    let days = unix_secs.div_euclid(86_400);
-    // Howard Hinnant civil-from-days algorithm
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-
-    // Days from epoch to (year, 1, 1)
-    let y_adj = year - 1;
-    let era2 = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
-    let yoe2 = (y_adj - era2 * 400) as u64;
-    let doy2 = 306_u64; // March 1..Jan 1 offset when m = 1 -> (153*10+2)/5 = 306
-    let doe2 = yoe2 * 365 + yoe2 / 4 - yoe2 / 100 + doy2;
-    let days_jan1 = era2 * 146_097 + doe2 as i64 - 719_468;
-    days_jan1 * 86_400
 }
 
 #[derive(Debug, Clone)]

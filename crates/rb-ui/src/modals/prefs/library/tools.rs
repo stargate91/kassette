@@ -1,7 +1,7 @@
 use super::super::section::pref_section;
 use super::super::{PreferencesState, ToolsPrefActions};
 use crate::i18n::t;
-use crate::text_tools::{RunServiceEntry, default_run_services};
+use crate::run_services::{RunServiceEntry, default_run_services};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_services::tools_install::detect_external_tools;

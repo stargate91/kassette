@@ -287,7 +287,7 @@ pub(crate) enum YtdlpJobMsg {
     MetadataLoaded {
         url: String,
         result: Result<Vec<rb_services::ytdlp::YtdlpTrackEntry>, String>,
-        thumbnails: Vec<Option<Vec<u8>>>,
+        thumbnails: Vec<Option<(ColorImage, Option<[u8; 3]>)>>,
         action: crate::modals::OpenLocationAction,
         download_dir: Option<PathBuf>,
         target_playlist_idx: Option<Option<usize>>,

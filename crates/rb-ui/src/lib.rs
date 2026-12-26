@@ -37,15 +37,19 @@ mod panes;
 mod playback;
 mod playback_ops;
 mod playback_order;
+mod playback_sync;
+mod playback_youtube;
 mod player_bar;
 mod playlist_ops;
 mod playlist_state;
 mod playlist_view;
 mod remote;
+mod run_services;
 mod scheduler;
 mod settings;
 mod shortcuts;
 mod slideshow;
+mod spectrogram_palette;
 mod status_bar;
 mod tag_draft;
 mod text_tools;
@@ -179,7 +183,7 @@ pub struct KassetteApp {
     pub(crate) facets: FacetState,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) text_tool_presets: Vec<text_tools::TextToolPreset>,
-    pub(crate) run_services: Vec<text_tools::RunServiceEntry>,
+    pub(crate) run_services: Vec<run_services::RunServiceEntry>,
     pub(crate) masstag_scripts: Vec<masstagger::MasstagScript>,
     pub(crate) layout_editing_mode: bool,
     pub(crate) always_on_top: bool,
@@ -449,7 +453,7 @@ impl eframe::App for KassetteApp {
                 self.audio.metrics.state(),
             );
         }
-        shortcuts::handle_shortcuts(self, &ctx);
+        actions::handle_shortcuts(self, &ctx);
 
         let eff_artist_dir = self.effective_artist_art_folder();
         self.artist_art

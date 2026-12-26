@@ -6,7 +6,7 @@ use crate::KassetteApp;
 use crate::i18n::t;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::PaneKind;
-use crate::shortcuts::execute_shortcut_action;
+use crate::actions::execute_shortcut_action;
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::{Color32, Key, RichText, Sense, Stroke, Vec2};

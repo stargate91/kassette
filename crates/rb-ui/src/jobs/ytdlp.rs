@@ -1,6 +1,8 @@
 use super::runtime::send_bg;
 use super::{BgJobMsg, DbWriter, YtdlpJobMsg};
+use crate::color_utils::extract_dominant_accent;
 use crossbeam_channel::Sender;
+use eframe::egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_services::ytdlp::{
     YtdlpConfig, cache_ytdlp_clip_with_progress, fetch_thumbnail_bytes, fetch_ytdlp_metadata,
@@ -8,6 +10,25 @@ use rb_services::ytdlp::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use tracing::warn;
+
+fn decode_ytdlp_thumbnail(bytes: &[u8], entry_url: &str) -> Option<(ColorImage, Option<[u8; 3]>)> {
+    match image::load_from_memory(bytes) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let cimg = ColorImage::from_rgba_unmultiplied(
+                [rgba.width() as usize, rgba.height() as usize],
+                rgba.as_raw(),
+            );
+            let dom = extract_dominant_accent(&cimg);
+            Some((cimg, dom))
+        }
+        Err(e) => {
+            warn!("Failed decoding YouTube thumbnail for {entry_url}: {e}");
+            None
+        }
+    }
+}
 
 pub(crate) fn spawn_ytdlp_metadata(
     cfg: YtdlpConfig,
@@ -22,11 +43,16 @@ pub(crate) fn spawn_ytdlp_metadata(
     super::runtime::spawn_worker("rb-ytdlp-meta", tx, BgJobMsg::TrackedJobError, move |tx| {
         let _pg = progress.start(3, "YouTube", url.clone());
         let res = fetch_ytdlp_metadata(&cfg, &url);
-        let thumbs: Vec<Option<Vec<u8>>> = match &res {
+        let thumbs: Vec<Option<(ColorImage, Option<[u8; 3]>)>> = match &res {
             Ok(entries) => entries
                 .iter()
                 .take(25)
-                .map(|e| e.thumbnail_url.as_deref().and_then(fetch_thumbnail_bytes))
+                .map(|e| {
+                    e.thumbnail_url
+                        .as_deref()
+                        .and_then(fetch_thumbnail_bytes)
+                        .and_then(|bytes| decode_ytdlp_thumbnail(&bytes, &e.url))
+                })
                 .collect(),
             Err(_) => Vec::new(),
         };

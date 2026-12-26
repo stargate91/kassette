@@ -8,7 +8,8 @@ use crate::jobs::{
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::tag_draft::TagEditDraft;
-use crate::text_tools::{RunServiceEntry, TextToolPreset, execute_run_service, format_tracks_with_preset};
+use crate::run_services::{RunServiceEntry, execute_run_service};
+use crate::text_tools::{TextToolPreset, format_tracks_with_preset};
 use rb_core::{Track, TrackId};
 use rb_library::cover_art::PictureSlot;
 

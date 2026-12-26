@@ -1,9 +1,7 @@
 use crate::KassetteApp;
-use crate::jobs::{
-    LbCmd, ScrobbleCmd, send_lb_cmd, send_lb_transition, send_scrobble_cmd,
-    send_scrobble_transition,
-};
+use crate::jobs::{LbCmd, ScrobbleCmd, send_lb_cmd, send_scrobble_cmd};
 use crate::library_watcher::WatcherAction;
+use crate::playback_sync::TrackServiceSyncMode;
 use crate::tray::TrayAction;
 use eframe::egui;
 use rb_audio::{AudioCommand, AudioEvent};
@@ -331,26 +329,10 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if let Some(t) = app.catalog.apply_stream_metadata(track_id, &title)
                     && app.playback.playing_track_id == Some(track_id)
                 {
-                    if !app.playback.abx_playback_active {
-                        if let Some(done) = app.playback.play_tracker.on_stream_metadata(&t) {
-                            app.record_completed_play(done);
-                        }
-                        let tr = app.scrobble_tracker.on_stream_metadata(&t, &app.lastfm);
-                        send_scrobble_transition(app.scrobble_tx.as_ref(), tr);
-                        let lb_rules = app.lb_scrobble_rules();
-                        let lb_tr = app.lb_tracker.on_stream_metadata_rules(&t, lb_rules, false);
-                        send_lb_transition(app.lb_tx.as_ref(), lb_tr);
-                    }
-                    app.sync_discord_presence(app.active_playback_state(), 0, true);
-                    app.sync_artist_art_and_window_title(&t, Some(ctx), !app.playback.abx_playback_active);
-                    let md_title = rb_titlefmt::resolve_field("title", &t).text;
-                    let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
-                    let md_album = rb_titlefmt::resolve_field("album", &t).text;
-                    app.os_media.set_metadata(
-                        Some(&md_title),
-                        Some(&md_artist),
-                        (!md_album.is_empty()).then_some(md_album.as_str()),
-                        t.effective_duration_ms(),
+                    app.sync_track_external_services(
+                        &t,
+                        TrackServiceSyncMode::StreamMetadata,
+                        Some(ctx),
                     );
                 }
                 app.log(format!("Stream now playing: {title}"));

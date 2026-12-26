@@ -1,7 +1,6 @@
 use rb_core::Track;
 use rb_titlefmt::{TitleFormat, strip_style_sentinels};
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextToolPreset {
@@ -84,125 +83,6 @@ pub fn format_tracks_with_preset(preset: &TextToolPreset, tracks: &[Track]) -> R
     Ok(out)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunServiceEntry {
-    pub name: String,
-    pub command: String,
-    pub per_track: bool,
-}
-
-pub fn default_run_services() -> Vec<RunServiceEntry> {
-    #[cfg(target_os = "windows")]
-    let reveal_cmd = r#"explorer.exe /select,"%path%""#;
-    #[cfg(target_os = "macos")]
-    let reveal_cmd = r#"open -R "%path%""#;
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let reveal_cmd = r#"xdg-open "%directoryname%""#;
-
-    vec![RunServiceEntry {
-        name: "Open Containing Folder".into(),
-        command: reveal_cmd.into(),
-        per_track: false,
-    }]
-}
-
-/// Splits a shell-style command line into tokens, expanding any Titleformat expressions per token.
-pub fn split_and_expand_command(template: &str, track: &Track) -> Result<Vec<String>, String> {
-    let mut raw_tokens = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    for ch in template.trim().chars() {
-        match ch {
-            '"' => {
-                in_quotes = !in_quotes;
-            }
-            c if c.is_whitespace() && !in_quotes => {
-                if !cur.is_empty() {
-                    raw_tokens.push(std::mem::take(&mut cur));
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if in_quotes {
-        return Err("Unterminated quote in command template".into());
-    }
-    if !cur.is_empty() {
-        raw_tokens.push(cur);
-    }
-    if raw_tokens.is_empty() {
-        return Err("Command template is empty".into());
-    }
-
-    let mut expanded = Vec::with_capacity(raw_tokens.len());
-    for tok in raw_tokens {
-        let tf = TitleFormat::compile(&tok)
-            .map_err(|e| format!("Invalid command titleformat '{tok}': {e}"))?;
-        let val = strip_style_sentinels(&tf.evaluate(track));
-        expanded.push(val);
-    }
-    Ok(expanded)
-}
-
-pub fn execute_run_service(entry: &RunServiceEntry, tracks: &[Track]) -> Result<usize, String> {
-    if tracks.is_empty() {
-        return Ok(0);
-    }
-    let targets = if entry.per_track {
-        tracks
-    } else {
-        &tracks[..1]
-    };
-    let mut launched = 0_usize;
-    for t in targets {
-        let args = split_and_expand_command(&entry.command, t)?;
-        let prog = &args[0];
-        if prog.trim().is_empty() {
-            return Err("Empty executable in command".into());
-        }
-        Command::new(prog)
-            .args(&args[1..])
-            .spawn()
-            .map_err(|e| format!("Failed launching '{prog}': {e}"))?;
-        launched += 1;
-    }
-    Ok(launched)
-}
-
-pub(crate) fn format_thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (idx, ch) in s.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
-    out.chars().rev().collect()
-}
-
-pub(crate) fn format_utc_datetime(unix_secs: i64) -> String {
-    let secs = unix_secs.max(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let hh = rem / 3600;
-    let mm = (rem % 3600) / 60;
-    let ss = rem % 60;
-
-    // Howard Hinnant civil-from-days algorithm in UTC.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,29 +131,4 @@ mod tests {
         assert!(out.contains("[*]02. Burial - Near Dark [3:05]"));
         assert!(out.ends_with("[/list]"));
     }
-
-    #[test]
-    fn expands_quoted_command_tokens_without_splitting_spaced_paths() {
-        let track = sample_track(
-            1,
-            "01",
-            "Artist Name",
-            "Song Title",
-            "E:/My Music/01 - Song Title.flac",
-        );
-        let args = split_and_expand_command(
-            r#""C:/Program Files/Audacity/audacity.exe" "%path%" "%artist%""#,
-            &track,
-        )
-        .unwrap();
-        assert_eq!(
-            args,
-            vec![
-                "C:/Program Files/Audacity/audacity.exe",
-                "E:/My Music/01 - Song Title.flac",
-                "Artist Name",
-            ]
-        );
-    }
 }
-

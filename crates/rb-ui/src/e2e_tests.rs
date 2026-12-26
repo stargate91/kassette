@@ -1,4 +1,4 @@
-use crate::actions::{LibraryActions, PendingAction};
+use crate::actions::{LibraryActions, PendingAction, handle_shortcuts};
 use crate::album_cards::{GridEntityMode, build_track_artist_cards};
 use crate::jobs::spawn_tag_updates;
 use crate::mini_deck::toggle_mini_mode;
@@ -6,7 +6,6 @@ use crate::modals::artwork_fullscreen::ArtworkFullscreenState;
 use crate::os_drop::OsDroppedUrl;
 use crate::column_spec::{ColumnSpec, compile_columns};
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
-use crate::shortcuts::handle_shortcuts;
 use crate::tag_draft::TagEditDraft;
 use crate::theme::{ThemePreset, apply_theme};
 use crate::video_player::find_companion_clip_for_track;

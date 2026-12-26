@@ -11,7 +11,7 @@ use crate::shortcuts::ShortcutAction;
 use crate::theme::ThemeTokens;
 use crate::window_chrome::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
 use eframe::egui;
-use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track};
+use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
 
 fn shortcut_menu_button(
     ui: &mut egui::Ui,
@@ -222,105 +222,47 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
     let sel_ids = app.selected_track_ids();
     ui.add_enabled_ui(!sel_ids.is_empty(), |ui| {
         ui.menu_button(t("menu.selection"), |ui| {
-            let materialize_tracks = |app: &KassetteApp| -> Vec<Track> {
+            if ui.button(t("menu.play")).clicked() {
+                ui.close();
+                if let Some(&first_row) = app.playlist.selected_rows.iter().next() {
+                    pending.playlist.play_row = Some(first_row);
+                }
+            }
+            crate::actions::draw_selection_queue_items(
+                ui,
+                app,
+                &mut pending.queue,
+                &sel_ids,
+                false,
+            );
+            ui.separator();
+            crate::actions::draw_selection_batch_tools(
+                ui,
+                app,
+                &mut pending.tools,
+                &sel_ids,
+                true,
+            );
+            crate::actions::draw_selection_rg_verify_bpm(
+                ui,
+                app,
+                &mut pending.tools,
+                &sel_ids,
+                false,
+            );
+            crate::actions::draw_selection_spectrogram_and_compare(
+                ui,
+                app,
+                &mut pending.tools,
+                &sel_ids,
+                false,
+            );
+            crate::actions::draw_text_and_run_submenus(ui, app, &mut pending.tools, || {
                 sel_ids
                     .iter()
                     .filter_map(|id| app.get_track(*id).cloned())
                     .collect()
-            };
-            if ui.button(t("menu.play")).clicked() {
-                ui.close();
-                if let Some(&first_row) = app.playlist.selected_rows.iter().next() {
-                    app.play_visible_row(first_row);
-                }
-            }
-            if ui.button(t("ctx_menu.add_to_queue")).clicked() {
-                ui.close();
-                pending.queue.queue_add = Some((sel_ids.clone(), false));
-            }
-            if ui.button(t("ctx_menu.queue_next")).clicked() {
-                ui.close();
-                pending.queue.queue_add = Some((sel_ids.clone(), true));
-            }
-            ui.separator();
-            if ui.button(t("ctx_menu.file_ops")).clicked() {
-                ui.close();
-                pending.tools.open_file_ops = Some(materialize_tracks(app));
-            }
-            if ui.button(t("ctx_menu.masstagger")).clicked() {
-                ui.close();
-                pending.tools.open_masstagger = Some(materialize_tracks(app));
-            }
-            if ui.button(t("library.discogs_lookup")).clicked() {
-                ui.close();
-                pending.tools.open_discogs = Some(materialize_tracks(app));
-            }
-            if ui.button(t("ctx_menu.convert")).clicked() {
-                ui.close();
-                pending.tools.open_converter = Some(materialize_tracks(app));
-            }
-            if ui.button(t("ctx_menu.scan_rg_track")).clicked() {
-                ui.close();
-                pending.tools.scan_rg_tracks.extend(materialize_tracks(app));
-            }
-            if sel_ids.len() >= 2 && ui.button(t("library.scan_rg_album")).clicked() {
-                ui.close();
-                pending.tools.scan_album_rg_tracks = Some(materialize_tracks(app));
-            }
-            if ui.button(t("ctx_menu.verify_integrity")).clicked() {
-                ui.close();
-                let tracks = materialize_tracks(app);
-                let label = if tracks.len() == 1 {
-                    tracks[0]
-                        .tags
-                        .get_first("TITLE")
-                        .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
-                        .to_string()
-                } else {
-                    let count_s = tracks.len().to_string();
-                    tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
-                };
-                pending.tools.verify_tracks = Some((label, tracks, false));
-            }
-            if ui.button(t("ctx_menu.verify_transcodes")).clicked() {
-                ui.close();
-                let tracks = materialize_tracks(app);
-                let label = if tracks.len() == 1 {
-                    tracks[0]
-                        .tags
-                        .get_first("TITLE")
-                        .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
-                        .to_string()
-                } else {
-                    let count_s = tracks.len().to_string();
-                    tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
-                };
-                pending.tools.verify_tracks = Some((label, tracks, true));
-            }
-            if sel_ids.len() == 1
-                && let Some(single) = materialize_tracks(app).into_iter().next()
-                && !single.is_stream()
-                && ui.button(t("ctx_menu.spectrogram")).clicked()
-            {
-                ui.close();
-                pending.tools.open_spectrogram = Some(single);
-            }
-            if sel_ids.len() == 2 && ui.button(t("ctx_menu.bit_compare")).clicked() {
-                ui.close();
-                let tracks = materialize_tracks(app);
-                if tracks.len() == 2 {
-                    pending.tools.bit_compare_tracks = Some((tracks[0].clone(), tracks[1].clone()));
-                }
-            }
-            crate::panes::playlist::draw_bpm_scan_submenu(ui, &mut pending.tools, || {
-                materialize_tracks(app)
             });
-            crate::panes::playlist::draw_text_and_run_submenus(
-                ui,
-                app,
-                &mut pending.tools,
-                || materialize_tracks(app),
-            );
             ui.separator();
             if shortcut_menu_button_enabled(
                 ui,
@@ -332,7 +274,7 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
             .clicked()
             {
                 ui.close();
-                app.remove_selected_from_playlist();
+                pending.playlist.remove_selected = true;
             }
             if shortcut_menu_button(ui, app, ShortcutAction::EditTags, "menu.properties").clicked()
             {

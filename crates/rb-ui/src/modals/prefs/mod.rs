@@ -18,7 +18,7 @@ use crate::lastfm_ui::LastfmUiStatus;
 use crate::playback::PlaybackController;
 use crate::remote::RemoteRuntime;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
-use crate::text_tools::RunServiceEntry;
+use crate::run_services::RunServiceEntry;
 use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
 use eframe::egui;
 use rb_audio::dsp::{CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig};
@@ -894,7 +894,7 @@ mod tests {
         let mut acoustid_cfg = AcoustIdConfig::default();
         let mut discogs_cfg = DiscogsConfig::default();
         let mut ytdlp_cfg = YtdlpConfig::default();
-        let mut run_services = crate::text_tools::default_run_services();
+        let mut run_services = crate::run_services::default_run_services();
         let yt_cache = std::env::temp_dir();
         let tokens = ThemeTokens::from_config(&theme, None);
 
@@ -985,7 +985,7 @@ mod tests {
         let mut acoustid_cfg = AcoustIdConfig::default();
         let mut discogs_cfg = DiscogsConfig::default();
         let mut ytdlp_cfg = YtdlpConfig::default();
-        let mut run_services = crate::text_tools::default_run_services();
+        let mut run_services = crate::run_services::default_run_services();
         let yt_cache = std::env::temp_dir();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {

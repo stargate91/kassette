@@ -1,4 +1,4 @@
-use crate::color_utils::{
+use crate::spectrogram_palette::{
     SpectrogramPalette, rasterize_palette_scale_rgba, rasterize_spectrogram_rgba,
 };
 use crate::file_dialogs::spawn_save_spectrogram_png;

@@ -19,32 +19,18 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
             match result {
                 Ok(entries) => {
                     let mut tids = Vec::with_capacity(entries.len());
-                    for (idx, entry) in entries.iter().enumerate() {
+                    let mut thumbs_iter = thumbnails.into_iter();
+                    for entry in &entries {
+                        let thumb_opt = thumbs_iter.next().flatten();
                         match app.upsert_ytdlp_entry(entry) {
                             Ok(tid) => {
-                                if let Some(Some(bytes)) = thumbnails.get(idx) {
-                                    match image::load_from_memory(bytes) {
-                                        Ok(img) => {
-                                            let rgba = img.to_rgba8();
-                                            let cimg = egui::ColorImage::from_rgba_unmultiplied(
-                                                [rgba.width() as usize, rgba.height() as usize],
-                                                rgba.as_raw(),
-                                            );
-                                            let dom = crate::color_utils::extract_dominant_accent(&cimg);
-                                            let key = std::sync::Arc::new(
-                                                crate::artwork_cache::ArtworkKey::Track(tid),
-                                            );
-                                            let mut cache = app.artwork_cache.borrow_mut();
-                                            cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
-                                            cache.on_full_loaded(ctx, tid, Some(cimg));
-                                        }
-                                        Err(e) => {
-                                            warn!(
-                                                "Failed decoding YouTube thumbnail for {}: {e}",
-                                                entry.url
-                                            );
-                                        }
-                                    }
+                                if let Some((cimg, dom)) = thumb_opt {
+                                    let key = std::sync::Arc::new(
+                                        crate::artwork_cache::ArtworkKey::Track(tid),
+                                    );
+                                    let mut cache = app.artwork_cache.borrow_mut();
+                                    cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
+                                    cache.on_full_loaded(ctx, tid, Some(cimg));
                                 }
                                 tids.push(tid);
                             }
@@ -53,31 +39,11 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                             }
                         }
                     }
-                    let insert_tids = |app: &mut KassetteApp, tids: &[TrackId]| {
-                        match target_playlist_idx {
-                            Some(Some(pl_idx)) => {
-                                app.insert_tracks_to_playlist_idx_at(
-                                    pl_idx,
-                                    tids.to_vec(),
-                                    insert_at,
-                                    false,
-                                );
-                            }
-                            Some(None) => {
-                                let name = app.playlist.next_default_playlist_name();
-                                app.create_playlist_with_tracks(name, tids.to_vec());
-                            }
-                            None => {
-                                app.insert_track_ids_into_manual_playlist(tids, "YouTube Clips");
-                                app.rebuild_visible_rows();
-                            }
-                        }
-                    };
                     if action.is_download() {
                         let add_to_playlist =
                             action != crate::modals::OpenLocationAction::DownloadAndPlay;
                         if add_to_playlist {
-                            insert_tids(app, &tids);
+                            insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
                         }
                         if let Some(dest_dir) =
                             download_dir.or_else(|| app.ytdlp.effective_download_dir())
@@ -123,7 +89,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                             app.log("Download skipped: no Download Folder configured.");
                         }
                     } else {
-                        insert_tids(app, &tids);
+                        insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
                         app.log(format!("Added {} YouTube item(s) to playlist.", tids.len()));
                         if action.wants_play() && let Some(&first_tid) = tids.first() {
                             app.play_track_id(first_tid, None, true);
@@ -261,6 +227,27 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                     app.log("Could not start YouTube playback because saving the clip failed.");
                 }
             }
+        }
+    }
+}
+
+fn insert_ytdlp_track_ids(
+    app: &mut KassetteApp,
+    tids: &[TrackId],
+    target_playlist_idx: Option<Option<usize>>,
+    insert_at: Option<usize>,
+) {
+    match target_playlist_idx {
+        Some(Some(pl_idx)) => {
+            app.insert_tracks_to_playlist_idx_at(pl_idx, tids.to_vec(), insert_at, false);
+        }
+        Some(None) => {
+            let name = app.playlist.next_default_playlist_name();
+            app.create_playlist_with_tracks(name, tids.to_vec());
+        }
+        None => {
+            app.insert_track_ids_into_manual_playlist(tids, "YouTube Clips");
+            app.rebuild_visible_rows();
         }
     }
 }

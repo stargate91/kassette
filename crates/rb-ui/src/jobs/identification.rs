@@ -6,7 +6,8 @@ use rb_library::{LibraryDb, LibraryError, TrackEntityLink};
 use rb_services::acoustid::{self, AcoustIdConfig};
 use rb_services::discogs::{self, DiscogsConfig, DiscogsReleaseDetail};
 use rb_services::identification::{
-    IdentificationStore, apply_discogs_release_with_store, apply_musicbrainz_release_with_store,
+    AcoustIdStore, DiscogsIdentificationStore, MbIdentificationStore,
+    apply_discogs_release_with_store, apply_musicbrainz_release_with_store,
     identify_tracks_acoustid_with_store,
 };
 use rb_services::musicbrainz::{self, MbReleaseCandidate};
@@ -19,7 +20,14 @@ struct FifoIdentStore {
     writer: DbWriter,
 }
 
-impl IdentificationStore for FifoIdentStore {
+impl DiscogsIdentificationStore for FifoIdentStore {
+    fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError> {
+        let cloned = track.clone();
+        self.writer.exec_sync(move |db| db.upsert_single_track(&cloned))
+    }
+}
+
+impl MbIdentificationStore for FifoIdentStore {
     fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError> {
         let cloned = track.clone();
         self.writer.exec_sync(move |db| db.upsert_single_track(&cloned))
@@ -33,7 +41,9 @@ impl IdentificationStore for FifoIdentStore {
         self.writer
             .exec_sync(move |db| db.upsert_track_entity_links_batch(&owned))
     }
+}
 
+impl AcoustIdStore for FifoIdentStore {
     fn load_linked_track_ids(&self) -> Result<HashSet<TrackId>, LibraryError> {
         self.read_db.load_linked_track_ids()
     }

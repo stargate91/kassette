@@ -4,12 +4,11 @@ use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
-use crate::text_tools::{format_thousands, format_utc_datetime};
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use rb_core::{Track, TrackId, format_duration_ms};
+use rb_core::{Track, TrackId, format_duration_ms, format_thousands, format_utc_datetime};
 
 pub(super) fn draw_table_header(
     ui: &mut egui::Ui,

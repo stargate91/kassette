@@ -23,10 +23,13 @@ pub enum ShortcutAction {
     ToggleMute,
     CommandPalette,
     EditTags,
+    AddFiles,
+    OpenUrl,
+    ExportPlaylist,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::PlayPause,
         Self::PlaySelected,
         Self::NextTrack,
@@ -36,7 +39,10 @@ impl ShortcutAction {
         Self::JumpToPlaying,
         Self::FocusSearch,
         Self::CommandPalette,
+        Self::AddFiles,
+        Self::OpenUrl,
         Self::NewPlaylist,
+        Self::ExportPlaylist,
         Self::OpenPrefs,
         Self::SelectAll,
         Self::RemoveSelected,
@@ -65,6 +71,9 @@ impl ShortcutAction {
             Self::ToggleMute => crate::i18n::t("shortcuts.toggle_mute"),
             Self::CommandPalette => crate::i18n::t("shortcuts.command_palette"),
             Self::EditTags => crate::i18n::t("shortcuts.edit_tags"),
+            Self::AddFiles => crate::i18n::t("shortcuts.add_files"),
+            Self::OpenUrl => crate::i18n::t("shortcuts.open_url"),
+            Self::ExportPlaylist => crate::i18n::t("shortcuts.export_playlist"),
         }
     }
 
@@ -142,6 +151,9 @@ pub fn default_shortcuts() -> BTreeMap<ShortcutAction, ShortcutCombo> {
         (ShortcutAction::ToggleMute, ShortcutCombo::new(false, false, false, Key::M)),
         (ShortcutAction::CommandPalette, ShortcutCombo::new(true, false, false, Key::K)),
         (ShortcutAction::EditTags, ShortcutCombo::new(false, true, false, Key::Enter)),
+        (ShortcutAction::AddFiles, ShortcutCombo::new(true, false, false, Key::O)),
+        (ShortcutAction::OpenUrl, ShortcutCombo::new(true, false, false, Key::U)),
+        (ShortcutAction::ExportPlaylist, ShortcutCombo::new(true, false, false, Key::S)),
     ])
 }
 
@@ -387,6 +399,13 @@ pub(crate) fn execute_shortcut_action(app: &mut KassetteApp, act: ShortcutAction
         }
         ShortcutAction::RemoveSelected => app.remove_selected_from_playlist(),
         ShortcutAction::EditTags => app.open_properties_modal(None),
+        ShortcutAction::AddFiles => crate::file_dialogs::spawn_pick_files(
+            crate::file_dialogs::FileDialogTarget::ImportAudioFiles,
+            None,
+            app.bg_tx.clone(),
+        ),
+        ShortcutAction::OpenUrl => app.modals.open_location.open = true,
+        ShortcutAction::ExportPlaylist => app.spawn_export_active_playlist_dialog(),
     }
 }
 

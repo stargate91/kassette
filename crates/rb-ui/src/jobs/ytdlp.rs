@@ -15,6 +15,7 @@ pub(crate) fn spawn_ytdlp_metadata(
     action: crate::modals::OpenLocationAction,
     download_dir: Option<PathBuf>,
     target_playlist_idx: Option<Option<usize>>,
+    insert_at: Option<usize>,
     progress: Arc<super::TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
@@ -38,6 +39,7 @@ pub(crate) fn spawn_ytdlp_metadata(
                 action,
                 download_dir,
                 target_playlist_idx,
+                insert_at,
             },
         );
     });

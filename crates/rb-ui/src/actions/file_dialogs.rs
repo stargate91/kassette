@@ -12,7 +12,9 @@ pub(crate) fn apply_file_dialog_paths(
     paths: Vec<PathBuf>,
 ) {
     match target {
-        FileDialogTarget::ImportAudioFiles => app.import_files(paths),
+        FileDialogTarget::ImportAudioFiles | FileDialogTarget::ImportFolder => {
+            app.import_files(paths)
+        }
         FileDialogTarget::AddLibraryRoot => {
             if let Some(dir) = paths.into_iter().next() {
                 app.trigger_rescan(vec![dir]);

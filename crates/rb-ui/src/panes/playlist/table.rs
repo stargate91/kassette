@@ -23,6 +23,10 @@ pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) last_eval_row: Option<(TrackId, Arc<Vec<Vec<StyledSpan>>>)>,
     pub(super) col0_buf: String,
     pub(super) header_dividers: Vec<(usize, f32, egui::Rangef)>,
+    pub(super) external_drop_pos: Option<Pos2>,
+    pub(super) hover_drop_insert: Option<(usize, f32)>,
+    pub(super) header_bottom_y: Option<f32>,
+    pub(super) last_row_bottom: Option<(usize, f32)>,
 }
 
 impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
@@ -55,6 +59,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         };
         let drag_right = (rect.right() - edge_pad).max(rect.center().x);
         if !ui.is_sizing_pass() {
+            self.header_bottom_y = Some(rect.bottom());
             let clip = ui.clip_rect();
             if rect.right() >= clip.left() - 0.5 && rect.right() <= clip.right() + 0.5 {
                 self.header_dividers
@@ -133,6 +138,52 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
 
     fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &CellInfo) {
         let display_nr = cell.row_nr as usize;
+        if !ui.is_sizing_pass() {
+            let row_rect = ui.max_rect();
+            let row_insert = if self.grouped {
+                match self.app.playlist.display_rows.get(display_nr) {
+                    Some(PlaylistDisplayRow::GroupHeader {
+                        track_rows,
+                        collapsed,
+                        ..
+                    }) => Some((
+                        track_rows.start,
+                        if *collapsed {
+                            track_rows.end
+                        } else {
+                            track_rows.start
+                        },
+                        track_rows.end,
+                    )),
+                    Some(PlaylistDisplayRow::TrackRow(r)) => Some((*r, *r + 1, *r + 1)),
+                    None => None,
+                }
+            } else if display_nr < self.app.playlist.visible_track_ids.len() {
+                Some((display_nr, display_nr + 1, display_nr + 1))
+            } else {
+                None
+            };
+            if let Some((before_idx, after_idx, end_idx)) = row_insert {
+                let replace_bottom = self
+                    .last_row_bottom
+                    .is_none_or(|(_, y)| row_rect.bottom() >= y);
+                if replace_bottom {
+                    self.last_row_bottom = Some((end_idx, row_rect.bottom()));
+                }
+                if self.hover_drop_insert.is_none()
+                    && let Some(pos) = self.external_drop_pos
+                    && (self.table_x_range.0..=self.table_x_range.1).contains(&pos.x)
+                    && (row_rect.top()..=row_rect.bottom()).contains(&pos.y)
+                {
+                    let (insert_vis_idx, line_y) = if pos.y < row_rect.center().y {
+                        (before_idx, row_rect.top() + 1.0)
+                    } else {
+                        (after_idx, row_rect.bottom() - 1.0)
+                    };
+                    self.hover_drop_insert = Some((insert_vis_idx, line_y));
+                }
+            }
+        }
         let row_idx = if self.grouped {
             match self.app.playlist.display_rows.get(display_nr) {
                 Some(header @ PlaylistDisplayRow::GroupHeader { .. }) => {

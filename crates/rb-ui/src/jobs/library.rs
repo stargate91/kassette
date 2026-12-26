@@ -108,6 +108,7 @@ pub(crate) fn spawn_import_paths(
     playlist_files: Vec<PathBuf>,
     media_paths: Vec<PathBuf>,
     target_playlist_idx: Option<usize>,
+    insert_at: Option<usize>,
     auto_play_first: bool,
     progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
@@ -258,6 +259,7 @@ pub(crate) fn spawn_import_paths(
                 tx,
                 LibraryJobMsg::ImportPathsDone {
                     target_playlist_idx,
+                    insert_at,
                     tracks: Vec::new(),
                     added_ids: Vec::new(),
                     label,
@@ -291,6 +293,7 @@ pub(crate) fn spawn_import_paths(
                             tx,
                             LibraryJobMsg::ImportPathsDone {
                                 target_playlist_idx,
+                                insert_at,
                                 tracks,
                                 added_ids,
                                 label,

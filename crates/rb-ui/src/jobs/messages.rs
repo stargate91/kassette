@@ -25,6 +25,7 @@ pub(crate) enum LibraryJobMsg {
     },
     ImportPathsDone {
         target_playlist_idx: Option<usize>,
+        insert_at: Option<usize>,
         tracks: Vec<Track>,
         added_ids: Vec<TrackId>,
         label: String,
@@ -236,6 +237,7 @@ pub(crate) enum YtdlpJobMsg {
         action: crate::modals::OpenLocationAction,
         download_dir: Option<PathBuf>,
         target_playlist_idx: Option<Option<usize>>,
+        insert_at: Option<usize>,
     },
     StreamsResolved {
         track_id: TrackId,

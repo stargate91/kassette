@@ -132,21 +132,23 @@ impl KassetteApp {
         } else {
             None
         };
-        self.import_files_to_playlist_inner(paths, target, auto_play_first);
+        self.import_files_to_playlist_inner(paths, target, None, auto_play_first);
     }
 
-    pub(crate) fn import_files_to_playlist(
+    pub(crate) fn import_files_to_playlist_at(
         &mut self,
         paths: Vec<PathBuf>,
         target_playlist_idx: Option<usize>,
+        insert_at: Option<usize>,
     ) {
-        self.import_files_to_playlist_inner(paths, target_playlist_idx, false);
+        self.import_files_to_playlist_inner(paths, target_playlist_idx, insert_at, false);
     }
 
     fn import_files_to_playlist_inner(
         &mut self,
         paths: Vec<PathBuf>,
         target_playlist_idx: Option<usize>,
+        insert_at: Option<usize>,
         auto_play_first: bool,
     ) {
         let mut playlist_files = Vec::new();
@@ -179,7 +181,7 @@ impl KassetteApp {
                 .or_else(|| p.file_name())
                 .and_then(|s| s.to_str())
                 .unwrap_or("Imported Files");
-            self.apply_imported_track_ids(vec![tid], target_playlist_idx, label);
+            self.apply_imported_track_ids_at(vec![tid], target_playlist_idx, insert_at, label);
             if auto_play_first && !self.playlist.visible_track_ids.is_empty() {
                 self.play_visible_row(0);
             }
@@ -203,6 +205,7 @@ impl KassetteApp {
                 playlist_files,
                 media_paths,
                 target_playlist_idx,
+                insert_at,
                 auto_play_first,
                 std::sync::Arc::clone(&self.job_progress),
                 self.bg_tx.clone(),
@@ -212,10 +215,11 @@ impl KassetteApp {
         }
     }
 
-    pub(crate) fn apply_imported_track_ids(
+    pub(crate) fn apply_imported_track_ids_at(
         &mut self,
         added_ids: Vec<TrackId>,
         target_playlist_idx: Option<usize>,
+        insert_at: Option<usize>,
         fallback_name: &str,
     ) {
         if added_ids.is_empty() {
@@ -224,7 +228,7 @@ impl KassetteApp {
 
         match target_playlist_idx {
             Some(idx) => {
-                self.add_tracks_to_playlist_idx(idx, added_ids, false);
+                self.insert_tracks_to_playlist_idx_at(idx, added_ids, insert_at, false);
             }
             None => {
                 let count = added_ids.len();
@@ -261,6 +265,15 @@ impl KassetteApp {
         urls: Vec<crate::os_drop::OsDroppedUrl>,
         target_playlist_idx: Option<Option<usize>>,
     ) {
+        self.import_dropped_urls_at(urls, target_playlist_idx, None);
+    }
+
+    pub(crate) fn import_dropped_urls_at(
+        &mut self,
+        urls: Vec<crate::os_drop::OsDroppedUrl>,
+        target_playlist_idx: Option<Option<usize>>,
+        insert_at: Option<usize>,
+    ) {
         let mut seen_urls = std::collections::HashSet::with_capacity(urls.len());
         let mut seen_tids = std::collections::HashSet::with_capacity(urls.len());
         let mut stream_tids = Vec::new();
@@ -270,11 +283,12 @@ impl KassetteApp {
                 continue;
             }
             if rb_services::ytdlp::is_youtube_url(trimmed) {
-                self.add_youtube_url_to_playlist(
+                self.add_youtube_url_to_playlist_at(
                     trimmed,
                     crate::modals::OpenLocationAction::Add,
                     None,
                     target_playlist_idx,
+                    insert_at,
                 );
             } else if let Some(tid) =
                 self.upsert_imported_track(Path::new(trimmed), item.title.as_deref())
@@ -287,7 +301,7 @@ impl KassetteApp {
             let count = stream_tids.len();
             match target_playlist_idx {
                 Some(Some(pl_idx)) => {
-                    self.add_tracks_to_playlist_idx(pl_idx, stream_tids, false);
+                    self.insert_tracks_to_playlist_idx_at(pl_idx, stream_tids, insert_at, false);
                 }
                 Some(None) => {
                     let name = self.playlist.next_default_playlist_name();
@@ -345,6 +359,17 @@ impl KassetteApp {
         download_dir: Option<PathBuf>,
         target_playlist_idx: Option<Option<usize>>,
     ) {
+        self.add_youtube_url_to_playlist_at(url, action, download_dir, target_playlist_idx, None);
+    }
+
+    pub(crate) fn add_youtube_url_to_playlist_at(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
+        insert_at: Option<usize>,
+    ) {
         self.active_bg_jobs += 1;
         self.log(format!("Looking up YouTube metadata for {url}..."));
         spawn_ytdlp_metadata(
@@ -353,6 +378,7 @@ impl KassetteApp {
             action,
             download_dir,
             target_playlist_idx,
+            insert_at,
             std::sync::Arc::clone(&self.job_progress),
             self.bg_tx.clone(),
         );

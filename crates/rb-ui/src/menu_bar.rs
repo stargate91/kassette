@@ -1,13 +1,36 @@
 use crate::KassetteApp;
-use crate::file_dialogs::{FileDialogTarget, spawn_export_playlist, spawn_pick_files};
+use crate::file_dialogs::{FileDialogTarget, spawn_pick_files, spawn_pick_folder};
 use crate::i18n::{playback_order_label, t, tf};
 use crate::mini_deck::toggle_mini_mode;
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
-use crate::shortcuts::{ShortcutAction, ShortcutCombo};
+use crate::shortcuts::ShortcutAction;
 use crate::theme::ThemeTokens;
 use crate::window_chrome::{draw_brand_badge, draw_titlebar_drag_strip, draw_window_controls};
 use eframe::egui;
-use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode, Track};
+use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
+
+fn shortcut_menu_button(
+    ui: &mut egui::Ui,
+    app: &KassetteApp,
+    act: ShortcutAction,
+    label_key: &str,
+) -> egui::Response {
+    shortcut_menu_button_enabled(ui, app, true, act, label_key)
+}
+
+fn shortcut_menu_button_enabled(
+    ui: &mut egui::Ui,
+    app: &KassetteApp,
+    enabled: bool,
+    act: ShortcutAction,
+    label_key: &str,
+) -> egui::Response {
+    let mut btn = egui::Button::new(t(label_key));
+    if let Some(combo) = app.shortcuts.get(&act) {
+        btn = btn.shortcut_text(combo.display());
+    }
+    ui.add_enabled(enabled, btn)
+}
 
 pub(crate) fn draw_custom_titlebar(
     app: &mut KassetteApp,
@@ -37,7 +60,10 @@ pub(crate) fn draw_custom_titlebar(
                 ui.horizontal(|ui| {
                     ui.visuals_mut().button_frame = false;
                     ui.menu_button(t("menu.file"), |ui| {
-                        if ui.button(t("menu.open_audio_files")).clicked() {
+                        ui.set_min_width(250.0);
+                        if shortcut_menu_button(ui, app, ShortcutAction::AddFiles, "menu.add_files")
+                            .clicked()
+                        {
                             ui.close();
                             spawn_pick_files(
                                 FileDialogTarget::ImportAudioFiles,
@@ -45,7 +71,13 @@ pub(crate) fn draw_custom_titlebar(
                                 app.bg_tx.clone(),
                             );
                         }
-                        if ui.button(t("menu.open_url")).clicked() {
+                        if ui.button(t("menu.add_folder")).clicked() {
+                            ui.close();
+                            spawn_pick_folder(FileDialogTarget::ImportFolder, app.bg_tx.clone());
+                        }
+                        if shortcut_menu_button(ui, app, ShortcutAction::OpenUrl, "menu.open_url")
+                            .clicked()
+                        {
                             ui.close();
                             app.modals.open_location.open = true;
                         }
@@ -54,7 +86,14 @@ pub(crate) fn draw_custom_titlebar(
                             app.trigger_rescan(Vec::new());
                         }
                         ui.separator();
-                        if ui.button(t("menu.new_playlist")).clicked() {
+                        if shortcut_menu_button(
+                            ui,
+                            app,
+                            ShortcutAction::NewPlaylist,
+                            "menu.new_playlist",
+                        )
+                        .clicked()
+                        {
                             ui.close();
                             app.create_manual_playlist();
                         }
@@ -73,41 +112,46 @@ pub(crate) fn draw_custom_titlebar(
                                 app.bg_tx.clone(),
                             );
                         }
-                        if ui.button(t("menu.export_active_playlist")).clicked() {
+                        if shortcut_menu_button(
+                            ui,
+                            app,
+                            ShortcutAction::ExportPlaylist,
+                            "menu.export_active_playlist",
+                        )
+                        .clicked()
+                        {
                             ui.close();
-                            let raw_name = app
-                                .playlist
-                                .active_playlist()
-                                .map(|p| p.name.clone())
-                                .unwrap_or_else(|| "playlist".into());
-                            let visible: Vec<Track> = app
-                                .playlist
-                                .visible_track_ids
-                                .iter()
-                                .filter_map(|tid| app.get_track(*tid).cloned())
-                                .collect();
-                            spawn_export_playlist(raw_name, visible, app.bg_tx.clone());
+                            app.spawn_export_active_playlist_dialog();
                         }
                         ui.separator();
                         let has_sel = !app.selected_track_ids().is_empty();
-                        let props_hint = app
-                            .shortcuts
-                            .get(&ShortcutAction::EditTags)
-                            .map(ShortcutCombo::display)
-                            .unwrap_or_else(|| "Alt+Enter".into());
-                        if ui
-                            .add_enabled(
-                                has_sel,
-                                egui::Button::new(tf("menu.properties_hint", &[("hint", &props_hint)])),
-                            )
-                            .clicked()
+                        if shortcut_menu_button_enabled(
+                            ui,
+                            app,
+                            has_sel,
+                            ShortcutAction::EditTags,
+                            "menu.properties",
+                        )
+                        .clicked()
                         {
                             ui.close();
                             app.open_properties_modal(None);
                         }
-                        if ui.button(t("menu.preferences")).clicked() {
+                        if shortcut_menu_button(
+                            ui,
+                            app,
+                            ShortcutAction::OpenPrefs,
+                            "menu.preferences",
+                        )
+                        .clicked()
+                        {
                             ui.close();
                             app.modals.prefs.open = true;
+                        }
+                        ui.separator();
+                        if ui.button(t("menu.exit")).clicked() {
+                            ui.close();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
 
@@ -168,6 +212,7 @@ pub(crate) fn draw_custom_titlebar(
                     });
 
                     ui.menu_button(t("menu.view"), |ui| {
+                        ui.set_min_width(220.0);
                         ui.checkbox(&mut app.layout_editing_mode, t("menu.layout_editing_mode"));
                         ui.menu_button(t("menu.panels"), |ui| {
                             let pane_total = pane_count_in_tree(&app.tree);
@@ -200,17 +245,14 @@ pub(crate) fn draw_custom_titlebar(
                                 }
                             }
                         });
-                        let jump_hint = app
-                            .shortcuts
-                            .get(&ShortcutAction::JumpToPlaying)
-                            .map(ShortcutCombo::display)
-                            .unwrap_or_default();
-                        let jump_lbl = if jump_hint.is_empty() {
-                            t("menu.jump_to_playing").to_string()
-                        } else {
-                            tf("menu.jump_to_playing_hint", &[("hint", &jump_hint)])
-                        };
-                        if ui.button(jump_lbl).clicked() {
+                        if shortcut_menu_button(
+                            ui,
+                            app,
+                            ShortcutAction::JumpToPlaying,
+                            "menu.jump_to_playing",
+                        )
+                        .clicked()
+                        {
                             if let Some(row) = app.playback.playing_row_idx {
                                 app.select_single_row(row);
                                 app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
@@ -231,17 +273,14 @@ pub(crate) fn draw_custom_titlebar(
                             ui.close();
                         }
                         ui.separator();
-                        let pal_hint = app
-                            .shortcuts
-                            .get(&ShortcutAction::CommandPalette)
-                            .map(ShortcutCombo::display)
-                            .unwrap_or_default();
-                        let pal_lbl = if pal_hint.is_empty() {
-                            t("menu.command_palette").to_string()
-                        } else {
-                            tf("menu.command_palette_hint", &[("hint", &pal_hint)])
-                        };
-                        if ui.button(pal_lbl).clicked() {
+                        if shortcut_menu_button(
+                            ui,
+                            app,
+                            ShortcutAction::CommandPalette,
+                            "menu.command_palette",
+                        )
+                        .clicked()
+                        {
                             app.modals.command_palette.toggle();
                             ui.close();
                         }

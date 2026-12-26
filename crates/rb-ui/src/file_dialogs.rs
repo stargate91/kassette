@@ -33,6 +33,7 @@ pub(crate) fn open_dir_in_os(dir: &Path) -> std::io::Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileDialogTarget {
     ImportAudioFiles,
+    ImportFolder,
     AddLibraryRoot,
     FileOpsTargetDir,
     ConverterOutputDir,

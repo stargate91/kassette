@@ -13,6 +13,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
             action,
             download_dir,
             target_playlist_idx,
+            insert_at,
         } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             match result {
@@ -55,7 +56,12 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                     let insert_tids = |app: &mut KassetteApp, tids: &[TrackId]| {
                         match target_playlist_idx {
                             Some(Some(pl_idx)) => {
-                                app.add_tracks_to_playlist_idx(pl_idx, tids.to_vec(), false);
+                                app.insert_tracks_to_playlist_idx_at(
+                                    pl_idx,
+                                    tids.to_vec(),
+                                    insert_at,
+                                    false,
+                                );
                             }
                             Some(None) => {
                                 let name = app.playlist.next_default_playlist_name();

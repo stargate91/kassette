@@ -195,7 +195,11 @@ pub(super) fn draw_track_context_menu(
     } else {
         t("ctx_menu.edit_tags_single").to_string()
     };
-    if ui.button(edit_tags_lbl).clicked() {
+    let mut edit_tags_btn = egui::Button::new(edit_tags_lbl);
+    if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::EditTags) {
+        edit_tags_btn = edit_tags_btn.shortcut_text(combo.display());
+    }
+    if ui.add(edit_tags_btn).clicked() {
         let rows_override = if app.playlist.selected_rows.contains(&row_idx) {
             None
         } else {
@@ -270,14 +274,20 @@ pub(super) fn draw_track_context_menu(
     }
     ui.separator();
     if ui
-        .add_enabled(can_reorder, egui::Button::new(t("ctx_menu.move_up")))
+        .add_enabled(
+            can_reorder,
+            egui::Button::new(t("ctx_menu.move_up")).shortcut_text("Alt+Up"),
+        )
         .clicked()
     {
         action.playlist.move_row_delta = -1;
         ui.close();
     }
     if ui
-        .add_enabled(can_reorder, egui::Button::new(t("ctx_menu.move_down")))
+        .add_enabled(
+            can_reorder,
+            egui::Button::new(t("ctx_menu.move_down")).shortcut_text("Alt+Down"),
+        )
         .clicked()
     {
         action.playlist.move_row_delta = 1;

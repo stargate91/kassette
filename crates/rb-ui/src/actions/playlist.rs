@@ -33,6 +33,7 @@ pub(crate) struct PlaylistActions {
     pub(crate) drop_tracks_to_playlist: Option<(Option<usize>, Vec<rb_core::TrackId>)>,
     pub(crate) drop_os_paths_to_playlist: Option<(Option<usize>, Vec<PathBuf>)>,
     pub(crate) drop_os_urls_to_playlist: Option<(Option<usize>, Vec<crate::os_drop::OsDroppedUrl>)>,
+    pub(crate) drop_insert_at: Option<usize>,
     pub(crate) set_dragging_row: Option<Option<usize>>,
     pub(crate) drag_drop_reorder: Option<(usize, usize)>,
     pub(crate) remove_selected: bool,
@@ -201,13 +202,14 @@ impl PlaylistActions {
             app.modals.autoplaylist.query = q.clone();
             app.modals.autoplaylist.open = true;
         }
+        let insert_at = self.drop_insert_at;
         if let Some((target_pl, ids)) = self.drop_tracks_to_playlist
             && !ids.is_empty()
         {
             let count = ids.len();
             match target_pl {
                 Some(pl_idx) => {
-                    if !app.add_tracks_to_playlist_idx(pl_idx, ids, false) {
+                    if !app.insert_tracks_to_playlist_idx_at(pl_idx, ids, insert_at, false) {
                         app.log(
                             "Cannot add tracks to this playlist (it may be an autoplaylist).",
                         );
@@ -224,13 +226,13 @@ impl PlaylistActions {
             && !paths.is_empty()
         {
             app.os_drop_consumed = true;
-            app.import_files_to_playlist(paths, target_pl);
+            app.import_files_to_playlist_at(paths, target_pl, insert_at);
         }
         if let Some((target_pl, urls)) = self.drop_os_urls_to_playlist
             && !urls.is_empty()
         {
             app.os_drop_consumed = true;
-            app.import_dropped_urls(urls, Some(target_pl));
+            app.import_dropped_urls_at(urls, Some(target_pl), insert_at);
         }
         if let Some(dragging) = self.set_dragging_row {
             app.playlist.dragging_row = dragging;

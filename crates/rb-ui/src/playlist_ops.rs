@@ -109,10 +109,48 @@ impl KassetteApp {
         self.playlist.extend_selection_to_row(target, clear_existing);
     }
 
+    /// Maps a visual track insertion boundary (`0..=visible_track_ids.len()`) to the target
+    /// index inside `pl.tracks` when manual insertion order is meaningful (active, manual, unsorted).
+    pub(crate) fn resolve_playlist_insert_idx(
+        &self,
+        pl_idx: usize,
+        vis_insert_idx: usize,
+    ) -> Option<usize> {
+        if pl_idx != self.playlist.active_idx
+            || !self.playlist.active_is_manual()
+            || self.playlist.sort_col.is_some()
+        {
+            return None;
+        }
+        let pl = self.playlist.playlists.get(pl_idx)?;
+        if self.playlist.search_query.trim().is_empty() && !self.has_library_browse_filter() {
+            return Some(vis_insert_idx.min(pl.tracks.len()));
+        }
+        if self.playlist.visible_track_ids.is_empty() {
+            return None;
+        }
+        if let Some(&target_tid) = self.playlist.visible_track_ids.get(vis_insert_idx) {
+            pl.tracks.iter().position(|&id| id == target_tid)
+        } else {
+            let last_tid = *self.playlist.visible_track_ids.last()?;
+            pl.tracks.iter().rposition(|&id| id == last_tid).map(|i| i + 1)
+        }
+    }
+
     pub(crate) fn add_tracks_to_playlist_idx(
         &mut self,
         target_pl_idx: usize,
         ids: Vec<TrackId>,
+        replace: bool,
+    ) -> bool {
+        self.insert_tracks_to_playlist_idx_at(target_pl_idx, ids, None, replace)
+    }
+
+    pub(crate) fn insert_tracks_to_playlist_idx_at(
+        &mut self,
+        target_pl_idx: usize,
+        ids: Vec<TrackId>,
+        insert_at: Option<usize>,
         replace: bool,
     ) -> bool {
         if ids.is_empty()
@@ -129,6 +167,10 @@ impl KassetteApp {
         let pl_name = self.playlist.playlists[target_pl_idx].name.clone();
         if replace {
             self.playlist.playlists[target_pl_idx].tracks = ids;
+        } else if let Some(idx) = insert_at {
+            let tracks = &mut self.playlist.playlists[target_pl_idx].tracks;
+            let pos = idx.min(tracks.len());
+            tracks.splice(pos..pos, ids);
         } else {
             self.playlist.playlists[target_pl_idx].tracks.extend(ids);
         }
@@ -203,6 +245,21 @@ impl KassetteApp {
             };
         let name = format!("{} (Copy)", src.name);
         self.create_playlist_with_tracks(name, tracks);
+    }
+
+    pub(crate) fn spawn_export_active_playlist_dialog(&self) {
+        let raw_name = self
+            .playlist
+            .active_playlist()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "playlist".into());
+        let visible: Vec<Track> = self
+            .playlist
+            .visible_track_ids
+            .iter()
+            .filter_map(|tid| self.get_track(*tid).cloned())
+            .collect();
+        crate::file_dialogs::spawn_export_playlist(raw_name, visible, self.bg_tx.clone());
     }
 
     pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
@@ -304,4 +361,248 @@ impl KassetteApp {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::PlaylistActions;
+    use crate::panes::{DragTracksPayload, PendingAction, playlist::show_playlist_view};
+    use crate::theme::apply_theme;
+    use eframe::egui;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "kassette_pl_ops_{name}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_dummy_track(dir: &Path, stem: &str, title: &str) -> Track {
+        let mut tags = TagMap::new();
+        tags.set_single("ARTIST", "Tester");
+        tags.set_single("ALBUM", "Alb");
+        tags.set_single("TITLE", title);
+        Track {
+            id: TrackId(0),
+            path: dir.join(format!("{stem}.flac")),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties {
+                duration_ms: 180_000,
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "FLAC".into(),
+                bit_depth: Some(16),
+                bitrate_kbps: None,
+            },
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        }
+    }
+
+    fn seed_dummy_tracks(app: &mut KassetteApp, dir: &Path, count: usize) -> Vec<TrackId> {
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let trk = make_dummy_track(dir, &format!("t{i}"), &format!("Track {i}"));
+            let t_clone = trk.clone();
+            let tid = app
+                .write_db_sync(move |db| db.upsert_single_track(&t_clone))
+                .unwrap();
+            let mut stored = trk;
+            stored.id = tid;
+            app.catalog.upsert_track(stored, true);
+            out.push(tid);
+        }
+        out
+    }
+
+    #[test]
+    fn insert_tracks_at_index_splices_clamps_and_supports_undo() {
+        let tmp = TestDir::new("splice");
+        let ctx = egui::Context::default();
+        let mut app = KassetteApp::new_for_test(
+            &ctx,
+            None,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 5);
+        app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
+
+        assert!(app.insert_tracks_to_playlist_idx_at(0, vec![ids[3]], Some(1), false));
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[0], ids[3], ids[1], ids[2]]
+        );
+
+        assert!(app.insert_tracks_to_playlist_idx_at(0, vec![ids[4]], Some(0), false));
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[4], ids[0], ids[3], ids[1], ids[2]]
+        );
+
+        app.undo_playlist_edit();
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[0], ids[3], ids[1], ids[2]]
+        );
+
+        // Beyond-len index safely appends at end via action dispatch.
+        PlaylistActions {
+            drop_tracks_to_playlist: Some((Some(0), vec![ids[4]])),
+            drop_insert_at: Some(999),
+            ..Default::default()
+        }
+        .apply(&mut app, &ctx, false);
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[0], ids[3], ids[1], ids[2], ids[4]]
+        );
+    }
+
+    #[test]
+    fn resolve_playlist_insert_idx_handles_filters_and_sort_guard() {
+        let tmp = TestDir::new("resolve");
+        let ctx = egui::Context::default();
+        let mut app = KassetteApp::new_for_test(
+            &ctx,
+            None,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 4);
+        app.add_tracks_to_playlist_idx(0, ids.clone(), false);
+
+        assert_eq!(app.resolve_playlist_insert_idx(0, 2), Some(2));
+        assert_eq!(app.resolve_playlist_insert_idx(0, 99), Some(4));
+
+        // Quick filter shows subset [ids[2]]; before row 0 -> pl index 2, after row 0 -> 3.
+        app.playlist.search_query = "t2".into();
+        app.rebuild_visible_rows();
+        assert_eq!(app.playlist.visible_track_ids, vec![ids[2]]);
+        assert_eq!(app.resolve_playlist_insert_idx(0, 0), Some(2));
+        assert_eq!(app.resolve_playlist_insert_idx(0, 1), Some(3));
+
+        // Active sort disables manual positional insertion (falls back to append).
+        app.playlist.search_query.clear();
+        app.playlist.sort_col = Some((1, true));
+        assert_eq!(app.resolve_playlist_insert_idx(0, 1), None);
+    }
+
+    #[test]
+    fn dropping_external_tracks_onto_playlist_row_inserts_at_cursor_position() {
+        let tmp = TestDir::new("ui_drop");
+        let ctx = egui::Context::default();
+        let mut app = KassetteApp::new_for_test(
+            &ctx,
+            None,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        app.playlist.group_by_album = false;
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 4);
+        app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
+        let tokens = apply_theme(&ctx, &app.theme, None);
+
+        // First frame without pointer release to seed TableState / layout geometry.
+        let mut out1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 360.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                show_playlist_view(&mut app, &mut act, tokens, ui);
+            },
+        );
+        out1.textures_delta.clear();
+
+        // Compute Y coordinate on the upper half of row 1 (after tab bar + separator + 24px header).
+        // Let's probe the row center from visible geometry by querying cell spacing: tab_bar (~24px)
+        // + separator (~6px) + header (24px) + row 0 (row_height) -> row 1 starts around ~78px.
+        let drag_pos = egui::pos2(240.0, 82.0);
+        ctx.set_dragged_id(egui::Id::unique("external_album_drag"));
+        egui::DragAndDrop::set_payload(
+            &ctx,
+            DragTracksPayload {
+                source_playlist_idx: None,
+                track_ids: vec![ids[3]],
+                label: "Dropped".into(),
+            },
+        );
+
+        let mut drop_action = PendingAction::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 360.0),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(drag_pos),
+                    egui::Event::PointerButton {
+                        pos: drag_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                show_playlist_view(&mut app, &mut drop_action, tokens, ui);
+            },
+        );
+        out2.textures_delta.clear();
+
+        let inserted_at = drop_action
+            .playlist
+            .drop_insert_at
+            .expect("expected positional insertion index from drop over row");
+        assert!(
+            inserted_at <= 2,
+            "expected drop near top rows instead of bottom append (got {inserted_at})"
+        );
+        drop_action.apply(&mut app, &ctx);
+        assert_eq!(app.playlist.playlists[0].tracks[inserted_at], ids[3]);
+    }
+}
+
 

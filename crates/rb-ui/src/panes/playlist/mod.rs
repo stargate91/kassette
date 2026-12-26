@@ -33,49 +33,35 @@ pub(crate) fn show_playlist_view(
 
     let table_drop_rect = ui.available_rect_before_wrap();
     let active_is_manual = app.playlist.active_is_manual();
-    let pointer_in_table = crate::panes::rect_contains_os_pointer(ui, table_drop_rect, os_drop.cursor_pos);
-
-    if pointer_in_table
-        && action.playlist.drop_tracks_to_playlist.is_none()
-        && let Some(payload) = egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
-        && payload.source_playlist_idx != Some(app.playlist.active_idx)
-    {
-        ui.painter().rect_stroke(
-            table_drop_rect.shrink(1.0),
-            4.0,
-            egui::Stroke::new(2.0, tokens.accent),
-            egui::StrokeKind::Inside,
-        );
-        if ui.input(|i| i.pointer.any_released())
-            && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
-        {
-            let target = active_is_manual.then_some(app.playlist.active_idx);
-            action.playlist.drop_tracks_to_playlist = Some((target, taken.track_ids.clone()));
-        }
-    }
-    if pointer_in_table {
-        if os_drop.hovered {
-            ui.painter().rect_stroke(
-                table_drop_rect.shrink(1.0),
-                4.0,
-                egui::Stroke::new(2.0, tokens.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if !os_drop.dropped_paths.is_empty()
+    let can_insert_at_pos = active_is_manual && app.playlist.sort_col.is_none();
+    let internal_drag_active = action.playlist.drop_tracks_to_playlist.is_none()
+        && egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
+            .is_some_and(|p| p.source_playlist_idx != Some(app.playlist.active_idx));
+    let os_drag_active = os_drop.hovered
+        || (!os_drop.dropped_paths.is_empty()
             && action.playlist.drop_os_paths_to_playlist.is_none()
-            && action.tools.drop_artist_image.is_none()
-        {
-            let target = active_is_manual.then_some(app.playlist.active_idx);
-            action.playlist.drop_os_paths_to_playlist = Some((target, os_drop.dropped_paths));
-        }
-        if !os_drop.dropped_urls.is_empty()
-            && action.playlist.drop_os_urls_to_playlist.is_none()
-        {
-            let target = active_is_manual.then_some(app.playlist.active_idx);
-            action.playlist.drop_os_urls_to_playlist = Some((target, os_drop.dropped_urls));
-        }
-    }
+            && action.tools.drop_artist_image.is_none())
+        || (!os_drop.dropped_urls.is_empty()
+            && action.playlist.drop_os_urls_to_playlist.is_none());
+    let internal_pos = if internal_drag_active {
+        ui.ctx()
+            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+    } else {
+        None
+    };
+    let internal_in_table = internal_drag_active
+        && internal_pos
+            .is_some_and(|p| table_drop_rect.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
+    let os_in_table = os_drag_active
+        && crate::panes::rect_contains_os_pointer(ui, table_drop_rect, os_drop.cursor_pos);
+    let drop_cursor_pos = if os_in_table {
+        os_drop.cursor_pos.or(internal_pos)
+    } else if internal_in_table {
+        internal_pos
+    } else {
+        None
+    };
+    let pointer_in_table = internal_in_table || os_in_table;
 
     let table_id = TableState::id(ui, egui::IdSalt::new("playlist_table"));
     if app.playlist_table_id != Some(table_id) {
@@ -147,6 +133,12 @@ pub(crate) fn show_playlist_view(
         last_eval_row: None,
         col0_buf: String::with_capacity(16),
         header_dividers: Vec::with_capacity(app.columns.len()),
+        external_drop_pos: (pointer_in_table && can_insert_at_pos)
+            .then_some(drop_cursor_pos)
+            .flatten(),
+        hover_drop_insert: None,
+        header_bottom_y: None,
+        last_row_bottom: None,
     };
 
     let mut table = Table::new()
@@ -163,11 +155,85 @@ pub(crate) fn show_playlist_view(
     table.show(ui, &mut delegate);
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
+    let hover_drop_insert = delegate.hover_drop_insert;
+    let header_bottom_y = delegate.header_bottom_y;
+    let last_row_bottom = delegate.last_row_bottom;
+    let header_dividers = std::mem::take(&mut delegate.header_dividers);
+    drop(delegate);
+
+    let drop_hover_insert = hover_drop_insert.or_else(|| {
+        if !(pointer_in_table && can_insert_at_pos && !app.playlist.visible_track_ids.is_empty()) {
+            return None;
+        }
+        let pos = drop_cursor_pos?;
+        if let Some((end_idx, bottom_y)) = last_row_bottom
+            && header_bottom_y.is_none_or(|hb| pos.y >= hb)
+            && pos.y >= bottom_y
+        {
+            return Some((end_idx, bottom_y.min(table_drop_rect.bottom() - 1.5)));
+        }
+        None
+    });
+
+    if pointer_in_table {
+        if let Some((_, line_y)) = drop_hover_insert {
+            let p = ui.painter();
+            p.line_segment(
+                [
+                    egui::Pos2::new(table_drop_rect.left() + 2.0, line_y),
+                    egui::Pos2::new(table_drop_rect.right() - 2.0, line_y),
+                ],
+                egui::Stroke::new(2.5, tokens.accent),
+            );
+        } else if internal_in_table || (os_in_table && os_drop.hovered) {
+            ui.painter().rect_stroke(
+                table_drop_rect.shrink(1.0),
+                4.0,
+                egui::Stroke::new(2.0, tokens.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let insert_at = drop_hover_insert
+            .and_then(|(vis_idx, _)| app.resolve_playlist_insert_idx(app.playlist.active_idx, vis_idx));
+
+        if internal_in_table
+            && ui.input(|i| i.pointer.any_released())
+            && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
+        {
+            let target = active_is_manual.then_some(app.playlist.active_idx);
+            action.playlist.drop_tracks_to_playlist = Some((target, taken.track_ids.clone()));
+            if target.is_some() {
+                action.playlist.drop_insert_at = insert_at;
+            }
+        }
+        if os_in_table {
+            let target = active_is_manual.then_some(app.playlist.active_idx);
+            if !os_drop.dropped_paths.is_empty()
+                && action.playlist.drop_os_paths_to_playlist.is_none()
+                && action.tools.drop_artist_image.is_none()
+            {
+                action.playlist.drop_os_paths_to_playlist = Some((target, os_drop.dropped_paths));
+                if target.is_some() {
+                    action.playlist.drop_insert_at = insert_at;
+                }
+            }
+            if !os_drop.dropped_urls.is_empty()
+                && action.playlist.drop_os_urls_to_playlist.is_none()
+            {
+                action.playlist.drop_os_urls_to_playlist = Some((target, os_drop.dropped_urls));
+                if target.is_some() {
+                    action.playlist.drop_insert_at = insert_at;
+                }
+            }
+        }
+    }
+
     // Column resizing is restricted exclusively to the top header row dividers;
     // double-clicking a header divider auto-fits the column to its widest element.
     let grab_r = ui.style().interaction.resize_grab_radius_side.max(4.0);
     let mut updates = Vec::new();
-    for &(col_nr, mut x, yrange) in &delegate.header_dividers {
+    for &(col_nr, mut x, yrange) in &header_dividers {
         let Some(spec) = app.columns.get(col_nr) else {
             continue;
         };

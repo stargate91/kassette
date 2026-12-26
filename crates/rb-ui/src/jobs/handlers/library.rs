@@ -50,6 +50,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
         }
         LibraryJobMsg::ImportPathsDone {
             target_playlist_idx,
+            insert_at,
             tracks,
             added_ids,
             label,
@@ -57,7 +58,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
         } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.merge_loaded_tracks(tracks);
-            app.apply_imported_track_ids(added_ids, target_playlist_idx, &label);
+            app.apply_imported_track_ids_at(added_ids, target_playlist_idx, insert_at, &label);
             if auto_play_first && !app.playlist.visible_track_ids.is_empty() {
                 app.play_visible_row(0);
             }

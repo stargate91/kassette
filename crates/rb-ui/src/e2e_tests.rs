@@ -755,8 +755,21 @@ fn e2e_43_theme_contrast_adaptive_accent_and_debounce() {
     app.theme.preset = ThemePreset::PaperLight;
     app.theme.adaptive_accent = true;
     app.adaptive_accent_rgb = Some([220, 40, 80]);
+    app.theme.background_mode = crate::theme::WorkspaceBackdropMode::ArtistArt;
+    app.theme.accent_from_background = true;
+    app.backdrop.background_accent_rgb = Some([40, 110, 210]);
+    // Cover accent takes priority over artist/background accent when adaptive_accent is enabled.
     let eff_light = app.resolved_effective_accent();
     assert_eq!(eff_light, [220, 40, 80]);
+
+    // When cover accent is absent (or adaptive_accent disabled), falls back to backdrop accent.
+    app.adaptive_accent_rgb = None;
+    assert_eq!(app.resolved_effective_accent(), [40, 110, 210]);
+    app.adaptive_accent_rgb = Some([220, 40, 80]);
+    app.theme.adaptive_accent = false;
+    assert_eq!(app.resolved_effective_accent(), [40, 110, 210]);
+
+    app.theme.adaptive_accent = true;
     let light_tokens = apply_theme(&ctx, &app.theme, Some(eff_light));
     assert!(!light_tokens.is_dark);
     assert_ne!(light_tokens.text_primary, light_tokens.bg_canvas);

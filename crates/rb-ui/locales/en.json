@@ -593,19 +593,28 @@
   },
   "prefs": {
     "title": "Preferences",
-    "tab_playback": "Playback & Output",
-    "tab_equalizer": "Equalizer (DSP)",
-    "tab_columns": "Playlist Columns",
-    "tab_appearance": "Appearance",
-    "tab_shortcuts": "Shortcuts",
-    "tab_library": "Media Library",
-    "tab_lastfm": "Last.fm",
+    "reset_page": "Reset page",
+    "tree_display": "Display",
+    "tree_theme_interface": "Theme & Interface",
+    "tree_backdrop_art": "Background & Artist Art",
+    "tree_playlist_view": "Playlist View",
+    "tree_shortcuts": "Keyboard Shortcuts",
+    "tree_library": "Media Library",
+    "tree_playback": "Playback",
+    "tree_dsp_manager": "DSP Manager",
+    "tree_output": "Output",
+    "tree_tools": "Tools",
+    "tree_acoustid": "AcoustID Tagging",
+    "tree_lastfm": "Last.fm Scrobbling",
+    "tree_ytdlp": "yt-dlp & Streams",
+    "tree_external_tools": "External Tools",
     "playback": {
       "output_device": "Output Device",
       "system_default": "System Default",
       "output_mode": "Output Mode:",
       "shared_mixer": "Shared (Mixer)",
       "wasapi_exclusive": "WASAPI Exclusive (Bit-Perfect)",
+      "dither_heading": "Resampling & Dither",
       "dither": "16-bit Dither:",
       "dither_tip": "Applied when outputting 16-bit PCM (automatically bypassed for bit-perfect 16-bit tracks)",
       "replay_gain": "ReplayGain",
@@ -622,12 +631,14 @@
       "gapless_same_album": "Preserve gapless playback on consecutive tracks from the same album"
     },
     "eq": {
+      "geq_heading": "10-Band Graphic Equalizer",
       "enable_10band": "Enable 10-Band Equalizer",
       "flat": "Flat",
       "rock": "Rock",
       "bass_boost": "Bass Boost",
       "vocal": "Vocal",
       "preamp_db": "Preamp (dB)",
+      "peq_heading": "Parametric Equalizer",
       "enable_peq": "Enable Parametric EQ (AutoEQ / Peace)",
       "import_autoeq": "Import AutoEQ (.txt)",
       "autoeq_filter": "AutoEQ / Peace Preset",
@@ -655,17 +666,21 @@
       "move_down": "Move Down"
     },
     "columns": {
+      "columns_list_heading": "Active Columns",
       "intro": "Configure custom Title Formatting columns (column 0 is always Playing indicator; you can also drag column headers directly in the playlist):",
       "move_earlier": "Move Earlier (Left)",
       "move_later": "Move Later (Right)",
       "pattern_error": "Pattern error: {err}",
-      "presets": "Presets:",
+      "presets_heading": "Quick Presets",
+      "add_column_heading": "Add Custom Column",
       "title_hint": "Title",
       "pattern_hint": "%genre% / %date%",
       "add_column": "Add Column"
     },
     "appearance": {
-      "theme_layout": "Theme & Layout",
+      "theme_layout": "Theme & Language",
+      "layout_scale_heading": "Layout & Scaling",
+      "accent_glow_heading": "Accent & Audio-Reactive Effects",
       "language": "Language:",
       "preset": "Preset:",
       "player_dock": "Player Dock:",
@@ -705,8 +720,8 @@
       "drop_tip": "Tip: You can also drop JPG/PNG/WebP images directly onto any Artist card or Artist banner."
     },
     "shortcuts": {
+      "bindings_heading": "Shortcuts",
       "intro": "Click Rebind and press any key combination (Esc to cancel).",
-      "reset_defaults": "Reset Defaults",
       "press_key": "Press key...",
       "unbound": "Unbound",
       "rebind": "Rebind"
@@ -749,7 +764,8 @@
       "install_missing_tools": "Download & Install Missing Tools",
       "update_tools": "Update FFmpeg / yt-dlp / libmpv",
       "tools_tip": "Downloads official FFmpeg (LGPL), yt-dlp, and/or libmpv into Kassette's tools folder",
-      "open_tools_folder": "Open Tools Folder"
+      "open_tools_folder": "Open Tools Folder",
+      "tools_heading": "Managed External Tools"
     },
     "lastfm": {
       "account_heading": "Last.fm Account",

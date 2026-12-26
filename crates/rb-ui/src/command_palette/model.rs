@@ -319,12 +319,18 @@ pub(crate) fn build_palette_candidates(
     }
 
     for (tab, key) in [
-        (PrefTab::Playback, "prefs.tab_playback"),
-        (PrefTab::Equalizer, "prefs.tab_equalizer"),
-        (PrefTab::Columns, "prefs.tab_columns"),
-        (PrefTab::Appearance, "prefs.tab_appearance"),
-        (PrefTab::Shortcuts, "prefs.tab_shortcuts"),
-        (PrefTab::Library, "prefs.tab_library"),
+        (PrefTab::Appearance, "prefs.tree_theme_interface"),
+        (PrefTab::Backdrop, "prefs.tree_backdrop_art"),
+        (PrefTab::Columns, "prefs.tree_playlist_view"),
+        (PrefTab::Shortcuts, "prefs.tree_shortcuts"),
+        (PrefTab::Library, "prefs.tree_library"),
+        (PrefTab::Playback, "prefs.tree_playback"),
+        (PrefTab::Equalizer, "prefs.tree_dsp_manager"),
+        (PrefTab::Output, "prefs.tree_output"),
+        (PrefTab::AcoustId, "prefs.tree_acoustid"),
+        (PrefTab::Lastfm, "prefs.tree_lastfm"),
+        (PrefTab::Ytdlp, "prefs.tree_ytdlp"),
+        (PrefTab::ExternalTools, "prefs.tree_external_tools"),
     ] {
         items.push(PaletteItem {
             category: PaletteCategory::Prefs,

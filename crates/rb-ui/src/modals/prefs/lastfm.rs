@@ -1,7 +1,8 @@
 use super::LastfmPrefActions;
+use super::section::pref_section;
 use crate::i18n::{t, tf};
 use crate::lastfm_ui::LastfmUiStatus;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
 use rb_services::lastfm::LastfmConfig;
@@ -14,10 +15,7 @@ pub(super) fn show_lastfm_tab(
     tokens: &ThemeTokens,
     actions: &mut LastfmPrefActions,
 ) {
-    egui::ScrollArea::vertical().show_kassette(ui, |ui| {
-        ui.heading(t("prefs.lastfm.account_heading"));
-        ui.add_space(4.0);
-
+    pref_section(ui, tokens, t("prefs.lastfm.account_heading"), |ui| {
         egui::Frame::NONE
             .fill(tokens.bg_elevated)
             .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
@@ -115,7 +113,7 @@ pub(super) fn show_lastfm_tab(
                 });
             });
 
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         let need_keys_expanded = !LastfmConfig::has_compile_time_keys()
             && cfg.resolve_api_pair().is_none();
         egui::CollapsingHeader::new(t("prefs.lastfm.api_keys_heading"))
@@ -165,9 +163,9 @@ pub(super) fn show_lastfm_tab(
                         ui.end_row();
                     });
             });
+    });
 
-        ui.add_space(10.0);
-        ui.heading(t("prefs.lastfm.rules_heading"));
+    pref_section(ui, tokens, t("prefs.lastfm.rules_heading"), |ui| {
         if ui
             .checkbox(&mut cfg.enabled, t("prefs.lastfm.enable_scrobbling"))
             .changed()
@@ -230,9 +228,9 @@ pub(super) fn show_lastfm_tab(
                 .small()
                 .color(tokens.text_muted),
         );
+    });
 
-        ui.add_space(10.0);
-        ui.heading(t("prefs.lastfm.queue_activity_heading"));
+    pref_section(ui, tokens, t("prefs.lastfm.queue_activity_heading"), |ui| {
         ui.horizontal(|ui| {
             let count_s = status.pending_count.to_string();
             ui.label(tf("prefs.lastfm.pending_count", &[("count", &count_s)]));

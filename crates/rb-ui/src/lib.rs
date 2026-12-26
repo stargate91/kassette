@@ -246,17 +246,17 @@ impl KassetteApp {
     }
 
     pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
+        if self.theme.adaptive_accent
+            && let Some(rgb) = self.adaptive_accent_rgb
+        {
+            return rgb;
+        }
         if self.theme.accent_from_background
             && matches!(
                 self.theme.background_mode,
                 theme::WorkspaceBackdropMode::CustomImage | theme::WorkspaceBackdropMode::ArtistArt
             )
             && let Some(rgb) = self.backdrop.background_accent_rgb
-        {
-            return rgb;
-        }
-        if self.theme.adaptive_accent
-            && let Some(rgb) = self.adaptive_accent_rgb
         {
             return rgb;
         }

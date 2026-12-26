@@ -1,7 +1,8 @@
 use super::PreferencesState;
+use super::section::pref_section;
 use crate::i18n::t;
-use crate::shortcuts::{ShortcutAction, ShortcutCombo, capture_pressed_combo, default_shortcuts};
-use crate::theme::KassetteScrollAreaExt;
+use crate::shortcuts::{ShortcutAction, ShortcutCombo, capture_pressed_combo};
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use std::collections::BTreeMap;
 
@@ -10,6 +11,7 @@ pub(super) fn show_shortcuts_tab(
     ctx: &egui::Context,
     state: &mut PreferencesState,
     shortcuts: &mut BTreeMap<ShortcutAction, ShortcutCombo>,
+    tokens: &ThemeTokens,
 ) {
     if let Some(target_act) = state.capturing_shortcut {
         let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -21,17 +23,16 @@ pub(super) fn show_shortcuts_tab(
         }
     }
 
-    ui.horizontal(|ui| {
-        ui.label(t("prefs.shortcuts.intro"));
-        if ui.button(t("prefs.shortcuts.reset_defaults")).clicked() {
-            *shortcuts = default_shortcuts();
-            state.capturing_shortcut = None;
-        }
-    });
-    ui.separator();
-    egui::ScrollArea::vertical().show_kassette(ui, |ui| {
+    pref_section(ui, tokens, t("prefs.shortcuts.bindings_heading"), |ui| {
+        ui.label(
+            egui::RichText::new(t("prefs.shortcuts.intro"))
+                .small()
+                .color(tokens.text_muted),
+        );
+        ui.add_space(2.0);
         egui::Grid::new("shortcuts_grid")
             .num_columns(3)
+            .spacing([14.0, 5.0])
             .striped(true)
             .show(ui, |ui| {
                 for act in ShortcutAction::ALL {
@@ -61,4 +62,3 @@ pub(super) fn show_shortcuts_tab(
             });
     });
 }
-

@@ -1,3 +1,4 @@
+use super::super::section::pref_section;
 use super::super::{PreferencesState, YtdlpPrefActions};
 use crate::i18n::{t, tf, ytdlp_cache_limit_label, ytdlp_quality_label};
 use crate::theme::ThemeTokens;
@@ -17,7 +18,7 @@ fn format_cache_bytes(bytes: u64) -> String {
     }
 }
 
-pub(super) fn show_ytdlp_section(
+pub(in crate::modals::prefs) fn show_ytdlp_tab(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     ytdlp: &mut YtdlpConfig,
@@ -25,14 +26,14 @@ pub(super) fn show_ytdlp_section(
     tokens: &ThemeTokens,
     actions: &mut YtdlpPrefActions,
 ) {
-    ui.strong(t("prefs.library.ytdlp_heading"));
-    ui.label(
-        egui::RichText::new(t("prefs.library.ytdlp_desc"))
-            .small()
-            .color(tokens.text_muted),
-    );
-    ui.add_space(4.0);
-    egui::Grid::new("ytdlp_prefs_grid")
+    pref_section(ui, tokens, t("prefs.library.ytdlp_heading"), |ui| {
+        ui.label(
+            egui::RichText::new(t("prefs.library.ytdlp_desc"))
+                .small()
+                .color(tokens.text_muted),
+        );
+        ui.add_space(2.0);
+        egui::Grid::new("ytdlp_prefs_grid")
         .num_columns(3)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
@@ -213,5 +214,6 @@ pub(super) fn show_ytdlp_section(
             });
             ui.end_row();
         });
+    });
 }
 

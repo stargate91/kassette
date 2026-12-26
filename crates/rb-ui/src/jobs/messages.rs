@@ -220,7 +220,12 @@ pub(crate) enum MediaJobMsg {
         is_synced: bool,
     },
     RadioSearchDone(Result<Vec<RadioStation>, String>),
-    YtdlpMetadataLoaded {
+    ToolsInstallProgress(String),
+    ToolsInstallDone(Result<Vec<String>, String>),
+}
+
+pub(crate) enum YtdlpJobMsg {
+    MetadataLoaded {
         url: String,
         result: Result<Vec<rb_services::ytdlp::YtdlpTrackEntry>, String>,
         thumbnails: Vec<Option<Vec<u8>>>,
@@ -228,23 +233,21 @@ pub(crate) enum MediaJobMsg {
         download_dir: Option<PathBuf>,
         target_playlist_idx: Option<Option<usize>>,
     },
-    YtdlpStreamsResolved {
+    StreamsResolved {
         track_id: TrackId,
         gen_id: u64,
         url: String,
         result: Result<rb_services::ytdlp::YtdlpResolvedStreams, String>,
     },
-    YtdlpClipCached {
+    ClipCached {
         video_id: String,
         result: Result<Option<PathBuf>, String>,
     },
-    YoutubeClipsSaved {
+    ClipsSaved {
         saved_tracks: Vec<Track>,
         errors: Vec<String>,
         play_track_id: Option<(TrackId, u64)>,
     },
-    ToolsInstallProgress(String),
-    ToolsInstallDone(Result<Vec<String>, String>),
 }
 
 pub(crate) enum BgJobMsg {
@@ -255,6 +258,7 @@ pub(crate) enum BgJobMsg {
     UiCache(UiCacheJobMsg),
     Lastfm(LastfmJobMsg),
     Media(MediaJobMsg),
+    Ytdlp(YtdlpJobMsg),
     FileDialogPaths {
         target: FileDialogTarget,
         paths: Vec<PathBuf>,
@@ -298,6 +302,11 @@ impl From<LastfmJobMsg> for BgJobMsg {
 impl From<MediaJobMsg> for BgJobMsg {
     fn from(v: MediaJobMsg) -> Self {
         Self::Media(v)
+    }
+}
+impl From<YtdlpJobMsg> for BgJobMsg {
+    fn from(v: YtdlpJobMsg) -> Self {
+        Self::Ytdlp(v)
     }
 }
 

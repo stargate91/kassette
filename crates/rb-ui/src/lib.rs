@@ -3,6 +3,7 @@ mod actions;
 mod album_cards;
 mod app_lifecycle;
 mod artist_art;
+mod artist_art_ops;
 mod artwork_cache;
 mod audio_config;
 mod backdrop;

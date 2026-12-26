@@ -4,6 +4,7 @@ mod lastfm;
 mod library;
 mod media;
 mod tagging;
+mod ytdlp;
 
 use super::messages::{BgJobMsg, UiCacheJobMsg};
 use crate::KassetteApp;
@@ -22,6 +23,7 @@ impl KassetteApp {
                 BgJobMsg::UiCache(m) => handle_ui_cache(self, m),
                 BgJobMsg::Lastfm(m) => lastfm::handle(self, ctx, m),
                 BgJobMsg::Media(m) => media::handle(self, ctx, m),
+                BgJobMsg::Ytdlp(m) => ytdlp::handle(self, ctx, m),
                 BgJobMsg::FileDialogPaths { target, paths } => {
                     apply_file_dialog_paths(self, ctx, target, paths);
                 }

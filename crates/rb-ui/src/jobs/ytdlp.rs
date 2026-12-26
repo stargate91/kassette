@@ -1,5 +1,5 @@
 use super::runtime::send_bg;
-use super::{BgJobMsg, DbWriter, MediaJobMsg};
+use super::{BgJobMsg, DbWriter, YtdlpJobMsg};
 use crossbeam_channel::Sender;
 use rb_core::{Track, TrackId};
 use rb_services::ytdlp::{
@@ -31,7 +31,7 @@ pub(crate) fn spawn_ytdlp_metadata(
         };
         send_bg(
             tx,
-            MediaJobMsg::YtdlpMetadataLoaded {
+            YtdlpJobMsg::MetadataLoaded {
                 url,
                 result: res,
                 thumbnails: thumbs,
@@ -62,7 +62,7 @@ pub(crate) fn spawn_ytdlp_resolve_streams(
         };
         send_bg(
             tx,
-            MediaJobMsg::YtdlpStreamsResolved {
+            YtdlpJobMsg::StreamsResolved {
                 track_id,
                 gen_id,
                 url,
@@ -85,7 +85,7 @@ pub(crate) fn spawn_ytdlp_cache_clip(
     super::runtime::spawn_worker(
         "rb-ytdlp-cache",
         tx,
-        move |err| MediaJobMsg::YtdlpClipCached {
+        move |err| YtdlpJobMsg::ClipCached {
             video_id: vid_err.clone(),
             result: Err(err),
         }
@@ -101,7 +101,7 @@ pub(crate) fn spawn_ytdlp_cache_clip(
                 });
             send_bg(
                 tx,
-                MediaJobMsg::YtdlpClipCached { video_id, result },
+                YtdlpJobMsg::ClipCached { video_id, result },
             );
         },
     );
@@ -192,7 +192,7 @@ pub(crate) fn spawn_save_youtube_clips(
             }
             send_bg(
                 tx,
-                MediaJobMsg::YoutubeClipsSaved {
+                YtdlpJobMsg::ClipsSaved {
                     saved_tracks,
                     errors,
                     play_track_id,

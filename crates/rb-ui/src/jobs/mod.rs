@@ -1,6 +1,7 @@
 mod album_art;
-mod artist_backdrop;
+mod artist_art;
 mod audio;
+mod backdrop;
 mod db_writer;
 mod handlers;
 mod identification;
@@ -18,15 +19,16 @@ pub(crate) mod video;
 mod ytdlp;
 
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
-pub(crate) use artist_backdrop::{
-    ArtistImageRequest, ArtistImageSender, BackdropSource, spawn_artist_image_workers,
-    spawn_batch_fetch_artist_art, spawn_fetch_artist_art, spawn_load_backdrop,
-    spawn_save_artist_images, spawn_scan_artist_art_folder,
+pub(crate) use artist_art::{
+    ArtistImageRequest, ArtistImageSender, spawn_artist_image_workers,
+    spawn_batch_fetch_artist_art, spawn_fetch_artist_art, spawn_save_artist_images,
+    spawn_scan_artist_art_folder,
 };
 pub(crate) use audio::{
     spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
     spawn_load_waveform, spawn_track_rg_scan,
 };
+pub(crate) use backdrop::{BackdropSource, spawn_load_backdrop};
 pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};
 pub(crate) use identification::{
     spawn_acoustid_identify, spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
@@ -37,7 +39,7 @@ pub(crate) use library::{
 pub(crate) use lyrics::{spawn_load_local_lyrics, spawn_lyrics_fetch};
 pub(crate) use messages::{
     ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, LastfmJobMsg, LibraryJobMsg, MediaJobMsg,
-    TaggingJobMsg, UiCacheJobMsg,
+    TaggingJobMsg, UiCacheJobMsg, YtdlpJobMsg,
 };
 pub(crate) use progress::TaskProgressTracker;
 pub(crate) use radio::spawn_radio_search;

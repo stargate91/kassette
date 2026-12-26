@@ -1,12 +1,14 @@
+mod file_dialogs;
 mod library;
 mod playlist;
 mod prefs;
 mod queue;
 mod tools;
 
+pub(crate) use file_dialogs::apply_file_dialog_paths;
 pub(crate) use library::{AlbumContextAction, LibraryActions};
 pub(crate) use playlist::PlaylistActions;
-pub(crate) use prefs::{apply_file_dialog_paths, process_preferences_window};
+pub(crate) use prefs::process_preferences_window;
 pub(crate) use queue::QueueActions;
 pub(crate) use tools::ToolActions;
 

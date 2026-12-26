@@ -1,5 +1,6 @@
 use super::{AudioPrefActions, PreferencesState};
 use crate::audio_config::AudioChainConfig;
+use crate::i18n::{dither_mode_label, playback_order_label, t};
 use crate::playback::PlaybackController;
 use eframe::egui;
 use rb_audio::{DitherMode, OutputMode};
@@ -16,19 +17,22 @@ pub(super) fn show_playback_tab(
         state.devices_loading = true;
         actions.refresh_devices = true;
     }
-    ui.heading("Output Device");
+    ui.heading(t("prefs.playback.output_device"));
     ui.horizontal(|ui| {
         let current_label = audio_cfg
             .output_device
             .as_deref()
-            .unwrap_or("System Default");
+            .unwrap_or_else(|| t("prefs.playback.system_default"));
         let combo_w = (ui.available_width() - 80.0).clamp(140.0, 360.0);
         egui::ComboBox::from_id_salt("output_device_combo")
             .selected_text(current_label)
             .width(combo_w)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(audio_cfg.output_device.is_none(), "System Default")
+                    .selectable_label(
+                        audio_cfg.output_device.is_none(),
+                        t("prefs.playback.system_default"),
+                    )
                     .clicked()
                 {
                     audio_cfg.output_device = None;
@@ -44,7 +48,7 @@ pub(super) fn show_playback_tab(
                 }
             });
         if ui
-            .add_enabled(!state.devices_loading, egui::Button::new("Refresh"))
+            .add_enabled(!state.devices_loading, egui::Button::new(t("common.refresh")))
             .clicked()
         {
             state.devices_loading = true;
@@ -53,9 +57,13 @@ pub(super) fn show_playback_tab(
     });
     #[cfg(target_os = "windows")]
     ui.horizontal(|ui| {
-        ui.label("Output Mode:");
+        ui.label(t("prefs.playback.output_mode"));
         if ui
-            .radio_value(&mut audio_cfg.output_mode, OutputMode::Shared, "Shared (Mixer)")
+            .radio_value(
+                &mut audio_cfg.output_mode,
+                OutputMode::Shared,
+                t("prefs.playback.shared_mixer"),
+            )
             .clicked()
         {
             actions.set_output_config =
@@ -65,7 +73,7 @@ pub(super) fn show_playback_tab(
             .radio_value(
                 &mut audio_cfg.output_mode,
                 OutputMode::WasapiExclusive,
-                "WASAPI Exclusive (Bit-Perfect)",
+                t("prefs.playback.wasapi_exclusive"),
             )
             .clicked()
         {
@@ -74,10 +82,10 @@ pub(super) fn show_playback_tab(
         }
     });
     ui.horizontal(|ui| {
-        ui.label("16-bit Dither:");
+        ui.label(t("prefs.playback.dither"));
         for mode in DitherMode::ALL {
             if ui
-                .radio_value(&mut audio_cfg.dither_mode, mode, mode.label())
+                .radio_value(&mut audio_cfg.dither_mode, mode, dither_mode_label(mode))
                 .clicked()
             {
                 actions.dither_changed = true;
@@ -85,40 +93,52 @@ pub(super) fn show_playback_tab(
         }
     })
     .response
-    .on_hover_text("Applied when outputting 16-bit PCM (automatically bypassed for bit-perfect 16-bit tracks)");
+    .on_hover_text(t("prefs.playback.dither_tip"));
 
     ui.add_space(12.0);
-    ui.heading("ReplayGain");
+    ui.heading(t("prefs.playback.replay_gain"));
     ui.horizontal(|ui| {
-        ui.label("Mode:");
-        ui.radio_value(&mut playback.replay_gain_mode, ReplayGainMode::Off, "Off");
-        ui.radio_value(&mut playback.replay_gain_mode, ReplayGainMode::Track, "Track");
-        ui.radio_value(&mut playback.replay_gain_mode, ReplayGainMode::Album, "Album");
+        ui.label(t("prefs.playback.mode"));
+        ui.radio_value(
+            &mut playback.replay_gain_mode,
+            ReplayGainMode::Off,
+            t("prefs.playback.rg_off"),
+        );
+        ui.radio_value(
+            &mut playback.replay_gain_mode,
+            ReplayGainMode::Track,
+            t("prefs.playback.rg_track"),
+        );
+        ui.radio_value(
+            &mut playback.replay_gain_mode,
+            ReplayGainMode::Album,
+            t("prefs.playback.rg_album"),
+        );
     });
     ui.add(
         egui::Slider::new(&mut playback.rg_preamp_db, -12.0..=12.0)
-            .text("Preamp (dB)")
+            .text(t("prefs.playback.preamp_db"))
             .fixed_decimals(1),
     );
     ui.checkbox(
         &mut playback.rg_prevent_clipping,
-        "Prevent clipping according to peak",
+        t("prefs.playback.prevent_clipping"),
     );
 
     ui.add_space(12.0);
-    ui.heading("Playback Order");
+    ui.heading(t("prefs.playback.playback_order"));
     ui.horizontal_wrapped(|ui| {
         for ord in PlaybackOrder::ALL {
-            ui.radio_value(&mut playback.order, ord, ord.label());
+            ui.radio_value(&mut playback.order, ord, playback_order_label(ord));
         }
     });
 
     ui.add_space(12.0);
-    ui.heading("Track Crossfade");
+    ui.heading(t("prefs.playback.track_crossfade"));
     if ui
         .checkbox(
             &mut audio_cfg.track_crossfade.enabled,
-            "Enable smooth equal-power crossfade between tracks",
+            t("prefs.playback.enable_crossfade"),
         )
         .changed()
     {
@@ -129,7 +149,7 @@ pub(super) fn show_playback_tab(
         if ui
             .add(
                 egui::Slider::new(&mut secs, 0.5..=10.0)
-                    .text("Duration (s)")
+                    .text(t("prefs.playback.duration_s"))
                     .fixed_decimals(1),
             )
             .changed()
@@ -140,7 +160,7 @@ pub(super) fn show_playback_tab(
         if ui
             .checkbox(
                 &mut audio_cfg.track_crossfade.skip_same_album,
-                "Preserve gapless playback on consecutive tracks from the same album",
+                t("prefs.playback.gapless_same_album"),
             )
             .changed()
         {

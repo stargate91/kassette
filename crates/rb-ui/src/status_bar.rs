@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{Locale, active_locale, t, tf};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::RichText;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 
 fn cached_status_text(app: &mut KassetteApp) -> Arc<str> {
     let Some(tid) = app.playback.playing_track_id else {
-        return Arc::from("Ready");
+        return Arc::from(t("status_bar.ready"));
     };
     let rev = app.catalog.metadata_rev();
     if let Some((c_tid, c_rev, ref text)) = app.caches.status_text
@@ -17,10 +18,10 @@ fn cached_status_text(app: &mut KassetteApp) -> Arc<str> {
     {
         return Arc::clone(text);
     }
-    let Some(t) = app.get_track(tid) else {
-        return Arc::from("Ready");
+    let Some(t_ref) = app.get_track(tid) else {
+        return Arc::from(t("status_bar.ready"));
     };
-    let text: Arc<str> = Arc::from(app.status_pattern.evaluate(t));
+    let text: Arc<str> = Arc::from(app.status_pattern.evaluate(t_ref));
     app.caches.status_text = Some((tid, rev, Arc::clone(&text)));
     text
 }
@@ -28,6 +29,7 @@ fn cached_status_text(app: &mut KassetteApp) -> Arc<str> {
 #[derive(Clone)]
 struct CachedTrackCountSummary {
     sig: (usize, usize, u64),
+    locale: Locale,
     text: String,
 }
 
@@ -37,27 +39,33 @@ fn cached_count_summary(app: &KassetteApp, ui: &egui::Ui) -> String {
     let sel_rev = app.playlist.selected_rows.rev();
     let meta_rev = app.catalog.metadata_rev();
     let sig = (vis_len, sel_count, sel_rev ^ meta_rev.rotate_left(17));
+    let locale = active_locale();
     let cache_id = egui::Id::unique("status_count_summary");
     if let Some(hit) = ui.ctx().data(|d| {
         d.get_temp::<CachedTrackCountSummary>(cache_id)
-            .filter(|c| c.sig == sig)
+            .filter(|c| c.sig == sig && c.locale == locale)
             .map(|c| c.text)
     }) {
         return hit;
     }
     let text = if sel_count > 0 {
-        format!(
-            "{vis_len} tracks · {sel_count} selected ({})",
-            format_duration_ms(app.selected_total_duration_ms())
+        tf(
+            "status_bar.tracks_selected",
+            &[
+                ("count", &vis_len.to_string()),
+                ("selected", &sel_count.to_string()),
+                ("duration", &format_duration_ms(app.selected_total_duration_ms())),
+            ],
         )
     } else {
-        format!("{vis_len} tracks")
+        tf("status_bar.tracks_only", &[("count", &vis_len.to_string())])
     };
     ui.ctx().data_mut(|d| {
         d.insert_temp(
             cache_id,
             CachedTrackCountSummary {
                 sig,
+                locale,
                 text: text.clone(),
             },
         );
@@ -77,6 +85,7 @@ struct SignalPathStatusSig {
 #[derive(Clone)]
 struct CachedSignalPathStatus {
     sig: SignalPathStatusSig,
+    locale: Locale,
     label: String,
 }
 
@@ -99,22 +108,27 @@ fn cached_status_signal_label(
         is_bit_perfect: sp.is_bit_perfect,
         resampling_active: sp.resampling_active,
     };
+    let locale = active_locale();
     let cache_id = egui::Id::unique("status_bar_signal_path_label");
     if let Some(hit) = ui.ctx().data(|d| {
         d.get_temp::<CachedSignalPathStatus>(cache_id)
-            .filter(|c| c.sig == sig)
+            .filter(|c| c.sig == sig && c.locale == locale)
             .map(|c| c.label)
     }) {
         return hit;
     }
     let mode_tag = match sp.output_mode {
-        OutputMode::WasapiExclusive => "WASAPI EXCL",
-        OutputMode::Shared => "SHARED",
+        OutputMode::WasapiExclusive => t("status_bar.wasapi_excl"),
+        OutputMode::Shared => t("status_bar.shared"),
     };
     let label = if sp.source_sample_rate == 0 {
         format!("{mode_tag} · {}", format_khz(sp.output_sample_rate))
     } else if sp.is_bit_perfect {
-        format!("{mode_tag} · Bit-Perfect {}", format_khz(sp.output_sample_rate))
+        format!(
+            "{mode_tag} · {} {}",
+            t("status_bar.bit_perfect"),
+            format_khz(sp.output_sample_rate)
+        )
     } else if sp.resampling_active {
         format!(
             "{mode_tag} · {} -> {}",
@@ -129,6 +143,7 @@ fn cached_status_signal_label(
             cache_id,
             CachedSignalPathStatus {
                 sig,
+                locale,
                 label: label.clone(),
             },
         );
@@ -163,7 +178,7 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                         .frame(false),
                 );
                 if sp_resp
-                    .on_hover_text("Inspect active audio signal path")
+                    .on_hover_text(t("status_bar.signal_path_tip"))
                     .clicked()
                 {
                     app.modals.signal_path_open = !app.modals.signal_path_open;
@@ -171,23 +186,23 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                 let active_tags: [(&str, &str, bool); 4] = [
                     (
                         "RG",
-                        "ReplayGain active in audio signal path",
+                        t("status_bar.rg_tip"),
                         app.playback.replay_gain_mode != ReplayGainMode::Off,
                     ),
                     (
                         "BS2B",
-                        "Crossfeed active in audio signal path",
+                        t("status_bar.bs2b_tip"),
                         app.audio_cfg.crossfeed.enabled,
                     ),
                     (
                         "PEQ",
-                        "Parametric EQ active in audio signal path",
+                        t("status_bar.peq_tip"),
                         app.audio_cfg.parametric_eq.enabled
                             && !app.audio_cfg.parametric_eq.bands.is_empty(),
                     ),
                     (
                         "EQ",
-                        "10-band Equalizer active in audio signal path",
+                        t("status_bar.eq_tip"),
                         app.audio_cfg.eq_config.enabled,
                     ),
                 ];
@@ -206,27 +221,27 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                     ui.separator();
                     let (lfm_text, lfm_col, lfm_tip) = if !app.lastfm.is_connected() {
                         (
-                            "LFM (off)".to_string(),
+                            t("status_bar.lfm_off").to_string(),
                             tokens.text_muted,
-                            "Last.fm not connected — click to configure",
+                            t("status_bar.lfm_off_tip"),
                         )
                     } else if app.lastfm_status.auth_invalid {
                         (
                             "LFM !".to_string(),
                             tokens.danger,
-                            "Last.fm session expired — click to reconnect",
+                            t("status_bar.lfm_expired_tip"),
                         )
                     } else if app.lastfm_status.pending_count > 0 {
                         (
                             format!("LFM ({})", app.lastfm_status.pending_count),
                             tokens.warn,
-                            "Last.fm has offline queued scrobbles — click to inspect",
+                            t("status_bar.lfm_pending_tip"),
                         )
                     } else {
                         (
                             "LFM".to_string(),
                             tokens.success,
-                            "Last.fm connected — click for scrobbler details",
+                            t("status_bar.lfm_connected_tip"),
                         )
                     };
                     if ui
@@ -290,31 +305,40 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                                 .text(RichText::new(format!("{done}/{total}")).small())
                                 .fill(accent),
                         );
-                        ui.label(RichText::new("Converting...").small());
+                        ui.label(RichText::new(t("status_bar.converting")).small());
                     } else {
-                        ui.label(RichText::new(format!("Working ({})...", app.active_bg_jobs.max(1))).small());
+                        ui.label(
+                            RichText::new(tf(
+                                "status_bar.working",
+                                &[("count", &app.active_bg_jobs.max(1).to_string())],
+                            ))
+                            .small(),
+                        );
                         ui.spinner();
                     }
                 }
                 if !app.playback.queue.is_empty() {
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("Queue: {}", app.playback.queue.len()))
-                            .small()
-                            .color(accent),
+                        RichText::new(tf(
+                            "status_bar.queue_count",
+                            &[("count", &app.playback.queue.len().to_string())],
+                        ))
+                        .small()
+                        .color(accent),
                     );
                 }
                 if app.playback.stop_after_current {
                     ui.separator();
                     ui.label(
-                        RichText::new("Stop After Current")
+                        RichText::new(t("status_bar.stop_after_current"))
                             .small()
                             .color(tokens.warn),
                     );
                 }
                 if app.portable_mode {
                     ui.separator();
-                    ui.label(RichText::new("Portable").small().color(tokens.text_muted));
+                    ui.label(RichText::new(t("status_bar.portable")).small().color(tokens.text_muted));
                 }
 
                 // Fill remaining left space so status text truncates cleanly before colliding
@@ -330,7 +354,7 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                             .truncate()
                             .sense(egui::Sense::click()),
                         )
-                        .on_hover_text("Double-click to jump to playing track");
+                        .on_hover_text(t("status_bar.jump_tip"));
                     if status_resp.double_clicked()
                         && let Some(row) = app.playback.playing_row_idx
                     {

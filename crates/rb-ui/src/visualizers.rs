@@ -23,11 +23,11 @@ impl SpectrumStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::SegmentedBars => "Segmented Bars",
-            Self::SmoothCurve => "Smooth Curve",
-            Self::MirroredBars => "Mirrored Bars",
-            Self::GlowBars => "Glow Bars",
-            Self::RadialRing => "Radial Ring",
+            Self::SegmentedBars => crate::i18n::t("enums.spectrum_segmented"),
+            Self::SmoothCurve => crate::i18n::t("enums.spectrum_smooth"),
+            Self::MirroredBars => crate::i18n::t("enums.spectrum_mirrored"),
+            Self::GlowBars => crate::i18n::t("enums.spectrum_glow"),
+            Self::RadialRing => crate::i18n::t("enums.spectrum_radial"),
         }
     }
 
@@ -120,8 +120,8 @@ pub enum VuMeterStyle {
 impl VuMeterStyle {
     pub fn label(self) -> &'static str {
         match self {
-            Self::DigitalAndScope => "Digital + Scope",
-            Self::AnalogNeedles => "Analog VU",
+            Self::DigitalAndScope => crate::i18n::t("vumeter.digital_scope"),
+            Self::AnalogNeedles => crate::i18n::t("vumeter.analog_vu"),
         }
     }
 }

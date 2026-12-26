@@ -1,4 +1,5 @@
 use crate::file_dialogs::spawn_save_dr_report;
+use crate::i18n::{t, tf};
 use crate::jobs::BgJobMsg;
 use crate::theme::ThemeTokens;
 use crossbeam_channel::Sender;
@@ -12,12 +13,12 @@ pub struct DrReportDialog {
 }
 
 pub fn format_dr_report_text(title: &str, summary: &rb_audio::AlbumDrSummary) -> String {
-    let mut out = format!(
-        "Kassette Dynamic Range Analysis: {title}\nOfficial DR Value: DR{}\nExact Mean DR: {:.2} dB\n\n",
-        summary.album_dr, summary.album_dr_exact
+    let dr_s = summary.album_dr.to_string();
+    let exact_s = format!("{:.2}", summary.album_dr_exact);
+    let mut out = tf(
+        "modals.dr.report_header",
+        &[("title", title), ("dr", &dr_s), ("exact", &exact_s)],
     );
-    out.push_str("DR   | Peak     | RMS (Top 20%) | Track\n");
-    out.push_str("-----+----------+---------------+----------------------------------------\n");
     for t in &summary.tracks {
         out.push_str(&format!(
             "DR{:<2} | {:>6.2} dB | {:>10.2} dB | {}\n",
@@ -25,7 +26,7 @@ pub fn format_dr_report_text(title: &str, summary: &rb_audio::AlbumDrSummary) ->
         ));
     }
     if !summary.errors.is_empty() {
-        out.push_str("\nSkipped / Unreadable Tracks:\n");
+        out.push_str(t("modals.dr.report_skipped"));
         for e in &summary.errors {
             out.push_str(&format!("  - {e}\n"));
         }
@@ -48,9 +49,9 @@ pub fn show_dr_report_dialog(
     };
     let mut open = dlg.open;
     let heading = if dlg.title.is_empty() {
-        "Dynamic Range Analysis".to_string()
+        t("modals.dr.title").to_string()
     } else {
-        format!("Dynamic Range — {}", dlg.title)
+        tf("modals.dr.title_named", &[("title", &dlg.title)])
     };
     super::show_themed_window(
         ctx,
@@ -62,11 +63,11 @@ pub fn show_dr_report_dialog(
         Some("kassette_dr_report"),
         |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Save .txt...").clicked() {
+                if ui.button(t("modals.dr.save_txt")).clicked() {
                     let txt = format_dr_report_text(&dlg.title, summary);
                     spawn_save_dr_report(txt, bg_tx.clone());
                 }
-                if ui.button("Copy Report").clicked() {
+                if ui.button(t("modals.dr.copy_report")).clicked() {
                     let txt = format_dr_report_text(&dlg.title, summary);
                     ctx.copy_text(txt);
                 }
@@ -82,11 +83,12 @@ pub fn show_dr_report_dialog(
                             .strong()
                             .color(badge_col),
                     );
+                    let exact_s = format!("{:.2}", summary.album_dr_exact);
+                    let count_s = summary.tracks.len().to_string();
                     ui.add(
-                        egui::Label::new(format!(
-                            "Exact mean: {:.2} dB across {} track(s)",
-                            summary.album_dr_exact,
-                            summary.tracks.len()
+                        egui::Label::new(tf(
+                            "modals.dr.exact_mean",
+                            &[("exact", &exact_s), ("count", &count_s)],
                         ))
                         .truncate(),
                     );
@@ -98,10 +100,10 @@ pub fn show_dr_report_dialog(
                     .num_columns(4)
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.strong("DR");
-                        ui.strong("Peak");
-                        ui.strong("RMS (Top 20%)");
-                        ui.strong("Track");
+                        ui.strong(t("modals.dr.col_dr"));
+                        ui.strong(t("modals.dr.col_peak"));
+                        ui.strong(t("modals.dr.col_rms"));
+                        ui.strong(t("modals.dr.col_track"));
                         ui.end_row();
                         for t in &summary.tracks {
                             let col = match t.dr_score {
@@ -118,9 +120,10 @@ pub fn show_dr_report_dialog(
                     });
                 if !summary.errors.is_empty() {
                     ui.add_space(6.0);
+                    let err_count_s = summary.errors.len().to_string();
                     ui.colored_label(
                         tokens.warn,
-                        format!("Skipped {} unreadable track(s):", summary.errors.len()),
+                        tf("modals.dr.skipped_count", &[("count", &err_count_s)]),
                     );
                     for err in &summary.errors {
                         ui.label(egui::RichText::new(err).small().color(tokens.text_muted));

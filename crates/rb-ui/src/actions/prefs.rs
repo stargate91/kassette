@@ -2,6 +2,7 @@ use crate::KassetteApp;
 use crate::file_dialogs::{
     FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder,
 };
+use crate::i18n::{set_active_locale, t};
 use crate::jobs::{self, DbWriteMsg};
 use crate::modals::prefs::{
     LastfmPrefActions, LibraryPrefActions, PrefActions, ToolsPrefActions, UiPrefActions,
@@ -44,6 +45,7 @@ pub(crate) fn process_preferences_window(
     let pref_actions = show_preferences_window(
         ctx,
         &mut app.modals.prefs,
+        &mut app.locale,
         &mut app.audio_cfg,
         &mut app.playback,
         &mut app.columns,
@@ -89,6 +91,16 @@ fn apply_ui_pref_actions(
     actions: UiPrefActions,
     prev_sort_col: Option<(String, String, bool)>,
 ) {
+    if let Some(new_locale) = actions.locale_changed {
+        app.locale = new_locale;
+        set_active_locale(new_locale);
+        app.tray.refresh_labels();
+        app.modals.command_palette.cached_query = None;
+        app.caches.hero_banner = None;
+        app.caches.properties = None;
+        app.caches.dock_meta = None;
+        ctx.request_repaint();
+    }
     if actions.columns_changed {
         app.playlist.sort_col = prev_sort_col.and_then(|(t, p, asc)| {
             app.columns
@@ -112,7 +124,7 @@ fn apply_ui_pref_actions(
     if actions.pick_background_image {
         spawn_pick_files(
             FileDialogTarget::PickBackgroundImage,
-            Some(("Images", &["png", "jpg", "jpeg", "webp"])),
+            Some((t("menu.images_filter"), &["png", "jpg", "jpeg", "webp"])),
             app.bg_tx.clone(),
         );
     }

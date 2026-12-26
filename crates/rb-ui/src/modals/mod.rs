@@ -153,7 +153,7 @@ pub(crate) fn show_themed_window(
             &mut close_ui,
             IconKind::Close,
             egui::Vec2::splat(20.0),
-            "Close",
+            crate::i18n::t("common.close"),
             false,
             tokens.danger,
         )

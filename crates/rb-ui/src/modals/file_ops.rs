@@ -1,4 +1,5 @@
 use crate::file_dialogs::{FileDialogTarget, spawn_pick_folder};
+use crate::i18n::{t, tf};
 use crate::jobs::BgJobMsg;
 use crate::theme::ThemeTokens;
 use crossbeam_channel::Sender;
@@ -39,7 +40,7 @@ pub fn show_file_ops_dialog(
     let mut open = dlg.open;
     super::show_themed_window(
         ctx,
-        "File Operations — Rename / Move",
+        t("modals.file_ops.title"),
         &mut open,
         tokens,
         [620.0, 360.0],
@@ -47,9 +48,9 @@ pub fn show_file_ops_dialog(
         None,
         |ui| {
             ui.horizontal(|ui| {
-                ui.label("Base Folder:");
+                ui.label(t("modals.file_ops.base_folder"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Browse...").clicked() {
+                    if ui.button(t("common.browse")).clicked() {
                         spawn_pick_folder(FileDialogTarget::FileOpsTargetDir, bg_tx.clone());
                     }
                     ui.add_sized(
@@ -59,7 +60,7 @@ pub fn show_file_ops_dialog(
                 });
             });
             ui.horizontal(|ui| {
-                ui.label("Pattern:");
+                ui.label(t("modals.file_ops.pattern"));
                 ui.add_sized(
                     [ui.available_width().max(100.0), 20.0],
                     egui::TextEdit::singleline(&mut dlg.pattern),
@@ -68,11 +69,15 @@ pub fn show_file_ops_dialog(
 
             let compiled = TitleFormat::compile(&dlg.pattern);
             if let Err(ref e) = compiled {
-                ui.colored_label(tokens.danger, format!("Pattern error: {e}"));
+                let err_s = e.to_string();
+                ui.colored_label(
+                    tokens.danger,
+                    tf("modals.file_ops.pattern_error", &[("err", &err_s)]),
+                );
             }
 
             ui.separator();
-            ui.strong("Preview:");
+            ui.strong(t("modals.file_ops.preview"));
             let base = PathBuf::from(dlg.target_dir.trim());
             let mut has_collision = false;
             egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
@@ -85,10 +90,7 @@ pub fn show_file_ops_dialog(
                     let collisions = find_target_collisions(&targets);
                     has_collision = !collisions.is_empty();
                     if has_collision {
-                        ui.colored_label(
-                            tokens.danger,
-                            "Target path collision detected: multiple tracks map to the same file!",
-                        );
+                        ui.colored_label(tokens.danger, t("modals.file_ops.collision_warning"));
                     }
                     for (idx, (t, dest)) in dlg.tracks.iter().zip(targets.iter()).take(30).enumerate() {
                         let text = format!(
@@ -111,7 +113,9 @@ pub fn show_file_ops_dialog(
                 && compiled.is_ok()
                 && !dlg.tracks.is_empty()
                 && !has_collision;
-            if ui.add_enabled(ready, egui::Button::new("Execute Move / Rename")).clicked()
+            if ui
+                .add_enabled(ready, egui::Button::new(t("modals.file_ops.execute")))
+                .clicked()
                 && let Ok(tf) = compiled
             {
                 run_job = Some((base, tf, dlg.tracks.clone()));

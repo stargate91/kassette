@@ -1,4 +1,5 @@
 use super::super::{PreferencesState, ToolsPrefActions};
+use crate::i18n::t;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_services::tools_install::detect_external_tools;
@@ -24,9 +25,9 @@ pub(super) fn show_external_tools_section(
     };
     ui.horizontal_wrapped(|ui| {
         let ff_text = if ff_ok {
-            "FFmpeg + FFprobe: Ready"
+            t("prefs.library.ffmpeg_ready")
         } else {
-            "FFmpeg + FFprobe: Missing"
+            t("prefs.library.ffmpeg_missing")
         };
         ui.label(
             egui::RichText::new(ff_text)
@@ -35,9 +36,9 @@ pub(super) fn show_external_tools_section(
         );
         ui.label(egui::RichText::new("·").small().weak());
         let yt_text = if yt_ok {
-            "yt-dlp: Ready"
+            t("prefs.library.ytdlp_ready")
         } else {
-            "yt-dlp: Missing"
+            t("prefs.library.ytdlp_missing")
         };
         ui.label(
             egui::RichText::new(yt_text)
@@ -46,9 +47,9 @@ pub(super) fn show_external_tools_section(
         );
         ui.label(egui::RichText::new("·").small().weak());
         let mpv_text = if mpv_ok {
-            "libmpv: Ready"
+            t("prefs.library.mpv_ready")
         } else {
-            "libmpv: Missing"
+            t("prefs.library.mpv_missing")
         };
         ui.label(
             egui::RichText::new(mpv_text)
@@ -59,15 +60,15 @@ pub(super) fn show_external_tools_section(
 
     ui.horizontal(|ui| {
         let btn_label = if state.tools_installing {
-            "Installing Tools..."
+            t("prefs.library.installing_tools")
         } else if missing_any {
-            "Download & Install Missing Tools"
+            t("prefs.library.install_missing_tools")
         } else {
-            "Update FFmpeg / yt-dlp / libmpv"
+            t("prefs.library.update_tools")
         };
         if ui
             .add_enabled(!state.tools_installing, egui::Button::new(btn_label))
-            .on_hover_text("Downloads official FFmpeg (LGPL), yt-dlp, and/or libmpv into Kassette's tools folder")
+            .on_hover_text(t("prefs.library.tools_tip"))
             .clicked()
         {
             if missing_any {
@@ -76,7 +77,7 @@ pub(super) fn show_external_tools_section(
                 actions.update_all = true;
             }
         }
-        if ui.button("Open Tools Folder").clicked() {
+        if ui.button(t("prefs.library.open_tools_folder")).clicked() {
             actions.open_folder = true;
         }
     });

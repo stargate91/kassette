@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::jobs::ScrobbleCmd;
 use crate::modals::PrefTab;
 use crate::theme::ThemeTokens;
@@ -22,7 +23,7 @@ pub(crate) fn draw_lastfm_popover(
 
     crate::modals::show_themed_window(
         ctx,
-        "Last.fm Scrobbler",
+        t("modals.lastfm.title"),
         &mut is_open,
         tokens,
         [360.0, 290.0],
@@ -31,21 +32,37 @@ pub(crate) fn draw_lastfm_popover(
         |ui| {
             ui.horizontal(|ui| {
                 if !app.lastfm.is_connected() {
-                    ui.label(RichText::new("Not connected").strong().color(tokens.text_muted));
-                } else if app.lastfm_status.auth_invalid {
-                    ui.label(RichText::new("Auth invalid").strong().color(tokens.danger));
-                } else if !app.lastfm.enabled {
-                    ui.label(RichText::new("Paused (Disabled)").strong().color(tokens.warn));
-                } else {
-                    let user = app.lastfm.username.as_deref().unwrap_or("Connected");
                     ui.label(
-                        RichText::new(format!("Connected: {user}"))
+                        RichText::new(t("modals.lastfm.not_connected"))
+                            .strong()
+                            .color(tokens.text_muted),
+                    );
+                } else if app.lastfm_status.auth_invalid {
+                    ui.label(
+                        RichText::new(t("modals.lastfm.auth_invalid"))
+                            .strong()
+                            .color(tokens.danger),
+                    );
+                } else if !app.lastfm.enabled {
+                    ui.label(
+                        RichText::new(t("modals.lastfm.paused_disabled"))
+                            .strong()
+                            .color(tokens.warn),
+                    );
+                } else {
+                    let user = app
+                        .lastfm
+                        .username
+                        .as_deref()
+                        .unwrap_or_else(|| t("modals.lastfm.connected"));
+                    ui.label(
+                        RichText::new(tf("modals.lastfm.connected_user", &[("user", user)]))
                             .strong()
                             .color(tokens.success),
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Settings...").clicked() {
+                    if ui.small_button(t("modals.lastfm.settings")).clicked() {
                         open_settings = true;
                     }
                 });
@@ -62,12 +79,13 @@ pub(crate) fn draw_lastfm_popover(
                 );
                 let frac = (listened_ms as f32 / threshold_ms.max(1) as f32).clamp(0.0, 1.0);
                 let status_line = if scrobbled {
-                    "Scrobbled".to_string()
+                    t("modals.lastfm.scrobbled").to_string()
                 } else {
-                    format!(
-                        "{} / {} to scrobble",
-                        format_duration_ms(listened_ms),
-                        format_duration_ms(threshold_ms)
+                    let l_s = format_duration_ms(listened_ms);
+                    let t_s = format_duration_ms(threshold_ms);
+                    tf(
+                        "modals.lastfm.to_scrobble",
+                        &[("listened", &l_s), ("threshold", &t_s)],
                     )
                 };
                 ui.add(egui::ProgressBar::new(frac).text(status_line));
@@ -76,7 +94,11 @@ pub(crate) fn draw_lastfm_popover(
                 {
                     let loved = app.is_track_loved(tid);
                     if ui
-                        .small_button(if loved { "Unlove on Last.fm" } else { "Love on Last.fm" })
+                        .small_button(if loved {
+                            t("modals.lastfm.unlove")
+                        } else {
+                            t("modals.lastfm.love")
+                        })
                         .clicked()
                     {
                         toggle_love_tid = Some(tid);
@@ -84,7 +106,7 @@ pub(crate) fn draw_lastfm_popover(
                 }
             } else {
                 ui.label(
-                    RichText::new("No active scrobble session.")
+                    RichText::new(t("modals.lastfm.no_session"))
                         .small()
                         .color(tokens.text_muted),
                 );
@@ -92,11 +114,12 @@ pub(crate) fn draw_lastfm_popover(
 
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label(format!("Offline queue: {}", app.lastfm_status.pending_count));
+                let count_s = app.lastfm_status.pending_count.to_string();
+                ui.label(tf("modals.lastfm.offline_queue", &[("count", &count_s)]));
                 if ui
                     .add_enabled(
                         app.lastfm.is_connected() && app.lastfm_status.pending_count > 0,
-                        egui::Button::new("Retry / Flush").small(),
+                        egui::Button::new(t("modals.lastfm.retry_flush")).small(),
                     )
                     .clicked()
                 {
@@ -109,7 +132,7 @@ pub(crate) fn draw_lastfm_popover(
 
             if !app.lastfm_status.recent_events.is_empty() {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Recent Activity").small().strong());
+                ui.label(RichText::new(t("modals.lastfm.recent_activity")).small().strong());
                 egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     for ev in &app.lastfm_status.recent_events {
                         ui.label(RichText::new(format!("• {ev}")).small().color(tokens.text_muted));

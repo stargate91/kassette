@@ -1,5 +1,6 @@
 use super::{PreferencesState, UiPrefActions};
 use crate::ColumnSpec;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -14,7 +15,7 @@ pub(super) fn show_columns_tab(
 ) {
     let accent = tokens.accent;
 
-    ui.label("Configure custom Title Formatting columns (column 0 is always Playing indicator; you can also drag column headers directly in the playlist):");
+    ui.label(t("prefs.columns.intro"));
     ui.separator();
     let mut remove_idx: Option<usize> = None;
     let mut swap_indices: Option<(usize, usize)> = None;
@@ -34,7 +35,7 @@ pub(super) fn show_columns_tab(
                             ui,
                             IconKind::ChevronUp,
                             egui::vec2(20.0, 20.0),
-                            "Move Earlier (Left)",
+                            t("prefs.columns.move_earlier"),
                             false,
                             accent,
                         )
@@ -50,7 +51,7 @@ pub(super) fn show_columns_tab(
                             ui,
                             IconKind::ChevronDown,
                             egui::vec2(20.0, 20.0),
-                            "Move Later (Right)",
+                            t("prefs.columns.move_later"),
                             false,
                             accent,
                         )
@@ -89,7 +90,8 @@ pub(super) fn show_columns_tab(
                         IconKind::Warning,
                         tokens.danger,
                     );
-                    warn_resp.on_hover_text(format!("Pattern error: {err}"));
+                    let err_s = err.to_string();
+                    warn_resp.on_hover_text(tf("prefs.columns.pattern_error", &[("err", &err_s)]));
                 }
                 if ui
                     .add(
@@ -101,7 +103,7 @@ pub(super) fn show_columns_tab(
                 {
                     actions.columns_changed = true;
                 }
-                if ui.button("Remove").clicked() {
+                if ui.button(t("common.remove")).clicked() {
                     remove_idx = Some(i);
                 }
             });
@@ -118,7 +120,7 @@ pub(super) fn show_columns_tab(
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            egui::RichText::new("Presets:")
+            egui::RichText::new(t("prefs.columns.presets"))
                 .small()
                 .color(tokens.text_muted),
         );
@@ -137,17 +139,21 @@ pub(super) fn show_columns_tab(
         let pat_w = (avail - title_w - 105.0).clamp(110.0, 280.0);
         ui.add_sized(
             [title_w, 20.0],
-            egui::TextEdit::singleline(&mut state.new_col_title).hint_text("Title"),
+            egui::TextEdit::singleline(&mut state.new_col_title)
+                .hint_text(t("prefs.columns.title_hint")),
         );
         ui.add_sized(
             [pat_w, 20.0],
             egui::TextEdit::singleline(&mut state.new_col_pattern)
-                .hint_text("%genre% / %date%"),
+                .hint_text(t("prefs.columns.pattern_hint")),
         );
         let new_valid = state.new_col_pattern.is_empty()
             || TitleFormat::compile(&state.new_col_pattern).is_ok();
         let can_add = !state.new_col_title.trim().is_empty() && new_valid;
-        if ui.add_enabled(can_add, egui::Button::new("Add Column")).clicked() {
+        if ui
+            .add_enabled(can_add, egui::Button::new(t("prefs.columns.add_column")))
+            .clicked()
+        {
             columns.push(ColumnSpec {
                 title: std::mem::take(&mut state.new_col_title),
                 pattern: std::mem::take(&mut state.new_col_pattern),
@@ -159,7 +165,11 @@ pub(super) fn show_columns_tab(
     if !state.new_col_pattern.is_empty()
         && let Err(err) = TitleFormat::compile(&state.new_col_pattern)
     {
-        ui.colored_label(tokens.danger, format!("Pattern error: {err}"));
+        let err_s = err.to_string();
+        ui.colored_label(
+            tokens.danger,
+            tf("prefs.columns.pattern_error", &[("err", &err_s)]),
+        );
     }
 }
 

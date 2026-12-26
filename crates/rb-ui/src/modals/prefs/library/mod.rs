@@ -2,6 +2,7 @@ mod tools;
 mod ytdlp;
 
 use super::{PrefActions, PreferencesState};
+use crate::i18n::t;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_services::acoustid::AcoustIdConfig;
@@ -57,15 +58,15 @@ fn show_library_folders_and_acoustid(
     actions: &mut super::LibraryPrefActions,
 ) {
     ui.horizontal(|ui| {
-        if ui.button("Add Music Folder...").clicked() {
+        if ui.button(t("prefs.library.add_folder")).clicked() {
             actions.pick_add_root = true;
         }
-        if ui.button("Rescan Library Now").clicked() {
+        if ui.button(t("prefs.library.rescan_now")).clicked() {
             actions.rescan_now = true;
         }
     });
     ui.separator();
-    ui.strong("Music Folders");
+    ui.strong(t("prefs.library.music_folders"));
     egui::ScrollArea::vertical()
         .id_salt("prefs_library_roots")
         .max_height(110.0)
@@ -73,7 +74,7 @@ fn show_library_folders_and_acoustid(
             for r in roots {
                 ui.horizontal(|ui| {
                     ui.label(r.to_string_lossy().as_ref());
-                    if ui.button("Remove").clicked() {
+                    if ui.button(t("common.remove")).clicked() {
                         actions.remove_root = Some(r.clone());
                     }
                 });
@@ -81,42 +82,40 @@ fn show_library_folders_and_acoustid(
         });
 
     ui.separator();
-    ui.strong("Acoustic Fingerprinting & AcoustID (Non-destructive DB Linking)");
+    ui.strong(t("prefs.library.acoustid_heading"));
     ui.label(
-        egui::RichText::new(
-            "Computes Chromaprint audio fingerprints (via fpcalc) and resolves MusicBrainz IDs into the local database without modifying audio files.",
-        )
-        .small()
-        .color(tokens.text_muted),
+        egui::RichText::new(t("prefs.library.acoustid_desc"))
+            .small()
+            .color(tokens.text_muted),
     );
     ui.add_space(4.0);
     egui::Grid::new("acoustid_prefs_grid")
         .num_columns(3)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
-            ui.label("fpcalc Binary:");
+            ui.label(t("prefs.library.fpcalc_binary"));
             ui.add(
                 egui::TextEdit::singleline(&mut acoustid.fpcalc_path)
-                    .hint_text("Auto (PATH / app directory)")
+                    .hint_text(t("prefs.library.auto_binary_hint"))
                     .desired_width(240.0),
             );
-            if ui.button("Browse...").clicked() {
+            if ui.button(t("common.browse")).clicked() {
                 actions.pick_fpcalc_binary = true;
             }
             ui.end_row();
 
-            ui.label("AcoustID Key:");
+            ui.label(t("prefs.library.acoustid_key"));
             ui.add(
                 egui::TextEdit::singleline(&mut acoustid.api_key)
                     .password(true)
-                    .hint_text("Client API key")
+                    .hint_text(t("prefs.library.acoustid_key_hint"))
                     .desired_width(240.0),
             );
-            ui.hyperlink_to("Get free API key", "https://acoustid.org/api-key");
+            ui.hyperlink_to(t("prefs.library.get_api_key"), "https://acoustid.org/api-key");
             ui.end_row();
         });
     ui.add_space(4.0);
-    if ui.button("Identify Unlinked Library Tracks").clicked() {
+    if ui.button(t("prefs.library.identify_unlinked")).clicked() {
         actions.identify_unlinked_library = true;
     }
 }

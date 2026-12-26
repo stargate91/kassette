@@ -1,3 +1,4 @@
+use crate::i18n::{dither_mode_label, dsp_kind_label, t, tf};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_audio::{DitherMode, DspKind, OutputMode, SignalPathSnapshot};
@@ -15,7 +16,7 @@ pub(crate) fn draw_signal_path_popover(
     let mut is_open = *open;
     super::show_themed_window(
         ctx,
-        "Audio Signal Path",
+        t("modals.signal_path.title"),
         &mut is_open,
         tokens,
         [400.0, 290.0],
@@ -23,11 +24,11 @@ pub(crate) fn draw_signal_path_popover(
         None,
         |ui| {
             let (badge_txt, badge_col) = if snap.source_sample_rate == 0 {
-                ("Stopped", tokens.text_muted)
+                (t("modals.signal_path.stopped"), tokens.text_muted)
             } else if snap.is_bit_perfect {
-                ("Bit-Perfect", tokens.success)
+                (t("modals.signal_path.bit_perfect"), tokens.success)
             } else {
-                ("High-Precision 32-bit Float", tokens.accent)
+                (t("modals.signal_path.float_32"), tokens.accent)
             };
             egui::Frame::NONE
                 .fill(badge_col.gamma_multiply(0.14))
@@ -59,33 +60,44 @@ pub(crate) fn draw_signal_path_popover(
                                 ui.end_row();
                             };
 
-                        if let Some(t) = playing_track {
-                            let codec = if t.audio.codec.trim().is_empty() {
+                        if let Some(t_track) = playing_track {
+                            let codec = if t_track.audio.codec.trim().is_empty() {
                                 "PCM".to_string()
                             } else {
-                                t.audio.codec.to_ascii_uppercase()
+                                t_track.audio.codec.to_ascii_uppercase()
                             };
                             let bit_str = snap
                                 .source_bit_depth
-                                .map(|b| format!("{b}-bit"))
-                                .unwrap_or_else(|| "Float".into());
+                                .map(|b| {
+                                    let b_s = b.to_string();
+                                    tf("modals.signal_path.bits_value", &[("bits", &b_s)])
+                                })
+                                .unwrap_or_else(|| t("modals.signal_path.float_label").into());
+                            let rate_s = snap.source_sample_rate.to_string();
                             step_row(
-                                "Source",
-                                format!("{codec} · {} Hz · {bit_str}", snap.source_sample_rate),
+                                t("modals.signal_path.source"),
+                                tf(
+                                    "modals.signal_path.source_detail",
+                                    &[("codec", &codec), ("rate", &rate_s), ("bits", &bit_str)],
+                                ),
                                 tokens.text_primary,
                             );
                         } else {
-                            step_row("Source", "No active stream".into(), tokens.text_muted);
+                            step_row(
+                                t("modals.signal_path.source"),
+                                t("modals.signal_path.no_active_stream").into(),
+                                tokens.text_muted,
+                            );
                         }
 
                         let rg_db = 20.0 * snap.replay_gain_linear.max(1e-6).log10();
                         let rg_active = (snap.replay_gain_linear - 1.0).abs() > 1e-4;
                         step_row(
-                            "ReplayGain",
+                            t("modals.signal_path.replay_gain"),
                             if rg_active {
                                 format!("{rg_db:+.2} dB")
                             } else {
-                                "Bypassed (0.00 dB)".into()
+                                t("modals.signal_path.rg_bypassed").into()
                             },
                             if rg_active {
                                 tokens.warn
@@ -107,12 +119,12 @@ pub(crate) fn draw_signal_path_popover(
                                 };
                                 (snap.active_dsp_mask & (1 << bit)) != 0
                             })
-                            .map(|k| k.label())
+                            .map(|k| dsp_kind_label(*k))
                             .collect();
                         step_row(
-                            "DSP Rack",
+                            t("modals.signal_path.dsp_rack"),
                             if active_dsps.is_empty() {
-                                "All Bypassed".into()
+                                t("modals.signal_path.all_bypassed").into()
                             } else {
                                 active_dsps.join(" -> ")
                             },
@@ -123,15 +135,17 @@ pub(crate) fn draw_signal_path_popover(
                             },
                         );
 
+                        let src_s = snap.source_sample_rate.to_string();
+                        let out_s = snap.output_sample_rate.to_string();
                         step_row(
-                            "Resampler",
+                            t("modals.signal_path.resampler"),
                             if snap.resampling_active {
-                                format!(
-                                    "Rubato FFT ({} Hz -> {} Hz)",
-                                    snap.source_sample_rate, snap.output_sample_rate
+                                tf(
+                                    "modals.signal_path.resampler_active",
+                                    &[("src", &src_s), ("out", &out_s)],
                                 )
                             } else {
-                                format!("Native / Bypassed ({} Hz)", snap.output_sample_rate)
+                                tf("modals.signal_path.resampler_native", &[("out", &out_s)])
                             },
                             if snap.resampling_active {
                                 tokens.warn
@@ -143,9 +157,9 @@ pub(crate) fn draw_signal_path_popover(
                         let vol_pct = (snap.volume * 100.0).round();
                         let vol_unity = (snap.volume - 1.0).abs() < 1e-4;
                         step_row(
-                            "Volume",
+                            t("modals.signal_path.volume"),
                             if vol_unity {
-                                "Unity Gain (100%)".into()
+                                t("modals.signal_path.unity_gain").into()
                             } else {
                                 format!("{vol_pct:.0}%")
                             },
@@ -157,22 +171,31 @@ pub(crate) fn draw_signal_path_popover(
                         );
 
                         let mode_str = match snap.output_mode {
-                            OutputMode::WasapiExclusive => "WASAPI Exclusive",
-                            OutputMode::Shared => "OS Shared Mixer",
+                            OutputMode::WasapiExclusive => {
+                                t("modals.signal_path.wasapi_exclusive")
+                            }
+                            OutputMode::Shared => t("modals.signal_path.shared_mixer"),
                         };
                         let dither_txt = if snap.dither_active {
-                            format!("16-bit {}", snap.dither_mode.label())
+                            tf(
+                                "modals.signal_path.dither_val",
+                                &[("mode", dither_mode_label(snap.dither_mode))],
+                            )
                         } else if snap.output_bits_per_sample > 16 {
-                            format!("Bypassed ({}-bit output)", snap.output_bits_per_sample)
+                            let bits_s = snap.output_bits_per_sample.to_string();
+                            tf(
+                                "modals.signal_path.dither_bypassed_bits",
+                                &[("bits", &bits_s)],
+                            )
                         } else if snap.dither_mode == DitherMode::Off {
-                            "Off".into()
+                            t("common.none").into()
                         } else if snap.is_bit_perfect && snap.source_bit_depth == Some(16) {
-                            "Bypassed (16-bit Bit-Perfect)".into()
+                            t("modals.signal_path.dither_bypassed_16bp").into()
                         } else {
-                            "Bypassed".into()
+                            t("modals.signal_path.dither_bypassed").into()
                         };
                         step_row(
-                            "Dither",
+                            t("modals.signal_path.dither"),
                             dither_txt,
                             if snap.dither_active {
                                 tokens.text_primary
@@ -180,11 +203,17 @@ pub(crate) fn draw_signal_path_popover(
                                 tokens.text_muted
                             },
                         );
+                        let ch_s = snap.output_channels.to_string();
                         step_row(
-                            "Output",
-                            format!(
-                                "{device_name} ({mode_str}) · {} Hz · {} ch",
-                                snap.output_sample_rate, snap.output_channels
+                            t("modals.signal_path.output"),
+                            tf(
+                                "modals.signal_path.output_detail",
+                                &[
+                                    ("device", device_name),
+                                    ("mode", mode_str),
+                                    ("rate", &out_s),
+                                    ("ch", &ch_s),
+                                ],
                             ),
                             if snap.is_bit_perfect {
                                 tokens.success
@@ -194,23 +223,30 @@ pub(crate) fn draw_signal_path_popover(
                         );
                         let has_health_issue =
                             snap.underruns > 0 || snap.callback_jitters > 0 || snap.slow_callbacks > 0;
+                        let underruns_s = snap.underruns.to_string();
+                        let jitters_s = snap.callback_jitters.to_string();
                         let health_text = if snap.source_sample_rate == 0 {
-                            format!(
-                                "Idle · {} underruns · {} cb jitters",
-                                snap.underruns, snap.callback_jitters
+                            tf(
+                                "modals.signal_path.idle_health",
+                                &[("underruns", &underruns_s), ("jitters", &jitters_s)],
                             )
                         } else {
-                            format!(
-                                "{} / 800 ms ringbuffer · {} underruns · {} cb jitters (max gap {:.1} ms, max exec {:.2} ms)",
-                                snap.ring_buffered_ms,
-                                snap.underruns,
-                                snap.callback_jitters,
-                                snap.max_callback_gap_ms,
-                                snap.max_callback_exec_ms
+                            let buf_s = snap.ring_buffered_ms.to_string();
+                            let gap_s = format!("{:.1}", snap.max_callback_gap_ms);
+                            let exec_s = format!("{:.2}", snap.max_callback_exec_ms);
+                            tf(
+                                "modals.signal_path.active_health",
+                                &[
+                                    ("buffered", &buf_s),
+                                    ("underruns", &underruns_s),
+                                    ("jitters", &jitters_s),
+                                    ("max_gap", &gap_s),
+                                    ("max_exec", &exec_s),
+                                ],
                             )
                         };
                         step_row(
-                            "Buffer Health",
+                            t("modals.signal_path.buffer_health"),
                             health_text,
                             if has_health_issue {
                                 tokens.warn

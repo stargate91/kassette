@@ -3,6 +3,7 @@ mod model;
 pub(crate) use model::CommandPaletteState;
 
 use crate::KassetteApp;
+use crate::i18n::t;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::PaneKind;
 use crate::shortcuts::execute_shortcut_action;
@@ -83,7 +84,7 @@ pub(crate) fn show_command_palette(
     let win_h = 360.0_f32.min((screen.height() - top_y - 16.0).max(180.0));
 
     let mut open = app.modals.command_palette.open;
-    egui::Window::new("Command Palette")
+    egui::Window::new(t("palette.window_title"))
         .id(egui::Id::unique("kassette_command_palette"))
         .title_bar(false)
         .collapsible(false)
@@ -106,7 +107,7 @@ pub(crate) fn show_command_palette(
                 let resp = ui.add_sized(
                     [(ui.available_width() - esc_budget).max(80.0), 26.0],
                     egui::TextEdit::singleline(&mut app.modals.command_palette.query)
-                        .hint_text("Type a command, DSP toggle, playlist, album, or track..."),
+                        .hint_text(t("palette.search_hint")),
                 );
                 if app.modals.command_palette.just_opened {
                     resp.request_focus();
@@ -115,7 +116,12 @@ pub(crate) fn show_command_palette(
                 if resp.changed() {
                     app.modals.command_palette.selected_idx = 0;
                 }
-                ui.label(RichText::new("Esc").small().monospace().color(tokens.text_muted));
+                ui.label(
+                    RichText::new(t("palette.esc"))
+                        .small()
+                        .monospace()
+                        .color(tokens.text_muted),
+                );
             });
             ui.separator();
 
@@ -124,10 +130,7 @@ pub(crate) fn show_command_palette(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if results.is_empty() {
-                        ui.label(
-                            RichText::new("No matching commands, albums, or tracks.")
-                                .color(tokens.text_muted),
-                        );
+                        ui.label(RichText::new(t("palette.empty")).color(tokens.text_muted));
                         return;
                     }
                     for (idx, item) in results.iter().enumerate() {
@@ -157,10 +160,13 @@ pub(crate) fn show_command_palette(
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
                                                 ui.label(
-                                                    RichText::new(format!("[{}]", item.category))
-                                                        .monospace()
-                                                        .small()
-                                                        .color(tokens.accent),
+                                                    RichText::new(format!(
+                                                        "[{}]",
+                                                        item.category.label()
+                                                    ))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(tokens.accent),
                                                 );
                                                 ui.add(
                                                     egui::Label::new(

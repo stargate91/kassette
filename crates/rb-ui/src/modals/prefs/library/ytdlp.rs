@@ -1,4 +1,5 @@
 use super::super::{PreferencesState, YtdlpPrefActions};
+use crate::i18n::{t, tf, ytdlp_cache_limit_label, ytdlp_quality_label};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_services::ytdlp::{YtdlpCacheLimit, YtdlpConfig, YtdlpVideoQuality, cache_dir_stats};
@@ -24,49 +25,51 @@ pub(super) fn show_ytdlp_section(
     tokens: &ThemeTokens,
     actions: &mut YtdlpPrefActions,
 ) {
-    ui.strong("YouTube & Video Clips (yt-dlp)");
+    ui.strong(t("prefs.library.ytdlp_heading"));
     ui.label(
-        egui::RichText::new(
-            "Optional external yt-dlp binary for importing and playing YouTube links or playlists alongside local video clips.",
-        )
-        .small()
-        .color(tokens.text_muted),
+        egui::RichText::new(t("prefs.library.ytdlp_desc"))
+            .small()
+            .color(tokens.text_muted),
     );
     ui.add_space(4.0);
     egui::Grid::new("ytdlp_prefs_grid")
         .num_columns(3)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
-            ui.label("yt-dlp Binary:");
+            ui.label(t("prefs.library.ytdlp_binary"));
             ui.add(
                 egui::TextEdit::singleline(&mut ytdlp.ytdlp_path)
-                    .hint_text("Auto (PATH / app directory)")
+                    .hint_text(t("prefs.library.auto_binary_hint"))
                     .desired_width(240.0),
             );
-            if ui.button("Browse...").clicked() {
+            if ui.button(t("common.browse")).clicked() {
                 actions.pick_binary = true;
             }
             ui.end_row();
 
-            ui.label("Preferred Quality:");
+            ui.label(t("prefs.library.preferred_quality"));
             egui::ComboBox::from_id_salt("ytdlp_preferred_quality")
-                .selected_text(ytdlp.preferred_quality.label())
+                .selected_text(ytdlp_quality_label(ytdlp.preferred_quality))
                 .width(160.0)
                 .show_ui(ui, |ui| {
                     for q in YtdlpVideoQuality::ALL {
-                        ui.selectable_value(&mut ytdlp.preferred_quality, q, q.label());
+                        ui.selectable_value(
+                            &mut ytdlp.preferred_quality,
+                            q,
+                            ytdlp_quality_label(q),
+                        );
                     }
                 });
             ui.label(
-                egui::RichText::new("Falls back to best available below")
+                egui::RichText::new(t("prefs.library.quality_fallback_note"))
                     .small()
                     .color(tokens.text_muted),
             );
             ui.end_row();
 
-            ui.label("Browser Cookies:");
+            ui.label(t("prefs.library.browser_cookies"));
             let cur_label = if ytdlp.cookies_from_browser.trim().is_empty() {
-                "None"
+                t("common.none")
             } else {
                 ytdlp.cookies_from_browser.as_str()
             };
@@ -75,7 +78,7 @@ pub(super) fn show_ytdlp_section(
                 .width(160.0)
                 .show_ui(ui, |ui| {
                     for (val, lbl) in [
-                        ("", "None"),
+                        ("", t("common.none")),
                         ("edge", "Edge"),
                         ("chrome", "Chrome"),
                         ("firefox", "Firefox"),
@@ -87,61 +90,63 @@ pub(super) fn show_ytdlp_section(
                     }
                 });
             ui.label(
-                egui::RichText::new("Used by yt-dlp when YouTube asks to sign in")
+                egui::RichText::new(t("prefs.library.cookies_note"))
                     .small()
                     .color(tokens.text_muted),
             );
             ui.end_row();
 
-            ui.label("Download Folder:");
+            ui.label(t("prefs.library.download_folder"));
             ui.add(
                 egui::TextEdit::singleline(&mut ytdlp.download_dir)
-                    .hint_text("Ask each time (optional default folder)")
+                    .hint_text(t("prefs.library.download_folder_hint"))
                     .desired_width(240.0),
             );
             ui.horizontal(|ui| {
-                if ui.button("Browse...").clicked() {
+                if ui.button(t("common.browse")).clicked() {
                     actions.pick_download_dir = true;
                 }
                 if !ytdlp.download_dir.trim().is_empty() {
-                    if ui.button("Clear").clicked() {
+                    if ui.button(t("common.clear")).clicked() {
                         ytdlp.download_dir.clear();
                     }
-                    if ui.button("Open").clicked() {
+                    if ui.button(t("common.open")).clicked() {
                         actions.open_download_dir = true;
                     }
                 }
             });
             ui.end_row();
 
-            ui.label("Cache Folder:");
-            let cache_hint = format!("Default ({})", yt_cache_dir.display());
+            ui.label(t("prefs.library.cache_folder"));
+            let dir_s = yt_cache_dir.display().to_string();
+            let cache_hint = tf("prefs.library.default_path_hint", &[("path", &dir_s)]);
             ui.add(
                 egui::TextEdit::singleline(&mut ytdlp.cache_dir)
                     .hint_text(cache_hint)
                     .desired_width(240.0),
             );
             ui.horizontal(|ui| {
-                if ui.button("Browse...").clicked() {
+                if ui.button(t("common.browse")).clicked() {
                     actions.pick_cache_dir = true;
                 }
-                if !ytdlp.cache_dir.trim().is_empty() && ui.button("Default").clicked() {
+                if !ytdlp.cache_dir.trim().is_empty() && ui.button(t("common.default")).clicked() {
                     ytdlp.cache_dir.clear();
                     state.cached_yt_cache_stats = None;
                 }
-                if ui.button("Open").clicked() {
+                if ui.button(t("common.open")).clicked() {
                     actions.open_cache_dir = true;
                 }
             });
             ui.end_row();
 
-            ui.label("Clip Cache Limit:");
+            ui.label(t("prefs.library.clip_cache_limit"));
             let cur_limit = ytdlp.effective_cache_limit();
             let is_custom = !YtdlpCacheLimit::PRESETS.contains(&cur_limit);
+            let cur_limit_lbl = ytdlp_cache_limit_label(cur_limit);
             let limit_label = if is_custom {
-                format!("Custom ({})", cur_limit.label())
+                tf("prefs.library.custom_limit", &[("limit", &cur_limit_lbl)])
             } else {
-                cur_limit.label()
+                cur_limit_lbl
             };
             egui::ComboBox::from_id_salt("ytdlp_cache_limit")
                 .selected_text(limit_label)
@@ -149,7 +154,7 @@ pub(super) fn show_ytdlp_section(
                 .show_ui(ui, |ui| {
                     for preset in YtdlpCacheLimit::PRESETS {
                         if ui
-                            .selectable_label(cur_limit == preset, preset.label())
+                            .selectable_label(cur_limit == preset, ytdlp_cache_limit_label(preset))
                             .clicked()
                         {
                             ytdlp.set_cache_limit(preset);
@@ -160,7 +165,10 @@ pub(super) fn show_ytdlp_section(
                         YtdlpCacheLimit::MaxMb(mb) if mb >= 1024 => ((mb + 512) / 1024).max(1),
                         _ => 4,
                     };
-                    if ui.selectable_label(is_custom, "Custom (GB)...").clicked() {
+                    if ui
+                        .selectable_label(is_custom, t("prefs.library.custom_gb"))
+                        .clicked()
+                    {
                         let target_mb = if is_custom {
                             match cur_limit {
                                 YtdlpCacheLimit::MaxMb(mb) => mb,
@@ -189,12 +197,17 @@ pub(super) fn show_ytdlp_section(
                 let (cnt, bytes) = *state
                     .cached_yt_cache_stats
                     .get_or_insert_with(|| cache_dir_stats(yt_cache_dir));
+                let cnt_s = cnt.to_string();
+                let size_s = format_cache_bytes(bytes);
                 ui.label(
-                    egui::RichText::new(format!("{cnt} clip(s) · {}", format_cache_bytes(bytes)))
-                        .small()
-                        .color(tokens.text_muted),
+                    egui::RichText::new(tf(
+                        "prefs.library.clips_stats",
+                        &[("count", &cnt_s), ("size", &size_s)],
+                    ))
+                    .small()
+                    .color(tokens.text_muted),
                 );
-                if cnt > 0 && ui.button("Clear Cache").clicked() {
+                if cnt > 0 && ui.button(t("prefs.library.clear_cache")).clicked() {
                     actions.clear_cache = true;
                 }
             });

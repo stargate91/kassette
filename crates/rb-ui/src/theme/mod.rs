@@ -29,12 +29,12 @@ impl ThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::KassetteMidnight => "Kassette Midnight",
-            Self::NordicSlate => "Nordic Slate",
-            Self::WarmAnalog => "Warm Analog",
-            Self::CatppuccinMocha => "Catppuccin Mocha",
-            Self::PaperLight => "Paper Light",
-            Self::ClassicFoobar => "Classic Foobar",
+            Self::KassetteMidnight => crate::i18n::t("enums.theme_kassette_midnight"),
+            Self::NordicSlate => crate::i18n::t("enums.theme_nordic_slate"),
+            Self::WarmAnalog => crate::i18n::t("enums.theme_warm_analog"),
+            Self::CatppuccinMocha => crate::i18n::t("enums.theme_catppuccin_mocha"),
+            Self::PaperLight => crate::i18n::t("enums.theme_paper_light"),
+            Self::ClassicFoobar => crate::i18n::t("enums.theme_classic_foobar"),
         }
     }
 
@@ -76,10 +76,10 @@ impl WorkspaceBackdropMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "Off",
-            Self::CustomImage => "Custom Image",
-            Self::AmbientAlbumArt => "Ambient Album Art",
-            Self::ArtistArt => "Artist Art",
+            Self::None => crate::i18n::t("enums.backdrop_none"),
+            Self::CustomImage => crate::i18n::t("enums.backdrop_custom_image"),
+            Self::AmbientAlbumArt => crate::i18n::t("enums.backdrop_ambient_album"),
+            Self::ArtistArt => crate::i18n::t("enums.backdrop_artist_art"),
         }
     }
 }

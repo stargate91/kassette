@@ -1,4 +1,5 @@
 use crate::file_dialogs::{FileDialogTarget, spawn_pick_folder};
+use crate::i18n::{converter_format_label, t, tf};
 use crate::jobs::BgJobMsg;
 use crate::theme::ThemeTokens;
 use crossbeam_channel::Sender;
@@ -38,18 +39,22 @@ pub fn show_converter_dialog(
     let mut open = dlg.open;
     super::show_themed_window(
         ctx,
-        "Converter (Batch Audio Transcode)",
+        t("modals.converter.title"),
         &mut open,
         tokens,
         [500.0, 240.0],
         true,
         None,
         |ui| {
-            ui.label(format!("Selected tracks: {}", dlg.tracks.len()));
+            let count_s = dlg.tracks.len().to_string();
+            ui.label(tf(
+                "modals.converter.selected_tracks",
+                &[("count", &count_s)],
+            ));
             ui.horizontal(|ui| {
-                ui.label("Output Folder:");
+                ui.label(t("modals.converter.output_folder"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Browse...").clicked() {
+                    if ui.button(t("common.browse")).clicked() {
                         spawn_pick_folder(FileDialogTarget::ConverterOutputDir, bg_tx.clone());
                     }
                     ui.add_sized(
@@ -59,7 +64,7 @@ pub fn show_converter_dialog(
                 });
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Format:");
+                ui.label(t("modals.converter.format"));
                 for fmt in [
                     ConverterFormat::Flac,
                     ConverterFormat::Mp3Lame,
@@ -67,12 +72,15 @@ pub fn show_converter_dialog(
                     ConverterFormat::AacM4a,
                     ConverterFormat::Wav,
                 ] {
-                    ui.radio_value(&mut dlg.format, fmt, fmt.label());
+                    ui.radio_value(&mut dlg.format, fmt, converter_format_label(fmt));
                 }
             });
             ui.separator();
             let ready = !dlg.output_dir.trim().is_empty() && !dlg.tracks.is_empty();
-            if ui.add_enabled(ready, egui::Button::new("Start Conversion")).clicked() {
+            if ui
+                .add_enabled(ready, egui::Button::new(t("modals.converter.start")))
+                .clicked()
+            {
                 run_job = Some((
                     PathBuf::from(dlg.output_dir.trim()),
                     dlg.format,

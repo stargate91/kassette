@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
@@ -95,7 +96,7 @@ pub(crate) fn show_queue_window(
     let mut action = PendingAction::default();
     crate::modals::show_themed_window(
         ctx,
-        "Playback Queue",
+        t("queue.title"),
         &mut is_open,
         tokens,
         [340.0, 340.0],
@@ -119,15 +120,16 @@ fn draw_queue_contents(
     let close_kind =
         (show_close_button && pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Queue);
     pane_header_bar(ui, action, tokens, close_kind, |ui, action| {
-        ui.strong("Playback Queue");
+        ui.strong(t("queue.title"));
+        let count_s = app.playback.queue.len().to_string();
         ui.label(
-            RichText::new(format!("{} queued", app.playback.queue.len()))
+            RichText::new(tf("queue.queued_count", &[("count", &count_s)]))
                 .small()
                 .color(tokens.text_muted),
         );
         if ui
             .add_enabled_ui(!app.playback.queue.is_empty(), |ui| {
-                pane_pill_button(ui, "Flush", false, tokens)
+                pane_pill_button(ui, t("queue.flush"), false, tokens)
             })
             .inner
             .clicked()
@@ -137,10 +139,7 @@ fn draw_queue_contents(
     });
 
     if app.playback.queue.is_empty() {
-        ui.label(
-            RichText::new("Queue is empty. Right-click tracks -> Add to Playback Queue.")
-                .weak(),
-        );
+        ui.label(RichText::new(t("queue.empty_hint")).weak());
         return;
     }
 
@@ -166,7 +165,7 @@ fn draw_queue_contents(
                                 ui,
                                 IconKind::ChevronUp,
                                 Vec2::splat(18.0),
-                                "Move Up",
+                                t("queue.move_up"),
                                 false,
                                 tokens.accent,
                             )
@@ -182,7 +181,7 @@ fn draw_queue_contents(
                                 ui,
                                 IconKind::ChevronDown,
                                 Vec2::splat(18.0),
-                                "Move Down",
+                                t("queue.move_down"),
                                 false,
                                 tokens.accent,
                             )
@@ -196,7 +195,7 @@ fn draw_queue_contents(
                         ui,
                         IconKind::Close,
                         Vec2::splat(18.0),
-                        "Remove from Queue",
+                        t("queue.remove"),
                         false,
                         tokens.danger,
                     )

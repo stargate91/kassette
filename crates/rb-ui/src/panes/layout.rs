@@ -21,10 +21,10 @@ impl LayoutPresetKind {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::DefaultSplit => "Default Split",
-            Self::ModernCoverGrid => "Modern Cover Grid",
-            Self::FacetsLyrics => "Facets + Lyrics",
-            Self::Compact => "Compact Player",
+            Self::DefaultSplit => crate::i18n::t("layout.default_split"),
+            Self::ModernCoverGrid => crate::i18n::t("layout.modern_cover_grid"),
+            Self::FacetsLyrics => crate::i18n::t("layout.facets_lyrics"),
+            Self::Compact => crate::i18n::t("layout.compact"),
         }
     }
 

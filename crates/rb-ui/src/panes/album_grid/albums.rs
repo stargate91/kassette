@@ -1,5 +1,6 @@
 use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
@@ -60,7 +61,7 @@ pub(super) fn render_album_cards_grid(
 
     if indices.is_empty() {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("No matching albums.").color(tokens.text_muted));
+            ui.label(RichText::new(t("library.no_matching_albums")).color(tokens.text_muted));
         });
         return;
     }
@@ -156,8 +157,8 @@ fn draw_album_card(
             art_rect,
             (&card.artist, &card.album),
             tokens,
-            "Play Album",
-            "Add Album to Queue",
+            t("library.play_album"),
+            t("library.add_album_queue"),
         );
         if play_clicked {
             action.library.album_context = Some((
@@ -221,13 +222,17 @@ fn draw_album_card(
     }
 
     let resp = resp.on_hover_ui(|ui| {
-        ui.label(format!(
-            "{} — {}\n{} tracks · {} · {}",
-            card.artist,
-            card.album,
-            card.track_ids.len(),
-            format_duration_ms(card.total_ms),
-            card.codec,
+        let count_s = card.track_ids.len().to_string();
+        let dur_s = format_duration_ms(card.total_ms);
+        ui.label(tf(
+            "library.album_tooltip",
+            &[
+                ("artist", &card.artist),
+                ("album", &card.album),
+                ("count", &count_s),
+                ("duration", &dur_s),
+                ("codec", &card.codec),
+            ],
         ));
     });
 
@@ -243,7 +248,7 @@ fn draw_album_card(
             None,
         );
         ui.separator();
-        if ui.button("Scan ReplayGain (as Album)").clicked() {
+        if ui.button(t("library.scan_rg_album")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids
                 .iter()
@@ -256,7 +261,7 @@ fn draw_album_card(
             }
             ui.close();
         }
-        if ui.button("Analyze Dynamic Range...").clicked() {
+        if ui.button(t("library.analyze_dr")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids
                 .iter()
@@ -268,7 +273,7 @@ fn draw_album_card(
             }
             ui.close();
         }
-        if ui.button("Lookup on MusicBrainz...").clicked() {
+        if ui.button(t("library.mb_lookup")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids
                 .iter()

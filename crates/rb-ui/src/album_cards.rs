@@ -17,9 +17,9 @@ impl GridEntityMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Albums => "Albums",
-            Self::AlbumArtists => "Album Artists",
-            Self::Artists => "Artists",
+            Self::Albums => crate::i18n::t("enums.grid_albums"),
+            Self::AlbumArtists => crate::i18n::t("enums.grid_album_artists"),
+            Self::Artists => crate::i18n::t("enums.grid_artists"),
         }
     }
 }
@@ -45,11 +45,11 @@ impl ArtistSortMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "Name (A–Z)",
-            Self::MostPlayed => "Most Played",
-            Self::MostAlbums => "Most Albums",
-            Self::MostTracks => "Most Tracks",
-            Self::RecentlyAdded => "Recently Added",
+            Self::Name => crate::i18n::t("enums.artist_sort_name"),
+            Self::MostPlayed => crate::i18n::t("enums.artist_sort_most_played"),
+            Self::MostAlbums => crate::i18n::t("enums.artist_sort_most_albums"),
+            Self::MostTracks => crate::i18n::t("enums.artist_sort_most_tracks"),
+            Self::RecentlyAdded => crate::i18n::t("enums.artist_sort_recently_added"),
         }
     }
 }
@@ -89,11 +89,11 @@ impl AlbumSortMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Artist => "Artist (A–Z)",
-            Self::Album => "Album (A–Z)",
-            Self::YearDesc => "Year (Newest)",
-            Self::RecentlyAdded => "Recently Added",
-            Self::MostPlayed => "Most Played",
+            Self::Artist => crate::i18n::t("enums.album_sort_artist"),
+            Self::Album => crate::i18n::t("enums.album_sort_album"),
+            Self::YearDesc => crate::i18n::t("enums.album_sort_year_desc"),
+            Self::RecentlyAdded => crate::i18n::t("enums.album_sort_recently_added"),
+            Self::MostPlayed => crate::i18n::t("enums.album_sort_most_played"),
         }
     }
 }

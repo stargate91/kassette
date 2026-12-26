@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::t;
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::widgets::pane_pill_button;
@@ -14,8 +15,8 @@ pub(crate) fn show_console(
 ) {
     let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Console);
     pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
-        ui.strong("Console");
-        if pane_pill_button(ui, "Open Log Folder", false, tokens).clicked() {
+        ui.strong(t("console.title"));
+        if pane_pill_button(ui, t("console.open_log_folder"), false, tokens).clicked() {
             let log_dir = app
                 .db_path
                 .parent()
@@ -29,7 +30,7 @@ pub(crate) fn show_console(
                 app.log(format!("Failed to open log folder: {e}"));
             }
         }
-        if pane_pill_button(ui, "Clear", false, tokens).clicked() {
+        if pane_pill_button(ui, t("common.clear"), false, tokens).clicked() {
             app.console_log.clear();
         }
     });

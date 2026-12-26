@@ -1,5 +1,6 @@
 use crate::KassetteApp;
 use crate::color_utils::mix_color;
+use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::theme::ThemeTokens;
 use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button};
@@ -143,7 +144,7 @@ pub(crate) fn draw_mini_deck(
                     .show(ui, |ui| {
                         ui.add(
                             egui::Label::new(
-                                RichText::new("DECK")
+                                RichText::new(t("mini_deck.deck_badge"))
                                     .monospace()
                                     .size(9.0)
                                     .strong()
@@ -158,7 +159,7 @@ pub(crate) fn draw_mini_deck(
                         ui,
                         IconKind::Close,
                         Vec2::splat(18.0),
-                        "Close",
+                        t("window.close"),
                         false,
                         tokens.danger,
                     )
@@ -167,8 +168,8 @@ pub(crate) fn draw_mini_deck(
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
                     if ui
-                        .small_button("Full")
-                        .on_hover_text("Return to Full Workspace (or double-click titlebar)")
+                        .small_button(t("mini_deck.full_btn"))
+                        .on_hover_text(t("mini_deck.full_btn_tip"))
                         .clicked()
                     {
                         expand_to_full = true;
@@ -276,7 +277,7 @@ pub(crate) fn draw_mini_deck(
                             .truncate(),
                         );
                         let artist_line = if meta.artist.is_empty() {
-                            "Unknown Artist"
+                            crate::i18n::t("mini_deck.unknown_artist")
                         } else {
                             meta.artist.as_str()
                         };
@@ -291,7 +292,7 @@ pub(crate) fn draw_mini_deck(
                     } else {
                         ui.add(
                             egui::Label::new(
-                                RichText::new("No Tape Loaded")
+                                RichText::new(t("mini_deck.no_tape_loaded"))
                                     .size(13.5)
                                     .strong()
                                     .color(tokens.text_primary),
@@ -300,7 +301,7 @@ pub(crate) fn draw_mini_deck(
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Select a track in Kassette")
+                                RichText::new(t("mini_deck.select_track_hint"))
                                     .small()
                                     .color(tokens.text_muted),
                             )
@@ -358,7 +359,7 @@ pub(crate) fn draw_mini_deck(
                 &mut tr_ui,
                 IconKind::Shuffle,
                 Vec2::splat(20.0),
-                &format!("Shuffle ({})", app.playback.order.label()),
+                &tf("player.shuffle_tip", &[("order", playback_order_label(app.playback.order))]),
                 is_shuffle,
                 tokens.accent,
             );
@@ -374,7 +375,7 @@ pub(crate) fn draw_mini_deck(
             shuf_resp.context_menu(|ui| {
                 for ord in PlaybackOrder::ALL {
                     if ui
-                        .radio_value(&mut app.playback.order, ord, ord.label())
+                        .radio_value(&mut app.playback.order, ord, playback_order_label(ord))
                         .clicked()
                     {
                         app.rebuild_shuffle_deck();
@@ -388,7 +389,7 @@ pub(crate) fn draw_mini_deck(
                 &mut tr_ui,
                 IconKind::Prev,
                 Vec2::splat(22.0),
-                "Previous",
+                t("mini_deck.previous"),
                 false,
                 tokens.accent,
             )
@@ -400,7 +401,7 @@ pub(crate) fn draw_mini_deck(
                 &mut tr_ui,
                 st == PlaybackState::Playing,
                 tokens.accent,
-                "Play / Pause (Space)",
+                t("mini_deck.play_pause_tip"),
             )
             .clicked()
             {
@@ -410,7 +411,7 @@ pub(crate) fn draw_mini_deck(
                 &mut tr_ui,
                 IconKind::Next,
                 Vec2::splat(22.0),
-                "Next",
+                t("mini_deck.next"),
                 false,
                 tokens.accent,
             )
@@ -422,7 +423,7 @@ pub(crate) fn draw_mini_deck(
                 &mut tr_ui,
                 IconKind::Stop,
                 Vec2::splat(22.0),
-                "Stop",
+                t("mini_deck.stop"),
                 false,
                 tokens.accent,
             )
@@ -439,7 +440,7 @@ pub(crate) fn draw_mini_deck(
                 &mut tr_ui,
                 rep_icon,
                 Vec2::splat(20.0),
-                &format!("Repeat Mode ({})", app.playback.order.label()),
+                &tf("player.repeat_tip", &[("order", playback_order_label(app.playback.order))]),
                 rep_active,
                 tokens.accent,
             )
@@ -465,9 +466,9 @@ pub(crate) fn draw_mini_deck(
                     IconKind::Heart,
                     Vec2::splat(20.0),
                     if loved {
-                        "Loved on Last.fm (click to unlove)"
+                        t("player.loved_tip")
                     } else {
-                        "Love track on Last.fm"
+                        t("player.love_tip")
                     },
                     loved,
                     tokens.accent,
@@ -527,7 +528,7 @@ fn draw_cassette_deck_graphic(
     size: Vec2,
 ) {
     let (rect, cas_resp) = ui.allocate_exact_size(size, Sense::click());
-    let cas_resp = cas_resp.on_hover_text("Click to Play / Pause");
+    let cas_resp = cas_resp.on_hover_text(t("mini_deck.cassette_tip"));
     if cas_resp.clicked() {
         app.toggle_play_pause();
     }

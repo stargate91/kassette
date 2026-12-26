@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use crate::theme::ThemeConfig;
 use crate::cassette_icon::build_cassette_icon_rgba;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -16,6 +17,11 @@ pub enum TrayAction {
 pub struct SystemTray {
     tray: Option<TrayIcon>,
     last_accent: Option<[u8; 3]>,
+    item_play_pause: Option<MenuItem>,
+    item_next: Option<MenuItem>,
+    item_prev: Option<MenuItem>,
+    item_show: Option<MenuItem>,
+    item_quit: Option<MenuItem>,
     id_play_pause: MenuId,
     id_next: MenuId,
     id_prev: MenuId,
@@ -26,11 +32,11 @@ pub struct SystemTray {
 impl SystemTray {
     pub fn new() -> Self {
         let menu = Menu::new();
-        let play_pause = MenuItem::new("Play / Pause", true, None);
-        let next = MenuItem::new("Next Track", true, None);
-        let prev = MenuItem::new("Previous Track", true, None);
-        let show = MenuItem::new("Show / Restore Window", true, None);
-        let quit = MenuItem::new("Quit Kassette", true, None);
+        let play_pause = MenuItem::new(t("tray.play_pause"), true, None);
+        let next = MenuItem::new(t("tray.next_track"), true, None);
+        let prev = MenuItem::new(t("tray.previous_track"), true, None);
+        let show = MenuItem::new(t("tray.show_window"), true, None);
+        let quit = MenuItem::new(t("tray.quit"), true, None);
 
         let id_play_pause = play_pause.id().clone();
         let id_next = next.id().clone();
@@ -76,6 +82,11 @@ impl SystemTray {
         Self {
             last_accent: tray.as_ref().map(|_| default_accent),
             tray,
+            item_play_pause: Some(play_pause),
+            item_next: Some(next),
+            item_prev: Some(prev),
+            item_show: Some(show),
+            item_quit: Some(quit),
             id_play_pause,
             id_next,
             id_prev,
@@ -84,11 +95,34 @@ impl SystemTray {
         }
     }
 
+    pub(crate) fn refresh_labels(&self) {
+        if let Some(ref it) = self.item_play_pause {
+            it.set_text(t("tray.play_pause"));
+        }
+        if let Some(ref it) = self.item_next {
+            it.set_text(t("tray.next_track"));
+        }
+        if let Some(ref it) = self.item_prev {
+            it.set_text(t("tray.previous_track"));
+        }
+        if let Some(ref it) = self.item_show {
+            it.set_text(t("tray.show_window"));
+        }
+        if let Some(ref it) = self.item_quit {
+            it.set_text(t("tray.quit"));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn new_headless() -> Self {
         Self {
             tray: None,
             last_accent: None,
+            item_play_pause: None,
+            item_next: None,
+            item_prev: None,
+            item_show: None,
+            item_quit: None,
             id_play_pause: MenuId::new("test_pp"),
             id_next: MenuId::new("test_next"),
             id_prev: MenuId::new("test_prev"),

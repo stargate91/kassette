@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::widgets::pane_pill_button;
@@ -6,6 +7,12 @@ use eframe::egui;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
 use rb_core::TrackId;
 use rb_services::lyrics::LyricLine;
+
+#[derive(Clone)]
+pub(crate) enum LyricsFetchStatus {
+    NotFound,
+    Failed(String),
+}
 
 pub(crate) struct LyricsState {
     pub(crate) track_id: Option<TrackId>,
@@ -15,7 +22,7 @@ pub(crate) struct LyricsState {
     pub(crate) backdrop: bool,
     pub(crate) loading: Option<TrackId>,
     pub(crate) fetching: Option<TrackId>,
-    pub(crate) fetch_status: Option<(TrackId, String)>,
+    pub(crate) fetch_status: Option<(TrackId, LyricsFetchStatus)>,
     pub(crate) last_scrolled: Option<usize>,
 }
 
@@ -70,12 +77,11 @@ impl LyricsState {
                 Ok(true)
             }
             Ok(None) => {
-                self.fetch_status =
-                    Some((track_id, "No matching lyrics found on LRCLIB.".into()));
+                self.fetch_status = Some((track_id, LyricsFetchStatus::NotFound));
                 Ok(false)
             }
             Err(e) => {
-                self.fetch_status = Some((track_id, format!("Fetch failed: {e}")));
+                self.fetch_status = Some((track_id, LyricsFetchStatus::Failed(e.clone())));
                 Err(e)
             }
         }
@@ -100,41 +106,45 @@ pub(crate) fn show_lyrics_pane(
 
     let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Lyrics);
     pane_header_bar(ui, action, tokens, close_kind, |ui, action| {
-        ui.strong("Lyrics");
+        ui.strong(t("lyrics.title"));
         let follow_lbl = if app.lyrics.follow_selection {
-            "Follow: Selection"
+            t("artwork.follow_selection")
         } else {
-            "Follow: Playing"
+            t("artwork.follow_playing")
         };
         if pane_pill_button(ui, follow_lbl, app.lyrics.follow_selection, tokens).clicked() {
             app.lyrics.follow_selection = !app.lyrics.follow_selection;
         }
-        if pane_pill_button(ui, "Backdrop", app.lyrics.backdrop, tokens)
-            .on_hover_text("Show dimmed album cover behind lyrics")
+        if pane_pill_button(ui, t("lyrics.backdrop"), app.lyrics.backdrop, tokens)
+            .on_hover_text(t("lyrics.backdrop_tip"))
             .clicked()
         {
             app.lyrics.backdrop = !app.lyrics.backdrop;
         }
         if let Some(tid) = target_tid {
             let fetching = app.lyrics.fetching == Some(tid);
-            let btn_lbl = if fetching { "Fetching..." } else { "Fetch Lyrics" };
+            let btn_lbl = if fetching {
+                t("lyrics.fetching")
+            } else {
+                t("lyrics.fetch_lyrics")
+            };
             if ui
                 .add_enabled_ui(!fetching, |ui| pane_pill_button(ui, btn_lbl, fetching, tokens))
                 .inner
-                .on_hover_text("Fetch synced (.lrc) or plain lyrics from LRCLIB.net")
+                .on_hover_text(t("lyrics.fetch_tip"))
                 .clicked()
             {
                 action.tools.fetch_lyrics = Some(tid);
             }
         }
         if app.lyrics.is_synced {
-            ui.label(RichText::new("Synced").small().color(tokens.accent));
+            ui.label(RichText::new(t("lyrics.synced")).small().color(tokens.accent));
         }
     });
 
     let Some(tid) = target_tid else {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("No track selected.").weak());
+            ui.label(RichText::new(t("lyrics.no_track_selected")).weak());
         });
         return;
     };
@@ -190,20 +200,22 @@ pub(crate) fn show_lyrics_pane(
             .fetch_status
             .as_ref()
             .filter(|(id, _)| *id == tid)
-            .map(|(_, s)| s.as_str());
+            .map(|(_, s)| s);
         let (msg, col) = if app.lyrics.fetching == Some(tid) {
-            ("Fetching lyrics from LRCLIB...", tokens.accent)
+            (t("lyrics.fetching_status").to_string(), tokens.accent)
         } else if app.lyrics.loading == Some(tid) {
-            ("Loading lyrics...", tokens.text_muted)
+            (t("lyrics.loading_status").to_string(), tokens.text_muted)
         } else if let Some(s) = status_msg {
-            let c = if s.starts_with("Fetch failed") {
-                tokens.danger
-            } else {
-                tokens.text_muted
-            };
-            (s, c)
+            match s {
+                LyricsFetchStatus::NotFound => {
+                    (t("lyrics.lrclib_not_found").to_string(), tokens.text_muted)
+                }
+                LyricsFetchStatus::Failed(e) => {
+                    (tf("lyrics.fetch_failed", &[("err", e)]), tokens.danger)
+                }
+            }
         } else {
-            ("No lyrics found.", tokens.text_muted)
+            (t("lyrics.not_found").to_string(), tokens.text_muted)
         };
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(msg).color(col));

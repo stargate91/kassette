@@ -1,4 +1,5 @@
 use super::{AlbumContextAction, PaneKind, PendingAction};
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button};
 use crate::os_drop::OsDropFrame;
 use crate::theme::ThemeTokens;
@@ -78,23 +79,23 @@ pub(crate) fn draw_library_playlist_menu(
     ids: Vec<TrackId>,
     start_tid: Option<TrackId>,
 ) {
-    if ui.button("Play").clicked() {
+    if ui.button(t("ctx_menu.play")).clicked() {
         action.library.play_library_tracks = Some((ids.clone(), start_tid));
         ui.close();
     }
-    if ui.button("Add to Playback Queue").clicked() {
+    if ui.button(t("ctx_menu.add_to_queue")).clicked() {
         action.queue.queue_add = Some((ids.clone(), false));
         ui.close();
     }
-    if ui.button("Queue Next").clicked() {
+    if ui.button(t("ctx_menu.queue_next")).clicked() {
         action.queue.queue_add = Some((ids.clone(), true));
         ui.close();
     }
     ui.separator();
     for (kind, txt) in [
-        (AlbumContextAction::AddToCurrent, "Add to Current Playlist"),
-        (AlbumContextAction::SendToCurrent, "Send to Current Playlist"),
-        (AlbumContextAction::SendToNew, "Send to New Playlist"),
+        (AlbumContextAction::AddToCurrent, t("ctx_menu.add_to_current_pl")),
+        (AlbumContextAction::SendToCurrent, t("ctx_menu.send_to_current_pl")),
+        (AlbumContextAction::SendToNew, t("ctx_menu.send_to_new_pl")),
     ] {
         if ui.button(txt).clicked() {
             action.library.library_node_context = Some((kind, label.to_string(), ids.clone()));
@@ -103,11 +104,11 @@ pub(crate) fn draw_library_playlist_menu(
     }
     let has_manual_targets = playlists.iter().any(|pl| pl.auto_query.is_none());
     if has_manual_targets {
-        ui.menu_button("Send to Playlist", |ui| {
+        ui.menu_button(t("ctx_menu.send_to_playlist"), |ui| {
             for (p_idx, pl) in playlists.iter().enumerate() {
                 if pl.auto_query.is_none() {
                     let item_label = if p_idx == active_playlist_idx {
-                        format!("{} (Current)", pl.name)
+                        tf("ctx_menu.current_suffix", &[("name", &pl.name)])
                     } else {
                         pl.name.clone()
                     };
@@ -128,7 +129,7 @@ fn pane_close_icon(
     tokens: ThemeTokens,
     kind: PaneKind,
 ) {
-    let tooltip = format!("Close {}", kind.label());
+    let tooltip = tf("panes.close_pane_tip", &[("name", kind.label())]);
     if icon_button(
         ui,
         IconKind::Close,

@@ -8,6 +8,7 @@ mod shortcuts;
 
 use crate::ColumnSpec;
 use crate::audio_config::AudioChainConfig;
+use crate::i18n::{Locale, t};
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::playback::PlaybackController;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
@@ -70,6 +71,7 @@ pub(crate) struct AudioPrefActions {
 
 #[derive(Default)]
 pub(crate) struct UiPrefActions {
+    pub(crate) locale_changed: Option<Locale>,
     pub(crate) columns_changed: bool,
     pub(crate) theme_changed: bool,
     pub(crate) pick_background_image: bool,
@@ -129,6 +131,7 @@ pub(crate) struct PrefActions {
 pub(crate) fn show_preferences_window(
     ctx: &egui::Context,
     state: &mut PreferencesState,
+    locale: &mut Locale,
     audio_cfg: &mut AudioChainConfig,
     playback: &mut PlaybackController,
     columns: &mut Vec<ColumnSpec>,
@@ -155,7 +158,7 @@ pub(crate) fn show_preferences_window(
     let mut open = state.open;
     crate::modals::show_themed_window(
         ctx,
-        "Preferences",
+        t("prefs.title"),
         &mut open,
         tokens,
         [640.0, 500.0],
@@ -163,13 +166,17 @@ pub(crate) fn show_preferences_window(
         None,
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut state.tab, PrefTab::Playback, "Playback & Output");
-                ui.selectable_value(&mut state.tab, PrefTab::Equalizer, "Equalizer (DSP)");
-                ui.selectable_value(&mut state.tab, PrefTab::Columns, "Playlist Columns");
-                ui.selectable_value(&mut state.tab, PrefTab::Appearance, "Appearance");
-                ui.selectable_value(&mut state.tab, PrefTab::Shortcuts, "Shortcuts");
-                ui.selectable_value(&mut state.tab, PrefTab::Library, "Media Library");
-                ui.selectable_value(&mut state.tab, PrefTab::Lastfm, "Last.fm");
+                ui.selectable_value(&mut state.tab, PrefTab::Playback, t("prefs.tab_playback"));
+                ui.selectable_value(&mut state.tab, PrefTab::Equalizer, t("prefs.tab_equalizer"));
+                ui.selectable_value(&mut state.tab, PrefTab::Columns, t("prefs.tab_columns"));
+                ui.selectable_value(
+                    &mut state.tab,
+                    PrefTab::Appearance,
+                    t("prefs.tab_appearance"),
+                );
+                ui.selectable_value(&mut state.tab, PrefTab::Shortcuts, t("prefs.tab_shortcuts"));
+                ui.selectable_value(&mut state.tab, PrefTab::Library, t("prefs.tab_library"));
+                ui.selectable_value(&mut state.tab, PrefTab::Lastfm, t("prefs.tab_lastfm"));
             });
             ui.separator();
 
@@ -194,6 +201,7 @@ pub(crate) fn show_preferences_window(
                         ui,
                         ctx,
                         state,
+                        locale,
                         theme,
                         artist_art_dir,
                         artist_art_stats,

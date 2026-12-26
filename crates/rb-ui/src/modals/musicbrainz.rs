@@ -1,3 +1,4 @@
+use crate::i18n::{t, tf};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
@@ -118,7 +119,7 @@ pub(crate) fn show_musicbrainz_dialog(
 
     super::show_themed_window(
         ctx,
-        "MusicBrainz & Cover Art Archive Lookup",
+        t("modals.musicbrainz.title"),
         &mut open,
         tokens,
         [660.0, 440.0],
@@ -129,12 +130,12 @@ pub(crate) fn show_musicbrainz_dialog(
                 let avail = ui.available_width();
                 let artist_w = (avail * 0.30).clamp(110.0, 190.0);
                 let album_w = (avail * 0.34).clamp(120.0, 220.0);
-                ui.label("Artist:");
+                ui.label(t("modals.musicbrainz.artist"));
                 ui.add_sized([artist_w, 20.0], egui::TextEdit::singleline(&mut dlg.artist_query));
-                ui.label("Album:");
+                ui.label(t("modals.musicbrainz.album"));
                 ui.add_sized([album_w, 20.0], egui::TextEdit::singleline(&mut dlg.album_query));
                 if ui
-                    .add_enabled(!dlg.searching, egui::Button::new("Search"))
+                    .add_enabled(!dlg.searching, egui::Button::new(t("common.search")))
                     .clicked()
                 {
                     action = Some(MbDialogAction::Search {
@@ -147,21 +148,19 @@ pub(crate) fn show_musicbrainz_dialog(
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(
-                    &mut dlg.link_only,
-                    "Link in DB only (keep audio files untouched on disk)",
-                );
+                ui.checkbox(&mut dlg.link_only, t("modals.musicbrainz.link_only"));
                 ui.add_enabled(
                     !dlg.link_only,
-                    egui::Checkbox::new(
-                        &mut dlg.fetch_cover,
-                        "Also download & embed front cover from Cover Art Archive",
-                    ),
+                    egui::Checkbox::new(&mut dlg.fetch_cover, t("modals.musicbrainz.fetch_cover")),
                 );
+                let count_s = dlg.tracks.len().to_string();
                 ui.label(
-                    egui::RichText::new(format!("({} local track(s))", dlg.tracks.len()))
-                        .small()
-                        .weak(),
+                    egui::RichText::new(tf(
+                        "modals.musicbrainz.local_tracks",
+                        &[("count", &count_s)],
+                    ))
+                    .small()
+                    .weak(),
                 );
             });
 
@@ -172,7 +171,7 @@ pub(crate) fn show_musicbrainz_dialog(
 
             let list_max_h = (ui.available_height() - 62.0).clamp(120.0, 340.0);
             ui.columns(2, |cols| {
-                cols[0].strong("Release Candidates");
+                cols[0].strong(t("modals.musicbrainz.candidates"));
                 egui::ScrollArea::vertical()
                     .id_salt("mb_candidates_scroll")
                     .max_height(list_max_h)
@@ -193,7 +192,7 @@ pub(crate) fn show_musicbrainz_dialog(
                         }
                     });
 
-                cols[1].strong("Matched Track Preview");
+                cols[1].strong(t("modals.musicbrainz.preview"));
                 egui::ScrollArea::vertical()
                     .id_salt("mb_detail_scroll")
                     .max_height(list_max_h)
@@ -201,8 +200,11 @@ pub(crate) fn show_musicbrainz_dialog(
                         if let Some((ref rel, ref cov)) = dlg.detail {
                             let cov_note = cov
                                 .as_ref()
-                                .map(|b| format!("Cover: {:.0} KB", b.len() as f32 / 1024.0))
-                                .unwrap_or_else(|| "No cover downloaded".into());
+                                .map(|b| {
+                                    let kb_s = format!("{:.0}", b.len() as f32 / 1024.0);
+                                    tf("modals.musicbrainz.cover_kb", &[("kb", &kb_s)])
+                                })
+                                .unwrap_or_else(|| t("modals.musicbrainz.no_cover").into());
                             ui.label(
                                 egui::RichText::new(format!(
                                     "{} · {} · {}",
@@ -233,7 +235,7 @@ pub(crate) fn show_musicbrainz_dialog(
                         } else {
                             ui.colored_label(
                                 tokens.text_muted,
-                                "Select a release on the left to inspect tracks.",
+                                t("modals.musicbrainz.select_prompt"),
                             );
                         }
                     });
@@ -242,9 +244,9 @@ pub(crate) fn show_musicbrainz_dialog(
             ui.separator();
             let can_apply = dlg.detail.is_some() && !dlg.tracks.is_empty() && !dlg.fetching_detail;
             let apply_label = if dlg.link_only {
-                "Link Release to DB"
+                t("modals.musicbrainz.link_release")
             } else {
-                "Apply Tags & Cover"
+                t("modals.musicbrainz.apply_tags_cover")
             };
             if ui
                 .add_enabled(can_apply, egui::Button::new(apply_label))

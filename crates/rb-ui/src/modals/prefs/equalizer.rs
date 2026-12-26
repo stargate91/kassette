@@ -1,5 +1,6 @@
 use super::{AudioPrefActions, PreferencesState};
 use crate::audio_config::AudioChainConfig;
+use crate::i18n::{downmix_mode_label, dsp_kind_label, peq_filter_kind_label, t};
 use crate::icons::{IconKind, icon_button};
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -18,24 +19,24 @@ pub(super) fn show_equalizer_tab(
 
     ui.horizontal(|ui| {
         if ui
-            .checkbox(&mut audio_cfg.eq_config.enabled, "Enable 10-Band Equalizer")
+            .checkbox(&mut audio_cfg.eq_config.enabled, t("prefs.eq.enable_10band"))
             .changed()
         {
             actions.eq_changed = true;
         }
-        if ui.button("Flat").clicked() {
+        if ui.button(t("prefs.eq.flat")).clicked() {
             audio_cfg.eq_config = EqConfig::preset_flat();
             actions.eq_changed = true;
         }
-        if ui.button("Rock").clicked() {
+        if ui.button(t("prefs.eq.rock")).clicked() {
             audio_cfg.eq_config = EqConfig::preset_rock();
             actions.eq_changed = true;
         }
-        if ui.button("Bass Boost").clicked() {
+        if ui.button(t("prefs.eq.bass_boost")).clicked() {
             audio_cfg.eq_config = EqConfig::preset_bass_boost();
             actions.eq_changed = true;
         }
-        if ui.button("Vocal").clicked() {
+        if ui.button(t("prefs.eq.vocal")).clicked() {
             audio_cfg.eq_config = EqConfig::preset_vocal();
             actions.eq_changed = true;
         }
@@ -43,7 +44,7 @@ pub(super) fn show_equalizer_tab(
     if ui
         .add(
             egui::Slider::new(&mut audio_cfg.eq_config.preamp_db, -12.0..=12.0)
-                .text("Preamp (dB)")
+                .text(t("prefs.eq.preamp_db"))
                 .fixed_decimals(1),
         )
         .changed()
@@ -90,20 +91,20 @@ pub(super) fn show_equalizer_tab(
         if ui
             .checkbox(
                 &mut audio_cfg.parametric_eq.enabled,
-                "Enable Parametric EQ (AutoEQ / Peace)",
+                t("prefs.eq.enable_peq"),
             )
             .changed()
         {
             actions.peq_changed = true;
         }
-        if ui.button("Import AutoEQ (.txt)...").clicked() {
+        if ui.button(t("prefs.eq.import_autoeq")).clicked() {
             actions.import_autoeq = true;
         }
-        if ui.button("+ Band").clicked() {
+        if ui.button(t("prefs.eq.add_band")).clicked() {
             audio_cfg.parametric_eq.bands.push(ParametricBand::default());
             actions.peq_changed = true;
         }
-        if !audio_cfg.parametric_eq.bands.is_empty() && ui.button("Clear").clicked() {
+        if !audio_cfg.parametric_eq.bands.is_empty() && ui.button(t("common.clear")).clicked() {
             audio_cfg.parametric_eq.bands.clear();
             actions.peq_changed = true;
         }
@@ -114,7 +115,7 @@ pub(super) fn show_equalizer_tab(
     if ui
         .add(
             egui::Slider::new(&mut audio_cfg.parametric_eq.preamp_db, -24.0..=24.0)
-                .text("PEQ Preamp (dB)")
+                .text(t("prefs.eq.peq_preamp_db"))
                 .fixed_decimals(1),
         )
         .changed()
@@ -132,7 +133,7 @@ pub(super) fn show_equalizer_tab(
                         if ui.checkbox(&mut band.enabled, "").changed() {
                             actions.peq_changed = true;
                         }
-                        if ui.small_button(band.kind.label()).clicked() {
+                        if ui.small_button(peq_filter_kind_label(band.kind)).clicked() {
                             band.kind = match band.kind {
                                 ParametricFilterKind::Peaking => ParametricFilterKind::LowShelf,
                                 ParametricFilterKind::LowShelf => ParametricFilterKind::HighShelf,
@@ -140,7 +141,7 @@ pub(super) fn show_equalizer_tab(
                             };
                             actions.peq_changed = true;
                         }
-                        ui.label("Fc");
+                        ui.label(t("prefs.eq.fc"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut band.freq_hz)
@@ -152,7 +153,7 @@ pub(super) fn show_equalizer_tab(
                         {
                             actions.peq_changed = true;
                         }
-                        ui.label("Gain");
+                        ui.label(t("prefs.eq.gain"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut band.gain_db)
@@ -164,7 +165,7 @@ pub(super) fn show_equalizer_tab(
                         {
                             actions.peq_changed = true;
                         }
-                        ui.label("Q");
+                        ui.label(t("prefs.eq.q"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut band.q)
@@ -179,7 +180,7 @@ pub(super) fn show_equalizer_tab(
                             ui,
                             IconKind::Close,
                             egui::vec2(18.0, 18.0),
-                            "Remove Band",
+                            t("prefs.eq.remove_band"),
                             false,
                             tokens.danger,
                         )
@@ -196,12 +197,9 @@ pub(super) fn show_equalizer_tab(
         }
     }
     ui.separator();
-    ui.strong("DSP Chain (Crossfeed & Peak Limiter)");
+    ui.strong(t("prefs.eq.dsp_chain_heading"));
     if ui
-        .checkbox(
-            &mut audio_cfg.limiter_enabled,
-            "Enable Soft Peak Limiter (tames overs above -0.5 dBFS)",
-        )
+        .checkbox(&mut audio_cfg.limiter_enabled, t("prefs.eq.enable_limiter"))
         .changed()
     {
         actions.limiter_changed = true;
@@ -210,23 +208,23 @@ pub(super) fn show_equalizer_tab(
         if ui
             .checkbox(
                 &mut audio_cfg.crossfeed.enabled,
-                "Enable BS2B Headphone Crossfeed",
+                t("prefs.eq.enable_crossfeed"),
             )
             .changed()
         {
             actions.crossfeed_changed = true;
         }
-        if ui.button("Default").clicked() {
+        if ui.button(t("common.default")).clicked() {
             audio_cfg.crossfeed.cutoff_hz = 700.0;
             audio_cfg.crossfeed.feed_db = 4.5;
             actions.crossfeed_changed = true;
         }
-        if ui.button("C.Moy").clicked() {
+        if ui.button(t("prefs.eq.cmoy")).clicked() {
             audio_cfg.crossfeed.cutoff_hz = 700.0;
             audio_cfg.crossfeed.feed_db = 6.0;
             actions.crossfeed_changed = true;
         }
-        if ui.button("Jan Meier").clicked() {
+        if ui.button(t("prefs.eq.jan_meier")).clicked() {
             audio_cfg.crossfeed.cutoff_hz = 650.0;
             audio_cfg.crossfeed.feed_db = 9.5;
             actions.crossfeed_changed = true;
@@ -237,7 +235,7 @@ pub(super) fn show_equalizer_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut audio_cfg.crossfeed.cutoff_hz, 200.0..=1500.0)
-                        .text("Cutoff (Hz)")
+                        .text(t("prefs.eq.cutoff_hz"))
                         .fixed_decimals(0),
                 )
                 .changed()
@@ -247,7 +245,7 @@ pub(super) fn show_equalizer_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut audio_cfg.crossfeed.feed_db, 1.0..=15.0)
-                        .text("Feed (dB)")
+                        .text(t("prefs.eq.feed_db"))
                         .fixed_decimals(1),
                 )
                 .changed()
@@ -258,11 +256,11 @@ pub(super) fn show_equalizer_tab(
     });
     ui.separator();
 
-    ui.strong("Skip Silence & Channel Mixer");
+    ui.strong(t("prefs.eq.skip_silence_heading"));
     if ui
         .checkbox(
             &mut audio_cfg.skip_silence.enabled,
-            "Skip Sustained Digital Silence",
+            t("prefs.eq.enable_skip_silence"),
         )
         .changed()
     {
@@ -273,7 +271,7 @@ pub(super) fn show_equalizer_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut audio_cfg.skip_silence.threshold_db, -80.0..=-18.0)
-                        .text("Threshold (dBFS)")
+                        .text(t("prefs.eq.threshold_dbfs"))
                         .fixed_decimals(0),
                 )
                 .changed()
@@ -283,7 +281,7 @@ pub(super) fn show_equalizer_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut audio_cfg.skip_silence.min_silence_ms, 50..=3000)
-                        .text("Min ms"),
+                        .text(t("prefs.eq.min_ms")),
                 )
                 .changed()
             {
@@ -293,10 +291,10 @@ pub(super) fn show_equalizer_tab(
     });
 
     ui.horizontal(|ui| {
-        ui.label("Channel Mode:");
+        ui.label(t("prefs.eq.channel_mode"));
         for mode in [DownmixMode::Off, DownmixMode::MonoFold, DownmixMode::SwapChannels] {
             if ui
-                .radio_value(&mut audio_cfg.downmix_mode, mode, mode.label())
+                .radio_value(&mut audio_cfg.downmix_mode, mode, downmix_mode_label(mode))
                 .changed()
             {
                 actions.downmix_changed = true;
@@ -306,8 +304,8 @@ pub(super) fn show_equalizer_tab(
     ui.separator();
 
     ui.horizontal(|ui| {
-        ui.strong("DSP Processing Order");
-        if ui.small_button("Reset Order").clicked() {
+        ui.strong(t("prefs.eq.dsp_order_heading"));
+        if ui.small_button(t("prefs.eq.reset_order")).clicked() {
             audio_cfg.dsp_order = DspKind::DEFAULT_ORDER.to_vec();
             actions.dsp_order_changed = true;
         }
@@ -322,7 +320,7 @@ pub(super) fn show_equalizer_tab(
                         ui,
                         IconKind::ChevronUp,
                         egui::vec2(20.0, 20.0),
-                        "Move Up",
+                        t("prefs.eq.move_up"),
                         false,
                         accent,
                     )
@@ -338,7 +336,7 @@ pub(super) fn show_equalizer_tab(
                         ui,
                         IconKind::ChevronDown,
                         egui::vec2(20.0, 20.0),
-                        "Move Down",
+                        t("prefs.eq.move_down"),
                         false,
                         accent,
                     )
@@ -348,7 +346,7 @@ pub(super) fn show_equalizer_tab(
             {
                 swap_idx = Some((idx, idx + 1));
             }
-            ui.label(format!("{}. {}", idx + 1, kind.label()));
+            ui.label(format!("{}. {}", idx + 1, dsp_kind_label(*kind)));
         });
     }
     if let Some((a, b)) = swap_idx {

@@ -32,12 +32,12 @@ impl LibraryViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ArtistAlbum => "Artist / Album",
-            Self::Album => "Album",
-            Self::Artist => "Artist",
-            Self::Genre => "Genre",
-            Self::Year => "Year",
-            Self::FolderStructure => "Folder Structure",
+            Self::ArtistAlbum => crate::i18n::t("enums.lib_view_artist_album"),
+            Self::Album => crate::i18n::t("enums.lib_view_album"),
+            Self::Artist => crate::i18n::t("enums.lib_view_artist"),
+            Self::Genre => crate::i18n::t("enums.lib_view_genre"),
+            Self::Year => crate::i18n::t("enums.lib_view_year"),
+            Self::FolderStructure => crate::i18n::t("enums.lib_view_folder"),
         }
     }
 }

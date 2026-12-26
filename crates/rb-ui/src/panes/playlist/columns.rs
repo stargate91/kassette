@@ -273,11 +273,11 @@ fn measure_auto_fit_column_width(
                             + 16.0
                             + item_spacing
                             + CELL_H_PAD;
-                        let sub_line = format!(
-                            "{} tracks · {} · {}",
-                            track_rows.len(),
-                            format_duration_ms(*total_ms),
-                            codec
+                        let count_s = track_rows.len().to_string();
+                        let dur_s = format_duration_ms(*total_ms);
+                        let sub_line = crate::i18n::tf(
+                            "playlist.group_summary",
+                            &[("count", &count_s), ("duration", &dur_s), ("codec", codec)],
                         );
                         let sub_w = fonts
                             .layout_no_wrap(sub_line, header_font.clone(), Color32::WHITE)

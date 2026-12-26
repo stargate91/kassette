@@ -86,18 +86,18 @@ impl PaneKind {
 
     pub(crate) fn label(&self) -> &'static str {
         match self {
-            Self::AlbumList => "Album List",
-            Self::AlbumGrid => "Cover Grid (Albums / Artists)",
-            Self::PlaylistView => "Playlist",
-            Self::Artwork => "Artwork",
-            Self::Spectrum => "Spectrum",
-            Self::Console => "Console",
-            Self::Queue => "Playback Queue",
-            Self::Facets => "Facets Browser",
-            Self::Lyrics => "Lyrics",
-            Self::VuMeter => "Meters & Scope",
-            Self::RadioBrowser => "Radio Browser",
-            Self::Insights => "Listening Insights",
+            Self::AlbumList => crate::i18n::t("panes.album_list"),
+            Self::AlbumGrid => crate::i18n::t("panes.album_grid"),
+            Self::PlaylistView => crate::i18n::t("panes.playlist"),
+            Self::Artwork => crate::i18n::t("panes.artwork"),
+            Self::Spectrum => crate::i18n::t("panes.spectrum"),
+            Self::Console => crate::i18n::t("panes.console"),
+            Self::Queue => crate::i18n::t("panes.queue"),
+            Self::Facets => crate::i18n::t("panes.facets"),
+            Self::Lyrics => crate::i18n::t("panes.lyrics"),
+            Self::VuMeter => crate::i18n::t("panes.vumeter"),
+            Self::RadioBrowser => crate::i18n::t("panes.radio"),
+            Self::Insights => crate::i18n::t("panes.insights"),
         }
     }
 

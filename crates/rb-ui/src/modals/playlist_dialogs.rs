@@ -1,3 +1,4 @@
+use crate::i18n::{t, tf};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
@@ -27,11 +28,11 @@ pub struct OpenLocationDialog {
 }
 
 const AUTOPLAYLIST_CHIPS: &[(&str, &str)] = &[
-    ("Genre", "%genre% HAS Rock"),
-    ("Rating >= 4", "%rating% GREATER 3"),
-    ("Unplayed", "%play_count% EQUAL 0"),
-    ("Top Played", "%play_count% GREATER 5"),
-    ("Lossless FLAC", "%codec% IS FLAC"),
+    ("modals.autoplaylist.chip_genre", "%genre% HAS Rock"),
+    ("modals.autoplaylist.chip_rating_4", "%rating% GREATER 3"),
+    ("modals.autoplaylist.chip_unplayed", "%play_count% EQUAL 0"),
+    ("modals.autoplaylist.chip_top_played", "%play_count% GREATER 5"),
+    ("modals.autoplaylist.chip_flac", "%codec% IS FLAC"),
     ("AND", "AND"),
     ("OR", "OR"),
     ("NOT", "NOT"),
@@ -50,9 +51,9 @@ pub fn show_autoplaylist_dialog(
     let mut open = dlg.open;
     let is_edit = dlg.editing_playlist_idx.is_some();
     let title = if is_edit {
-        "Edit Autoplaylist"
+        t("modals.autoplaylist.edit_title")
     } else {
-        "New Autoplaylist"
+        t("modals.autoplaylist.new_title")
     };
     super::show_themed_window(
         ctx,
@@ -64,14 +65,14 @@ pub fn show_autoplaylist_dialog(
         Some("kassette_autoplaylist"),
         |ui| {
             ui.horizontal(|ui| {
-                ui.label("Name:");
+                ui.label(t("modals.autoplaylist.name"));
                 ui.add_sized(
                     [ui.available_width().max(120.0), 22.0],
                     egui::TextEdit::singleline(&mut dlg.name),
                 );
             });
             ui.horizontal(|ui| {
-                ui.label("Query:");
+                ui.label(t("modals.autoplaylist.query"));
                 ui.add_sized(
                     [ui.available_width().max(120.0), 22.0],
                     egui::TextEdit::singleline(&mut dlg.query)
@@ -79,8 +80,13 @@ pub fn show_autoplaylist_dialog(
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Insert:").small().weak());
-                for &(label, snippet) in AUTOPLAYLIST_CHIPS {
+                ui.label(egui::RichText::new(t("modals.autoplaylist.insert")).small().weak());
+                for &(label_or_key, snippet) in AUTOPLAYLIST_CHIPS {
+                    let label = if label_or_key.contains('.') {
+                        t(label_or_key)
+                    } else {
+                        label_or_key
+                    };
                     if ui.small_button(label).clicked() {
                         if !dlg.query.is_empty() && !dlg.query.ends_with(' ') {
                             dlg.query.push(' ');
@@ -97,23 +103,39 @@ pub fn show_autoplaylist_dialog(
                         .map(Borrow::borrow)
                         .filter(|t| t.in_library && expr.matches(t))
                         .count();
+                    let count_s = count.to_string();
                     ui.label(
-                        egui::RichText::new(format!("Matches: {count} track(s)"))
-                            .small()
-                            .color(tokens.success),
+                        egui::RichText::new(tf(
+                            "modals.autoplaylist.matches",
+                            &[("count", &count_s)],
+                        ))
+                        .small()
+                        .color(tokens.success),
                     );
                 }
                 Ok(None) => {
-                    ui.label(egui::RichText::new("Enter a filter query.").small().weak());
+                    ui.label(
+                        egui::RichText::new(t("modals.autoplaylist.enter_query"))
+                            .small()
+                            .weak(),
+                    );
                 }
                 Err(err) => {
-                    ui.colored_label(tokens.danger, format!("Syntax error: {err}"));
+                    let err_s = err.to_string();
+                    ui.colored_label(
+                        tokens.danger,
+                        tf("modals.autoplaylist.syntax_error", &[("err", &err_s)]),
+                    );
                 }
             }
             ui.separator();
             ui.horizontal(|ui| {
                 let can_submit = !dlg.name.trim().is_empty() && matches!(valid, Ok(Some(_)));
-                let btn_lbl = if is_edit { "Save" } else { "Create" };
+                let btn_lbl = if is_edit {
+                    t("common.save")
+                } else {
+                    t("common.create")
+                };
                 if ui.add_enabled(can_submit, egui::Button::new(btn_lbl)).clicked() {
                     submitted = Some((
                         dlg.editing_playlist_idx,
@@ -148,7 +170,7 @@ pub fn show_rename_playlist_dialog(
     let mut open = dlg.open;
     super::show_themed_window(
         ctx,
-        "Rename Playlist",
+        t("modals.rename_playlist.title"),
         &mut open,
         tokens,
         [320.0, 110.0],
@@ -156,7 +178,7 @@ pub fn show_rename_playlist_dialog(
         None,
         |ui| {
             ui.horizontal(|ui| {
-                ui.label("Name:");
+                ui.label(t("modals.rename_playlist.name"));
                 let resp = ui.text_edit_singleline(&mut dlg.name);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if enter && !dlg.name.trim().is_empty() {
@@ -165,7 +187,10 @@ pub fn show_rename_playlist_dialog(
             });
             ui.separator();
             let valid = !dlg.name.trim().is_empty();
-            if ui.add_enabled(valid, egui::Button::new("Rename")).clicked() {
+            if ui
+                .add_enabled(valid, egui::Button::new(t("common.rename")))
+                .clicked()
+            {
                 result = Some((idx, dlg.name.trim().to_string()));
             }
         });
@@ -215,7 +240,7 @@ pub fn show_open_location_dialog(
     let mut open = dlg.open;
     super::show_themed_window(
         ctx,
-        "Open URL (HTTP Stream / YouTube)",
+        t("modals.open_url.title"),
         &mut open,
         tokens,
         [510.0, 178.0],
@@ -223,18 +248,19 @@ pub fn show_open_location_dialog(
         None,
         |ui| {
             ui.horizontal(|ui| {
-                ui.label("URL:");
+                ui.label(t("modals.open_url.url"));
                 ui.add_sized(
                     [ui.available_width().max(120.0), 20.0],
                     egui::TextEdit::singleline(&mut dlg.url)
-                        .hint_text("https://www.youtube.com/watch?v=... or radio stream URL"),
+                        .hint_text(t("modals.open_url.url_hint")),
                 );
             });
             ui.horizontal(|ui| {
-                ui.label("Title (opt):");
+                ui.label(t("modals.open_url.title_opt"));
                 ui.add_sized(
                     [ui.available_width().max(120.0), 20.0],
-                    egui::TextEdit::singleline(&mut dlg.name).hint_text("Optional Station Name"),
+                    egui::TextEdit::singleline(&mut dlg.name)
+                        .hint_text(t("modals.open_url.title_hint")),
                 );
             });
             ui.separator();
@@ -251,29 +277,33 @@ pub fn show_open_location_dialog(
                 )
             };
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Stream:").small().weak());
+                ui.label(egui::RichText::new(t("modals.open_url.stream_label")).small().weak());
                 if ui
-                    .add_enabled(valid, egui::Button::new("Add"))
-                    .on_hover_text("Add URL to playlist without starting playback")
+                    .add_enabled(valid, egui::Button::new(t("common.add")))
+                    .on_hover_text(t("modals.open_url.add_tip"))
                     .clicked()
                 {
                     submitted = Some(make_payload(OpenLocationAction::Add));
                 }
                 if ui
-                    .add_enabled(valid, egui::Button::new("Add & Play"))
-                    .on_hover_text("Add URL to playlist and start streaming immediately")
+                    .add_enabled(valid, egui::Button::new(t("modals.open_url.add_play")))
+                    .on_hover_text(t("modals.open_url.add_play_tip"))
                     .clicked()
                 {
                     submitted = Some(make_payload(OpenLocationAction::AddAndPlay));
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Download:").small().weak());
-                let tip_disabled = "Download actions are available for YouTube URLs";
+                ui.label(
+                    egui::RichText::new(t("modals.open_url.download_label"))
+                        .small()
+                        .weak(),
+                );
+                let tip_disabled = t("modals.open_url.yt_only_tip");
                 if ui
-                    .add_enabled(is_yt, egui::Button::new("Download + Add"))
+                    .add_enabled(is_yt, egui::Button::new(t("modals.open_url.download_add")))
                     .on_hover_text(if is_yt {
-                        "Download clip(s) to Download Folder and add local file to playlist"
+                        t("modals.open_url.download_add_tip")
                     } else {
                         tip_disabled
                     })
@@ -282,9 +312,12 @@ pub fn show_open_location_dialog(
                     submitted = Some(make_payload(OpenLocationAction::DownloadAndAdd));
                 }
                 if ui
-                    .add_enabled(is_yt, egui::Button::new("Download + Add + Play"))
+                    .add_enabled(
+                        is_yt,
+                        egui::Button::new(t("modals.open_url.download_add_play")),
+                    )
                     .on_hover_text(if is_yt {
-                        "Download clip(s) to Download Folder, add to playlist, and play local file"
+                        t("modals.open_url.download_add_play_tip")
                     } else {
                         tip_disabled
                     })
@@ -293,9 +326,9 @@ pub fn show_open_location_dialog(
                     submitted = Some(make_payload(OpenLocationAction::DownloadAddAndPlay));
                 }
                 if ui
-                    .add_enabled(is_yt, egui::Button::new("Download + Play"))
+                    .add_enabled(is_yt, egui::Button::new(t("modals.open_url.download_play")))
                     .on_hover_text(if is_yt {
-                        "Download clip(s) to Download Folder and play without adding to playlist"
+                        t("modals.open_url.download_play_tip")
                     } else {
                         tip_disabled
                     })

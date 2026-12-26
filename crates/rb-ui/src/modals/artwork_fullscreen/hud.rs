@@ -1,5 +1,6 @@
 use super::{TheaterFitMode, TheaterLayoutMode};
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::player_bar::DockTrackMeta;
 use crate::theme::ThemeTokens;
@@ -95,7 +96,7 @@ pub(super) fn draw_top_bar(
             ui,
             IconKind::Close,
             Vec2::splat(26.0),
-            "Exit Fullscreen (Esc / Double-click)",
+            t("theater.exit_tip"),
             false,
             tokens.danger,
         )
@@ -104,13 +105,13 @@ pub(super) fn draw_top_bar(
             request_close = true;
         }
         let os_lbl = if app.artwork_fullscreen.os_fullscreen {
-            "Exit OS Fullscreen"
+            t("theater.exit_os_fs")
         } else {
-            "OS Fullscreen"
+            t("theater.os_fs")
         };
         if ui
             .selectable_label(app.artwork_fullscreen.os_fullscreen, os_lbl)
-            .on_hover_text("Toggle monitor-wide OS fullscreen")
+            .on_hover_text(t("theater.os_fs_tip"))
             .clicked()
         {
             let next = !app.artwork_fullscreen.os_fullscreen;
@@ -119,13 +120,13 @@ pub(super) fn draw_top_bar(
         }
         if matches!(mode, TopBarMode::Video(_)) {
             let lbl = if app.artwork_fullscreen.video_fill {
-                "Fill"
+                t("theater.fill")
             } else {
-                "Fit"
+                t("theater.fit")
             };
             if ui
                 .selectable_label(app.artwork_fullscreen.video_fill, lbl)
-                .on_hover_text("Toggle video framing: Fit (entire frame uncropped) or Fill (edge-to-edge crop)")
+                .on_hover_text(t("theater.video_fit_tip"))
                 .clicked()
             {
                 app.artwork_fullscreen.video_fill = !app.artwork_fullscreen.video_fill;
@@ -138,14 +139,14 @@ pub(super) fn draw_top_bar(
                     app.artwork_fullscreen.fit_mode == TheaterFitMode::Fit,
                     app.artwork_fullscreen.fit_mode.label(),
                 )
-                .on_hover_text("Toggle backdrop framing: Fill (portrait top-crop) or Fit (entire photo uncropped)")
+                .on_hover_text(t("theater.backdrop_fit_tip"))
                 .clicked()
         {
             app.artwork_fullscreen.fit_mode = app.artwork_fullscreen.fit_mode.toggled();
         }
         if ui
-            .selectable_label(app.artwork_fullscreen.theater, "Theater")
-            .on_hover_text("Toggle artist backdrop slideshow and Ken Burns motion")
+            .selectable_label(app.artwork_fullscreen.theater, t("theater.theater"))
+            .on_hover_text(t("theater.theater_tip"))
             .clicked()
         {
             app.artwork_fullscreen.theater = !app.artwork_fullscreen.theater;
@@ -155,7 +156,7 @@ pub(super) fn draw_top_bar(
                 app.artwork_fullscreen.layout_mode == TheaterLayoutMode::Showcase,
                 app.artwork_fullscreen.layout_mode.label(),
             )
-            .on_hover_text("Switch between floating Showcase layout and large Center artwork")
+            .on_hover_text(t("theater.layout_tip"))
             .clicked()
         {
             app.artwork_fullscreen.layout_mode = app.artwork_fullscreen.layout_mode.toggled();
@@ -248,7 +249,7 @@ pub(super) fn draw_transport_hud(
                         );
                     } else {
                         ui.label(
-                            RichText::new("Nothing playing")
+                            RichText::new(t("player.nothing_playing"))
                                 .size(13.0)
                                 .strong()
                                 .color(tokens.text_muted),
@@ -288,7 +289,7 @@ pub(super) fn draw_transport_hud(
                     &mut left_ui,
                     IconKind::Prev,
                     Vec2::new(24.0, 24.0),
-                    "Previous Track",
+                    t("player.previous_track"),
                     false,
                     tokens.accent,
                 )
@@ -301,9 +302,9 @@ pub(super) fn draw_transport_hud(
                     is_playing,
                     tokens.accent,
                     if is_playing {
-                        "Pause (Space)"
+                        t("player.pause_tip")
                     } else {
-                        "Play (Space)"
+                        t("player.play_tip")
                     },
                 )
                 .clicked()
@@ -314,7 +315,7 @@ pub(super) fn draw_transport_hud(
                     &mut left_ui,
                     IconKind::Next,
                     Vec2::new(24.0, 24.0),
-                    "Next Track",
+                    t("player.next_track"),
                     false,
                     tokens.accent,
                 )
@@ -347,7 +348,7 @@ pub(super) fn draw_transport_hud(
                 right_ui.spacing_mut().item_spacing.x = 5.0;
                 if show_vol_pct {
                     let vol_pct = if app.playback.muted {
-                        "Mute".to_string()
+                        t("player.mute_label").to_string()
                     } else {
                         format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
                     };
@@ -362,15 +363,13 @@ pub(super) fn draw_transport_hud(
                     );
                 }
                 let mut ui_vol = app.playback.volume;
+                let vol_s = format!("{}", (app.playback.volume * 100.0).round() as u32);
                 let vol_resp = right_ui
                     .add_sized(
                         [vol_slider_w, 18.0],
                         egui::Slider::new(&mut ui_vol, 0.0..=1.0).show_value(false),
                     )
-                    .on_hover_text(format!(
-                        "Volume: {}%",
-                        (app.playback.volume * 100.0).round() as u32
-                    ));
+                    .on_hover_text(tf("player.volume_pct", &[("pct", &vol_s)]));
                 if vol_resp.changed() {
                     app.apply_volume_change(ui_vol);
                 }

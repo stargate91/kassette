@@ -1,5 +1,6 @@
 use crate::KassetteApp;
 use crate::color_utils::mix_color;
+use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -148,7 +149,7 @@ pub(crate) fn cached_dock_meta(
             .path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("Unknown")
+            .unwrap_or_else(|| crate::i18n::t("player.unknown"))
             .to_string(),
     };
     let meta = std::sync::Arc::new(DockTrackMeta {
@@ -196,7 +197,7 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
         resp
     };
 
-    let art_resp = art_resp.on_hover_text("Click to jump to playing track · Double-click for fullscreen");
+    let art_resp = art_resp.on_hover_text(t("player.art_tip"));
     if art_resp.double_clicked() {
         app.artwork_fullscreen.open = true;
     } else if art_resp.clicked()
@@ -282,7 +283,7 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
                 ui.add_space(top_pad);
             }
             ui.label(
-                RichText::new("Nothing playing")
+                RichText::new(t("player.nothing_playing"))
                     .small()
                     .color(tokens.text_muted),
             );
@@ -324,7 +325,7 @@ fn draw_dock_transport_and_seek(
                 ui,
                 IconKind::Shuffle,
                 Vec2::new(24.0, 24.0),
-                &format!("Shuffle ({})", app.playback.order.label()),
+                &tf("player.shuffle_tip", &[("order", playback_order_label(app.playback.order))]),
                 is_shuffle,
                 tokens.accent,
             );
@@ -340,7 +341,7 @@ fn draw_dock_transport_and_seek(
             shuf_resp.context_menu(|ui| {
                 for ord in PlaybackOrder::ALL {
                     if ui
-                        .radio_value(&mut app.playback.order, ord, ord.label())
+                        .radio_value(&mut app.playback.order, ord, playback_order_label(ord))
                         .clicked()
                     {
                         app.rebuild_shuffle_deck();
@@ -354,7 +355,7 @@ fn draw_dock_transport_and_seek(
                 ui,
                 IconKind::Prev,
                 Vec2::new(26.0, 26.0),
-                "Previous Track",
+                t("player.previous_track"),
                 false,
                 tokens.accent,
             )
@@ -364,9 +365,9 @@ fn draw_dock_transport_and_seek(
             }
 
             let play_tip = if st == PlaybackState::Playing {
-                "Pause (Space)"
+                t("player.pause_tip")
             } else {
-                "Play (Space)"
+                t("player.play_tip")
             };
             if primary_play_button(ui, st == PlaybackState::Playing, tokens.accent, play_tip)
                 .clicked()
@@ -378,7 +379,7 @@ fn draw_dock_transport_and_seek(
                 ui,
                 IconKind::Next,
                 Vec2::new(26.0, 26.0),
-                "Next Track",
+                t("player.next_track"),
                 false,
                 tokens.accent,
             )
@@ -391,7 +392,7 @@ fn draw_dock_transport_and_seek(
                 ui,
                 IconKind::Stop,
                 Vec2::new(24.0, 24.0),
-                "Stop Playback",
+                t("player.stop_playback"),
                 false,
                 tokens.accent,
             )
@@ -409,7 +410,7 @@ fn draw_dock_transport_and_seek(
                 ui,
                 rep_icon,
                 Vec2::new(24.0, 24.0),
-                &format!("Repeat Mode ({})", app.playback.order.label()),
+                &tf("player.repeat_tip", &[("order", playback_order_label(app.playback.order))]),
                 rep_active,
                 tokens.accent,
             )
@@ -454,7 +455,7 @@ fn draw_dock_right_controls(
     draw_peak_meter(ui, pl, pr, tokens, meter_w);
 
     let vol_pct = if app.playback.muted {
-        "Mute".to_string()
+        t("player.mute_label").to_string()
     } else {
         format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
     };
@@ -491,7 +492,7 @@ fn draw_dock_right_controls(
         ui,
         IconKind::Equalizer,
         Vec2::new(24.0, 24.0),
-        "Equalizer & DSP Chain",
+        t("player.eq_dsp_tip"),
         app.audio_cfg.any_dsp_active(),
         tokens.accent,
     )
@@ -508,7 +509,7 @@ fn draw_dock_right_controls(
         ui,
         IconKind::Queue,
         Vec2::new(24.0, 24.0),
-        &format!("Playback Queue ({q_len}) — Click to toggle"),
+        &tf("player.queue_tip", &[("count", &q_len.to_string())]),
         q_active,
         tokens.accent,
     );
@@ -530,9 +531,9 @@ fn draw_dock_right_controls(
             IconKind::Heart,
             Vec2::new(24.0, 24.0),
             if loved {
-                "Loved on Last.fm (click to unlove)"
+                t("player.loved_tip")
             } else {
-                "Love track on Last.fm"
+                t("player.love_tip")
             },
             loved,
             tokens.accent,

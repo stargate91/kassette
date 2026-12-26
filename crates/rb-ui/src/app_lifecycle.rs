@@ -155,6 +155,7 @@ impl KassetteApp {
         let (p, corrupt_ui_state_backup) =
             PersistedUiState::load_from_storage(storage, &mut startup_logs);
 
+        crate::i18n::set_active_locale(p.locale);
         install_fonts(egui_ctx);
         let active_tokens = apply_theme(egui_ctx, &p.theme, None);
         let last_effective_accent = p.theme.accent_rgb;
@@ -267,6 +268,7 @@ impl KassetteApp {
             .unwrap(),
             current_window_title: String::new(),
             audio_cfg: p.audio_cfg,
+            locale: p.locale,
             theme: p.theme,
             active_tokens,
             last_effective_accent,
@@ -339,6 +341,7 @@ impl KassetteApp {
             volume: self.playback.volume,
             muted: self.playback.muted,
             audio_cfg: self.audio_cfg.clone(),
+            locale: self.locale,
             theme: self.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
             cursor_follows_playback: self.playback.cursor_follows_playback,

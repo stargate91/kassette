@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
@@ -61,11 +62,11 @@ pub(crate) fn show_radio_browser_pane(
     let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::RadioBrowser);
     let mut trigger_search = false;
     pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
-        ui.strong("Internet Radio Browser");
+        ui.strong(t("radio.title"));
         if app.radio.searching {
             ui.spinner();
         }
-        if pane_pill_button(ui, "Top Popular", false, tokens).clicked() {
+        if pane_pill_button(ui, t("radio.top_popular"), false, tokens).clicked() {
             app.radio.query.clear();
             app.radio.tag.clear();
             trigger_search = true;
@@ -80,28 +81,33 @@ pub(crate) fn show_radio_browser_pane(
             ui,
             "radio_name_filter",
             &mut app.radio.query,
-            "Station name...",
+            t("radio.station_hint"),
             name_w,
             false,
-            "Clear station query",
+            t("radio.clear_station_tip"),
             &tokens,
         );
         let tag_resp = ui.add_sized(
             [tag_w, 22.0],
-            egui::TextEdit::singleline(&mut app.radio.tag).hint_text("Genre / tag..."),
+            egui::TextEdit::singleline(&mut app.radio.tag).hint_text(t("radio.tag_hint")),
         );
         let cc_resp = ui
             .add_sized(
                 [38.0, 22.0],
                 egui::TextEdit::singleline(&mut app.radio.countrycode)
-                    .hint_text("CC")
+                    .hint_text(t("radio.cc_hint"))
                     .char_limit(2),
             )
-            .on_hover_text("Optional 2-letter ISO country code (e.g. RU, HU, US, GB)");
+            .on_hover_text(t("radio.cc_tip"));
         ui.menu_button("▾", |ui| {
             for &(code, label) in COUNTRY_PRESETS {
+                let lbl = if code.is_empty() {
+                    t("radio.all_countries")
+                } else {
+                    label
+                };
                 let selected = app.radio.countrycode.trim().eq_ignore_ascii_case(code);
-                if ui.selectable_label(selected, label).clicked() {
+                if ui.selectable_label(selected, lbl).clicked() {
                     app.radio.countrycode = code.to_string();
                     trigger_search = true;
                     ui.close();
@@ -109,7 +115,7 @@ pub(crate) fn show_radio_browser_pane(
             }
         })
         .response
-        .on_hover_text("Choose country filter");
+        .on_hover_text(t("radio.country_filter_tip"));
 
         if name_sr.submitted
             || ((tag_resp.lost_focus() || cc_resp.lost_focus())
@@ -117,24 +123,24 @@ pub(crate) fn show_radio_browser_pane(
         {
             trigger_search = true;
         }
-        if pane_pill_button(ui, "Search", false, tokens).clicked() {
+        if pane_pill_button(ui, t("common.search"), false, tokens).clicked() {
             trigger_search = true;
         }
     });
 
     ui.horizontal_wrapped(|ui| {
-        for (lbl, q, tag) in [
-            ("FLAC", "flac", ""),
-            ("Ambient", "", "ambient"),
-            ("Jazz", "", "jazz"),
-            ("Electronic", "", "electronic"),
-            ("Classical", "", "classical"),
-            ("Rock", "", "rock"),
+        for (lbl_key, q, tag) in [
+            ("radio.genre_flac", "flac", ""),
+            ("radio.genre_ambient", "", "ambient"),
+            ("radio.genre_jazz", "", "jazz"),
+            ("radio.genre_electronic", "", "electronic"),
+            ("radio.genre_classical", "", "classical"),
+            ("radio.genre_rock", "", "rock"),
         ] {
             let active = app.radio.query.eq_ignore_ascii_case(q)
                 && app.radio.tag.eq_ignore_ascii_case(tag)
                 && (!q.is_empty() || !tag.is_empty());
-            if pane_pill_button(ui, lbl, active, tokens).clicked() {
+            if pane_pill_button(ui, t(lbl_key), active, tokens).clicked() {
                 app.radio.query = q.to_string();
                 app.radio.tag = tag.to_string();
                 trigger_search = true;
@@ -151,14 +157,14 @@ pub(crate) fn show_radio_browser_pane(
     }
 
     if let Some(ref err) = app.radio.error {
-        ui.colored_label(tokens.danger, format!("Radio lookup error: {err}"));
+        ui.colored_label(tokens.danger, tf("radio.lookup_error", &[("err", err)]));
     }
 
     ui.separator();
 
     if app.radio.stations.is_empty() {
         ui.label(
-            RichText::new("Search Radio Browser or click a genre chip to discover live streams (with live ICY track titles).")
+            RichText::new(t("radio.empty_hint"))
                 .small()
                 .color(tokens.text_muted),
         );
@@ -183,7 +189,7 @@ pub(crate) fn show_radio_browser_pane(
                         ui,
                         IconKind::Play,
                         Vec2::splat(20.0),
-                        "Add and play stream immediately",
+                        t("radio.play_stream_tip"),
                         true,
                         tokens.accent,
                     )
@@ -193,8 +199,8 @@ pub(crate) fn show_radio_browser_pane(
                             Some((url.to_string(), st.name.trim().to_string(), true));
                     }
                     if ui
-                        .small_button("+ List")
-                        .on_hover_text("Add station to active playlist")
+                        .small_button(t("radio.add_list_btn"))
+                        .on_hover_text(t("radio.add_list_tip"))
                         .clicked()
                     {
                         action.queue.play_or_add_stream =
@@ -204,14 +210,25 @@ pub(crate) fn show_radio_browser_pane(
                         egui::Label::new(RichText::new(st.name.trim()).strong()).truncate(),
                     );
                     let codec = if st.codec.trim().is_empty() {
-                        "STREAM"
+                        t("radio.stream_codec")
                     } else {
                         st.codec.trim()
                     };
                     let meta = if st.bitrate > 0 {
-                        format!("{codec} {} kbps · {}", st.bitrate, st.countrycode)
+                        let br_s = st.bitrate.to_string();
+                        tf(
+                            "radio.bitrate_meta",
+                            &[
+                                ("codec", codec),
+                                ("bitrate", &br_s),
+                                ("country", &st.countrycode),
+                            ],
+                        )
                     } else {
-                        format!("{codec} · {}", st.countrycode)
+                        tf(
+                            "radio.meta_only",
+                            &[("codec", codec), ("country", &st.countrycode)],
+                        )
                     };
                     ui.label(RichText::new(meta).small().color(tokens.accent));
                     let (heart_r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());

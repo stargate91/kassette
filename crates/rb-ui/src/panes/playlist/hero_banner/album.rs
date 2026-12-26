@@ -1,6 +1,7 @@
 use super::draw_hero_card_frame;
 use super::model::ensure_hero_banner_cache;
 use crate::KassetteApp;
+use crate::i18n::t;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
 use crate::theme::ThemeTokens;
@@ -75,7 +76,7 @@ pub(super) fn draw_album_hero_banner(
                             ui,
                             IconKind::Play,
                             Vec2::splat(20.0),
-                            "Play Album",
+                            t("library.play_album"),
                             true,
                             tokens.accent,
                         )
@@ -84,17 +85,17 @@ pub(super) fn draw_album_hero_banner(
                             action.queue.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
-                        if ui.small_button("Shuffle").clicked() {
+                        if ui.small_button(t("common.shuffle")).clicked() {
                             action.queue.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), true));
                         }
-                        if ui.small_button("+ Queue").clicked() {
+                        if ui.small_button(t("playlist.add_queue_short")).clicked() {
                             action.queue.queue_add =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui
-                            .small_button("DR")
-                            .on_hover_text("Analyze Dynamic Range")
+                            .small_button(t("playlist.dr_short"))
+                            .on_hover_text(t("playlist.analyze_dr_tip"))
                             .clicked()
                         {
                             let tracks: Vec<_> = app
@@ -105,7 +106,7 @@ pub(super) fn draw_album_hero_banner(
                                 .collect();
                             action.tools.analyze_dr_tracks = Some((title.to_string(), tracks));
                         }
-                        if ui.small_button("Show All").clicked() {
+                        if ui.small_button(t("library.show_all")).clicked() {
                             action.library.album_filter = Some(None);
                         }
                     });

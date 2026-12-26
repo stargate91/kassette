@@ -369,7 +369,8 @@ fn handle_track_cell_interactions(
             } else {
                 vec![tid]
             };
-        let lbl = format!("{} track(s)", drag_ids.len());
+        let count_s = drag_ids.len().to_string();
+        let lbl = crate::i18n::tf("playlist.drag_tracks", &[("count", &count_s)]);
         resp.dnd_set_drag_payload(DragTracksPayload {
             source_playlist_idx: Some(app.playlist.active_idx),
             track_ids: drag_ids,

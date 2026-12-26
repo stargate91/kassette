@@ -93,8 +93,13 @@ pub(crate) fn show_vumeter_pane(
     for (ch, pk, rms) in [("L", pk_l, rms_l), ("R", pk_r, rms_r)] {
         let pk_db = to_dbfs(pk);
         let rms_db = to_dbfs(rms);
+        let pk_s = format!("{pk_db:5.1}");
+        let rms_s = format!("{rms_db:5.1}");
         ui.horizontal(|ui| {
-            ui.monospace(format!("{ch}  Peak {pk_db:5.1} dB | RMS {rms_db:5.1} dB"));
+            ui.monospace(crate::i18n::tf(
+                "vumeter.peak_rms",
+                &[("ch", ch), ("peak", &pk_s), ("rms", &rms_s)],
+            ));
         });
         let w = ui.available_width().max(60.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 12.0), Sense::hover());

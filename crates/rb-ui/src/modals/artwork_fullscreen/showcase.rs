@@ -181,7 +181,7 @@ pub(super) fn draw_showcase_stage(
         );
     } else {
         meta_ui.label(
-            RichText::new("Nothing playing")
+            RichText::new(crate::i18n::t("player.nothing_playing"))
                 .size(22.0)
                 .strong()
                 .color(tokens.text_muted),

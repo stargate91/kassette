@@ -1,5 +1,6 @@
 use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
 use crate::KassetteApp;
+use crate::i18n::{plural_count_noun, t, tf};
 use crate::slideshow::{PORTRAIT_FOCUS_Y, compute_cover_uv_with_focus};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
@@ -59,7 +60,7 @@ pub(super) fn render_artist_cards_grid(
 
     if indices.is_empty() {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("No matching artists.").color(tokens.text_muted));
+            ui.label(RichText::new(t("library.no_matching_artists")).color(tokens.text_muted));
         });
         return;
     }
@@ -256,8 +257,8 @@ fn draw_artist_card(
             art_rect,
             ("artist", &card.artist),
             tokens,
-            "Play Artist",
-            "Add Artist to Queue",
+            t("library.play_artist"),
+            t("library.add_artist_queue"),
         );
         if play_clicked {
             action.library.album_context =
@@ -272,19 +273,31 @@ fn draw_artist_card(
 
     let sub_text = if app.browser.artist_grid_sort == ArtistSortMode::MostPlayed {
         format!(
-            "{} play{} · {} album{}",
-            card.play_count_sum,
-            if card.play_count_sum == 1 { "" } else { "s" },
-            card.album_count,
-            if card.album_count == 1 { "" } else { "s" },
+            "{} · {}",
+            plural_count_noun(
+                card.play_count_sum as usize,
+                "common.play_singular",
+                "common.play_plural",
+            ),
+            plural_count_noun(
+                card.album_count,
+                "common.album_singular",
+                "common.album_plural",
+            ),
         )
     } else {
         format!(
-            "{} album{} · {} track{}",
-            card.album_count,
-            if card.album_count == 1 { "" } else { "s" },
-            card.track_ids.len(),
-            if card.track_ids.len() == 1 { "" } else { "s" },
+            "{} · {}",
+            plural_count_noun(
+                card.album_count,
+                "common.album_singular",
+                "common.album_plural",
+            ),
+            plural_count_noun(
+                card.track_ids.len(),
+                "common.track_singular",
+                "common.track_plural",
+            ),
         )
     };
 
@@ -336,13 +349,19 @@ fn draw_artist_card(
     }
 
     let resp = resp.on_hover_ui(|ui| {
-        ui.label(format!(
-            "{}\n{} albums · {} tracks · {} · {} plays",
-            card.artist,
-            card.album_count,
-            card.track_ids.len(),
-            format_duration_ms(card.total_ms),
-            card.play_count_sum,
+        let albums_s = card.album_count.to_string();
+        let tracks_s = card.track_ids.len().to_string();
+        let dur_s = format_duration_ms(card.total_ms);
+        let plays_s = card.play_count_sum.to_string();
+        ui.label(tf(
+            "library.artist_tooltip",
+            &[
+                ("artist", &card.artist),
+                ("albums", &albums_s),
+                ("tracks", &tracks_s),
+                ("duration", &dur_s),
+                ("plays", &plays_s),
+            ],
         ));
     });
 
@@ -358,14 +377,14 @@ fn draw_artist_card(
             None,
         );
         ui.separator();
-        if ui.button("Set Artist Image...").clicked() {
+        if ui.button(t("library.set_artist_image")).clicked() {
             action.tools.pick_artist_image = Some(card.artist.clone());
             ui.close();
         }
         let fetch_lbl = if fetching_photo {
-            "Fetching Artist Photo..."
+            t("library.fetching_artist_photo")
         } else {
-            "Fetch Artist Photo Online"
+            t("library.fetch_artist_photo")
         };
         if ui
             .add_enabled(!fetching_photo, egui::Button::new(fetch_lbl))
@@ -375,7 +394,7 @@ fn draw_artist_card(
             ui.close();
         }
         ui.separator();
-        if ui.button("Analyze Dynamic Range...").clicked() {
+        if ui.button(t("library.analyze_dr")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids
                 .iter()
@@ -386,7 +405,7 @@ fn draw_artist_card(
             }
             ui.close();
         }
-        if ui.button("Lookup on MusicBrainz...").clicked() {
+        if ui.button(t("library.mb_lookup")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids
                 .iter()

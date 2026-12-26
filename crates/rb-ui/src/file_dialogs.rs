@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use crate::jobs::{ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, send_bg};
 use crossbeam_channel::Sender;
 use rb_core::Track;
@@ -139,11 +140,13 @@ pub(crate) fn spawn_export_playlist(
     tx: Sender<BgJobMsg>,
 ) {
     let default_name = default_playlist_filename(&raw_name);
+    let m3u8_filter = t("menu.playlist_export_filter");
+    let pls_filter = t("menu.pls_export_filter");
     run_file_dialog_thread(tx, move |tx| {
         if let Some(dest) = rfd::FileDialog::new()
             .set_file_name(&default_name)
-            .add_filter("M3U8 Playlist", &["m3u8"])
-            .add_filter("PLS Playlist", &["pls"])
+            .add_filter(m3u8_filter, &["m3u8"])
+            .add_filter(pls_filter, &["pls"])
             .save_file()
         {
             let is_pls = dest
@@ -167,9 +170,10 @@ pub(crate) fn spawn_export_playlist(
 }
 
 pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
+    let filter_name = t("prefs.eq.autoeq_filter");
     run_file_dialog_thread(tx, move |tx| {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("AutoEQ / Peace Preset", &["txt"])
+            .add_filter(filter_name, &["txt"])
             .pick_file()
         {
             let res = std::fs::read_to_string(&path)
@@ -181,9 +185,10 @@ pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
 }
 
 pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+    let filter_name = t("menu.images_filter");
     run_file_dialog_thread(tx, move |tx| {
         if let Some(img_path) = rfd::FileDialog::new()
-            .add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"])
+            .add_filter(filter_name, &["jpg", "jpeg", "png", "webp", "gif"])
             .pick_file()
         {
             match std::fs::read(&img_path) {

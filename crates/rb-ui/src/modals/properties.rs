@@ -1,6 +1,7 @@
 use crate::KassetteApp;
 use crate::artwork_cache::CoverSelectionState;
 use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
@@ -46,10 +47,11 @@ pub(crate) fn show_properties_window(
         let name = app
             .get_track(target_ids[0])
             .and_then(|t| t.tags.get_first("TITLE"))
-            .unwrap_or("Track");
-        format!("Properties — {name}")
+            .unwrap_or_else(|| t("modals.properties.track_fallback"));
+        tf("modals.properties.title_single", &[("name", name)])
     } else {
-        format!("Properties — {} tracks", target_ids.len())
+        let count_s = target_ids.len().to_string();
+        tf("modals.properties.title_multi", &[("count", &count_s)])
     };
 
     let mut is_open = app.modals.properties_open;
@@ -86,7 +88,7 @@ fn draw_properties_contents(
 ) -> bool {
     let mut close_modal = false;
     if target_ids.is_empty() {
-        ui.label("Select or play a track to inspect & edit properties.");
+        ui.label(t("modals.properties.empty_prompt"));
         return false;
     }
 
@@ -130,10 +132,10 @@ fn draw_properties_contents(
 
     ui.horizontal_wrapped(|ui| {
         if is_dirty {
-            ui.colored_label(tokens.warn, "* Unsaved");
+            ui.colored_label(tokens.warn, t("modals.properties.unsaved"));
         }
         if ui
-            .add_enabled(is_dirty, egui::Button::new("Save & Close"))
+            .add_enabled(is_dirty, egui::Button::new(t("modals.properties.save_close")))
             .clicked()
             && let Some(ref draft) = app.tag_draft
         {
@@ -141,16 +143,16 @@ fn draw_properties_contents(
             close_modal = true;
         }
         if ui
-            .add_enabled(is_dirty, egui::Button::new("Apply"))
+            .add_enabled(is_dirty, egui::Button::new(t("common.apply")))
             .clicked()
             && let Some(ref draft) = app.tag_draft
         {
             action.tools.save_tags = Some(draft.clone());
         }
-        if is_dirty && ui.button("Discard").clicked() {
+        if is_dirty && ui.button(t("common.discard")).clicked() {
             action.tools.discard_tags = true;
         }
-        if !any_stream && ui.button("Scan RG").clicked() {
+        if !any_stream && ui.button(t("modals.properties.scan_rg")).clicked() {
             let tracks: Vec<Track> = target_ids
                 .iter()
                 .filter_map(|&tid| app.get_track(tid).cloned())
@@ -163,28 +165,25 @@ fn draw_properties_contents(
         }
         if any_youtube
             && ui
-                .button("Keep Clip on Disk...")
-                .on_hover_text("Download/copy clip permanently into a chosen folder and link it in your library")
+                .button(t("modals.properties.keep_clip"))
+                .on_hover_text(t("modals.properties.keep_clip_tip"))
                 .clicked()
         {
             action.tools.save_youtube_clips = Some(target_ids.to_vec());
         }
-        if ui.button("Close").clicked() {
+        if ui.button(t("common.close")).clicked() {
             close_modal = true;
         }
     });
     if any_clip {
         ui.label(
-            RichText::new("Clip metadata: tags are saved in the database and counted in Library & Insights stats.")
+            RichText::new(t("modals.properties.clip_note"))
                 .small()
                 .color(tokens.text_muted),
         );
     }
     if editing_other {
-        ui.colored_label(
-            tokens.warn,
-            "Editing unsaved tags from previous selection — Save or Discard to switch.",
-        );
+        ui.colored_label(tokens.warn, t("modals.properties.editing_other"));
     }
     ui.separator();
 
@@ -273,7 +272,7 @@ fn draw_properties_contents(
                     );
                     let mut edit = egui::TextEdit::singleline(&mut entry.value);
                     if entry.mixed && !entry.changed {
-                        edit = edit.hint_text("<multiple values>");
+                        edit = edit.hint_text(t("modals.properties.multiple_values"));
                     }
                     if ui.add_sized([field_w, 20.0], edit).changed() {
                         entry.changed = true;
@@ -285,7 +284,7 @@ fn draw_properties_contents(
                             ui,
                             IconKind::Close,
                             egui::vec2(remove_w, 18.0),
-                            "Remove field",
+                            t("modals.properties.remove_field"),
                             false,
                             tokens.danger,
                         )
@@ -319,16 +318,19 @@ fn draw_properties_contents(
             ui.horizontal(|ui| {
                 ui.add_sized(
                     [label_w, 20.0],
-                    egui::TextEdit::singleline(&mut draft.new_key).hint_text("CUSTOM_KEY"),
+                    egui::TextEdit::singleline(&mut draft.new_key)
+                        .hint_text(t("modals.properties.custom_key_hint")),
                 );
                 ui.add_sized(
                     [val_w, 20.0],
-                    egui::TextEdit::singleline(&mut draft.new_value).hint_text("Value"),
+                    egui::TextEdit::singleline(&mut draft.new_value)
+                        .hint_text(t("modals.properties.value_hint")),
                 );
                 if ui
                     .add_enabled(
                         !draft.new_key.trim().is_empty(),
-                        egui::Button::new("+ Field").min_size(egui::vec2(add_btn_w, 20.0)),
+                        egui::Button::new(t("modals.properties.add_field"))
+                            .min_size(egui::vec2(add_btn_w, 20.0)),
                     )
                     .clicked()
                 {
@@ -392,18 +394,18 @@ fn draw_properties_contents(
             }
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.strong("Cover Art");
+                    ui.strong(t("modals.properties.cover_art"));
                     match cover_state {
                         CoverSelectionState::Multiple => {
                             ui.label(
-                                RichText::new("<multiple values>")
+                                RichText::new(t("modals.properties.multiple_values"))
                                     .small()
                                     .color(tokens.warn),
                             );
                         }
                         CoverSelectionState::Single(None) => {
                             ui.label(
-                                RichText::new("(none)")
+                                RichText::new(t("modals.properties.none_parens"))
                                     .small()
                                     .color(tokens.text_muted),
                             );
@@ -414,8 +416,8 @@ fn draw_properties_contents(
                 ui.horizontal(|ui| {
                     if !any_stream
                         && ui
-                            .small_button("Embed Cover...")
-                            .on_hover_text("Embed JPEG/PNG/WebP cover image into selected file(s)")
+                            .small_button(t("modals.properties.embed_cover"))
+                            .on_hover_text(t("modals.properties.embed_cover_tip"))
                             .clicked()
                     {
                         let tracks: Vec<Track> = target_ids
@@ -425,12 +427,15 @@ fn draw_properties_contents(
                         spawn_pick_cover_embed(tracks, app.bg_tx.clone());
                     }
                     let can_export = matches!(cover_state, CoverSelectionState::Single(Some(_)));
-                    let exp_resp = ui.add_enabled(can_export, egui::Button::new("Export Cover...").small());
+                    let exp_resp = ui.add_enabled(
+                        can_export,
+                        egui::Button::new(t("modals.properties.export_cover")).small(),
+                    );
                     if exp_resp
                         .on_hover_text(if can_export {
-                            "Save embedded/companion cover art to an image file"
+                            t("modals.properties.export_cover_tip")
                         } else {
-                            "Select tracks sharing a single cover art to export"
+                            t("modals.properties.export_cover_disabled_tip")
                         })
                         .clicked()
                     {
@@ -465,25 +470,25 @@ fn draw_properties_contents(
             tech_row_idx += 1;
         };
 
-        draw_tech_row(ui, "Rating", &mut |ui| {
+        draw_tech_row(ui, t("modals.properties.rating"), &mut |ui| {
             if let Some(new_rating) = draw_rating_stars(ui, common_rating, &tokens) {
                 action.tools.set_rating = Some((target_ids.to_vec(), new_rating));
             }
         });
-        draw_tech_row(ui, "Duration", &mut |ui| {
+        draw_tech_row(ui, t("modals.properties.duration"), &mut |ui| {
             ui.label(format_duration_ms(total_ms));
         });
 
         if track_count == 1 {
-            draw_tech_row(ui, "Play Count", &mut |ui| {
+            draw_tech_row(ui, t("modals.properties.play_count"), &mut |ui| {
                 ui.horizontal(|ui| {
                     ui.label(first_track.play_count.to_string());
-                    if first_track.play_count > 0 && ui.small_button("Reset").clicked() {
+                    if first_track.play_count > 0 && ui.small_button(t("common.reset")).clicked() {
                         action.tools.reset_play_count = Some(vec![first_track.id]);
                     }
                 });
             });
-            draw_tech_row(ui, "Path", &mut |ui| {
+            draw_tech_row(ui, t("modals.properties.path"), &mut |ui| {
                 ui.add(wrapped_prop_label(
                     ui,
                     first_track.path.to_string_lossy().as_ref(),
@@ -491,7 +496,7 @@ fn draw_properties_contents(
                     tokens.text_primary,
                 ));
             });
-            draw_tech_row(ui, "Audio", &mut |ui| {
+            draw_tech_row(ui, t("modals.properties.audio"), &mut |ui| {
                 ui.add(wrapped_prop_label(
                     ui,
                     &format!(
@@ -510,27 +515,33 @@ fn draw_properties_contents(
                 ));
             });
             if let Some(g) = first_track.replay_gain.track_gain_db {
-                draw_tech_row(ui, "ReplayGain Track", &mut |ui| {
-                    ui.label(format!(
-                        "{g:+.2} dB (peak {:.4})",
-                        first_track.replay_gain.track_peak.unwrap_or(0.0)
+                draw_tech_row(ui, t("modals.properties.rg_track"), &mut |ui| {
+                    let g_s = format!("{g:+.2}");
+                    let p_s = format!("{:.4}", first_track.replay_gain.track_peak.unwrap_or(0.0));
+                    ui.label(tf(
+                        "modals.properties.rg_peak_val",
+                        &[("gain", &g_s), ("peak", &p_s)],
                     ));
                 });
             }
             if let Some(ag) = first_track.replay_gain.album_gain_db {
-                draw_tech_row(ui, "ReplayGain Album", &mut |ui| {
-                    ui.label(format!(
-                        "{ag:+.2} dB (peak {:.4})",
-                        first_track.replay_gain.album_peak.unwrap_or(0.0)
+                draw_tech_row(ui, t("modals.properties.rg_album"), &mut |ui| {
+                    let g_s = format!("{ag:+.2}");
+                    let p_s = format!("{:.4}", first_track.replay_gain.album_peak.unwrap_or(0.0));
+                    ui.label(tf(
+                        "modals.properties.rg_peak_val",
+                        &[("gain", &g_s), ("peak", &p_s)],
                     ));
                 });
             }
         } else {
             let total_bytes = summary.total_bytes;
-            draw_tech_row(ui, "Selected Files", &mut |ui| {
-                ui.label(RichText::new(format!(
-                    "{track_count} tracks ({:.2} MB)",
-                    total_bytes as f64 / (1024.0 * 1024.0)
+            let count_s = track_count.to_string();
+            let mb_s = format!("{:.2}", total_bytes as f64 / (1024.0 * 1024.0));
+            draw_tech_row(ui, t("modals.properties.selected_files"), &mut |ui| {
+                ui.label(RichText::new(tf(
+                    "modals.properties.selected_files_val",
+                    &[("count", &count_s), ("mb", &mb_s)],
                 )));
             });
         }

@@ -31,8 +31,8 @@ pub enum TheaterLayoutMode {
 impl TheaterLayoutMode {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Showcase => "Showcase",
-            Self::Center => "Center",
+            Self::Showcase => crate::i18n::t("theater.showcase"),
+            Self::Center => crate::i18n::t("theater.center"),
         }
     }
 
@@ -54,8 +54,8 @@ pub enum TheaterFitMode {
 impl TheaterFitMode {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Fill => "Fill",
-            Self::Fit => "Fit",
+            Self::Fill => crate::i18n::t("theater.fill"),
+            Self::Fit => crate::i18n::t("theater.fit"),
         }
     }
 

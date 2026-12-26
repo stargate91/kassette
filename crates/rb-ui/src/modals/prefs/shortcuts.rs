@@ -1,4 +1,5 @@
 use super::PreferencesState;
+use crate::i18n::t;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, capture_pressed_combo, default_shortcuts};
 use eframe::egui;
 use std::collections::BTreeMap;
@@ -20,8 +21,8 @@ pub(super) fn show_shortcuts_tab(
     }
 
     ui.horizontal(|ui| {
-        ui.label("Click Rebind and press any key combination (Esc to cancel).");
-        if ui.button("Reset Defaults").clicked() {
+        ui.label(t("prefs.shortcuts.intro"));
+        if ui.button(t("prefs.shortcuts.reset_defaults")).clicked() {
             *shortcuts = default_shortcuts();
             state.capturing_shortcut = None;
         }
@@ -36,16 +37,20 @@ pub(super) fn show_shortcuts_tab(
                     ui.label(act.label());
                     let is_cap = state.capturing_shortcut == Some(act);
                     let binding_txt = if is_cap {
-                        "Press key...".to_string()
+                        t("prefs.shortcuts.press_key").to_string()
                     } else {
                         shortcuts
                             .get(&act)
                             .map(ShortcutCombo::display)
-                            .unwrap_or_else(|| "Unbound".into())
+                            .unwrap_or_else(|| t("prefs.shortcuts.unbound").into())
                     };
                     ui.monospace(binding_txt);
                     if ui
-                        .button(if is_cap { "Cancel" } else { "Rebind" })
+                        .button(if is_cap {
+                            t("common.cancel")
+                        } else {
+                            t("prefs.shortcuts.rebind")
+                        })
                         .clicked()
                     {
                         state.capturing_shortcut = if is_cap { None } else { Some(act) };

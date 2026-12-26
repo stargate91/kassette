@@ -1,6 +1,7 @@
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::audio_config::AudioChainConfig;
 use crate::facets_state::default_facet_patterns;
+use crate::i18n::Locale;
 use crate::library_tree::LibraryViewMode;
 use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
 use crate::panes::{PaneKind, default_layout_tree};
@@ -31,6 +32,7 @@ pub(crate) struct PersistedUiState {
     pub(crate) muted: bool,
     #[serde(flatten)]
     pub(crate) audio_cfg: AudioChainConfig,
+    pub(crate) locale: Locale,
     pub(crate) theme: ThemeConfig,
     pub(crate) playback_follows_cursor: bool,
     pub(crate) cursor_follows_playback: bool,
@@ -64,6 +66,7 @@ impl Default for PersistedUiState {
             volume: 1.0,
             muted: false,
             audio_cfg: AudioChainConfig::default(),
+            locale: Locale::default(),
             theme: ThemeConfig::default(),
             playback_follows_cursor: false,
             cursor_follows_playback: true,

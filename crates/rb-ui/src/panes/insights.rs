@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{insight_range_label, t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
     DragTracksPayload, PaneKind, PendingAction, draw_library_playlist_menu, pane_count_in_tree,
@@ -15,13 +16,16 @@ use std::sync::Arc;
 fn format_relative_played_at(played_at_unix: i64, now_unix: i64) -> String {
     let diff = now_unix.saturating_sub(played_at_unix);
     if diff < 60 {
-        "just now".to_string()
+        t("insights.just_now").to_string()
     } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
+        let m = (diff / 60).to_string();
+        tf("insights.mins_ago", &[("m", &m)])
     } else if diff < 86_400 {
-        format!("{}h ago", diff / 3600)
+        let h = (diff / 3600).to_string();
+        tf("insights.hours_ago", &[("h", &h)])
     } else {
-        format!("{}d ago", diff / 86_400)
+        let d = (diff / 86_400).to_string();
+        tf("insights.days_ago", &[("d", &d)])
     }
 }
 
@@ -37,12 +41,19 @@ pub(crate) fn show_insights_pane(
 
     let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Insights);
     pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
-        ui.strong("Listening Insights & History");
+        ui.strong(t("insights.title"));
         if app.views.insights.building || insights.range != active_range {
             ui.spinner();
         }
         for range in InsightRange::ALL {
-            if pane_pill_button(ui, range.label(), active_range == range, tokens).clicked() {
+            if pane_pill_button(
+                ui,
+                insight_range_label(range),
+                active_range == range,
+                tokens,
+            )
+            .clicked()
+            {
                 app.views.set_insights_range(range);
             }
         }
@@ -88,16 +99,19 @@ fn draw_kpi_cards(ui: &mut egui::Ui, insights: &ListeningInsights, tokens: Theme
                 },
             );
         for (lbl, val) in [
-            ("Tracks", format!("{}", insights.total_tracks)),
-            ("Total Plays", format!("{}", insights.total_plays)),
+            (t("insights.kpi_tracks"), format!("{}", insights.total_tracks)),
             (
-                "Listening Time",
+                t("insights.kpi_total_plays"),
+                format!("{}", insights.total_plays),
+            ),
+            (
+                t("insights.kpi_listening_time"),
                 format_duration_ms(insights.total_listened_ms),
             ),
-            ("Completion", completion_str),
-            ("Skips", format!("{}", insights.total_skips)),
-            ("Identified", id_str),
-            ("Rated", format!("{}", insights.rated_tracks)),
+            (t("insights.kpi_completion"), completion_str),
+            (t("insights.kpi_skips"), format!("{}", insights.total_skips)),
+            (t("insights.kpi_identified"), id_str),
+            (t("insights.kpi_rated"), format!("{}", insights.rated_tracks)),
         ] {
             egui::Frame::new()
                 .fill(tokens.bg_surface)
@@ -121,10 +135,10 @@ fn draw_top_albums(
     ui: &mut egui::Ui,
     insights: &ListeningInsights,
 ) {
-    ui.strong("Top Played Albums");
+    ui.strong(t("insights.top_albums"));
     if insights.top_albums.is_empty() {
         ui.label(
-            RichText::new("Play tracks to build your album statistics.")
+            RichText::new(t("insights.top_albums_empty"))
                 .small()
                 .color(tokens.text_muted),
         );
@@ -205,11 +219,17 @@ fn draw_top_albums(
                                     None,
                                 );
                             });
+                            let plays_s = alb.total_plays.to_string();
+                            let tracks_s = alb.track_count.to_string();
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!(
-                                        "{} · {} plays ({} tracks)",
-                                        alb.artist, alb.total_plays, alb.track_count
+                                    RichText::new(tf(
+                                        "insights.album_line",
+                                        &[
+                                            ("artist", &alb.artist),
+                                            ("plays", &plays_s),
+                                            ("tracks", &tracks_s),
+                                        ],
                                     ))
                                     .small()
                                     .color(tokens.text_muted),
@@ -233,20 +253,31 @@ fn draw_top_artists(
 ) {
     ui.vertical(|ui| {
         ui.set_min_width(col_min_w);
-        ui.strong("Top Artists");
+        ui.strong(t("insights.top_artists"));
         if insights.top_artists.is_empty() {
             ui.label(
-                RichText::new("No play history yet.")
+                RichText::new(t("insights.top_artists_empty"))
                     .small()
                     .color(tokens.text_muted),
             );
             return;
         }
         for (idx, (art, plays, cnt)) in insights.top_artists.iter().enumerate() {
+            let rank_s = (idx + 1).to_string();
+            let plays_s = plays.to_string();
+            let tracks_s = cnt.to_string();
             let resp = ui.add(
                 egui::Button::selectable(
                     false,
-                    format!("{}. {} ({plays} plays · {cnt} tracks)", idx + 1, art),
+                    tf(
+                        "insights.artist_line",
+                        &[
+                            ("rank", &rank_s),
+                            ("artist", art),
+                            ("plays", &plays_s),
+                            ("tracks", &tracks_s),
+                        ],
+                    ),
                 )
                 .wrap_mode(egui::TextWrapMode::Extend)
                 .sense(Sense::click_and_drag()),
@@ -294,10 +325,10 @@ fn draw_forgotten_favorites(
 ) {
     ui.vertical(|ui| {
         ui.set_min_width(col_min_w);
-        ui.strong("Forgotten Favorites");
+        ui.strong(t("insights.forgotten_favorites"));
         if insights.forgotten_favorites.is_empty() {
             ui.label(
-                RichText::new("Rate tracks 4-5 stars or play favorites to populate.")
+                RichText::new(t("insights.forgotten_empty"))
                     .small()
                     .color(tokens.text_muted),
             );
@@ -364,7 +395,7 @@ fn draw_quality_and_tags(
 ) {
     if !insights.quality_buckets.is_empty() {
         ui.add_space(8.0);
-        ui.strong("Audio Quality Breakdown");
+        ui.strong(t("insights.quality_breakdown"));
         let total_q_ms: u64 = insights.quality_buckets.iter().map(|(_, _, ms)| *ms).sum();
         ui.horizontal_wrapped(|ui| {
             for (label, plays, ms) in &insights.quality_buckets {
@@ -390,9 +421,13 @@ fn draw_quality_and_tags(
 
     if !insights.most_skipped.is_empty() {
         ui.add_space(8.0);
-        ui.strong("Most Skipped");
+        ui.strong(t("insights.most_skipped"));
         for (artist, title, skips, track_id) in &insights.most_skipped {
-            let lbl = format!("{artist} — {title} ({skips} skip(s))");
+            let skips_s = skips.to_string();
+            let lbl = tf(
+                "insights.skipped_line",
+                &[("artist", artist), ("title", title), ("skips", &skips_s)],
+            );
             let resp = ui.add(
                 egui::Button::selectable(false, lbl)
                     .wrap_mode(egui::TextWrapMode::Extend)
@@ -409,7 +444,7 @@ fn draw_quality_and_tags(
 
     if !insights.top_genres.is_empty() {
         ui.add_space(8.0);
-        ui.strong("Top Genres");
+        ui.strong(t("insights.top_genres"));
         ui.horizontal_wrapped(|ui| {
             for (genre, plays) in &insights.top_genres {
                 egui::Frame::new()
@@ -436,10 +471,10 @@ fn draw_recent_plays(
     ui: &mut egui::Ui,
     insights: &ListeningInsights,
 ) {
-    ui.strong("Recently Played");
+    ui.strong(t("insights.recently_played"));
     if insights.recent_plays.is_empty() {
         ui.label(
-            RichText::new("Listen to tracks or radio streams to build timestamped history.")
+            RichText::new(t("insights.recent_empty"))
                 .small()
                 .color(tokens.text_muted),
         );
@@ -452,12 +487,12 @@ fn draw_recent_plays(
     for entry in &insights.recent_plays {
         let when = format_relative_played_at(entry.played_at_unix, now_unix);
         let src_badge = if entry.source == "radio" {
-            " [Radio]"
+            t("insights.badge_radio")
         } else {
             ""
         };
         let outcome_badge = if entry.outcome == rb_library::PLAY_OUTCOME_PARTIAL {
-            " [Partial]"
+            t("insights.badge_partial")
         } else {
             ""
         };
@@ -468,6 +503,15 @@ fn draw_recent_plays(
         let can_play = entry
             .track_id
             .is_some_and(|tid| app.get_track(tid).is_some());
+        let dur_s = format_duration_ms(if entry.listened_ms > 0 {
+            entry.listened_ms
+        } else {
+            entry.duration_ms
+        });
+        let tip_base = tf(
+            "insights.recent_tooltip",
+            &[("duration", &dur_s), ("outcome", &entry.outcome)],
+        );
         let resp = ui
             .add(
                 egui::Button::selectable(false, lbl)
@@ -475,13 +519,7 @@ fn draw_recent_plays(
                     .sense(Sense::click()),
             )
             .on_hover_text(format!(
-                "Listened: {} · Outcome: {}{}{}{}",
-                format_duration_ms(if entry.listened_ms > 0 {
-                    entry.listened_ms
-                } else {
-                    entry.duration_ms
-                }),
-                entry.outcome,
+                "{tip_base}{}{}{}",
                 entry
                     .codec
                     .as_deref()
@@ -490,12 +528,12 @@ fn draw_recent_plays(
                 entry
                     .recording_mbid
                     .as_deref()
-                    .map(|id| format!("\nRecording MBID: {id}"))
+                    .map(|id| format!("\n{}", tf("insights.recording_mbid", &[("id", id)])))
                     .unwrap_or_default(),
                 entry
                     .isrc
                     .as_deref()
-                    .map(|id| format!("\nISRC: {id}"))
+                    .map(|id| format!("\n{}", tf("insights.isrc", &[("id", id)])))
                     .unwrap_or_default(),
             ));
         if can_play

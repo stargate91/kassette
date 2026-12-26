@@ -236,7 +236,7 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
     let p = ui.painter();
     p.line_segment([cx + Vec2::new(-d, -d), cx + Vec2::new(d, d)], stroke);
     p.line_segment([cx + Vec2::new(-d, d), cx + Vec2::new(d, -d)], stroke);
-    if close_resp.on_hover_text("Close").clicked() {
+    if close_resp.on_hover_text(crate::i18n::t("window.close")).clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
     }
 
@@ -262,7 +262,11 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
         ui.painter()
             .rect_stroke(sq, 0.5, box_stroke, egui::StrokeKind::Inside);
     }
-    let max_tip = if is_maximized { "Restore" } else { "Maximize" };
+    let max_tip = if is_maximized {
+        crate::i18n::t("window.restore")
+    } else {
+        crate::i18n::t("window.maximize")
+    };
     if max_resp.on_hover_text(max_tip).clicked() {
         ui.ctx()
             .send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
@@ -280,7 +284,7 @@ pub(crate) fn draw_window_controls(ui: &mut egui::Ui) {
         ],
         Stroke::new(1.3, icon_color),
     );
-    if min_resp.on_hover_text("Minimize").clicked() {
+    if min_resp.on_hover_text(crate::i18n::t("window.minimize")).clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 }

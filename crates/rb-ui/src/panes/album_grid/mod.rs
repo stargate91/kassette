@@ -5,6 +5,7 @@ pub(crate) use albums::AlbumGridCache;
 pub(crate) use artists::ArtistGridCache;
 
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::{PendingAction, block_library_os_drop, os_image_drop_state};
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
@@ -71,10 +72,10 @@ pub(crate) fn show_album_grid(
             ui,
             "album_grid_filter",
             &mut app.browser.search_query,
-            "Filter albums / artists...",
+            t("library.grid_filter_hint"),
             filter_w,
             false,
-            "Clear Grid Filter",
+            t("library.clear_grid_filter_tip"),
             &tokens,
         );
         if search_sr.cleared {
@@ -91,17 +92,24 @@ pub(crate) fn show_album_grid(
         }
 
         if app.playlist.album_filter.is_some()
-            && pane_pill_button(ui, "Show All", true, tokens).clicked()
+            && pane_pill_button(ui, t("library.show_all"), true, tokens).clicked()
         {
             action.library.album_filter = Some(None);
         }
 
         let count_lbl = match app.browser.grid_mode {
-            GridEntityMode::Albums => format!("{} albums", app.views.album_cards.data.len()),
-            GridEntityMode::AlbumArtists => {
-                format!("{} album artists", app.views.artist_cards.len())
+            GridEntityMode::Albums => {
+                let c = app.views.album_cards.data.len().to_string();
+                tf("library.albums_count", &[("count", &c)])
             }
-            GridEntityMode::Artists => format!("{} artists", app.views.track_artist_cards.len()),
+            GridEntityMode::AlbumArtists => {
+                let c = app.views.artist_cards.len().to_string();
+                tf("library.album_artists_count", &[("count", &c)])
+            }
+            GridEntityMode::Artists => {
+                let c = app.views.track_artist_cards.len().to_string();
+                tf("library.artists_count", &[("count", &c)])
+            }
         };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(count_lbl).small().color(tokens.text_muted));

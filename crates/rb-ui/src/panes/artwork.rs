@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::t;
 use crate::panes::{PendingAction, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::widgets::pane_pill_button;
@@ -38,18 +39,18 @@ pub(crate) fn show_artwork(
 ) {
     pane_header_bar(ui, action, tokens, None, |ui, _action| {
         let lbl = if app.artwork_follow_selection {
-            "Follow: Selection"
+            t("artwork.follow_selection")
         } else {
-            "Follow: Playing"
+            t("artwork.follow_playing")
         };
         if pane_pill_button(ui, lbl, app.artwork_follow_selection, tokens)
-            .on_hover_text("Toggle whether artwork follows selected track or playing track")
+            .on_hover_text(t("artwork.follow_tip"))
             .clicked()
         {
             app.artwork_follow_selection = !app.artwork_follow_selection;
         }
-        if pane_pill_button(ui, "Fullscreen", app.artwork_fullscreen.open, tokens)
-            .on_hover_text("Expand cover art (or double-click image)")
+        if pane_pill_button(ui, t("artwork.fullscreen"), app.artwork_fullscreen.open, tokens)
+            .on_hover_text(t("artwork.fullscreen_tip"))
             .clicked()
         {
             app.artwork_fullscreen.open = true;
@@ -121,7 +122,7 @@ pub(crate) fn show_artwork(
                 )
             })
             .inner
-            .on_hover_text("Double-click for fullscreen");
+            .on_hover_text(t("artwork.double_click_tip"));
         if resp.double_clicked() {
             app.artwork_fullscreen.open = true;
         }
@@ -143,7 +144,8 @@ pub(crate) fn show_artwork(
         let resp = ui
             .centered_and_justified(|ui| {
                 ui.add(
-                    egui::Label::new(RichText::new("No Cover Art").weak()).sense(Sense::click()),
+                    egui::Label::new(RichText::new(t("artwork.no_cover_art")).weak())
+                        .sense(Sense::click()),
                 )
             })
             .inner;

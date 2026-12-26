@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::t;
 use crate::icons::{IconKind, contrast_ink, icon_button};
 use crate::os_drop::OsDropFrame;
 use crate::panes::{DragTracksPayload, PendingAction, rect_contains_os_pointer};
@@ -26,7 +27,9 @@ fn draw_playlist_tab(
         } else {
             tokens.accent
         };
-        let g = ui.fonts_mut(|f| f.layout_no_wrap("AUTO".to_string(), badge_font, fg));
+        let g = ui.fonts_mut(|f| {
+            f.layout_no_wrap(t("playlist.auto_badge").to_string(), badge_font, fg)
+        });
         (g, fg)
     });
 
@@ -193,25 +196,25 @@ pub(super) fn draw_playlist_tab_bar(
                 }
             }
             resp.context_menu(|ui| {
-                if !is_auto && ui.button("Rename Playlist...").clicked() {
+                if !is_auto && ui.button(t("playlist.rename_playlist")).clicked() {
                     action.playlist.rename_playlist = Some(idx);
                     ui.close();
                 }
-                if is_auto && ui.button("Edit Autoplaylist...").clicked() {
+                if is_auto && ui.button(t("playlist.edit_autoplaylist")).clicked() {
                     action.playlist.edit_autoplaylist = Some(idx);
                     ui.close();
                 }
-                if ui.button("Duplicate Playlist").clicked() {
+                if ui.button(t("playlist.duplicate_playlist")).clicked() {
                     action.playlist.duplicate_playlist = Some(idx);
                     ui.close();
                 }
                 if !is_auto && pl.tracks.len() >= 2 {
-                    ui.menu_button("Sort Playlist", |ui| {
+                    ui.menu_button(t("playlist.sort_playlist"), |ui| {
                         for (field, lbl) in [
-                            (PlaylistSortField::Artist, "By Artist"),
-                            (PlaylistSortField::Album, "By Album"),
-                            (PlaylistSortField::Title, "By Title"),
-                            (PlaylistSortField::Randomize, "Randomize (Shuffle)"),
+                            (PlaylistSortField::Artist, t("playlist.sort_by_artist")),
+                            (PlaylistSortField::Album, t("playlist.sort_by_album")),
+                            (PlaylistSortField::Title, t("playlist.sort_by_title")),
+                            (PlaylistSortField::Randomize, t("playlist.sort_randomize")),
                         ] {
                             if ui.button(lbl).clicked() {
                                 action.playlist.sort_playlist = Some((idx, field));
@@ -222,7 +225,7 @@ pub(super) fn draw_playlist_tab_bar(
                 }
                 if pl_count > 1 {
                     ui.separator();
-                    if ui.button("Close Playlist").clicked() {
+                    if ui.button(t("playlist.close_playlist")).clicked() {
                         action.playlist.delete_playlist = Some(idx);
                         ui.close();
                     }
@@ -239,7 +242,7 @@ pub(super) fn draw_playlist_tab_bar(
             ui,
             IconKind::Plus,
             Vec2::new(22.0, 22.0),
-            "New Playlist (Ctrl+N) — or drop tracks/files/URLs here",
+            t("playlist.new_playlist_tip"),
             false,
             tokens.accent,
         );
@@ -271,16 +274,20 @@ pub(super) fn draw_playlist_tab_bar(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let grp_resp =
-                pane_pill_button(ui, "Group Albums", app.playlist.group_by_album, tokens)
-                    .on_hover_text("Show visual album group headers inside the playlist");
+            let grp_resp = pane_pill_button(
+                ui,
+                t("playlist.group_albums"),
+                app.playlist.group_by_album,
+                tokens,
+            )
+            .on_hover_text(t("playlist.group_albums_tip"));
             if grp_resp.clicked() {
                 action.playlist.toggle_group_albums = true;
             }
 
             if !app.playlist.search_query.trim().is_empty()
-                && pane_pill_button(ui, "+ Auto", false, tokens)
-                    .on_hover_text("Save current filter as Autoplaylist")
+                && pane_pill_button(ui, t("playlist.save_auto"), false, tokens)
+                    .on_hover_text(t("playlist.save_auto_tip"))
                     .clicked()
             {
                 action.playlist.save_filter_as_autoplaylist =
@@ -294,10 +301,10 @@ pub(super) fn draw_playlist_tab_bar(
                 ui,
                 "playlist_quick_filter",
                 &mut app.playlist.search_query,
-                "Filter playlist (Ctrl+F)...",
+                t("playlist.filter_hint"),
                 filter_w,
                 req_focus,
-                "Clear Filter (Esc)",
+                t("playlist.clear_filter_tip"),
                 &tokens,
             );
             if filter_sr.cleared {

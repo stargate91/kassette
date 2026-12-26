@@ -1,4 +1,5 @@
 use super::{PreferencesState, UiPrefActions};
+use crate::i18n::{Locale, t, tf};
 use crate::theme::{
     PlayerDockPosition, ThemeConfig, ThemePreset, ThemeTokens, WorkspaceBackdropMode,
 };
@@ -9,6 +10,7 @@ pub(super) fn show_appearance_tab(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     state: &mut PreferencesState,
+    locale: &mut Locale,
     theme: &mut ThemeConfig,
     artist_art_dir: &std::path::Path,
     artist_art_stats: (usize, usize),
@@ -19,8 +21,23 @@ pub(super) fn show_appearance_tab(
     let accent = tokens.accent;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("Theme & Layout");
-        ui.label("Preset:");
+        ui.heading(t("prefs.appearance.theme_layout"));
+        ui.horizontal(|ui| {
+            ui.label(t("prefs.appearance.language"));
+            let prev = *locale;
+            egui::ComboBox::from_id_salt("pref_language_combo")
+                .selected_text(locale.native_name())
+                .show_ui(ui, |ui| {
+                    for &loc in Locale::ALL {
+                        ui.selectable_value(locale, loc, loc.native_name());
+                    }
+                });
+            if *locale != prev {
+                actions.locale_changed = Some(*locale);
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(t("prefs.appearance.preset"));
         ui.horizontal_wrapped(|ui| {
             for preset in ThemePreset::ALL {
                 if ui
@@ -35,15 +52,23 @@ pub(super) fn show_appearance_tab(
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label("Player Dock:");
+            ui.label(t("prefs.appearance.player_dock"));
             if ui
-                .radio_value(&mut theme.dock_position, PlayerDockPosition::Bottom, "Bottom")
+                .radio_value(
+                    &mut theme.dock_position,
+                    PlayerDockPosition::Bottom,
+                    t("prefs.appearance.dock_bottom"),
+                )
                 .clicked()
             {
                 actions.theme_changed = true;
             }
             if ui
-                .radio_value(&mut theme.dock_position, PlayerDockPosition::Top, "Top")
+                .radio_value(
+                    &mut theme.dock_position,
+                    PlayerDockPosition::Top,
+                    t("prefs.appearance.dock_top"),
+                )
                 .clicked()
             {
                 actions.theme_changed = true;
@@ -52,7 +77,7 @@ pub(super) fn show_appearance_tab(
         if ui
             .add(
                 egui::Slider::new(&mut theme.row_height, 18.0..=34.0)
-                    .text("Playlist Row Height (px)")
+                    .text(t("prefs.appearance.row_height"))
                     .fixed_decimals(0),
             )
             .changed()
@@ -62,12 +87,16 @@ pub(super) fn show_appearance_tab(
         ui.horizontal(|ui| {
             let scale_resp = ui.add(
                 egui::Slider::new(&mut theme.font_scale, 0.85..=1.4)
-                    .text("UI Scale")
+                    .text(t("prefs.appearance.ui_scale"))
                     .fixed_decimals(2),
             );
             if scale_resp.dragged() {
                 state.pending_scale_commit_at = None;
-                ui.label(egui::RichText::new("(release to apply)").small().weak());
+                ui.label(
+                    egui::RichText::new(t("prefs.appearance.release_to_apply"))
+                        .small()
+                        .weak(),
+                );
             } else if scale_resp.drag_stopped() || scale_resp.lost_focus() {
                 state.pending_scale_commit_at = None;
                 actions.theme_changed = true;
@@ -91,7 +120,7 @@ pub(super) fn show_appearance_tab(
             }
         }
         ui.horizontal(|ui| {
-            ui.label("Base Accent Color:");
+            ui.label(t("prefs.appearance.base_accent"));
             let mut c = accent;
             if ui.color_edit_button_srgba(&mut c).changed() {
                 theme.accent_rgb = [c.r(), c.g(), c.b()];
@@ -101,7 +130,7 @@ pub(super) fn show_appearance_tab(
         if ui
             .checkbox(
                 &mut theme.adaptive_accent,
-                "Adaptive Accent (extract vibrant color from playing album art)",
+                t("prefs.appearance.adaptive_accent"),
             )
             .changed()
         {
@@ -110,7 +139,7 @@ pub(super) fn show_appearance_tab(
         if ui
             .checkbox(
                 &mut theme.audio_reactive_glow,
-                "Audio-Reactive Glow (bass-reactive window border, dock & artwork aura)",
+                t("prefs.appearance.reactive_glow"),
             )
             .changed()
         {
@@ -119,9 +148,9 @@ pub(super) fn show_appearance_tab(
 
         ui.add_space(8.0);
         ui.separator();
-        ui.heading("Workspace Background & Glass");
+        ui.heading(t("prefs.appearance.backdrop_heading"));
         ui.horizontal_wrapped(|ui| {
-            ui.label("Mode:");
+            ui.label(t("prefs.appearance.mode"));
             for mode in WorkspaceBackdropMode::ALL {
                 if ui
                     .selectable_label(theme.background_mode == mode, mode.label())
@@ -135,28 +164,32 @@ pub(super) fn show_appearance_tab(
 
         if theme.background_mode == WorkspaceBackdropMode::CustomImage {
             ui.horizontal(|ui| {
-                if ui.button("Browse Image...").clicked() {
+                if ui.button(t("prefs.appearance.browse_image")).clicked() {
                     actions.pick_background_image = true;
                 }
                 if let Some(ref p) = theme.background_image_path {
                     let name = p
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("Selected image");
+                        .unwrap_or_else(|| t("prefs.appearance.selected_image"));
                     ui.add(egui::Label::new(egui::RichText::new(name).small()).truncate());
-                    if ui.small_button("Clear").clicked() {
+                    if ui.small_button(t("common.clear")).clicked() {
                         theme.background_image_path = None;
                         theme.background_mode = WorkspaceBackdropMode::None;
                         actions.theme_changed = true;
                     }
                 } else {
-                    ui.label(egui::RichText::new("No image selected").small().weak());
+                    ui.label(
+                        egui::RichText::new(t("prefs.appearance.no_image_selected"))
+                            .small()
+                            .weak(),
+                    );
                 }
             });
             if ui
                 .checkbox(
                     &mut theme.accent_from_background,
-                    "Match Accent to Background Image",
+                    t("prefs.appearance.match_accent_bg"),
                 )
                 .changed()
             {
@@ -171,7 +204,7 @@ pub(super) fn show_appearance_tab(
                     .add(
                         egui::Slider::new(&mut slide_secs, 0.0..=60.0)
                             .step_by(5.0)
-                            .text("Slideshow (s, 0 = off)")
+                            .text(t("prefs.appearance.slideshow_secs"))
                             .fixed_decimals(0),
                     )
                     .changed()
@@ -182,7 +215,7 @@ pub(super) fn show_appearance_tab(
             if ui
                 .checkbox(
                     &mut theme.artist_fallback_to_album,
-                    "Fallback to Album Cover if no Artist image found",
+                    t("prefs.appearance.artist_fallback_album"),
                 )
                 .changed()
             {
@@ -191,7 +224,7 @@ pub(super) fn show_appearance_tab(
             if ui
                 .checkbox(
                     &mut theme.accent_from_background,
-                    "Match Accent to Artist Backdrop",
+                    t("prefs.appearance.match_accent_artist"),
                 )
                 .changed()
             {
@@ -203,12 +236,16 @@ pub(super) fn show_appearance_tab(
             ui.horizontal(|ui| {
                 let blur_resp = ui.add(
                     egui::Slider::new(&mut theme.background_blur, 0.0..=24.0)
-                        .text("Blur (px)")
+                        .text(t("prefs.appearance.blur_px"))
                         .fixed_decimals(1),
                 );
                 if blur_resp.dragged() {
                     state.pending_blur_commit_at = None;
-                    ui.label(egui::RichText::new("(release to apply)").small().weak());
+                    ui.label(
+                        egui::RichText::new(t("prefs.appearance.release_to_apply"))
+                            .small()
+                            .weak(),
+                    );
                 } else if blur_resp.drag_stopped() || blur_resp.lost_focus() {
                     state.pending_blur_commit_at = None;
                     actions.theme_changed = true;
@@ -231,7 +268,7 @@ pub(super) fn show_appearance_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut dim_pct, 0.0..=92.0)
-                        .text("Dim / Contrast (%)")
+                        .text(t("prefs.appearance.dim_pct"))
                         .fixed_decimals(0),
                 )
                 .changed()
@@ -244,7 +281,7 @@ pub(super) fn show_appearance_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut glass_pct, 45.0..=100.0)
-                        .text("Panel Opacity (Glass %)")
+                        .text(t("prefs.appearance.panel_opacity"))
                         .fixed_decimals(0),
                 )
                 .changed()
@@ -256,7 +293,7 @@ pub(super) fn show_appearance_tab(
             if ui
                 .checkbox(
                     &mut theme.audio_reactive_backdrop,
-                    "Audio-Reactive Backdrop Pulse (subtle bass brightness lift)",
+                    t("prefs.appearance.reactive_backdrop"),
                 )
                 .changed()
             {
@@ -266,20 +303,22 @@ pub(super) fn show_appearance_tab(
 
         ui.add_space(8.0);
         ui.separator();
-        ui.heading("Artist Artwork Collection");
+        ui.heading(t("prefs.appearance.artist_art_heading"));
         ui.horizontal(|ui| {
-            ui.label("Folder:");
-            if ui.button("Browse...").clicked() {
+            ui.label(t("prefs.appearance.folder"));
+            if ui.button(t("common.browse")).clicked() {
                 actions.pick_artist_art_folder = true;
             }
             if ui
-                .button("Open Folder")
-                .on_hover_text("Create if needed and open in file manager")
+                .button(t("prefs.appearance.open_folder"))
+                .on_hover_text(t("prefs.appearance.open_folder_tip"))
                 .clicked()
             {
                 actions.open_artist_art_folder = true;
             }
-            if theme.artist_art_folder.is_some() && ui.small_button("Reset Default").clicked() {
+            if theme.artist_art_folder.is_some()
+                && ui.small_button(t("prefs.appearance.reset_default")).clicked()
+            {
                 theme.artist_art_folder = None;
                 actions.theme_changed = true;
             }
@@ -294,28 +333,38 @@ pub(super) fn show_appearance_tab(
         );
         let (with_art, total_artists) = artist_art_stats;
         let summary = if total_artists > 0 {
-            format!("Collection: {with_art} / {total_artists} artists have custom photos")
+            let with_s = with_art.to_string();
+            let total_s = total_artists.to_string();
+            tf(
+                "prefs.appearance.collection_stats",
+                &[("with_art", &with_s), ("total", &total_s)],
+            )
         } else {
-            format!("Indexed artist entries: {with_art}")
+            let count_s = with_art.to_string();
+            tf("prefs.appearance.indexed_stats", &[("count", &count_s)])
         };
         ui.label(egui::RichText::new(summary).small().color(tokens.text_muted));
         ui.horizontal(|ui| {
             if let Some((done, total, saved)) = artist_art_batch {
+                let done_s = done.to_string();
+                let total_s = total.to_string();
+                let saved_s = saved.to_string();
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Fetching photos: {done} / {total} ({saved} saved)..."
+                    egui::RichText::new(tf(
+                        "prefs.appearance.fetching_batch",
+                        &[("done", &done_s), ("total", &total_s), ("saved", &saved_s)],
                     ))
                     .small()
                     .color(tokens.accent),
                 );
-                if ui.small_button("Stop").clicked() {
+                if ui.small_button(t("common.stop")).clicked() {
                     actions.cancel_artist_art_batch = true;
                 }
             } else {
                 let all_covered = total_artists > 0 && with_art >= total_artists;
                 if ui
-                    .add_enabled(!all_covered, egui::Button::new("Fetch Missing Photos Now"))
-                    .on_hover_text("Look up and save missing artist photos in background")
+                    .add_enabled(!all_covered, egui::Button::new(t("prefs.appearance.fetch_missing_now")))
+                    .on_hover_text(t("prefs.appearance.fetch_missing_tip"))
                     .clicked()
                 {
                     actions.fetch_missing_artist_art = true;
@@ -324,18 +373,16 @@ pub(super) fn show_appearance_tab(
         });
         ui.checkbox(
             &mut theme.auto_fetch_artist_art,
-            "Auto-fetch missing artist photos when playing tracks",
+            t("prefs.appearance.auto_fetch_playing"),
         );
         ui.checkbox(
             &mut theme.auto_fetch_artist_art_on_scan,
-            "Auto-fetch missing artist photos after library scan",
+            t("prefs.appearance.auto_fetch_scan"),
         );
         ui.label(
-            egui::RichText::new(
-                "Tip: You can also drop JPG/PNG/WebP images directly onto any Artist card or Artist banner.",
-            )
-            .small()
-            .weak(),
+            egui::RichText::new(t("prefs.appearance.drop_tip"))
+                .small()
+                .weak(),
         );
     });
 }

@@ -1,5 +1,6 @@
 use crate::KassetteApp;
 use crate::file_dialogs::{FileDialogTarget, spawn_export_playlist, spawn_pick_files};
+use crate::i18n::{playback_order_label, t, tf};
 use crate::mini_deck::toggle_mini_mode;
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo};
@@ -35,8 +36,8 @@ pub(crate) fn draw_custom_titlebar(
                 // right-aligned window controls + drag strip off-screen.
                 ui.horizontal(|ui| {
                     ui.visuals_mut().button_frame = false;
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Open Audio Files...").clicked() {
+                    ui.menu_button(t("menu.file"), |ui| {
+                        if ui.button(t("menu.open_audio_files")).clicked() {
                             ui.close();
                             spawn_pick_files(
                                 FileDialogTarget::ImportAudioFiles,
@@ -44,35 +45,35 @@ pub(crate) fn draw_custom_titlebar(
                                 app.bg_tx.clone(),
                             );
                         }
-                        if ui.button("Open URL...").clicked() {
+                        if ui.button(t("menu.open_url")).clicked() {
                             ui.close();
                             app.modals.open_location.open = true;
                         }
-                        if ui.button("Rescan Library").clicked() {
+                        if ui.button(t("menu.rescan_library")).clicked() {
                             ui.close();
                             app.trigger_rescan(Vec::new());
                         }
                         ui.separator();
-                        if ui.button("New Playlist").clicked() {
+                        if ui.button(t("menu.new_playlist")).clicked() {
                             ui.close();
                             app.create_manual_playlist();
                         }
-                        if ui.button("New Autoplaylist...").clicked() {
+                        if ui.button(t("menu.new_autoplaylist")).clicked() {
                             ui.close();
                             app.modals.autoplaylist.editing_playlist_idx = None;
                             app.modals.autoplaylist.name.clear();
                             app.modals.autoplaylist.query.clear();
                             app.modals.autoplaylist.open = true;
                         }
-                        if ui.button("Import Playlist (M3U/PLS)...").clicked() {
+                        if ui.button(t("menu.import_playlist")).clicked() {
                             ui.close();
                             spawn_pick_files(
                                 FileDialogTarget::ImportAudioFiles,
-                                Some(("Playlists", &["m3u8", "m3u", "pls"])),
+                                Some((t("menu.playlists_filter"), &["m3u8", "m3u", "pls"])),
                                 app.bg_tx.clone(),
                             );
                         }
-                        if ui.button("Export Active Playlist...").clicked() {
+                        if ui.button(t("menu.export_active_playlist")).clicked() {
                             ui.close();
                             let raw_name = app
                                 .playlist
@@ -97,53 +98,57 @@ pub(crate) fn draw_custom_titlebar(
                         if ui
                             .add_enabled(
                                 has_sel,
-                                egui::Button::new(format!("Properties ({props_hint})...")),
+                                egui::Button::new(tf("menu.properties_hint", &[("hint", &props_hint)])),
                             )
                             .clicked()
                         {
                             ui.close();
                             app.open_properties_modal(None);
                         }
-                        if ui.button("Preferences...").clicked() {
+                        if ui.button(t("menu.preferences")).clicked() {
                             ui.close();
                             app.modals.prefs.open = true;
                         }
                     });
 
-                    ui.menu_button("Playback", |ui| {
-                        ui.label("Order:");
+                    ui.menu_button(t("menu.playback"), |ui| {
+                        ui.label(t("menu.order"));
                         for ord in PlaybackOrder::ALL {
-                            if ui.radio_value(&mut app.playback.order, ord, ord.label()).clicked() {
+                            if ui
+                                .radio_value(&mut app.playback.order, ord, playback_order_label(ord))
+                                .clicked()
+                            {
                                 app.rebuild_shuffle_deck();
                                 app.queue_next_track();
                             }
                         }
                         ui.separator();
                         if ui
-                            .checkbox(&mut app.playback.stop_after_current, "Stop After Current")
+                            .checkbox(&mut app.playback.stop_after_current, t("menu.stop_after_current"))
                             .changed()
                         {
                             app.queue_next_track();
                         }
                         if ui
-                            .checkbox(&mut app.playback.follows_cursor, "Playback Follows Cursor")
+                            .checkbox(
+                                &mut app.playback.follows_cursor,
+                                t("menu.playback_follows_cursor"),
+                            )
                             .changed()
                         {
                             app.queue_next_track();
                         }
                         ui.checkbox(
                             &mut app.playback.cursor_follows_playback,
-                            "Cursor Follows Playback",
+                            t("menu.cursor_follows_playback"),
                         )
-                        .on_hover_text(
-                            "Automatically scroll the playlist when the playing track moves out of view",
-                        );
+                        .on_hover_text(t("menu.cursor_follows_playback_tip"));
                         if ui
                             .add_enabled(
                                 !app.playback.queue.is_empty(),
-                                egui::Button::new(format!(
-                                    "Flush Playback Queue ({})",
-                                    app.playback.queue.len()
+                                egui::Button::new(tf(
+                                    "menu.flush_queue",
+                                    &[("count", &app.playback.queue.len().to_string())],
                                 )),
                             )
                             .clicked()
@@ -152,19 +157,19 @@ pub(crate) fn draw_custom_titlebar(
                             ui.close();
                         }
                         ui.separator();
-                        ui.label("ReplayGain:");
+                        ui.label(t("menu.replay_gain"));
                         for (mode, label) in [
-                            (ReplayGainMode::Off, "None"),
-                            (ReplayGainMode::Track, "Track"),
-                            (ReplayGainMode::Album, "Album"),
+                            (ReplayGainMode::Off, t("common.none")),
+                            (ReplayGainMode::Track, t("prefs.playback.rg_track")),
+                            (ReplayGainMode::Album, t("prefs.playback.rg_album")),
                         ] {
                             ui.radio_value(&mut app.playback.replay_gain_mode, mode, label);
                         }
                     });
 
-                    ui.menu_button("View", |ui| {
-                        ui.checkbox(&mut app.layout_editing_mode, "Layout Editing Mode");
-                        ui.menu_button("Panels", |ui| {
+                    ui.menu_button(t("menu.view"), |ui| {
+                        ui.checkbox(&mut app.layout_editing_mode, t("menu.layout_editing_mode"));
+                        ui.menu_button(t("menu.panels"), |ui| {
                             let pane_total = pane_count_in_tree(&app.tree);
                             let mut draw_panel_toggle = |ui: &mut egui::Ui, kind: PaneKind| {
                                 let mut enabled = app.has_pane(kind);
@@ -187,7 +192,7 @@ pub(crate) fn draw_custom_titlebar(
                                 draw_panel_toggle(ui, kind);
                             }
                         });
-                        ui.menu_button("Layout Presets", |ui| {
+                        ui.menu_button(t("menu.layout_presets"), |ui| {
                             for preset in LayoutPresetKind::ALL {
                                 if ui.button(preset.label()).clicked() {
                                     app.tree = preset.build_tree();
@@ -201,9 +206,9 @@ pub(crate) fn draw_custom_titlebar(
                             .map(ShortcutCombo::display)
                             .unwrap_or_default();
                         let jump_lbl = if jump_hint.is_empty() {
-                            "Jump to Playing Track".to_string()
+                            t("menu.jump_to_playing").to_string()
                         } else {
-                            format!("Jump to Playing Track ({jump_hint})")
+                            tf("menu.jump_to_playing_hint", &[("hint", &jump_hint)])
                         };
                         if ui.button(jump_lbl).clicked() {
                             if let Some(row) = app.playback.playing_row_idx {
@@ -212,16 +217,16 @@ pub(crate) fn draw_custom_titlebar(
                             }
                             ui.close();
                         }
-                        if ui.button("Mini-Deck Mode").clicked() {
+                        if ui.button(t("menu.mini_deck_mode")).clicked() {
                             toggle_mini_mode(app, ctx);
                             ui.close();
                         }
-                        if ui.button("Hide to System Tray").clicked() {
+                        if ui.button(t("menu.hide_to_tray")).clicked() {
                             app.window_hidden = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                             ui.close();
                         }
-                        if ui.button("Reset Default Layout").clicked() {
+                        if ui.button(t("menu.reset_default_layout")).clicked() {
                             app.tree = LayoutPresetKind::DefaultSplit.build_tree();
                             ui.close();
                         }
@@ -232,15 +237,15 @@ pub(crate) fn draw_custom_titlebar(
                             .map(ShortcutCombo::display)
                             .unwrap_or_default();
                         let pal_lbl = if pal_hint.is_empty() {
-                            "Command Palette".to_string()
+                            t("menu.command_palette").to_string()
                         } else {
-                            format!("Command Palette ({pal_hint})")
+                            tf("menu.command_palette_hint", &[("hint", &pal_hint)])
                         };
                         if ui.button(pal_lbl).clicked() {
                             app.modals.command_palette.toggle();
                             ui.close();
                         }
-                        if ui.button("ABX Blind Comparator...").clicked() {
+                        if ui.button(t("menu.abx_comparator")).clicked() {
                             let sel = app.selected_tracks();
                             if sel.len() >= 2 {
                                 app.modals
@@ -257,15 +262,15 @@ pub(crate) fn draw_custom_titlebar(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_window_controls(ui);
                     if ui
-                        .small_button("Mini")
-                        .on_hover_text("Switch to Kassette Mini-Deck Mode")
+                        .small_button(t("menu.mini_btn"))
+                        .on_hover_text(t("menu.mini_btn_tip"))
                         .clicked()
                     {
                         toggle_mini_mode(app, ctx);
                     }
                     if app.scanning {
                         ui.separator();
-                        ui.label("Scanning...");
+                        ui.label(t("menu.scanning"));
                         ui.spinner();
                     }
                     let title_str = if app.active_playback_state() == PlaybackState::Stopped {

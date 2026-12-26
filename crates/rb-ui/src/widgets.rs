@@ -426,7 +426,11 @@ pub(crate) fn mute_button(
             p.line_segment([c + Vec2::new(6.6, 0.0), c + Vec2::new(5.2, 4.2)], s);
         }
     }
-    resp.on_hover_text(if muted { "Unmute (M)" } else { "Mute (M)" })
+    resp.on_hover_text(if muted {
+        crate::i18n::t("player.unmute_tip")
+    } else {
+        crate::i18n::t("player.mute_tip")
+    })
 }
 
 /// Compact vector clear ("x") button for filter inputs.
@@ -609,14 +613,18 @@ pub(crate) fn draw_rating_stars(
                 if filled { IconKind::Star } else { IconKind::StarOutline },
                 col,
             );
-            if resp.on_hover_text(format!("Rate {star}/5")).clicked() {
+            let star_s = star.to_string();
+            if resp
+                .on_hover_text(crate::i18n::tf("widgets.rate_star_tip", &[("star", &star_s)]))
+                .clicked()
+            {
                 updated = Some(if current == Some(star) { None } else { Some(star) });
             }
         }
         if current.is_some()
             && ui
-                .small_button("Clear")
-                .on_hover_text("Clear rating")
+                .small_button(crate::i18n::t("common.clear"))
+                .on_hover_text(crate::i18n::t("widgets.clear_rating_tip"))
                 .clicked()
         {
             updated = Some(None);

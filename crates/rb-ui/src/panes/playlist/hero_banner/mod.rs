@@ -5,6 +5,7 @@ mod model;
 pub(crate) use model::HeroBannerCache;
 
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::panes::PendingAction;
 use crate::slideshow::{PORTRAIT_FOCUS_Y, compute_cover_uv_with_focus};
 use crate::theme::ThemeTokens;
@@ -39,9 +40,10 @@ pub(super) fn draw_active_filter_banner(
         }
         ui.add_space(4.0);
     } else if let Some((ref node_label, _)) = app.playlist.library_node_filter {
-        let text = format!(
-            "Library Filter: {node_label} ({} tracks)",
-            app.playlist.visible_track_ids.len()
+        let count_s = app.playlist.visible_track_ids.len().to_string();
+        let text = tf(
+            "playlist.library_filter_bar",
+            &[("label", node_label), ("count", &count_s)],
         );
         if draw_filter_chip_bar(ui, &text, tokens.accent) {
             action.library.library_node_filter = Some(None);
@@ -60,10 +62,11 @@ pub(super) fn draw_active_filter_banner(
             .iter()
             .filter_map(|s| s.as_deref())
             .collect();
-        let text = format!(
-            "Facets Filter: {} ({} tracks)",
-            active_parts.join(" · "),
-            app.playlist.visible_track_ids.len()
+        let parts_s = active_parts.join(" · ");
+        let count_s = app.playlist.visible_track_ids.len().to_string();
+        let text = tf(
+            "playlist.facets_filter_bar",
+            &[("parts", &parts_s), ("count", &count_s)],
         );
         if draw_filter_chip_bar(ui, &text, tokens.accent) {
             action.library.facet_reset = true;
@@ -79,7 +82,7 @@ fn draw_filter_chip_bar(ui: &mut egui::Ui, label: &str, accent: Color32) -> bool
         egui::vec2(w, 22.0),
         egui::Layout::right_to_left(Align::Center),
         |ui| {
-            if ui.small_button("Show All").clicked() {
+            if ui.small_button(t("library.show_all")).clicked() {
                 reset_clicked = true;
             }
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {

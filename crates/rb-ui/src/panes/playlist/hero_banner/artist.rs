@@ -1,6 +1,7 @@
 use super::draw_hero_card_frame;
 use super::model::ensure_hero_banner_cache;
 use crate::KassetteApp;
+use crate::i18n::{plural_count_noun, t, tf};
 use crate::icons::{IconKind, icon_button};
 use crate::panes::{PendingAction, os_image_drop_state};
 use crate::theme::ThemeTokens;
@@ -57,14 +58,26 @@ pub(super) fn draw_artist_hero_banner(
         .and_then(|(_, rgb)| rgb.map(|c| Color32::from_rgb(c[0], c[1], c[2])))
         .unwrap_or(tokens.accent);
 
-    let stats_line = format!(
-        "{} album{} · {} tracks · {} · {} play{}",
+    let albums_s = plural_count_noun(
         cached.album_count,
-        if cached.album_count == 1 { "" } else { "s" },
-        cached.track_count,
-        format_duration_ms(cached.total_ms),
-        cached.total_plays,
-        if cached.total_plays == 1 { "" } else { "s" },
+        "common.album_singular",
+        "common.album_plural",
+    );
+    let tracks_s = cached.track_count.to_string();
+    let dur_s = format_duration_ms(cached.total_ms);
+    let plays_s = plural_count_noun(
+        cached.total_plays as usize,
+        "common.play_singular",
+        "common.play_plural",
+    );
+    let stats_line = tf(
+        "playlist.artist_stats",
+        &[
+            ("albums", &albums_s),
+            ("tracks", &tracks_s),
+            ("duration", &dur_s),
+            ("plays", &plays_s),
+        ],
     );
 
     let fetching_photo = app.artist_art.is_fetching(artist);
@@ -110,7 +123,7 @@ pub(super) fn draw_artist_hero_banner(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(
-                        RichText::new("ARTIST")
+                        RichText::new(t("playlist.artist_badge"))
                             .small()
                             .strong()
                             .color(tokens.accent),
@@ -136,7 +149,7 @@ pub(super) fn draw_artist_hero_banner(
                             ui,
                             IconKind::Play,
                             Vec2::splat(22.0),
-                            "Play Artist",
+                            t("library.play_artist"),
                             true,
                             tokens.accent,
                         )
@@ -145,41 +158,41 @@ pub(super) fn draw_artist_hero_banner(
                             action.queue.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
-                        if ui.small_button("Play Artist").clicked() {
+                        if ui.small_button(t("library.play_artist")).clicked() {
                             action.queue.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
-                        if ui.small_button("Shuffle").clicked() {
+                        if ui.small_button(t("common.shuffle")).clicked() {
                             action.queue.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), true));
                         }
-                        if ui.small_button("+ Queue").clicked() {
+                        if ui.small_button(t("playlist.add_queue_short")).clicked() {
                             action.queue.queue_add =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui
-                            .small_button("Set Image...")
-                            .on_hover_text("Pick or drop an image file onto this banner")
+                            .small_button(t("playlist.set_image"))
+                            .on_hover_text(t("playlist.set_image_tip"))
                             .clicked()
                         {
                             action.tools.pick_artist_image = Some(artist.to_string());
                         }
                         let fetch_lbl = if fetching_photo {
-                            "Fetching..."
+                            t("playlist.fetching")
                         } else {
-                            "Fetch Photo"
+                            t("playlist.fetch_photo")
                         };
                         if ui
                             .add_enabled(
                                 !fetching_photo,
                                 egui::Button::new(RichText::new(fetch_lbl).small()),
                             )
-                            .on_hover_text("Fetch artist portrait online and save locally")
+                            .on_hover_text(t("playlist.fetch_photo_tip"))
                             .clicked()
                         {
                             action.tools.fetch_artist_art = Some(artist.to_string());
                         }
-                        if ui.small_button("Show All").clicked() {
+                        if ui.small_button(t("library.show_all")).clicked() {
                             if clear_is_facet {
                                 action.library.facet_reset = true;
                             } else {

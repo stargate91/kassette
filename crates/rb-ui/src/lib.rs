@@ -15,6 +15,7 @@ mod events;
 mod facets_state;
 mod file_dialogs;
 mod frame_helpers;
+mod i18n;
 mod icons;
 mod jobs;
 mod lastfm_ui;
@@ -56,6 +57,7 @@ mod e2e_tests;
 #[cfg(test)]
 mod gherkin_e2e_tests;
 
+pub use i18n::Locale;
 pub use panes::PaneKind;
 pub use panes::playlist::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
@@ -178,6 +180,7 @@ pub struct KassetteApp {
     pub(crate) current_window_title: String,
 
     pub(crate) audio_cfg: AudioChainConfig,
+    pub(crate) locale: Locale,
     pub(crate) theme: ThemeConfig,
     pub(crate) active_tokens: ThemeTokens,
     pub(crate) last_effective_accent: [u8; 3],

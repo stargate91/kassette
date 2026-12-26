@@ -1,3 +1,4 @@
+use crate::i18n::{t, tf};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::{PlaybackState, Track};
@@ -112,7 +113,7 @@ pub fn show_abx_window(
 
     crate::modals::show_themed_window(
         ctx,
-        "ABX Blind Comparator",
+        t("modals.abx.title"),
         &mut open,
         tokens,
         [460.0, 290.0],
@@ -126,13 +127,13 @@ pub fn show_abx_window(
                         t.path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
                         t.audio.codec
                     ),
-                    None => "(None selected - select 2 tracks in playlist)".into(),
+                    None => t("modals.abx.none_selected").into(),
                 }
             };
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(ready, egui::Button::new("Swap A/B"))
+                    .add_enabled(ready, egui::Button::new(t("modals.abx.swap")))
                     .clicked()
                 {
                     std::mem::swap(&mut state.track_a, &mut state.track_b);
@@ -142,12 +143,14 @@ pub fn show_abx_window(
                     action = Some(AbxAction::Stop);
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    let a_lbl = label_for(&state.track_a);
+                    let b_lbl = label_for(&state.track_b);
                     ui.add(
-                        egui::Label::new(format!("Track A: {}", label_for(&state.track_a)))
+                        egui::Label::new(tf("modals.abx.track_a", &[("label", &a_lbl)]))
                             .truncate(),
                     );
                     ui.add(
-                        egui::Label::new(format!("Track B: {}", label_for(&state.track_b)))
+                        egui::Label::new(tf("modals.abx.track_b", &[("label", &b_lbl)]))
                             .truncate(),
                     );
                 });
@@ -175,7 +178,7 @@ pub fn show_abx_window(
 
                 ui.horizontal_wrapped(|ui| {
                     if (ui
-                        .selectable_label(state.active_slot == Some('A'), "Play A (A)")
+                        .selectable_label(state.active_slot == Some('A'), t("modals.abx.play_a"))
                         .clicked()
                         || key_a)
                         && let Some(ref a) = state.track_a
@@ -187,7 +190,7 @@ pub fn show_abx_window(
                         });
                     }
                     if (ui
-                        .selectable_label(state.active_slot == Some('B'), "Play B (B)")
+                        .selectable_label(state.active_slot == Some('B'), t("modals.abx.play_b"))
                         .clicked()
                         || key_b)
                         && let Some(ref b) = state.track_b
@@ -199,7 +202,7 @@ pub fn show_abx_window(
                         });
                     }
                     if ui
-                        .selectable_label(state.active_slot == Some('X'), "Play X (X)")
+                        .selectable_label(state.active_slot == Some('X'), t("modals.abx.play_x"))
                         .clicked()
                         || key_x
                     {
@@ -216,7 +219,7 @@ pub fn show_abx_window(
                             });
                         }
                     }
-                    if ui.button("Stop").clicked() {
+                    if ui.button(t("common.stop")).clicked() {
                         state.active_slot = None;
                         action = Some(AbxAction::Stop);
                     }
@@ -224,22 +227,22 @@ pub fn show_abx_window(
 
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Identify X:");
-                    if ui.button("X is A").clicked() {
+                    ui.label(t("modals.abx.identify_x"));
+                    if ui.button(t("modals.abx.x_is_a")).clicked() {
                         state.trials.push(AbxTrial {
                             x_is_b: state.current_x_is_b,
                             guessed_b: false,
                         });
                         state.next_random_x();
                     }
-                    if ui.button("X is B").clicked() {
+                    if ui.button(t("modals.abx.x_is_b")).clicked() {
                         state.trials.push(AbxTrial {
                             x_is_b: state.current_x_is_b,
                             guessed_b: true,
                         });
                         state.next_random_x();
                     }
-                    if ui.button("Reset Trials").clicked() {
+                    if ui.button(t("modals.abx.reset_trials")).clicked() {
                         state.trials.clear();
                         state.next_random_x();
                     }
@@ -250,14 +253,15 @@ pub fn show_abx_window(
             let total = state.trials.len();
             let correct = state.correct_count();
             let p = state.p_value();
-            ui.strong(format!(
-                "Score: {correct} / {total}   |   p-value = {p:.4}"
+            let correct_s = correct.to_string();
+            let total_s = total.to_string();
+            let p_s = format!("{p:.4}");
+            ui.strong(tf(
+                "modals.abx.score_line",
+                &[("correct", &correct_s), ("total", &total_s), ("p", &p_s)],
             ));
             if total >= 8 && p < 0.05 {
-                ui.colored_label(
-                    tokens.success,
-                    "Statistically significant difference detected (p < 0.05).",
-                );
+                ui.colored_label(tokens.success, t("modals.abx.significant"));
             }
         });
 

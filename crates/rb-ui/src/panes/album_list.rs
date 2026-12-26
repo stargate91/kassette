@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::library_tree::{FlatLibraryRow, format_library_track_tooltip, resolve_tree_node};
 use crate::panes::{
@@ -31,17 +32,17 @@ fn node_context_menu(
         } else {
             (node.track_ids.as_ref().clone(), None)
         };
-        if ui.button("Play").clicked() {
+        if ui.button(t("ctx_menu.play")).clicked() {
             action.library.play_library_tracks = Some((play_ids, start_tid));
             ui.close();
             return;
         }
-        if ui.button("Add to Playback Queue").clicked() {
+        if ui.button(t("ctx_menu.add_to_queue")).clicked() {
             action.queue.queue_add = Some((node.track_ids.as_ref().clone(), false));
             ui.close();
             return;
         }
-        if ui.button("Queue Next").clicked() {
+        if ui.button(t("ctx_menu.queue_next")).clicked() {
             action.queue.queue_add = Some((node.track_ids.as_ref().clone(), true));
             ui.close();
             return;
@@ -50,15 +51,15 @@ fn node_context_menu(
         for (kind, txt) in [
             (
                 crate::panes::AlbumContextAction::AddToCurrent,
-                "Add to Current Playlist",
+                t("ctx_menu.add_to_current_pl"),
             ),
             (
                 crate::panes::AlbumContextAction::SendToCurrent,
-                "Send to Current Playlist",
+                t("ctx_menu.send_to_current_pl"),
             ),
             (
                 crate::panes::AlbumContextAction::SendToNew,
-                "Send to New Playlist",
+                t("ctx_menu.send_to_new_pl"),
             ),
         ] {
             if ui.button(txt).clicked() {
@@ -73,11 +74,11 @@ fn node_context_menu(
         }
         let has_manual_targets = app.playlist.playlists.iter().any(|pl| pl.auto_query.is_none());
         if has_manual_targets {
-            ui.menu_button("Send to Playlist", |ui| {
+            ui.menu_button(t("ctx_menu.send_to_playlist"), |ui| {
                 for (p_idx, pl) in app.playlist.playlists.iter().enumerate() {
                     if pl.auto_query.is_none() {
                         let item_label = if p_idx == app.playlist.active_idx {
-                            format!("{} (Current)", pl.name)
+                            tf("ctx_menu.current_suffix", &[("name", &pl.name)])
                         } else {
                             pl.name.clone()
                         };
@@ -227,7 +228,7 @@ pub(crate) fn show_album_list(
     let pane_rect = ui.available_rect_before_wrap();
     block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
     ui.horizontal(|ui| {
-        ui.label("View:");
+        ui.label(t("library.view_label"));
         let mut selected_mode = app.browser.view_mode;
         egui::ComboBox::from_id_salt("library_view_mode")
             .selected_text(selected_mode.label())
@@ -248,15 +249,13 @@ pub(crate) fn show_album_list(
         ui,
         "library_tree_filter",
         &mut app.browser.search_query,
-        "Filter library...",
+        t("library.filter_hint"),
         ui.available_width().max(80.0),
         false,
-        "Clear Library Filter",
+        t("library.clear_filter_tip"),
         &tokens,
     );
-    filter_sr
-        .response
-        .on_hover_text("Filter by text or titleformat query (e.g. %artist% HAS ...)");
+    filter_sr.response.on_hover_text(t("library.filter_tip"));
     if filter_sr.cleared {
         app.browser.applied_search_query.clear();
         app.browser.pending_filter_at = None;
@@ -296,9 +295,10 @@ pub(crate) fn show_album_list(
             for r in row_range {
                 if r == 0 {
                     let all_selected = app.browser.selected_key.is_none();
+                    let count_s = all_ids.len().to_string();
                     let all_resp = ui.add(library_row_button(
                         all_selected,
-                        format!("All Music ({})", all_ids.len()),
+                        tf("library.all_music_count", &[("count", &count_s)]),
                     ));
                     if all_resp.clicked() {
                         action.library.select_library_node = Some((None, None));
@@ -310,7 +310,7 @@ pub(crate) fn show_album_list(
                         all_resp.dnd_set_drag_payload(DragTracksPayload {
                             source_playlist_idx: None,
                             track_ids: all_ids.as_ref().clone(),
-                            label: "All Music".into(),
+                            label: t("library.all_music").into(),
                         });
                     }
                     all_resp.context_menu(|ui| {
@@ -319,7 +319,7 @@ pub(crate) fn show_album_list(
                             action,
                             &app.playlist.playlists,
                             app.playlist.active_idx,
-                            "All Music",
+                            t("library.all_music"),
                             all_ids.as_ref().clone(),
                             None,
                         );

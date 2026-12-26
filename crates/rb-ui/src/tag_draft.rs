@@ -24,26 +24,26 @@ pub(crate) struct TagEditDraft {
 impl TagEditDraft {
     pub(crate) fn from_tracks(tracks: &[Track]) -> Self {
         const STANDARD: &[(&str, &str)] = &[
-            ("TITLE", "Title"),
-            ("ARTIST", "Artist"),
-            ("ALBUM", "Album"),
-            ("ALBUM ARTIST", "Album Artist"),
-            ("DATE", "Date"),
-            ("TRACKNUMBER", "Track #"),
-            ("DISCNUMBER", "Disc #"),
-            ("GENRE", "Genre"),
-            ("COMMENT", "Comment"),
-            ("COMPOSER", "Composer"),
-            ("PUBLISHER", "Publisher"),
-            ("LYRICS", "Lyrics"),
+            ("TITLE", "modals.properties.field_title"),
+            ("ARTIST", "modals.properties.field_artist"),
+            ("ALBUM", "modals.properties.field_album"),
+            ("ALBUM ARTIST", "modals.properties.field_album_artist"),
+            ("DATE", "modals.properties.field_date"),
+            ("TRACKNUMBER", "modals.properties.field_tracknumber"),
+            ("DISCNUMBER", "modals.properties.field_discnumber"),
+            ("GENRE", "modals.properties.field_genre"),
+            ("COMMENT", "modals.properties.field_comment"),
+            ("COMPOSER", "modals.properties.field_composer"),
+            ("PUBLISHER", "modals.properties.field_publisher"),
+            ("LYRICS", "modals.properties.field_lyrics"),
         ];
 
         let mut fields = Vec::new();
         let mut seen = BTreeSet::new();
 
-        for &(key, label) in STANDARD {
+        for &(key, label_key) in STANDARD {
             seen.insert(key.to_string());
-            fields.push(Self::build_entry(key, label, false, tracks));
+            fields.push(Self::build_entry(key, crate::i18n::t(label_key), false, tracks));
         }
 
         let mut extra_keys = BTreeSet::new();

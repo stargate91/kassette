@@ -1,4 +1,5 @@
 use super::LastfmPrefActions;
+use crate::i18n::{t, tf};
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -14,7 +15,7 @@ pub(super) fn show_lastfm_tab(
     actions: &mut LastfmPrefActions,
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("Last.fm Account");
+        ui.heading(t("prefs.lastfm.account_heading"));
         ui.add_space(4.0);
 
         egui::Frame::NONE
@@ -27,28 +28,31 @@ pub(super) fn show_lastfm_tab(
                     if status.auth_in_progress {
                         ui.spinner();
                         ui.label(
-                            RichText::new("Waiting for Last.fm authorization in browser...")
+                            RichText::new(t("prefs.lastfm.auth_waiting"))
                                 .color(tokens.warn)
                                 .strong(),
                         );
                     } else if cfg.is_connected() {
                         if status.auth_invalid {
                             ui.label(
-                                RichText::new("Session expired / invalid — please reconnect")
+                                RichText::new(t("prefs.lastfm.session_invalid"))
                                     .color(tokens.danger)
                                     .strong(),
                             );
                         } else {
-                            let user = cfg.username.as_deref().unwrap_or("Connected");
+                            let user = cfg
+                                .username
+                                .as_deref()
+                                .unwrap_or_else(|| t("modals.lastfm.connected"));
                             ui.label(
-                                RichText::new(format!("Connected as {user}"))
+                                RichText::new(tf("prefs.lastfm.connected_as", &[("user", user)]))
                                     .color(tokens.success)
                                     .strong(),
                             );
                         }
                     } else {
                         ui.label(
-                            RichText::new("Not connected")
+                            RichText::new(t("prefs.lastfm.not_connected"))
                                 .color(tokens.text_muted)
                                 .strong(),
                         );
@@ -58,35 +62,35 @@ pub(super) fn show_lastfm_tab(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     if status.auth_in_progress {
-                        if ui.button("Check Approval Now").clicked() {
+                        if ui.button(t("prefs.lastfm.check_approval")).clicked() {
                             actions.poll_auth = true;
                         }
                         if let Some(ref url) = status.auth_pending_url
-                            && ui.button("Open Auth Link").clicked()
+                            && ui.button(t("prefs.lastfm.open_auth_link")).clicked()
                         {
                             ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(t("common.cancel")).clicked() {
                             actions.cancel_auth = true;
                         }
                     } else if cfg.is_connected() {
                         if status.auth_invalid {
                             let has_keys = cfg.resolve_api_pair().is_some();
                             if ui
-                                .add_enabled(has_keys, egui::Button::new("Reconnect Last.fm"))
+                                .add_enabled(has_keys, egui::Button::new(t("prefs.lastfm.reconnect")))
                                 .clicked()
                             {
                                 actions.start_auth = true;
                             }
                         }
                         if let Some(ref user) = cfg.username
-                            && ui.button("Open Profile").clicked()
+                            && ui.button(t("prefs.lastfm.open_profile")).clicked()
                         {
                             ctx.open_url(egui::OpenUrl::new_tab(format!(
                                 "https://www.last.fm/user/{user}"
                             )));
                         }
-                        if ui.button("Disconnect").clicked() {
+                        if ui.button(t("prefs.lastfm.disconnect")).clicked() {
                             cfg.username = None;
                             cfg.session_key = None;
                             actions.cfg_changed = true;
@@ -94,15 +98,15 @@ pub(super) fn show_lastfm_tab(
                     } else {
                         let has_keys = cfg.resolve_api_pair().is_some();
                         if ui
-                            .add_enabled(has_keys, egui::Button::new("Connect Last.fm..."))
-                            .on_hover_text("Opens Last.fm in your browser for 1-click authorization")
+                            .add_enabled(has_keys, egui::Button::new(t("prefs.lastfm.connect")))
+                            .on_hover_text(t("prefs.lastfm.connect_tip"))
                             .clicked()
                         {
                             actions.start_auth = true;
                         }
                         if !has_keys {
                             ui.label(
-                                RichText::new("Enter API Key & Secret below to connect.")
+                                RichText::new(t("prefs.lastfm.enter_keys_hint"))
                                     .small()
                                     .color(tokens.warn),
                             );
@@ -114,12 +118,12 @@ pub(super) fn show_lastfm_tab(
         ui.add_space(8.0);
         let need_keys_expanded = !LastfmConfig::has_compile_time_keys()
             && cfg.resolve_api_pair().is_none();
-        egui::CollapsingHeader::new("API Key & Secret")
+        egui::CollapsingHeader::new(t("prefs.lastfm.api_keys_heading"))
             .default_open(need_keys_expanded)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Create a free non-commercial key at Last.fm:")
+                        RichText::new(t("prefs.lastfm.create_key_note"))
                             .small()
                             .color(tokens.text_muted),
                     );
@@ -133,12 +137,12 @@ pub(super) fn show_lastfm_tab(
                     .num_columns(2)
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label("API Key:");
+                        ui.label(t("prefs.lastfm.api_key"));
                         if ui
                             .add_sized(
                                 [280.0, 20.0],
                                 egui::TextEdit::singleline(&mut cfg.custom_api_key)
-                                    .hint_text("32-char Last.fm API Key"),
+                                    .hint_text(t("prefs.lastfm.api_key_hint")),
                             )
                             .changed()
                         {
@@ -146,13 +150,13 @@ pub(super) fn show_lastfm_tab(
                         }
                         ui.end_row();
 
-                        ui.label("Shared Secret:");
+                        ui.label(t("prefs.lastfm.shared_secret"));
                         if ui
                             .add_sized(
                                 [280.0, 20.0],
                                 egui::TextEdit::singleline(&mut cfg.custom_api_secret)
                                     .password(true)
-                                    .hint_text("32-char Shared Secret"),
+                                    .hint_text(t("prefs.lastfm.shared_secret_hint")),
                             )
                             .changed()
                         {
@@ -163,33 +167,27 @@ pub(super) fn show_lastfm_tab(
             });
 
         ui.add_space(10.0);
-        ui.heading("Scrobbling Rules");
+        ui.heading(t("prefs.lastfm.rules_heading"));
         if ui
-            .checkbox(&mut cfg.enabled, "Enable Last.fm scrobbling")
+            .checkbox(&mut cfg.enabled, t("prefs.lastfm.enable_scrobbling"))
             .changed()
         {
             actions.cfg_changed = true;
         }
         if ui
-            .checkbox(&mut cfg.send_now_playing, "Send 'Now Playing' updates")
+            .checkbox(&mut cfg.send_now_playing, t("prefs.lastfm.send_now_playing"))
             .changed()
         {
             actions.cfg_changed = true;
         }
         if ui
-            .checkbox(
-                &mut cfg.scrobble_radio,
-                "Scrobble Internet Radio streams (ICY Artist - Title)",
-            )
+            .checkbox(&mut cfg.scrobble_radio, t("prefs.lastfm.scrobble_radio"))
             .changed()
         {
             actions.cfg_changed = true;
         }
         if ui
-            .checkbox(
-                &mut cfg.auto_love_5star,
-                "Automatically Love tracks rated 5 stars",
-            )
+            .checkbox(&mut cfg.auto_love_5star, t("prefs.lastfm.auto_love_5star"))
             .changed()
         {
             actions.cfg_changed = true;
@@ -200,7 +198,7 @@ pub(super) fn show_lastfm_tab(
             if ui
                 .add(
                     egui::Slider::new(&mut pct, 50..=90)
-                        .text("Scrobble threshold (%)"),
+                        .text(t("prefs.lastfm.threshold_pct")),
                 )
                 .changed()
             {
@@ -208,19 +206,19 @@ pub(super) fn show_lastfm_tab(
                 actions.cfg_changed = true;
             }
             ui.label(
-                RichText::new("(min 30s, max 4 min)")
+                RichText::new(t("prefs.lastfm.threshold_bounds"))
                     .small()
                     .color(tokens.text_muted),
             );
         });
 
         ui.horizontal(|ui| {
-            ui.label("Ignore paths:");
+            ui.label(t("prefs.lastfm.ignore_paths"));
             if ui
                 .add_sized(
                     [ui.available_width().max(160.0), 20.0],
                     egui::TextEdit::singleline(&mut cfg.ignored_path_patterns)
-                        .hint_text("Comma-separated substrings or wildcards, e.g. Podcasts, *\\SFX\\*"),
+                        .hint_text(t("prefs.lastfm.ignore_paths_hint")),
                 )
                 .changed()
             {
@@ -228,21 +226,20 @@ pub(super) fn show_lastfm_tab(
             }
         });
         ui.label(
-            RichText::new(
-                "Note: Kassette sends only the primary ARTIST tag (never Album Artist).",
-            )
-            .small()
-            .color(tokens.text_muted),
+            RichText::new(t("prefs.lastfm.primary_artist_note"))
+                .small()
+                .color(tokens.text_muted),
         );
 
         ui.add_space(10.0);
-        ui.heading("Offline Queue & Activity");
+        ui.heading(t("prefs.lastfm.queue_activity_heading"));
         ui.horizontal(|ui| {
-            ui.label(format!("Pending queued scrobbles: {}", status.pending_count));
+            let count_s = status.pending_count.to_string();
+            ui.label(tf("prefs.lastfm.pending_count", &[("count", &count_s)]));
             if ui
                 .add_enabled(
                     cfg.is_connected() && status.pending_count > 0,
-                    egui::Button::new("Flush Queue Now"),
+                    egui::Button::new(t("prefs.lastfm.flush_now")),
                 )
                 .clicked()
             {
@@ -250,11 +247,11 @@ pub(super) fn show_lastfm_tab(
             }
         });
         if let Some(ref err) = status.last_error {
-            ui.colored_label(tokens.danger, format!("Last error: {err}"));
+            ui.colored_label(tokens.danger, tf("prefs.lastfm.last_error", &[("err", err)]));
         }
         if let Some(ref last) = status.last_scrobbled {
             ui.label(
-                RichText::new(format!("Last scrobbled: {last}"))
+                RichText::new(tf("prefs.lastfm.last_scrobbled", &[("item", last)]))
                     .small()
                     .color(tokens.success),
             );

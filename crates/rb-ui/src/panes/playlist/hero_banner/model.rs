@@ -83,9 +83,12 @@ pub(super) fn build_hero_banner_cache(
         meta_parts.push(genre.to_string());
     }
     meta_parts.push(format!("{codec} {sample_rate} Hz"));
+    let count_s = track_count.to_string();
+    let dur_s = format_duration_ms(total_ms);
     meta_parts.push(format!(
-        "{track_count} tracks · {}",
-        format_duration_ms(total_ms)
+        "{} · {}",
+        crate::i18n::tf("palette.tracks_count", &[("count", &count_s)]),
+        dur_s,
     ));
     Some(HeroBannerCache {
         artist: filter_artist.to_string(),

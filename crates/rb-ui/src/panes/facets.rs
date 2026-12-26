@@ -1,4 +1,5 @@
 use crate::KassetteApp;
+use crate::i18n::{t, tf};
 use crate::panes::{
     DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
     pane_header_bar,
@@ -50,12 +51,12 @@ fn cached_facet_matching_ids(
 }
 
 const FACET_PATTERN_PRESETS: &[(&str, &str)] = &[
-    ("Genre", "%genre%"),
-    ("Album Artist", "%album artist%"),
-    ("Artist", "%artist%"),
-    ("Album", "%album%"),
-    ("Year", "%date%"),
-    ("Codec", "%codec%"),
+    ("facets.preset_genre", "%genre%"),
+    ("facets.preset_album_artist", "%album artist%"),
+    ("facets.preset_artist", "%artist%"),
+    ("facets.preset_album", "%album%"),
+    ("facets.preset_year", "%date%"),
+    ("facets.preset_codec", "%codec%"),
 ];
 
 fn facet_matching_ids(app: &KassetteApp, col_idx: usize, val: &str) -> Vec<TrackId> {
@@ -89,14 +90,14 @@ pub(crate) fn show_facets_pane(
     let pane_rect = ui.available_rect_before_wrap();
     block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
     pane_header_bar(ui, action, tokens, None, |ui, action| {
-        ui.strong("Facets");
+        ui.strong(t("facets.title"));
         if app.facets.has_active_filter()
-            && pane_pill_button(ui, "Reset All", true, tokens).clicked()
+            && pane_pill_button(ui, t("facets.reset_all"), true, tokens).clicked()
         {
             action.library.facet_reset = true;
         }
         ui.label(
-            RichText::new("Click to browse · Double-click to play · Right-click or drag to playlists")
+            RichText::new(t("facets.help_tip"))
                 .small()
                 .weak(),
         );
@@ -114,7 +115,7 @@ pub(crate) fn show_facets_pane(
             let cur_name = FACET_PATTERN_PRESETS
                 .iter()
                 .find(|&&(_, p)| p == cur_pat)
-                .map(|&(lbl, _)| lbl)
+                .map(|&(key, _)| t(key))
                 .unwrap_or(cur_pat);
 
             col_ui.horizontal(|ui| {
@@ -122,8 +123,8 @@ pub(crate) fn show_facets_pane(
                     .selected_text(cur_name)
                     .width(ui.available_width() - 8.0)
                     .show_ui(ui, |ui| {
-                        for &(lbl, pat) in FACET_PATTERN_PRESETS {
-                            if ui.selectable_label(cur_pat == pat, lbl).clicked() {
+                        for &(key, pat) in FACET_PATTERN_PRESETS {
+                            if ui.selectable_label(cur_pat == pat, t(key)).clicked() {
                                 action.library.facet_pattern_change = Some((col_idx, pat.to_string()));
                             }
                         }
@@ -147,11 +148,12 @@ pub(crate) fn show_facets_pane(
                 .show_rows(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
                     for r in row_range {
                         if r == 0 {
+                            let count_s = total_entries.to_string();
                             if ui
                                 .add(
                                     egui::Button::selectable(
                                         selected_val.is_none(),
-                                        format!("All ({total_entries})"),
+                                        tf("facets.all_count", &[("count", &count_s)]),
                                     )
                                     .wrap_mode(egui::TextWrapMode::Extend),
                                 )
@@ -185,7 +187,7 @@ pub(crate) fn show_facets_pane(
                             resp.context_menu(|ui| {
                                 let ids = cached_facet_matching_ids(app, ui, col_idx, val);
                                 if ids.is_empty() {
-                                    ui.label("No matching tracks");
+                                    ui.label(t("facets.no_matching_tracks"));
                                     return;
                                 }
                                 draw_library_playlist_menu(

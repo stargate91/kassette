@@ -1,5 +1,6 @@
 use crate::album_cards::AlbumCard;
 use crate::audio_config::AudioChainConfig;
+use crate::i18n::{playback_order_label, t, tf};
 use crate::library_catalog::{contains_icase, starts_with_icase};
 use crate::modals::PrefTab;
 use crate::panes::{LayoutPresetKind, PaneKind};
@@ -50,9 +51,44 @@ pub(crate) enum PaletteAction {
     PlayTrack(TrackId),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteCategory {
+    Action,
+    Dsp,
+    Output,
+    Layout,
+    Order,
+    Panel,
+    Prefs,
+    Playlist,
+    Album,
+    Track,
+}
+
+impl PaletteCategory {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Action => t("palette.cat_action"),
+            Self::Dsp => t("palette.cat_dsp"),
+            Self::Output => t("palette.cat_output"),
+            Self::Layout => t("palette.cat_layout"),
+            Self::Order => t("palette.cat_order"),
+            Self::Panel => t("palette.cat_panel"),
+            Self::Prefs => t("palette.cat_prefs"),
+            Self::Playlist => t("palette.cat_playlist"),
+            Self::Album => t("palette.cat_album"),
+            Self::Track => t("palette.cat_track"),
+        }
+    }
+
+    pub(crate) fn is_priority(self) -> bool {
+        matches!(self, Self::Action | Self::Dsp | Self::Playlist)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PaletteItem {
-    pub(crate) category: &'static str,
+    pub(crate) category: PaletteCategory,
     pub(crate) label: String,
     pub(crate) hint: String,
     pub(crate) action: PaletteAction,
@@ -83,7 +119,7 @@ pub(crate) fn filter_palette_items(
         .filter_map(|item| {
             let all_match = terms.iter().all(|t| {
                 contains_icase(&item.label, t)
-                    || contains_icase(item.category, t)
+                    || contains_icase(item.category.label(), t)
                     || contains_icase(&item.hint, t)
             });
             if !all_match {
@@ -104,7 +140,7 @@ pub(crate) fn filter_palette_items(
                     score += 20;
                 }
             }
-            if matches!(item.category, "Action" | "DSP" | "Playlist") {
+            if item.category.is_priority() {
                 score += 10;
             }
             Some((score, item))
@@ -128,181 +164,182 @@ pub(crate) fn build_palette_candidates(
     };
     let mut items = vec![
         PaletteItem {
-            category: "Action",
-            label: "Play / Pause".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.play_pause").into(),
             hint: hint_for(ShortcutAction::PlayPause, "Space"),
             action: PaletteAction::Shortcut(ShortcutAction::PlayPause),
         },
         PaletteItem {
-            category: "Action",
-            label: "Next Track".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.next_track").into(),
             hint: hint_for(ShortcutAction::NextTrack, "Ctrl+Right"),
             action: PaletteAction::Shortcut(ShortcutAction::NextTrack),
         },
         PaletteItem {
-            category: "Action",
-            label: "Previous Track".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.prev_track").into(),
             hint: hint_for(ShortcutAction::PrevTrack, "Ctrl+Left"),
             action: PaletteAction::Shortcut(ShortcutAction::PrevTrack),
         },
         PaletteItem {
-            category: "Action",
-            label: "Stop Playback".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.stop_playback").into(),
             hint: hint_for(ShortcutAction::StopPlayback, "Ctrl+Shift+S"),
             action: PaletteAction::Shortcut(ShortcutAction::StopPlayback),
         },
         PaletteItem {
-            category: "Action",
+            category: PaletteCategory::Action,
             label: if input.stop_after_current {
-                "Disable Stop After Current"
+                t("palette.disable_stop_after")
             } else {
-                "Enable Stop After Current"
+                t("palette.enable_stop_after")
             }
             .into(),
             hint: hint_for(ShortcutAction::StopAfterCurrent, "Ctrl+Q"),
             action: PaletteAction::Shortcut(ShortcutAction::StopAfterCurrent),
         },
         PaletteItem {
-            category: "Action",
-            label: "Toggle Mute".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.toggle_mute").into(),
             hint: hint_for(ShortcutAction::ToggleMute, "M"),
             action: PaletteAction::Shortcut(ShortcutAction::ToggleMute),
         },
         PaletteItem {
-            category: "Action",
+            category: PaletteCategory::Action,
             label: if input.group_by_album {
-                "Disable Group Albums in Playlist"
+                t("palette.disable_group_albums")
             } else {
-                "Enable Group Albums in Playlist"
+                t("palette.enable_group_albums")
             }
             .into(),
-            hint: "Playlist".into(),
+            hint: t("palette.hint_playlist").into(),
             action: PaletteAction::ToggleGroupAlbums,
         },
         PaletteItem {
-            category: "Action",
-            label: "New Manual Playlist".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.new_manual_playlist").into(),
             hint: hint_for(ShortcutAction::NewPlaylist, "Ctrl+N"),
             action: PaletteAction::Shortcut(ShortcutAction::NewPlaylist),
         },
         PaletteItem {
-            category: "Action",
-            label: "Properties / Edit Tags".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.properties_edit_tags").into(),
             hint: hint_for(ShortcutAction::EditTags, "Alt+Enter"),
             action: PaletteAction::Shortcut(ShortcutAction::EditTags),
         },
         PaletteItem {
-            category: "Action",
-            label: "Rescan Media Library".into(),
-            hint: "Library".into(),
+            category: PaletteCategory::Action,
+            label: t("palette.rescan_library").into(),
+            hint: t("palette.hint_library").into(),
             action: PaletteAction::RescanLibrary,
         },
         PaletteItem {
-            category: "DSP",
+            category: PaletteCategory::Dsp,
             label: if input.audio_cfg.eq_config.enabled {
-                "Disable 10-Band Equalizer"
+                t("palette.disable_eq")
             } else {
-                "Enable 10-Band Equalizer"
+                t("palette.enable_eq")
             }
             .into(),
-            hint: "DSP".into(),
+            hint: t("palette.hint_dsp").into(),
             action: PaletteAction::ToggleEq,
         },
         PaletteItem {
-            category: "DSP",
+            category: PaletteCategory::Dsp,
             label: if input.audio_cfg.crossfeed.enabled {
-                "Disable BS2B Crossfeed"
+                t("palette.disable_crossfeed")
             } else {
-                "Enable BS2B Crossfeed"
+                t("palette.enable_crossfeed")
             }
             .into(),
-            hint: "DSP".into(),
+            hint: t("palette.hint_dsp").into(),
             action: PaletteAction::ToggleCrossfeed,
         },
         PaletteItem {
-            category: "DSP",
+            category: PaletteCategory::Dsp,
             label: if input.audio_cfg.limiter_enabled {
-                "Disable Soft Peak Limiter"
+                t("palette.disable_limiter")
             } else {
-                "Enable Soft Peak Limiter"
+                t("palette.enable_limiter")
             }
             .into(),
-            hint: "DSP".into(),
+            hint: t("palette.hint_dsp").into(),
             action: PaletteAction::ToggleLimiter,
         },
         PaletteItem {
-            category: "DSP",
+            category: PaletteCategory::Dsp,
             label: if input.audio_cfg.skip_silence.enabled {
-                "Disable Skip Silence"
+                t("palette.disable_skip_silence")
             } else {
-                "Enable Skip Silence"
+                t("palette.enable_skip_silence")
             }
             .into(),
-            hint: "DSP".into(),
+            hint: t("palette.hint_dsp").into(),
             action: PaletteAction::ToggleSkipSilence,
         },
         PaletteItem {
-            category: "Output",
-            label: "Output Mode: Shared (Mixer)".into(),
-            hint: "Audio".into(),
+            category: PaletteCategory::Output,
+            label: t("palette.output_shared").into(),
+            hint: t("palette.hint_audio").into(),
             action: PaletteAction::SetOutputMode(OutputMode::Shared),
         },
         PaletteItem {
-            category: "Output",
-            label: "Output Mode: WASAPI Exclusive (Bit-Perfect)".into(),
-            hint: "Audio".into(),
+            category: PaletteCategory::Output,
+            label: t("palette.output_wasapi").into(),
+            hint: t("palette.hint_audio").into(),
             action: PaletteAction::SetOutputMode(OutputMode::WasapiExclusive),
         },
     ];
 
     for preset in LayoutPresetKind::ALL {
         items.push(PaletteItem {
-            category: "Layout",
-            label: format!("Layout Preset: {}", preset.label()),
-            hint: "View".into(),
+            category: PaletteCategory::Layout,
+            label: tf("palette.layout_preset", &[("name", preset.label())]),
+            hint: t("palette.hint_view").into(),
             action: PaletteAction::ApplyLayoutPreset(preset),
         });
     }
 
     for ord in PlaybackOrder::ALL {
         items.push(PaletteItem {
-            category: "Order",
-            label: format!("Playback Order: {}", ord.label()),
-            hint: "Playback".into(),
+            category: PaletteCategory::Order,
+            label: tf("palette.playback_order", &[("name", playback_order_label(ord))]),
+            hint: t("palette.hint_playback").into(),
             action: PaletteAction::SetPlaybackOrder(ord),
         });
     }
 
     for kind in PaneKind::ALL {
         items.push(PaletteItem {
-            category: "Panel",
-            label: format!("Focus / Open Panel: {}", kind.label()),
-            hint: "View".into(),
+            category: PaletteCategory::Panel,
+            label: tf("palette.focus_panel", &[("name", kind.label())]),
+            hint: t("palette.hint_view").into(),
             action: PaletteAction::FocusPane(kind),
         });
     }
 
-    for (tab, name) in [
-        (PrefTab::Playback, "Playback & Output"),
-        (PrefTab::Equalizer, "Equalizer (DSP)"),
-        (PrefTab::Columns, "Playlist Columns"),
-        (PrefTab::Appearance, "Appearance"),
-        (PrefTab::Shortcuts, "Shortcuts"),
-        (PrefTab::Library, "Media Library"),
+    for (tab, key) in [
+        (PrefTab::Playback, "prefs.tab_playback"),
+        (PrefTab::Equalizer, "prefs.tab_equalizer"),
+        (PrefTab::Columns, "prefs.tab_columns"),
+        (PrefTab::Appearance, "prefs.tab_appearance"),
+        (PrefTab::Shortcuts, "prefs.tab_shortcuts"),
+        (PrefTab::Library, "prefs.tab_library"),
     ] {
         items.push(PaletteItem {
-            category: "Prefs",
-            label: format!("Preferences: {name}"),
-            hint: "Settings".into(),
+            category: PaletteCategory::Prefs,
+            label: tf("palette.open_prefs", &[("name", t(key))]),
+            hint: t("palette.hint_settings").into(),
             action: PaletteAction::OpenPrefs(tab),
         });
     }
 
     for (idx, pl) in input.playlists.iter().enumerate() {
+        let count_s = pl.tracks.len().to_string();
         items.push(PaletteItem {
-            category: "Playlist",
-            label: format!("Switch to Playlist: {}", pl.name),
-            hint: format!("{} tracks", pl.tracks.len()),
+            category: PaletteCategory::Playlist,
+            label: tf("palette.switch_playlist", &[("name", &pl.name)]),
+            hint: tf("palette.tracks_count", &[("count", &count_s)]),
             action: PaletteAction::SwitchPlaylist(idx),
         });
     }
@@ -312,10 +349,11 @@ pub(crate) fn build_palette_candidates(
         let mut album_hits = 0usize;
         for card in input.album_cards {
             if card.album_lower.contains(&q) || card.artist_lower.contains(&q) {
+                let count_s = card.track_ids.len().to_string();
                 items.push(PaletteItem {
-                    category: "Album",
+                    category: PaletteCategory::Album,
                     label: format!("{} — {}", card.artist, card.album),
-                    hint: format!("{} tracks", card.track_ids.len()),
+                    hint: tf("palette.tracks_count", &[("count", &count_s)]),
                     action: PaletteAction::FilterAlbum {
                         artist: card.artist.clone(),
                         album: card.album.clone(),
@@ -380,7 +418,7 @@ pub(crate) fn build_palette_candidates(
         }
         for (_, idx, label, hint) in best_tracks {
             items.push(PaletteItem {
-                category: "Track",
+                category: PaletteCategory::Track,
                 label,
                 hint,
                 action: PaletteAction::PlayTrack(input.tracks[idx].id),
@@ -399,13 +437,13 @@ mod tests {
     fn filter_palette_ranks_prefix_matches_first() {
         let items = vec![
             PaletteItem {
-                category: "Action",
+                category: PaletteCategory::Action,
                 label: "Disable Equalizer".into(),
                 hint: "DSP".into(),
                 action: PaletteAction::ToggleEq,
             },
             PaletteItem {
-                category: "DSP",
+                category: PaletteCategory::Dsp,
                 label: "Equalizer Settings".into(),
                 hint: "Settings".into(),
                 action: PaletteAction::OpenPrefs(PrefTab::Equalizer),

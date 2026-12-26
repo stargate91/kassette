@@ -12,8 +12,10 @@ mod radio;
 mod runtime;
 mod scrobble;
 mod tagging;
+mod tools;
 mod ui_cache;
 pub(crate) mod video;
+mod ytdlp;
 
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
 pub(crate) use artist_backdrop::{
@@ -44,11 +46,12 @@ pub(crate) use scrobble::{
     ScrobbleCmd, send_scrobble_cmd, send_scrobble_transition, spawn_scrobble_worker,
 };
 pub(crate) use tagging::{spawn_cover_embed, spawn_file_ops, spawn_tag_updates};
+pub(crate) use tools::spawn_install_external_tools;
 pub(crate) use ui_cache::{
     spawn_build_accent_icons, spawn_rebuild_album_cards, spawn_rebuild_album_tree,
     spawn_rebuild_facets, spawn_rebuild_insights,
 };
-pub(crate) use video::{
-    spawn_install_external_tools, spawn_save_youtube_clips, spawn_ytdlp_cache_clip,
-    spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,
+pub(crate) use ytdlp::{
+    spawn_save_youtube_clips, spawn_ytdlp_cache_clip, spawn_ytdlp_metadata,
+    spawn_ytdlp_resolve_streams,
 };

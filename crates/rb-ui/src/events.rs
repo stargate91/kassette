@@ -174,20 +174,10 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 if app.playback.abx_playback_active {
                     continue;
                 }
-                app.refresh_active_autoplaylist_if_stale();
                 app.playback.record_history(tid);
-                app.playback
-                    .on_track_started(tid, &app.playlist.visible_track_ids);
-                if app.playback.cursor_follows_playback
-                    && app.playback.library_play_tracks.is_empty()
-                    && let Some(row) = app.playback.playing_row_idx
-                {
-                    app.playlist.scroll_to_row = Some((row, None));
-                }
-                app.lyrics.last_scrolled = None;
                 app.ensure_waveform(tid);
-                app.ensure_dock_artwork(tid);
-                if let Some(t) = app.get_track(tid).cloned() {
+                let track_opt = app.get_track(tid).cloned();
+                if let Some(ref t) = track_opt {
                     let yt_video = app
                         .resolved_youtube
                         .get(&tid)
@@ -210,32 +200,9 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                                     vid
                                 })
                         });
-                    app.video_player.start_for_track(&t, yt_video.as_deref(), 0);
-                    if let Some(done) = app.playback.play_tracker.on_track_started(&t) {
-                        app.record_completed_play(done);
-                    }
-                    let tr = app.scrobble_tracker.on_track_started(&t, &app.lastfm);
-                    send_scrobble_transition(app.scrobble_tx.as_ref(), tr);
-                    if app.theme.auto_fetch_artist_art
-                        && let Some(artist) = rb_library::artist_art::primary_artist_for_art(&t)
-                        && app.artist_art.resolve(&artist, Some(&t)).is_empty()
-                    {
-                        app.trigger_fetch_artist_art(artist, true);
-                    }
-                    let title_win = app.window_title_pattern.evaluate(&t);
-                    app.current_window_title = title_win.clone();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
-                    let title = rb_titlefmt::resolve_field("title", &t).text;
-                    let artist = rb_titlefmt::resolve_field("artist", &t).text;
-                    let album = rb_titlefmt::resolve_field("album", &t).text;
-                    app.os_media.notify_track_started(
-                        Some(&title),
-                        Some(&artist),
-                        (!album.is_empty()).then_some(album.as_str()),
-                        t.effective_duration_ms(),
-                    );
+                    app.video_player.start_for_track(t, yt_video.as_deref(), 0);
                 }
-                app.queue_next_track();
+                app.on_active_track_started(tid, track_opt.as_ref(), None, Some(ctx));
             }
             AudioEvent::StreamMetadata { track_id, title } => {
                 if let Some(t) = app.catalog.apply_stream_metadata(track_id, &title)
@@ -247,16 +214,8 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                         }
                         let tr = app.scrobble_tracker.on_stream_metadata(&t, &app.lastfm);
                         send_scrobble_transition(app.scrobble_tx.as_ref(), tr);
-                        if app.theme.auto_fetch_artist_art
-                            && let Some(artist) = rb_library::artist_art::primary_artist_for_art(&t)
-                            && app.artist_art.resolve(&artist, Some(&t)).is_empty()
-                        {
-                            app.trigger_fetch_artist_art(artist, true);
-                        }
                     }
-                    let title_win = app.window_title_pattern.evaluate(&t);
-                    app.current_window_title = title_win.clone();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title_win));
+                    app.sync_artist_art_and_window_title(&t, Some(ctx), !app.playback.abx_playback_active);
                     let md_title = rb_titlefmt::resolve_field("title", &t).text;
                     let md_artist = rb_titlefmt::resolve_field("artist", &t).text;
                     let md_album = rb_titlefmt::resolve_field("album", &t).text;

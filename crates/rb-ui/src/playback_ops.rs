@@ -242,10 +242,42 @@ impl KassetteApp {
             return;
         }
 
+        self.on_active_track_started(tid, Some(track), Some(row_idx), None);
+    }
+
+    pub(crate) fn sync_artist_art_and_window_title(
+        &mut self,
+        track: &Track,
+        ctx: Option<&eframe::egui::Context>,
+        allow_art_fetch: bool,
+    ) {
+        if allow_art_fetch
+            && self.theme.auto_fetch_artist_art
+            && let Some(artist) = rb_library::artist_art::primary_artist_for_art(track)
+            && self.artist_art.resolve(&artist, Some(track)).is_empty()
+        {
+            self.trigger_fetch_artist_art(artist, true);
+        }
+        let title_win = self.window_title_pattern.evaluate(track);
+        self.current_window_title = title_win.clone();
+        if let Some(egui_ctx) = ctx {
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title(title_win));
+        }
+    }
+
+    pub(crate) fn on_active_track_started(
+        &mut self,
+        tid: TrackId,
+        track: Option<&Track>,
+        explicit_row: Option<Option<usize>>,
+        ctx: Option<&eframe::egui::Context>,
+    ) {
         self.refresh_active_autoplaylist_if_stale();
         self.playback
             .on_track_started(tid, &self.playlist.visible_track_ids);
-        self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
+        if let Some(row_idx) = explicit_row {
+            self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
+        }
         if self.playback.cursor_follows_playback
             && self.playback.library_play_tracks.is_empty()
             && let Some(row) = self.playback.playing_row_idx
@@ -255,28 +287,23 @@ impl KassetteApp {
         self.lyrics.last_scrolled = None;
         self.ensure_dock_artwork(tid);
 
-        if let Some(done) = self.playback.play_tracker.on_track_started(track) {
-            self.record_completed_play(done);
+        if let Some(t) = track {
+            if let Some(done) = self.playback.play_tracker.on_track_started(t) {
+                self.record_completed_play(done);
+            }
+            let tr = self.scrobble_tracker.on_track_started(t, &self.lastfm);
+            crate::jobs::send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
+            self.sync_artist_art_and_window_title(t, ctx, true);
+            let title = rb_titlefmt::resolve_field("title", t).text;
+            let artist = rb_titlefmt::resolve_field("artist", t).text;
+            let album = rb_titlefmt::resolve_field("album", t).text;
+            self.os_media.notify_track_started(
+                Some(&title),
+                Some(&artist),
+                (!album.is_empty()).then_some(album.as_str()),
+                t.effective_duration_ms(),
+            );
         }
-        let tr = self.scrobble_tracker.on_track_started(track, &self.lastfm);
-        crate::jobs::send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
-        if self.theme.auto_fetch_artist_art
-            && let Some(artist) = rb_library::artist_art::primary_artist_for_art(track)
-            && self.artist_art.resolve(&artist, Some(track)).is_empty()
-        {
-            self.trigger_fetch_artist_art(artist, true);
-        }
-        let title_win = self.window_title_pattern.evaluate(track);
-        self.current_window_title = title_win;
-        let title = rb_titlefmt::resolve_field("title", track).text;
-        let artist = rb_titlefmt::resolve_field("artist", track).text;
-        let album = rb_titlefmt::resolve_field("album", track).text;
-        self.os_media.notify_track_started(
-            Some(&title),
-            Some(&artist),
-            (!album.is_empty()).then_some(album.as_str()),
-            track.effective_duration_ms(),
-        );
         self.queue_next_track();
     }
 

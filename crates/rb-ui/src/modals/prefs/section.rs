@@ -10,25 +10,21 @@ pub(super) fn pref_section(
     title: &str,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .strong()
-                .size(12.5)
-                .color(tokens.text_primary),
+    let resp = ui.label(
+        egui::RichText::new(title)
+            .strong()
+            .size(12.5)
+            .color(tokens.text_primary),
+    );
+    let right = ui.max_rect().right();
+    let line_start = resp.rect.right() + 6.0;
+    if right > line_start + 8.0 {
+        ui.painter().hline(
+            line_start..=right,
+            resp.rect.center().y.round(),
+            Stroke::new(1.0, tokens.border_subtle),
         );
-        let avail_w = ui.available_width();
-        if avail_w > 12.0 {
-            let (line_r, _) =
-                ui.allocate_exact_size(Vec2::new(avail_w, 14.0), Sense::hover());
-            let y = line_r.center().y.round();
-            ui.painter().hline(
-                (line_r.left() + 4.0)..=line_r.right(),
-                y,
-                Stroke::new(1.0, tokens.border_subtle),
-            );
-        }
-    });
+    }
     ui.add_space(4.0);
     egui::Frame::NONE
         .inner_margin(egui::Margin {

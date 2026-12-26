@@ -7,6 +7,7 @@ use egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
 use rb_library::artist_art::{ArtistArtBundle, ArtistArtIndex};
+use rb_library::cover_art::PictureSlot;
 use rb_services::insights::ListeningInsights;
 use rb_services::lyrics::LyricLine;
 use rb_services::musicbrainz::MbReleaseCandidate;
@@ -99,12 +100,46 @@ pub(crate) enum ArtworkJobMsg {
     },
     CoverBytesPicked {
         tracks: Vec<Track>,
+        slot: PictureSlot,
         img_bytes: Vec<u8>,
     },
     CoverEmbedded {
         track_ids: Vec<TrackId>,
+        slot: PictureSlot,
         errors: Vec<String>,
     },
+    PictureSlotRemoved {
+        track_ids: Vec<TrackId>,
+        slot: PictureSlot,
+        removed_count: usize,
+        errors: Vec<String>,
+    },
+    PropertiesArtworkLoaded {
+        gen_id: u64,
+        slots: Vec<LoadedSlotEntry>,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) enum LoadedSlotStatus {
+    Absent,
+    Multiple {
+        file_count: usize,
+    },
+    Present {
+        thumbnail: ColorImage,
+        width: u32,
+        height: u32,
+        byte_len: usize,
+        format_label: String,
+        is_embedded: bool,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct LoadedSlotEntry {
+    pub(crate) slot: PictureSlot,
+    pub(crate) status: LoadedSlotStatus,
 }
 
 pub(crate) enum TaggingJobMsg {

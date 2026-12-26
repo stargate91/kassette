@@ -212,103 +212,132 @@ pub(crate) fn show_preferences_window(
         true,
         Some("kassette_prefs_window"),
         |ui| {
-            let total_avail = ui.available_size();
-            let footer_h = 34.0_f32;
-            let body_h = (total_avail.y - footer_h - 8.0).max(180.0);
-            let tree_w = 196.0_f32.min((total_avail.x * 0.32).max(150.0));
-            let content_w = (total_avail.x - tree_w - 10.0).max(240.0);
+            let avail_rect = ui.available_rect_before_wrap();
+            // On sizing passes report a compact minimum so Resize stays shrinkable; on normal
+            // frames reserve avail_rect.size() so the outer Window Frame covers the full body.
+            let target_space = if ui.is_sizing_pass() {
+                egui::vec2(460.0, 280.0).min(avail_rect.size())
+            } else {
+                avail_rect.size()
+            };
+            ui.allocate_space(target_space);
 
-            ui.allocate_ui_with_layout(
-                egui::Vec2::new(total_avail.x, body_h),
-                egui::Layout::left_to_right(egui::Align::Min),
-                |ui| {
-                    // Left foobar2000-style category tree sidebar
-                    ui.allocate_ui_with_layout(
-                        egui::Vec2::new(tree_w, body_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            egui::Frame::NONE
-                                .fill(tokens.bg_canvas)
-                                .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
-                                .corner_radius(6.0)
-                                .inner_margin(egui::Margin::same(6))
-                                .show(ui, |ui| {
-                                    ui.set_min_height((body_h - 14.0).max(80.0));
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("prefs_nav_tree")
-                                        .auto_shrink([false, false])
-                                        .show_kassette(ui, |ui| {
-                                            draw_nav_tree(ui, state, tokens);
-                                        });
-                                });
-                        },
-                    );
+            let footer_h = 30.0_f32;
+            let sep_gap = 8.0_f32;
+            let body_bottom = (avail_rect.bottom() - footer_h - sep_gap).max(avail_rect.top() + 120.0);
+            let tree_w = 192.0_f32.min((avail_rect.width() * 0.34).max(140.0));
+            let col_gap = 10.0_f32;
 
-                    ui.add_space(10.0);
-
-                    // Right structured settings canvas
-                    ui.allocate_ui_with_layout(
-                        egui::Vec2::new(content_w, body_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("prefs_page_scroll", state.tab as u8))
-                                .auto_shrink([false, false])
-                                .show_kassette(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    draw_active_page(
-                                        ui,
-                                        ctx,
-                                        state,
-                                        locale,
-                                        audio_cfg,
-                                        playback,
-                                        columns,
-                                        theme,
-                                        shortcuts,
-                                        roots,
-                                        artist_art_dir,
-                                        artist_art_stats,
-                                        artist_art_batch,
-                                        lastfm_cfg,
-                                        lastfm_status,
-                                        acoustid_cfg,
-                                        ytdlp_cfg,
-                                        yt_cache_dir,
-                                        tokens,
-                                        &mut actions,
-                                    );
-                                });
-                        },
-                    );
-                },
+            let tree_rect = egui::Rect::from_min_max(
+                avail_rect.min,
+                egui::pos2((avail_rect.left() + tree_w).min(avail_rect.right()), body_bottom),
+            );
+            let content_rect = egui::Rect::from_min_max(
+                egui::pos2(
+                    (tree_rect.right() + col_gap).min(avail_rect.right()),
+                    avail_rect.top(),
+                ),
+                egui::pos2(avail_rect.right(), body_bottom),
+            );
+            let footer_rect = egui::Rect::from_min_max(
+                egui::pos2(avail_rect.left(), (body_bottom + sep_gap).min(avail_rect.bottom())),
+                avail_rect.max,
             );
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                let can_reset = state.tab.can_reset();
-                if ui
-                    .add_enabled(can_reset, egui::Button::new(t("prefs.reset_page")))
-                    .clicked()
-                {
-                    reset_active_page(
+            // Left foobar2000-style category tree sidebar
+            let mut nav_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(tree_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            nav_ui.set_clip_rect(tree_rect);
+            egui::Frame::NONE
+                .fill(tokens.bg_canvas)
+                .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::same(6))
+                .show(&mut nav_ui, |ui| {
+                    ui.set_min_size(egui::vec2(
+                        (tree_rect.width() - 14.0).max(60.0),
+                        (tree_rect.height() - 14.0).max(60.0),
+                    ));
+                    egui::ScrollArea::vertical()
+                        .id_salt("prefs_nav_tree")
+                        .auto_shrink([false, false])
+                        .show_kassette(ui, |ui| {
+                            draw_nav_tree(ui, state, tokens);
+                        });
+                });
+
+            // Right structured settings canvas
+            let mut content_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(content_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            content_ui.set_clip_rect(content_rect);
+            egui::ScrollArea::vertical()
+                .id_salt(("prefs_page_scroll", state.tab as u8))
+                .auto_shrink([false, false])
+                .show_kassette(&mut content_ui, |ui| {
+                    draw_active_page(
+                        ui,
+                        ctx,
                         state,
+                        locale,
                         audio_cfg,
                         playback,
                         columns,
                         theme,
                         shortcuts,
+                        roots,
+                        artist_art_dir,
+                        artist_art_stats,
+                        artist_art_batch,
+                        lastfm_cfg,
+                        lastfm_status,
+                        acoustid_cfg,
+                        ytdlp_cfg,
+                        yt_cache_dir,
+                        tokens,
                         &mut actions,
                     );
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_sized([84.0, 24.0], egui::Button::new(t("common.close")))
-                        .clicked()
-                    {
-                        request_close = true;
-                    }
                 });
+
+            // Footer bar (Reset page | Close)
+            ui.painter().hline(
+                avail_rect.left()..=avail_rect.right(),
+                (body_bottom + 3.0).round(),
+                egui::Stroke::new(1.0, tokens.border_subtle),
+            );
+            let mut footer_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(footer_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            footer_ui.set_clip_rect(footer_rect);
+            let can_reset = state.tab.can_reset();
+            if footer_ui
+                .add_enabled(can_reset, egui::Button::new(t("prefs.reset_page")))
+                .clicked()
+            {
+                reset_active_page(
+                    state,
+                    audio_cfg,
+                    playback,
+                    columns,
+                    theme,
+                    shortcuts,
+                    &mut actions,
+                );
+            }
+            footer_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_sized([84.0, 24.0], egui::Button::new(t("common.close")))
+                    .clicked()
+                {
+                    request_close = true;
+                }
             });
         },
     );
@@ -817,6 +846,90 @@ mod tests {
             let mut out = ctx.end_pass();
             out.textures_delta.clear();
             assert!(!tab.page_title().is_empty());
+        }
+    }
+
+    #[test]
+    fn preferences_window_stays_at_default_size_across_frames_without_expanding() {
+        let ctx = egui::Context::default();
+        let mut locale = Locale::En;
+        let mut audio_cfg = AudioChainConfig::default();
+        let mut playback = PlaybackController::new(
+            ReplayGainMode::Off,
+            0.0,
+            true,
+            PlaybackOrder::Default,
+            0.8,
+            false,
+            false,
+            false,
+        );
+        let mut columns = ColumnSpec::defaults();
+        let mut theme = ThemeConfig::default();
+        let mut shortcuts = default_shortcuts();
+        let roots = Vec::new();
+        let artist_dir = std::env::temp_dir();
+        let mut lastfm_cfg = LastfmConfig::default();
+        let lastfm_status = LastfmUiStatus::default();
+        let mut acoustid_cfg = AcoustIdConfig::default();
+        let mut ytdlp_cfg = YtdlpConfig::default();
+        let yt_cache = std::env::temp_dir();
+        let tokens = ThemeTokens::from_config(&theme, None);
+        let mut state = PreferencesState {
+            open: true,
+            tab: PrefTab::Playback,
+            devices_loaded: true,
+            ..PreferencesState::default()
+        };
+
+        let mut sizes = Vec::new();
+        for _ in 0..10 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1920.0, 1080.0),
+                )),
+                ..Default::default()
+            });
+            let _ = show_preferences_window(
+                &ctx,
+                &mut state,
+                &mut locale,
+                &mut audio_cfg,
+                &mut playback,
+                &mut columns,
+                &mut theme,
+                &mut shortcuts,
+                &roots,
+                &artist_dir,
+                (0, 0),
+                None,
+                &mut lastfm_cfg,
+                &lastfm_status,
+                &mut acoustid_cfg,
+                &mut ytdlp_cfg,
+                &yt_cache,
+                &tokens,
+            );
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            let win_rect = ctx.memory(|m| m.area_rect(egui::Id::unique("kassette_prefs_window")));
+            if let Some(r) = win_rect {
+                sizes.push(r.size());
+            }
+        }
+
+        let last = sizes.last().copied().expect("preferences window rect");
+        assert!(
+            (last.x - 760.0).abs() <= 4.0 && (last.y - 530.0).abs() <= 4.0,
+            "preferences window did not maintain 760x530 frame bounds: {sizes:?}"
+        );
+        if sizes.len() >= 3 {
+            assert!(
+                (sizes[sizes.len() - 1].x - sizes[1].x).abs() < 1.0
+                    && (sizes[sizes.len() - 1].y - sizes[1].y).abs() < 1.0,
+                "preferences window drifted across frames: {sizes:?}"
+            );
         }
     }
 }

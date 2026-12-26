@@ -1,12 +1,14 @@
 use crate::KassetteApp;
 use crate::jobs::{
     spawn_acoustid_identify, spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis,
-    spawn_lyrics_fetch, spawn_radio_search, spawn_tag_updates, spawn_track_rg_scan,
+    spawn_lyrics_fetch, spawn_radio_search, spawn_remove_picture_slot, spawn_tag_updates,
+    spawn_track_rg_scan,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::tag_draft::TagEditDraft;
 use rb_core::{Track, TrackId};
+use rb_library::cover_art::PictureSlot;
 
 #[derive(Default)]
 pub(crate) struct ToolActions {
@@ -23,7 +25,8 @@ pub(crate) struct ToolActions {
     pub(crate) open_properties: Option<Option<Vec<usize>>>,
     pub(crate) open_musicbrainz: Option<Vec<Track>>,
     pub(crate) identify_acoustid_tracks: Option<Vec<Track>>,
-    pub(crate) embed_cover: Option<(Vec<Track>, Vec<u8>)>,
+    pub(crate) embed_cover: Option<(Vec<Track>, PictureSlot, Vec<u8>)>,
+    pub(crate) remove_artwork_slot: Option<(Vec<Track>, PictureSlot)>,
     pub(crate) open_abx: Option<(Track, Track)>,
     pub(crate) fetch_lyrics: Option<TrackId>,
     pub(crate) search_radio: Option<(String, String, String)>,
@@ -136,12 +139,25 @@ impl ToolActions {
                 app.bg_tx.clone(),
             );
         }
-        if let Some((tracks, img_bytes)) = self.embed_cover
+        if let Some((tracks, slot, img_bytes)) = self.embed_cover
             && !tracks.is_empty()
         {
             app.active_bg_jobs += 1;
-            app.log(format!("Embedding cover art into {} file(s)...", tracks.len()));
-            spawn_cover_embed(tracks, img_bytes, app.bg_tx.clone());
+            app.log(format!(
+                "Embedding {slot:?} artwork into {} file(s)...",
+                tracks.len()
+            ));
+            spawn_cover_embed(tracks, slot, img_bytes, app.bg_tx.clone());
+        }
+        if let Some((tracks, slot)) = self.remove_artwork_slot
+            && !tracks.is_empty()
+        {
+            app.active_bg_jobs += 1;
+            app.log(format!(
+                "Removing {slot:?} artwork from {} file(s)...",
+                tracks.len()
+            ));
+            spawn_remove_picture_slot(tracks, slot, app.bg_tx.clone());
         }
         if let Some((a, b)) = self.open_abx {
             app.modals.abx.open_with_tracks(a, b);

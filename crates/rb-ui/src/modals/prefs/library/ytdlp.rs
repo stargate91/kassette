@@ -38,10 +38,10 @@ pub(in crate::modals::prefs) fn show_ytdlp_tab(
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
             ui.label(t("prefs.library.ytdlp_binary"));
-            ui.add(
+            ui.add_sized(
+                [240.0, 20.0],
                 egui::TextEdit::singleline(&mut ytdlp.ytdlp_path)
-                    .hint_text(t("prefs.library.auto_binary_hint"))
-                    .desired_width(240.0),
+                    .hint_text(t("prefs.library.auto_binary_hint")),
             );
             if ui.button(t("common.browse")).clicked() {
                 actions.pick_binary = true;
@@ -98,10 +98,10 @@ pub(in crate::modals::prefs) fn show_ytdlp_tab(
             ui.end_row();
 
             ui.label(t("prefs.library.download_folder"));
-            ui.add(
+            ui.add_sized(
+                [240.0, 20.0],
                 egui::TextEdit::singleline(&mut ytdlp.download_dir)
-                    .hint_text(t("prefs.library.download_folder_hint"))
-                    .desired_width(240.0),
+                    .hint_text(t("prefs.library.download_folder_hint")),
             );
             ui.horizontal(|ui| {
                 if ui.button(t("common.browse")).clicked() {
@@ -121,10 +121,9 @@ pub(in crate::modals::prefs) fn show_ytdlp_tab(
             ui.label(t("prefs.library.cache_folder"));
             let dir_s = yt_cache_dir.display().to_string();
             let cache_hint = tf("prefs.library.default_path_hint", &[("path", &dir_s)]);
-            ui.add(
-                egui::TextEdit::singleline(&mut ytdlp.cache_dir)
-                    .hint_text(cache_hint)
-                    .desired_width(240.0),
+            ui.add_sized(
+                [240.0, 20.0],
+                egui::TextEdit::singleline(&mut ytdlp.cache_dir).hint_text(cache_hint),
             );
             ui.horizontal(|ui| {
                 if ui.button(t("common.browse")).clicked() {

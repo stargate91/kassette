@@ -46,6 +46,8 @@ pub(crate) struct ModalState {
     pub(crate) command_palette: CommandPaletteState,
     pub(crate) properties_open: bool,
     pub(crate) properties_ids: Vec<TrackId>,
+    pub(crate) properties_tab: properties::PropertiesTab,
+    pub(crate) properties_artwork: properties::PropertiesArtworkState,
     pub(crate) signal_path_open: bool,
     pub(crate) lastfm_popover_open: bool,
     pub(crate) pending_artist_image_target: Option<String>,

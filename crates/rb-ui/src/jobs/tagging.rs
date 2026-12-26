@@ -3,14 +3,24 @@ use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
 use rb_core::Track;
-use rb_library::cover_art::embed_album_art;
+use rb_library::cover_art::{
+    PictureSlot, embed_picture_slot, extract_pictures_for_slots, remove_picture_slot,
+};
 use rb_library::file_ops::{move_track_file, preview_target_path};
 use rb_library::metadata::write_track_tags;
 use rb_titlefmt::TitleFormat;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tracing::warn;
 
-pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Sender<BgJobMsg>) {
+use super::messages::{LoadedSlotEntry, LoadedSlotStatus};
+
+pub(crate) fn spawn_cover_embed(
+    tracks: Vec<Track>,
+    slot: PictureSlot,
+    img_bytes: Vec<u8>,
+    tx: Sender<BgJobMsg>,
+) {
     spawn_worker("rb-cover-embed", tx, BgJobMsg::TrackedJobError, move |tx| {
         let mut embedded_ids = Vec::new();
         let mut errors = Vec::new();
@@ -18,7 +28,7 @@ pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Send
             if t.subsong_index.is_some() || t.is_stream() {
                 continue;
             }
-            match embed_album_art(&t.path, &img_bytes) {
+            match embed_picture_slot(&t.path, slot, &img_bytes) {
                 Ok(()) => embedded_ids.push(t.id),
                 Err(e) => errors.push(format!("{}: {e}", t.path.display())),
             }
@@ -27,9 +37,161 @@ pub(crate) fn spawn_cover_embed(tracks: Vec<Track>, img_bytes: Vec<u8>, tx: Send
             tx,
             ArtworkJobMsg::CoverEmbedded {
                 track_ids: embedded_ids,
+                slot,
                 errors,
             },
         );
+    });
+}
+
+pub(crate) fn spawn_remove_picture_slot(
+    tracks: Vec<Track>,
+    slot: PictureSlot,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker("rb-cover-remove", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let mut modified_ids = Vec::new();
+        let mut removed_count = 0usize;
+        let mut errors = Vec::new();
+        for t in &tracks {
+            if t.subsong_index.is_some() || t.is_stream() {
+                continue;
+            }
+            match remove_picture_slot(&t.path, slot) {
+                Ok(removed) => {
+                    modified_ids.push(t.id);
+                    if removed {
+                        removed_count += 1;
+                    }
+                }
+                Err(e) => errors.push(format!("{}: {e}", t.path.display())),
+            }
+        }
+        send_bg(
+            tx,
+            ArtworkJobMsg::PictureSlotRemoved {
+                track_ids: modified_ids,
+                slot,
+                removed_count,
+                errors,
+            },
+        );
+    });
+}
+
+pub(crate) fn spawn_load_properties_artwork(
+    gen_id: u64,
+    tracks: Vec<Track>,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker("rb-props-artwork", tx, BgJobMsg::Error, move |tx| {
+        let mut seen_paths = HashSet::new();
+        let unique_paths: Vec<PathBuf> = tracks
+            .iter()
+            .filter(|t| !t.is_stream())
+            .filter_map(|t| seen_paths.insert(t.path.clone()).then(|| t.path.clone()))
+            .collect();
+
+        if unique_paths.is_empty() {
+            let slots = PictureSlot::ALL
+                .into_iter()
+                .map(|slot| LoadedSlotEntry {
+                    slot,
+                    status: LoadedSlotStatus::Absent,
+                })
+                .collect();
+            send_bg(tx, ArtworkJobMsg::PropertiesArtworkLoaded { gen_id, slots });
+            return;
+        }
+
+        let per_file: Vec<HashMap<PictureSlot, rb_library::cover_art::ExtractedSlotPicture>> =
+            unique_paths
+                .par_iter()
+                .map(|path| {
+                    extract_pictures_for_slots(path)
+                        .into_iter()
+                        .map(|pic| (pic.slot, pic))
+                        .collect()
+                })
+                .collect();
+
+        let total_files = per_file.len();
+        let mut slots = Vec::with_capacity(PictureSlot::ALL.len());
+
+        for slot in PictureSlot::ALL {
+            let mut present_count = 0usize;
+            let mut first: Option<&rb_library::cover_art::ExtractedSlotPicture> = None;
+            let mut all_identical = true;
+            let mut all_embedded = true;
+
+            for map in &per_file {
+                if let Some(pic) = map.get(&slot) {
+                    present_count += 1;
+                    all_embedded &= pic.is_embedded;
+                    match first {
+                        None => first = Some(pic),
+                        Some(ref_pic) => {
+                            if pic.bytes != ref_pic.bytes {
+                                all_identical = false;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let status = if present_count == 0 {
+                LoadedSlotStatus::Absent
+            } else if present_count < total_files || !all_identical {
+                LoadedSlotStatus::Multiple {
+                    file_count: present_count,
+                }
+            } else if let Some(pic) = first {
+                match image::load_from_memory(&pic.bytes) {
+                    Ok(img) => {
+                        let width = img.width();
+                        let height = img.height();
+                        let thumb = if width > 144 || height > 144 {
+                            img.thumbnail(144, 144)
+                        } else {
+                            img
+                        };
+                        let rgba = thumb.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color_img =
+                            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        LoadedSlotStatus::Present {
+                            thumbnail: color_img,
+                            width,
+                            height,
+                            byte_len: pic.bytes.len(),
+                            format_label: pic.mime_label.clone(),
+                            is_embedded: all_embedded,
+                        }
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Failed to decode artwork thumbnail for {:?} ({} bytes): {e}",
+                            slot,
+                            pic.bytes.len()
+                        );
+                        LoadedSlotStatus::Present {
+                            thumbnail: egui::ColorImage::default(),
+                            width: 0,
+                            height: 0,
+                            byte_len: pic.bytes.len(),
+                            format_label: pic.mime_label.clone(),
+                            is_embedded: all_embedded,
+                        }
+                    }
+                }
+            } else {
+                LoadedSlotStatus::Absent
+            };
+
+            slots.push(LoadedSlotEntry { slot, status });
+        }
+
+        send_bg(tx, ArtworkJobMsg::PropertiesArtworkLoaded { gen_id, slots });
     });
 }
 

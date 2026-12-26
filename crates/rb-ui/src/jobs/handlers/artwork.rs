@@ -1,8 +1,10 @@
 use crate::KassetteApp;
 use crate::artwork_cache::ArtworkKey;
-use crate::jobs::messages::ArtworkJobMsg;
+use crate::jobs::messages::{ArtworkJobMsg, LoadedSlotStatus};
 use crate::jobs::spawn_cover_embed;
+use crate::modals::properties::SlotUiStatus;
 use eframe::egui;
+use rb_library::cover_art::PictureSlot;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -154,27 +156,105 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 ))));
             }
         }
-        ArtworkJobMsg::CoverBytesPicked { tracks, img_bytes } => {
+        ArtworkJobMsg::CoverBytesPicked {
+            tracks,
+            slot,
+            img_bytes,
+        } => {
             if !tracks.is_empty() {
                 app.active_bg_jobs += 1;
-                app.log(format!("Embedding cover art into {} file(s)...", tracks.len()));
-                spawn_cover_embed(tracks, img_bytes, app.bg_tx.clone());
+                app.log(format!(
+                    "Embedding {slot:?} artwork into {} file(s)...",
+                    tracks.len()
+                ));
+                spawn_cover_embed(tracks, slot, img_bytes, app.bg_tx.clone());
             }
         }
-        ArtworkJobMsg::CoverEmbedded { track_ids, errors } => {
+        ArtworkJobMsg::CoverEmbedded {
+            track_ids,
+            slot,
+            errors,
+        } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             let count = track_ids.len();
-            for tid in track_ids {
-                if let Some(t) = app.get_track(tid) {
-                    app.artwork_cache.borrow_mut().invalidate_track(t);
+            if slot == PictureSlot::FrontCover {
+                for tid in track_ids {
+                    if let Some(t) = app.get_track(tid) {
+                        app.artwork_cache.borrow_mut().invalidate_track(t);
+                    }
                 }
             }
+            app.modals.properties_artwork.invalidate();
             app.log(format!(
-                "Embedded cover art into {count} file(s) ({} error(s)).",
+                "Embedded {slot:?} artwork into {count} file(s) ({} error(s)).",
                 errors.len()
             ));
             for e in errors.into_iter().take(5) {
-                app.log(format!("  [Cover] {e}"));
+                app.log(format!("  [Artwork] {e}"));
+            }
+        }
+        ArtworkJobMsg::PictureSlotRemoved {
+            track_ids,
+            slot,
+            removed_count,
+            errors,
+        } => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            if slot == PictureSlot::FrontCover {
+                for tid in track_ids {
+                    if let Some(t) = app.get_track(tid) {
+                        app.artwork_cache.borrow_mut().invalidate_track(t);
+                    }
+                }
+            }
+            app.modals.properties_artwork.invalidate();
+            app.log(format!(
+                "Removed {slot:?} artwork from {removed_count} file(s) ({} error(s)).",
+                errors.len()
+            ));
+            for e in errors.into_iter().take(5) {
+                app.log(format!("  [Artwork] {e}"));
+            }
+        }
+        ArtworkJobMsg::PropertiesArtworkLoaded { gen_id, slots } => {
+            if app.modals.properties_artwork.gen_id != gen_id {
+                return;
+            }
+            app.modals.properties_artwork.loading = false;
+            for entry in slots {
+                let ui_status = match entry.status {
+                    LoadedSlotStatus::Absent => SlotUiStatus::Absent,
+                    LoadedSlotStatus::Multiple { file_count } => {
+                        SlotUiStatus::Multiple { file_count }
+                    }
+                    LoadedSlotStatus::Present {
+                        thumbnail,
+                        width,
+                        height,
+                        byte_len,
+                        format_label,
+                        is_embedded,
+                    } => {
+                        let texture =
+                            (thumbnail.resolution()[0] > 0 && thumbnail.resolution()[1] > 0)
+                                .then(|| {
+                            ctx.load_texture(
+                                format!("props_art_{gen_id}_{:?}", entry.slot),
+                                thumbnail,
+                                egui::TextureOptions::LINEAR,
+                            )
+                        });
+                        SlotUiStatus::Present {
+                            texture,
+                            width,
+                            height,
+                            byte_len,
+                            format_label,
+                            is_embedded,
+                        }
+                    }
+                };
+                *app.modals.properties_artwork.slot_mut(entry.slot) = ui_status;
             }
         }
     }

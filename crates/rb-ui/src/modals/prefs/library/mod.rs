@@ -61,10 +61,10 @@ pub(super) fn show_acoustid_tab(
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
                 ui.label(t("prefs.library.fpcalc_binary"));
-                ui.add(
+                ui.add_sized(
+                    [240.0, 20.0],
                     egui::TextEdit::singleline(&mut acoustid.fpcalc_path)
-                        .hint_text(t("prefs.library.auto_binary_hint"))
-                        .desired_width(240.0),
+                        .hint_text(t("prefs.library.auto_binary_hint")),
                 );
                 if ui.button(t("common.browse")).clicked() {
                     actions.pick_fpcalc_binary = true;
@@ -72,11 +72,11 @@ pub(super) fn show_acoustid_tab(
                 ui.end_row();
 
                 ui.label(t("prefs.library.acoustid_key"));
-                ui.add(
+                ui.add_sized(
+                    [240.0, 20.0],
                     egui::TextEdit::singleline(&mut acoustid.api_key)
                         .password(true)
-                        .hint_text(t("prefs.library.acoustid_key_hint"))
-                        .desired_width(240.0),
+                        .hint_text(t("prefs.library.acoustid_key_hint")),
                 );
                 ui.hyperlink_to(t("prefs.library.get_api_key"), "https://acoustid.org/api-key");
                 ui.end_row();

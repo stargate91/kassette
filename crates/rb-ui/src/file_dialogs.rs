@@ -2,7 +2,7 @@ use crate::i18n::t;
 use crate::jobs::{ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, send_bg};
 use crossbeam_channel::Sender;
 use rb_core::Track;
-use rb_library::cover_art::export_album_art;
+use rb_library::cover_art::{PictureSlot, export_picture_slot};
 use rb_library::file_ops::sanitize_filename;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -185,7 +185,11 @@ pub(crate) fn spawn_import_autoeq(tx: Sender<BgJobMsg>) {
     });
 }
 
-pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_pick_cover_embed(
+    tracks: Vec<Track>,
+    slot: PictureSlot,
+    tx: Sender<BgJobMsg>,
+) {
     let filter_name = t("menu.images_filter");
     run_file_dialog_thread(tx, move |tx| {
         if let Some(img_path) = rfd::FileDialog::new()
@@ -194,12 +198,19 @@ pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
         {
             match std::fs::read(&img_path) {
                 Ok(img_bytes) => {
-                    send_bg(tx, ArtworkJobMsg::CoverBytesPicked { tracks, img_bytes });
+                    send_bg(
+                        tx,
+                        ArtworkJobMsg::CoverBytesPicked {
+                            tracks,
+                            slot,
+                            img_bytes,
+                        },
+                    );
                 }
                 Err(e) => send_bg(
                     tx,
                     BgJobMsg::Error(format!(
-                        "Failed to read cover image {}: {e}",
+                        "Failed to read artwork image {}: {e}",
                         img_path.display()
                     )),
                 ),
@@ -208,18 +219,18 @@ pub(crate) fn spawn_pick_cover_embed(tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
     });
 }
 
-pub(crate) fn spawn_export_cover(src_path: PathBuf, tx: Sender<BgJobMsg>) {
+pub(crate) fn spawn_export_cover(src_path: PathBuf, slot: PictureSlot, tx: Sender<BgJobMsg>) {
     run_file_dialog_thread(tx, move |tx| {
         if let Some(dest) = rfd::FileDialog::new()
-            .set_file_name("cover.jpg")
+            .set_file_name(slot.default_export_filename())
             .save_file()
         {
-            match export_album_art(&src_path, &dest) {
+            match export_picture_slot(&src_path, slot, &dest) {
                 Ok(()) => send_bg(
                     tx,
-                    BgJobMsg::Info(format!("Exported cover art to {}", dest.display())),
+                    BgJobMsg::Info(format!("Exported artwork to {}", dest.display())),
                 ),
-                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Export cover failed: {e}"))),
+                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Export artwork failed: {e}"))),
             }
         }
     });

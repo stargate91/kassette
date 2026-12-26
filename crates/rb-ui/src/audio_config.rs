@@ -1,4 +1,4 @@
-use crate::modals::PrefActions;
+use crate::modals::prefs::AudioPrefActions;
 use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig,
 };
@@ -100,7 +100,7 @@ impl AudioChainConfig {
         audio.send(AudioCommand::SetSkipSilence(self.skip_silence.clone()));
     }
 
-    pub(crate) fn apply_pref_actions(&self, actions: &PrefActions, audio: &AudioEngine) {
+    pub(crate) fn apply_pref_actions(&self, actions: &AudioPrefActions, audio: &AudioEngine) {
         if let Some((dev_opt, mode)) = actions.set_output_config.clone() {
             audio.send(AudioCommand::SetOutputConfig {
                 device: dev_opt,

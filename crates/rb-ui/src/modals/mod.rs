@@ -21,7 +21,7 @@ pub use playlist_dialogs::{
     show_autoplaylist_dialog, show_open_location_dialog, show_rename_playlist_dialog,
 };
 pub use prefs::{PrefTab, PreferencesState};
-pub(crate) use prefs::{PrefActions, show_preferences_window};
+pub(crate) use prefs::show_preferences_window;
 pub(crate) use signal_path::draw_signal_path_popover;
 
 use crate::abx::AbxState;

@@ -1,4 +1,4 @@
-use super::{PrefActions, PreferencesState};
+use super::{PreferencesState, UiPrefActions};
 use crate::theme::{
     PlayerDockPosition, ThemeConfig, ThemePreset, ThemeTokens, WorkspaceBackdropMode,
 };
@@ -14,7 +14,7 @@ pub(super) fn show_appearance_tab(
     artist_art_stats: (usize, usize),
     artist_art_batch: Option<(usize, usize, usize)>,
     tokens: &ThemeTokens,
-    actions: &mut PrefActions,
+    actions: &mut UiPrefActions,
 ) {
     let accent = tokens.accent;
 

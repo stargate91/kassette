@@ -4,12 +4,9 @@ use crate::playback_order::mix_seed;
 use rb_audio::AudioCommand;
 use rb_core::{Track, TrackId};
 use rb_services::ytdlp::{
-    YTDLP_CACHE_MAX_DURATION_MS, YtdlpResolvedStreams, find_cached_video_file, is_youtube_url,
+    YTDLP_CACHE_MAX_DURATION_MS, YtdlpResolvedStreams, is_youtube_url,
 };
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
-const YOUTUBE_CACHE_TTL_SECS: u64 = 3600;
+use std::path::PathBuf;
 
 impl KassetteApp {
     pub(crate) fn toggle_play_pause(&mut self) {
@@ -67,7 +64,7 @@ impl KassetteApp {
         if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
             self.record_completed_play(done);
         }
-        self.pending_youtube_play = None;
+        self.yt_session.clear_pending_play();
         self.mpv.stop();
         self.video_player.stop();
         self.playback.clear_playing();
@@ -121,12 +118,7 @@ impl KassetteApp {
     }
 
     pub(crate) fn yt_cache_dir(&self) -> PathBuf {
-        let default_dir = self
-            .db_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("yt_cache");
-        self.ytdlp.effective_cache_dir(&default_dir)
+        crate::youtube_session::YoutubeSessionState::cache_dir(&self.db_path, &self.ytdlp)
     }
 
     pub(crate) fn cached_youtube_streams(
@@ -134,26 +126,8 @@ impl KassetteApp {
         tid: TrackId,
         source_url: &str,
     ) -> Option<YtdlpResolvedStreams> {
-        if let Some((_, ts, streams)) = self.resolved_youtube.get(&tid).filter(|(u, _, _)| u == source_url)
-        {
-            if streams.is_cached_local {
-                if Path::new(&streams.audio_url).is_file() {
-                    return Some(streams.clone());
-                }
-            } else if ts.elapsed() < Duration::from_secs(YOUTUBE_CACHE_TTL_SECS) {
-                return Some(streams.clone());
-            }
-        }
-        if !self.ytdlp.effective_cache_limit().is_enabled() {
-            return None;
-        }
-        let disk = find_cached_video_file(&self.yt_cache_dir(), source_url)?;
-        let s = disk.to_string_lossy().into_owned();
-        Some(YtdlpResolvedStreams {
-            audio_url: s.clone(),
-            video_url: Some(s),
-            is_cached_local: true,
-        })
+        self.yt_session
+            .cached_streams(tid, source_url, &self.db_path, &self.ytdlp)
     }
 
     fn resolve_playing_row_idx(&self, tid: TrackId, row_idx: Option<usize>) -> Option<usize> {
@@ -179,7 +153,7 @@ impl KassetteApp {
         orig_track: &Track,
         streams: &YtdlpResolvedStreams,
     ) {
-        self.pending_youtube_play = None;
+        self.yt_session.clear_pending_play();
         self.playback.abx_playback_active = false;
         self.playback.queued_next_from_queue = None;
         if !self.playback.active_from_queue {
@@ -211,7 +185,7 @@ impl KassetteApp {
         source: &str,
         external_audio: Option<&str>,
     ) {
-        self.pending_youtube_play = None;
+        self.yt_session.clear_pending_play();
         self.playback.abx_playback_active = false;
         self.playback.queued_next_from_queue = None;
         if !self.playback.active_from_queue {
@@ -313,7 +287,7 @@ impl KassetteApp {
         row_idx: Option<usize>,
         record_history: bool,
     ) {
-        self.pending_download_play = None;
+        self.yt_session.clear_pending_download();
         let Some(track) = self.get_track(tid).cloned() else {
             return;
         };
@@ -336,7 +310,7 @@ impl KassetteApp {
                 if self.ytdlp.effective_cache_limit().is_enabled()
                     && track.audio.duration_ms > 0
                     && let Some(video_id) = rb_services::ytdlp::extract_youtube_video_id(&url_str)
-                    && self.active_yt_cache_ids.insert(video_id.clone())
+                    && self.yt_session.try_start_cache_job(video_id.clone())
                 {
                     let disp_title = rb_titlefmt::resolve_field("title", &track).text;
                     crate::jobs::spawn_ytdlp_cache_clip(
@@ -360,15 +334,13 @@ impl KassetteApp {
         self.mpv.stop();
         if is_youtube_url(&url_str) {
             if let Some(streams) = self.cached_youtube_streams(tid, &url_str) {
-                self.resolved_youtube
-                    .insert(tid, (url_str, Instant::now(), streams.clone()));
+                self.yt_session
+                    .insert_resolved(tid, url_str, streams.clone());
                 self.play_resolved_youtube_track(tid, row_idx, record_history, &track, &streams);
                 return;
             }
             self.video_player.stop();
-            self.youtube_resolve_gen = self.youtube_resolve_gen.wrapping_add(1);
-            let gen_id = self.youtube_resolve_gen;
-            self.pending_youtube_play = Some((tid, gen_id));
+            let gen_id = self.yt_session.begin_resolve_play(tid);
             self.playback.playing_track_id = Some(tid);
             self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
             if cache_dir_opt.is_some()
@@ -392,7 +364,7 @@ impl KassetteApp {
             return;
         }
 
-        self.pending_youtube_play = None;
+        self.yt_session.clear_pending_play();
         self.playback.abx_playback_active = false;
         self.playback.queued_next_from_queue = None;
         if !self.playback.active_from_queue {

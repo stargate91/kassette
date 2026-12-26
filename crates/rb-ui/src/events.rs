@@ -179,13 +179,8 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 let track_opt = app.get_track(tid).cloned();
                 if let Some(ref t) = track_opt {
                     let yt_video = app
-                        .resolved_youtube
-                        .get(&tid)
-                        .and_then(|(u, _, st)| {
-                            (u == &t.path.to_string_lossy())
-                                .then(|| st.video_url.clone())
-                                .flatten()
-                        })
+                        .yt_session
+                        .cached_video_url(tid, &t.path.to_string_lossy())
                         .or_else(|| {
                             let url = t.path.to_string_lossy().into_owned();
                             rb_services::ytdlp::is_youtube_url(&url)
@@ -193,10 +188,7 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                                 .flatten()
                                 .and_then(|streams| {
                                     let vid = streams.video_url.clone();
-                                    app.resolved_youtube.insert(
-                                        tid,
-                                        (url, Instant::now(), streams),
-                                    );
+                                    app.yt_session.insert_resolved(tid, url, streams);
                                     vid
                                 })
                         });

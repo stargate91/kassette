@@ -79,13 +79,9 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                                 })
                                 .collect();
                             let play_req = if action.wants_play() {
-                                tracks.first().map(|t| {
-                                    app.youtube_resolve_gen =
-                                        app.youtube_resolve_gen.wrapping_add(1);
-                                    let req = (t.id, app.youtube_resolve_gen);
-                                    app.pending_download_play = Some(req);
-                                    req
-                                })
+                                tracks
+                                    .first()
+                                    .map(|t| app.yt_session.begin_download_play(t.id))
                             } else {
                                 None
                             };
@@ -136,9 +132,9 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
             result,
         } => match result {
             Ok(streams) => {
-                app.resolved_youtube
-                    .insert(track_id, (url.clone(), std::time::Instant::now(), streams.clone()));
-                if app.pending_youtube_play == Some((track_id, gen_id))
+                app.yt_session
+                    .insert_resolved(track_id, url.clone(), streams.clone());
+                if app.yt_session.is_pending_play(track_id, gen_id)
                     && let Some(orig) = app.get_track(track_id).cloned()
                 {
                     let row = app.playback.playing_row_idx;
@@ -154,7 +150,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                             && app.ytdlp.effective_cache_limit().is_enabled()
                             && orig.audio.duration_ms > 0
                             && let Some(video_id) = rb_services::ytdlp::extract_youtube_video_id(&url)
-                            && app.active_yt_cache_ids.insert(video_id.clone())
+                            && app.yt_session.try_start_cache_job(video_id.clone())
                         {
                             let disp_title = rb_titlefmt::resolve_field("title", &orig).text;
                             crate::jobs::spawn_ytdlp_cache_clip(
@@ -173,9 +169,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                 }
             }
             Err(e) => {
-                if app.pending_youtube_play == Some((track_id, gen_id)) {
-                    app.pending_youtube_play = None;
-                }
+                app.yt_session.clear_pending_play_if(track_id, gen_id);
                 if app.playback.playing_track_id == Some(track_id) {
                     app.playback.playing_track_id = None;
                     app.playback.playing_row_idx = None;
@@ -185,7 +179,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
             }
         },
         YtdlpJobMsg::ClipCached { video_id, result } => {
-            app.active_yt_cache_ids.remove(&video_id);
+            app.yt_session.finish_cache_job(&video_id);
             app.modals.prefs.cached_yt_cache_stats = None;
             match result {
                 Ok(Some(path)) => {
@@ -216,7 +210,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                     if play_track_id.is_some_and(|(id, _)| id == t.id) {
                         saved_play_ready = true;
                     }
-                    app.resolved_youtube.remove(&t.id);
+                    app.yt_session.remove_resolved(t.id);
                     app.artwork_cache.borrow_mut().invalidate_track(&t);
                     app.catalog.upsert_track(t, false);
                 }
@@ -238,9 +232,8 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                 app.log(format!("  [Save Clip] {e}"));
             }
             if let Some(play_req) = play_track_id
-                && app.pending_download_play == Some(play_req)
+                && app.yt_session.take_pending_download_if(play_req)
             {
-                app.pending_download_play = None;
                 if saved_play_ready {
                     app.play_track_id(play_req.0, None, true);
                 }

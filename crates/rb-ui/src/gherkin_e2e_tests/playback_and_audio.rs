@@ -298,17 +298,14 @@ fn gherkin_08_evicted_yt_cache_file_falls_back_instead_of_failing() {
     std::fs::create_dir_all(cached_file.parent().unwrap()).unwrap();
     std::fs::write(&cached_file, b"fake-mkv-bytes").unwrap();
 
-    app.resolved_youtube.insert(
+    app.yt_session.insert_resolved(
         tid,
-        (
-            yt_url.to_string(),
-            Instant::now(),
-            YtdlpResolvedStreams {
-                audio_url: cached_file.to_string_lossy().into_owned(),
-                video_url: Some(cached_file.to_string_lossy().into_owned()),
-                is_cached_local: true,
-            },
-        ),
+        yt_url.to_string(),
+        YtdlpResolvedStreams {
+            audio_url: cached_file.to_string_lossy().into_owned(),
+            video_url: Some(cached_file.to_string_lossy().into_owned()),
+            is_cached_local: true,
+        },
     );
     assert!(app.cached_youtube_streams(tid, yt_url).is_some());
 
@@ -322,7 +319,7 @@ fn gherkin_08_evicted_yt_cache_file_falls_back_instead_of_failing() {
     // Playing must enter async re-resolution instead of passing a dead file to AudioEngine.
     app.play_visible_row(0);
     assert!(
-        app.pending_youtube_play.is_some() || app.mpv.is_active(),
+        app.yt_session.has_pending_play() || app.mpv.is_active(),
         "expected fallback to stream resolution when cached clip vanished"
     );
 }

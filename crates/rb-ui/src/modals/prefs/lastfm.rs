@@ -1,4 +1,4 @@
-use super::PrefActions;
+use super::LastfmPrefActions;
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -11,7 +11,7 @@ pub(super) fn show_lastfm_tab(
     cfg: &mut LastfmConfig,
     status: &LastfmUiStatus,
     tokens: &ThemeTokens,
-    actions: &mut PrefActions,
+    actions: &mut LastfmPrefActions,
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.heading("Last.fm Account");
@@ -59,7 +59,7 @@ pub(super) fn show_lastfm_tab(
                 ui.horizontal_wrapped(|ui| {
                     if status.auth_in_progress {
                         if ui.button("Check Approval Now").clicked() {
-                            actions.lastfm_poll_auth = true;
+                            actions.poll_auth = true;
                         }
                         if let Some(ref url) = status.auth_pending_url
                             && ui.button("Open Auth Link").clicked()
@@ -67,7 +67,7 @@ pub(super) fn show_lastfm_tab(
                             ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
                         }
                         if ui.button("Cancel").clicked() {
-                            actions.lastfm_cancel_auth = true;
+                            actions.cancel_auth = true;
                         }
                     } else if cfg.is_connected() {
                         if status.auth_invalid {
@@ -76,7 +76,7 @@ pub(super) fn show_lastfm_tab(
                                 .add_enabled(has_keys, egui::Button::new("Reconnect Last.fm"))
                                 .clicked()
                             {
-                                actions.lastfm_start_auth = true;
+                                actions.start_auth = true;
                             }
                         }
                         if let Some(ref user) = cfg.username
@@ -89,7 +89,7 @@ pub(super) fn show_lastfm_tab(
                         if ui.button("Disconnect").clicked() {
                             cfg.username = None;
                             cfg.session_key = None;
-                            actions.lastfm_cfg_changed = true;
+                            actions.cfg_changed = true;
                         }
                     } else {
                         let has_keys = cfg.resolve_api_pair().is_some();
@@ -98,7 +98,7 @@ pub(super) fn show_lastfm_tab(
                             .on_hover_text("Opens Last.fm in your browser for 1-click authorization")
                             .clicked()
                         {
-                            actions.lastfm_start_auth = true;
+                            actions.start_auth = true;
                         }
                         if !has_keys {
                             ui.label(
@@ -142,7 +142,7 @@ pub(super) fn show_lastfm_tab(
                             )
                             .changed()
                         {
-                            actions.lastfm_cfg_changed = true;
+                            actions.cfg_changed = true;
                         }
                         ui.end_row();
 
@@ -156,7 +156,7 @@ pub(super) fn show_lastfm_tab(
                             )
                             .changed()
                         {
-                            actions.lastfm_cfg_changed = true;
+                            actions.cfg_changed = true;
                         }
                         ui.end_row();
                     });
@@ -168,13 +168,13 @@ pub(super) fn show_lastfm_tab(
             .checkbox(&mut cfg.enabled, "Enable Last.fm scrobbling")
             .changed()
         {
-            actions.lastfm_cfg_changed = true;
+            actions.cfg_changed = true;
         }
         if ui
             .checkbox(&mut cfg.send_now_playing, "Send 'Now Playing' updates")
             .changed()
         {
-            actions.lastfm_cfg_changed = true;
+            actions.cfg_changed = true;
         }
         if ui
             .checkbox(
@@ -183,7 +183,7 @@ pub(super) fn show_lastfm_tab(
             )
             .changed()
         {
-            actions.lastfm_cfg_changed = true;
+            actions.cfg_changed = true;
         }
         if ui
             .checkbox(
@@ -192,7 +192,7 @@ pub(super) fn show_lastfm_tab(
             )
             .changed()
         {
-            actions.lastfm_cfg_changed = true;
+            actions.cfg_changed = true;
         }
 
         ui.horizontal(|ui| {
@@ -205,7 +205,7 @@ pub(super) fn show_lastfm_tab(
                 .changed()
             {
                 cfg.threshold_pct = pct;
-                actions.lastfm_cfg_changed = true;
+                actions.cfg_changed = true;
             }
             ui.label(
                 RichText::new("(min 30s, max 4 min)")
@@ -224,7 +224,7 @@ pub(super) fn show_lastfm_tab(
                 )
                 .changed()
             {
-                actions.lastfm_cfg_changed = true;
+                actions.cfg_changed = true;
             }
         });
         ui.label(
@@ -246,7 +246,7 @@ pub(super) fn show_lastfm_tab(
                 )
                 .clicked()
             {
-                actions.lastfm_flush_now = true;
+                actions.flush_now = true;
             }
         });
         if let Some(ref err) = status.last_error {

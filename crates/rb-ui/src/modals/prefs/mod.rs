@@ -53,7 +53,7 @@ pub struct PreferencesState {
 }
 
 #[derive(Default)]
-pub(crate) struct PrefActions {
+pub(crate) struct AudioPrefActions {
     pub(crate) set_output_config: Option<(Option<String>, OutputMode)>,
     pub(crate) refresh_devices: bool,
     pub(crate) eq_changed: bool,
@@ -65,34 +65,64 @@ pub(crate) struct PrefActions {
     pub(crate) limiter_changed: bool,
     pub(crate) dither_changed: bool,
     pub(crate) track_crossfade_changed: bool,
+    pub(crate) import_autoeq: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct UiPrefActions {
     pub(crate) columns_changed: bool,
     pub(crate) theme_changed: bool,
-    pub(crate) import_autoeq: bool,
-    pub(crate) pick_add_root: bool,
     pub(crate) pick_background_image: bool,
     pub(crate) pick_artist_art_folder: bool,
     pub(crate) open_artist_art_folder: bool,
     pub(crate) fetch_missing_artist_art: bool,
     pub(crate) cancel_artist_art_batch: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct LibraryPrefActions {
+    pub(crate) pick_add_root: bool,
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
-    pub(crate) lastfm_cfg_changed: bool,
-    pub(crate) lastfm_start_auth: bool,
-    pub(crate) lastfm_poll_auth: bool,
-    pub(crate) lastfm_cancel_auth: bool,
-    pub(crate) lastfm_flush_now: bool,
     pub(crate) pick_fpcalc_binary: bool,
-    pub(crate) pick_ytdlp_binary: bool,
-    pub(crate) pick_ytdlp_download_dir: bool,
-    pub(crate) open_ytdlp_download_dir: bool,
-    pub(crate) pick_ytdlp_cache_dir: bool,
-    pub(crate) open_ytdlp_cache_dir: bool,
-    pub(crate) clear_ytdlp_cache: bool,
-    pub(crate) enforce_ytdlp_cache_limit: bool,
-    pub(crate) install_missing_tools: bool,
-    pub(crate) update_ytdlp: bool,
-    pub(crate) open_tools_folder: bool,
     pub(crate) identify_unlinked_library: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct LastfmPrefActions {
+    pub(crate) cfg_changed: bool,
+    pub(crate) start_auth: bool,
+    pub(crate) poll_auth: bool,
+    pub(crate) cancel_auth: bool,
+    pub(crate) flush_now: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct YtdlpPrefActions {
+    pub(crate) pick_binary: bool,
+    pub(crate) pick_download_dir: bool,
+    pub(crate) open_download_dir: bool,
+    pub(crate) pick_cache_dir: bool,
+    pub(crate) open_cache_dir: bool,
+    pub(crate) clear_cache: bool,
+    pub(crate) enforce_cache_limit: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ToolsPrefActions {
+    pub(crate) install_missing: bool,
+    pub(crate) update_all: bool,
+    pub(crate) open_folder: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct PrefActions {
+    pub(crate) audio: AudioPrefActions,
+    pub(crate) ui: UiPrefActions,
+    pub(crate) library: LibraryPrefActions,
+    pub(crate) lastfm: LastfmPrefActions,
+    pub(crate) ytdlp: YtdlpPrefActions,
+    pub(crate) tools: ToolsPrefActions,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -145,13 +175,19 @@ pub(crate) fn show_preferences_window(
 
             match state.tab {
                 PrefTab::Playback => {
-                    playback::show_playback_tab(ui, state, audio_cfg, playback, &mut actions);
+                    playback::show_playback_tab(ui, state, audio_cfg, playback, &mut actions.audio);
                 }
                 PrefTab::Equalizer => {
-                    equalizer::show_equalizer_tab(ui, state, audio_cfg, tokens, &mut actions);
+                    equalizer::show_equalizer_tab(
+                        ui,
+                        state,
+                        audio_cfg,
+                        tokens,
+                        &mut actions.audio,
+                    );
                 }
                 PrefTab::Columns => {
-                    columns::show_columns_tab(ui, state, columns, tokens, &mut actions);
+                    columns::show_columns_tab(ui, state, columns, tokens, &mut actions.ui);
                 }
                 PrefTab::Appearance => {
                     appearance::show_appearance_tab(
@@ -163,7 +199,7 @@ pub(crate) fn show_preferences_window(
                         artist_art_stats,
                         artist_art_batch,
                         tokens,
-                        &mut actions,
+                        &mut actions.ui,
                     );
                 }
                 PrefTab::Shortcuts => {
@@ -188,7 +224,7 @@ pub(crate) fn show_preferences_window(
                         lastfm_cfg,
                         lastfm_status,
                         tokens,
-                        &mut actions,
+                        &mut actions.lastfm,
                     );
                 }
             }

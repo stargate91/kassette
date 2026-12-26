@@ -1,4 +1,4 @@
-use super::{PrefActions, PreferencesState};
+use super::{AudioPrefActions, PreferencesState};
 use crate::audio_config::AudioChainConfig;
 use crate::icons::{IconKind, icon_button};
 use crate::theme::ThemeTokens;
@@ -12,7 +12,7 @@ pub(super) fn show_equalizer_tab(
     state: &PreferencesState,
     audio_cfg: &mut AudioChainConfig,
     tokens: &ThemeTokens,
-    actions: &mut PrefActions,
+    actions: &mut AudioPrefActions,
 ) {
     let accent = tokens.accent;
 

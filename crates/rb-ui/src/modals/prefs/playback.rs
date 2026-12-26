@@ -1,4 +1,4 @@
-use super::{PrefActions, PreferencesState};
+use super::{AudioPrefActions, PreferencesState};
 use crate::audio_config::AudioChainConfig;
 use crate::playback::PlaybackController;
 use eframe::egui;
@@ -10,7 +10,7 @@ pub(super) fn show_playback_tab(
     state: &mut PreferencesState,
     audio_cfg: &mut AudioChainConfig,
     playback: &mut PlaybackController,
-    actions: &mut PrefActions,
+    actions: &mut AudioPrefActions,
 ) {
     if !state.devices_loaded && !state.devices_loading {
         state.devices_loading = true;

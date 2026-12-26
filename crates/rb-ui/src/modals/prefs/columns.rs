@@ -1,4 +1,4 @@
-use super::{PrefActions, PreferencesState};
+use super::{PreferencesState, UiPrefActions};
 use crate::ColumnSpec;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::theme::ThemeTokens;
@@ -10,7 +10,7 @@ pub(super) fn show_columns_tab(
     state: &mut PreferencesState,
     columns: &mut Vec<ColumnSpec>,
     tokens: &ThemeTokens,
-    actions: &mut PrefActions,
+    actions: &mut UiPrefActions,
 ) {
     let accent = tokens.accent;
 

@@ -49,6 +49,7 @@ mod video_player;
 mod visualizers;
 mod widgets;
 mod window_chrome;
+mod youtube_session;
 
 #[cfg(test)]
 mod e2e_tests;
@@ -75,7 +76,7 @@ use lastfm_ui::LastfmUiStatus;
 use rb_services::acoustid::AcoustIdConfig;
 use rb_services::lastfm::LastfmConfig;
 use rb_services::scrobble::ScrobbleTracker;
-use rb_services::ytdlp::{YtdlpConfig, YtdlpResolvedStreams};
+use rb_services::ytdlp::YtdlpConfig;
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{MiniDeckState, draw_mini_deck};
@@ -110,6 +111,7 @@ use theme::{ThemeTokens, apply_theme};
 use tray::SystemTray;
 use visualizers::VisualizerState;
 use window_chrome::handle_window_resize_edges;
+use youtube_session::YoutubeSessionState;
 
 /// Owns derived UI text/summary/waveform caches invalidated by track or metadata revisions.
 #[derive(Default)]
@@ -220,11 +222,7 @@ pub struct KassetteApp {
     pub(crate) lastfm_status: LastfmUiStatus,
     pub(crate) acoustid: AcoustIdConfig,
     pub(crate) ytdlp: YtdlpConfig,
-    pub(crate) resolved_youtube: HashMap<TrackId, (String, Instant, YtdlpResolvedStreams)>,
-    pub(crate) pending_youtube_play: Option<(TrackId, u64)>,
-    pub(crate) pending_download_play: Option<(TrackId, u64)>,
-    pub(crate) active_yt_cache_ids: std::collections::HashSet<String>,
-    pub(crate) youtube_resolve_gen: u64,
+    pub(crate) yt_session: YoutubeSessionState,
     pub(crate) scrobble_tracker: ScrobbleTracker,
     pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
     pub(crate) scrobble_join: Option<JoinHandle<()>>,
@@ -319,13 +317,7 @@ impl KassetteApp {
             return;
         };
         if track.is_stream() {
-            let local_cached = self
-                .resolved_youtube
-                .get(&tid)
-                .filter(|(_, _, st)| st.is_cached_local)
-                .map(|(_, _, st)| st.audio_url.clone())
-                .filter(|p| std::path::Path::new(p).is_file());
-            let Some(local_path) = local_cached else {
+            let Some(local_path) = self.yt_session.has_local_cached_audio(tid) else {
                 return;
             };
             track.path = std::path::PathBuf::from(local_path);

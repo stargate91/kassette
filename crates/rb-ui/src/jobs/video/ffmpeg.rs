@@ -1,30 +1,15 @@
+use super::{DecodedVideoFrame, VideoQueueState, push_frame_with_backpressure};
 use eframe::egui::ColorImage;
-use image::AnimationDecoder;
-use std::collections::VecDeque;
-use std::fs::File;
 use std::io::{BufReader, Read};
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-const MAX_BUFFERED_VIDEO_FRAMES: usize = 12;
 const TARGET_VIDEO_FPS: u64 = 24;
 const MAX_VIDEO_WIDTH: u32 = 2560;
 const MAX_VIDEO_HEIGHT: u32 = 1440;
-
-pub(crate) struct DecodedVideoFrame {
-    pub(crate) pts_ms: u64,
-    pub(crate) image: ColorImage,
-}
-
-#[derive(Default)]
-pub(crate) struct VideoQueueState {
-    pub(crate) frames: VecDeque<DecodedVideoFrame>,
-    pub(crate) eof: bool,
-}
 
 struct KillChildOnDrop(Child);
 
@@ -120,132 +105,7 @@ fn probe_video_dimensions(input: &str) -> Option<(usize, usize)> {
     }
 }
 
-fn push_frame_with_backpressure(
-    frame: DecodedVideoFrame,
-    queue: &Arc<Mutex<VideoQueueState>>,
-    wake: &Arc<Condvar>,
-    cancel: &Arc<AtomicBool>,
-) -> bool {
-    let mut guard = queue.lock().unwrap_or_else(|p| p.into_inner());
-    while guard.frames.len() >= MAX_BUFFERED_VIDEO_FRAMES && !cancel.load(Ordering::Relaxed) {
-        let (next_guard, _) = wake
-            .wait_timeout(guard, Duration::from_millis(25))
-            .unwrap_or_else(|p| p.into_inner());
-        guard = next_guard;
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return false;
-    }
-    guard.frames.push_back(frame);
-    true
-}
-
-fn is_animated_image_path(path: &str) -> Option<&'static str> {
-    let lower = path.trim().to_ascii_lowercase();
-    if lower.ends_with(".gif") {
-        Some("gif")
-    } else if lower.ends_with(".webp") {
-        Some("webp")
-    } else {
-        None
-    }
-}
-
-fn decode_animated_image_frames(path: &Path) -> Option<Vec<(u64, ColorImage)>> {
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => {
-            warn!("Failed opening animated image '{}': {e}", path.display());
-            return None;
-        }
-    };
-    let reader = BufReader::new(file);
-    let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
-    let frames = if ext == "gif" {
-        let dec = match image::codecs::gif::GifDecoder::new(reader) {
-            Ok(d) => d,
-            Err(e) => {
-                warn!("Failed decoding GIF '{}': {e}", path.display());
-                return None;
-            }
-        };
-        match dec.into_frames().collect_frames() {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("Failed reading GIF frames '{}': {e}", path.display());
-                return None;
-            }
-        }
-    } else if ext == "webp" {
-        let dec = match image::codecs::webp::WebPDecoder::new(reader) {
-            Ok(d) => d,
-            Err(e) => {
-                warn!("Failed decoding animated WebP '{}': {e}", path.display());
-                return None;
-            }
-        };
-        match dec.into_frames().collect_frames() {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("Failed reading WebP frames '{}': {e}", path.display());
-                return None;
-            }
-        }
-    } else {
-        return None;
-    };
-    if frames.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(frames.len().min(300));
-    for f in frames.into_iter().take(300) {
-        let (num, den) = f.delay().numer_denom_ms();
-        let delay_ms = (num as u64 / (den.max(1) as u64)).clamp(20, 2000);
-        let rgba = f.into_buffer();
-        let w = rgba.width() as usize;
-        let h = rgba.height() as usize;
-        let cimg = ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
-        out.push((delay_ms, cimg));
-    }
-    Some(out)
-}
-
-fn run_animated_image_worker(
-    path_str: String,
-    looping: bool,
-    queue: &Arc<Mutex<VideoQueueState>>,
-    wake: &Arc<Condvar>,
-    cancel: &Arc<AtomicBool>,
-) {
-    let Some(frames) = decode_animated_image_frames(Path::new(&path_str)) else {
-        return;
-    };
-    let mut pts_ms = 0_u64;
-    loop {
-        for (delay_ms, image) in &frames {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            if !push_frame_with_backpressure(
-                DecodedVideoFrame {
-                    pts_ms,
-                    image: image.clone(),
-                },
-                queue,
-                wake,
-                cancel,
-            ) {
-                return;
-            }
-            pts_ms = pts_ms.saturating_add(*delay_ms);
-        }
-        if !looping || frames.len() <= 1 {
-            break;
-        }
-    }
-}
-
-fn run_ffmpeg_video_worker(
+pub(super) fn run_ffmpeg_video_worker(
     input: String,
     start_ms: u64,
     looping: bool,
@@ -431,32 +291,3 @@ fn run_ffmpeg_video_worker(
     }
 }
 
-pub(crate) fn spawn_video_decoder(
-    input: String,
-    start_ms: u64,
-    looping: bool,
-    queue: Arc<Mutex<VideoQueueState>>,
-    wake: Arc<Condvar>,
-    cancel: Arc<AtomicBool>,
-) {
-    let q_err = Arc::clone(&queue);
-    let w_err = Arc::clone(&wake);
-    if let Err(e) = std::thread::Builder::new()
-        .name("rb-video-decode".into())
-        .spawn(move || {
-            if is_animated_image_path(&input).is_some() {
-                run_animated_image_worker(input, looping, &queue, &wake, &cancel);
-            } else {
-                run_ffmpeg_video_worker(input, start_ms, looping, &queue, &wake, &cancel);
-            }
-            let mut guard = queue.lock().unwrap_or_else(|p| p.into_inner());
-            guard.eof = true;
-            wake.notify_all();
-        })
-    {
-        tracing::error!("Failed to spawn video decoder thread: {e}");
-        let mut guard = q_err.lock().unwrap_or_else(|p| p.into_inner());
-        guard.eof = true;
-        w_err.notify_all();
-    }
-}

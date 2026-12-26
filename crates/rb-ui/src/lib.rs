@@ -11,6 +11,7 @@ mod backdrop;
 mod cassette_icon;
 mod cell_cache;
 mod color_utils;
+mod column_spec;
 mod command_palette;
 mod events;
 mod facets_state;
@@ -62,9 +63,9 @@ mod e2e_tests;
 #[cfg(test)]
 mod gherkin_e2e_tests;
 
+pub use column_spec::ColumnSpec;
 pub use i18n::Locale;
 pub use panes::PaneKind;
-pub use panes::playlist::ColumnSpec;
 pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
 

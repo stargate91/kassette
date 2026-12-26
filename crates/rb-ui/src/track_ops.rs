@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::jobs::{DbWriteMsg, ScrobbleCmd};
 use rb_core::TrackId;
-use rb_services::lastfm;
+use rb_services::scrobble;
 use rb_services::play_tracker::CompletedPlay;
 
 impl KassetteApp {
@@ -106,7 +106,7 @@ impl KassetteApp {
         if clamped == Some(5) && self.lastfm.enabled && self.lastfm.auto_love_5star {
             for &tid in &valid_ids {
                 if let Some(t) = self.get_track(tid)
-                    && let Some(meta) = lastfm::extract_scrobble_meta(t)
+                    && let Some(meta) = scrobble::extract_scrobble_meta(t)
                 {
                     crate::jobs::send_scrobble_cmd(
                         self.scrobble_tx.as_ref(),
@@ -137,7 +137,7 @@ impl KassetteApp {
         let Some(t) = self.get_track(tid) else {
             return;
         };
-        let Some(meta) = lastfm::extract_scrobble_meta(t) else {
+        let Some(meta) = scrobble::extract_scrobble_meta(t) else {
             self.log("Cannot love track on Last.fm: missing ARTIST or TITLE tag.");
             return;
         };

@@ -60,18 +60,7 @@ struct ChunkReader {
 
 impl ChunkReader {
     fn open(track: &Track) -> Result<Self, AudioError> {
-        let ext = track
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        let stream = if matches!(ext.as_deref(), Some("opus" | "mkv" | "webm"))
-            && rb_core::tools::find_existing_tool_binary("ffmpeg", None).is_some()
-        {
-            TrackPcmStream::open(&track.path, track.start_ms)?
-        } else {
-            TrackPcmStream::open_strict_native(&track.path, track.start_ms)?
-        };
+        let stream = TrackPcmStream::open_for_bit_compare(&track.path, track.start_ms)?;
         let channels = stream.channels.max(1);
         let max_frames = track.end_ms.map(|end| {
             let start = track.start_ms.unwrap_or(0);

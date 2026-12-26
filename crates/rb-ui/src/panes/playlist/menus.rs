@@ -2,7 +2,7 @@ use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::modals::PrefTab;
 use crate::panes::PendingAction;
-use super::ColumnSpec;
+use crate::column_spec::ColumnSpec;
 use eframe::egui;
 use egui::RichText;
 use rb_core::{Track, TrackId};

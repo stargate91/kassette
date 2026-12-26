@@ -1,6 +1,7 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan, spawn_ytdlp_metadata,
+    self, DbWriteMsg, spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
+    spawn_ytdlp_metadata,
 };
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
@@ -12,6 +13,73 @@ impl KassetteApp {
     pub(crate) fn merge_loaded_tracks(&mut self, tracks: Vec<Track>) {
         for t in tracks {
             self.catalog.upsert_track(t, false);
+        }
+    }
+
+    pub(crate) fn remove_library_root(&mut self, root: PathBuf) {
+        self.catalog.roots.retain(|r| r != &root);
+        self.catalog.demote_outside_roots();
+        let dispatched = self.db_writer.as_ref().is_some_and(|w| {
+            w.send(DbWriteMsg::RemoveLibraryRoot {
+                root: root.clone(),
+                remaining_roots: self.catalog.roots.clone(),
+            })
+        });
+        if !dispatched {
+            if let Err(e) = self.db.remove_root(&root) {
+                warn!("Failed to remove root {}: {e}", root.display());
+                self.log(format!("DB error removing root {}: {e}", root.display()));
+            }
+            if let Err(e) = self.db.demote_tracks_outside_roots(&self.catalog.roots) {
+                warn!("Failed to update library membership after root removal: {e}");
+                self.log(format!(
+                    "DB error updating library membership after root removal: {e}"
+                ));
+            }
+        }
+        self.catalog.rebuild_track_index();
+        self.invalidate_all_library_views();
+        self.refresh_autoplaylists();
+        self.rebuild_visible_rows();
+    }
+
+    pub(crate) fn identify_unlinked_library_tracks(&mut self) {
+        let linked = match self.db.load_linked_track_ids() {
+            Ok(ids) => ids,
+            Err(e) => {
+                error!("Failed loading linked track IDs before AcoustID run: {e}");
+                self.log(format!("AcoustID failed reading DB links: {e}"));
+                return;
+            }
+        };
+        let targets: Vec<Track> = self
+            .catalog
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.in_library
+                    && t.id.0 > 0
+                    && t.subsong_index.is_none()
+                    && !t.is_stream()
+                    && !linked.contains(&t.id)
+            })
+            .map(|t| (**t).clone())
+            .collect();
+        if targets.is_empty() {
+            self.log("All library tracks are already entity-linked.");
+        } else if let Some(writer) = self.db_writer.clone() {
+            self.active_bg_jobs += 1;
+            self.log(format!(
+                "Identifying {} unlinked library track(s) via Chromaprint / AcoustID...",
+                targets.len()
+            ));
+            jobs::spawn_acoustid_identify(
+                self.db_path.clone(),
+                writer,
+                self.acoustid.clone(),
+                targets,
+                self.bg_tx.clone(),
+            );
         }
     }
 

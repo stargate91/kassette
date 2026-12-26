@@ -5,8 +5,8 @@ use crate::facets_state::default_facet_patterns;
 use crate::i18n::Locale;
 use crate::library_tree::LibraryViewMode;
 use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
+use crate::column_spec::ColumnSpec;
 use crate::panes::{PaneKind, default_layout_tree};
-use crate::panes::playlist::ColumnSpec;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use crate::text_tools::{
     RunServiceEntry, TextToolPreset, default_run_services, default_text_tool_presets,

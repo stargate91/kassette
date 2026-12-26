@@ -3,7 +3,7 @@ use crate::artwork_cache::ArtworkCache;
 use crate::backdrop::BackdropState;
 use crate::facets_state::FacetState;
 use crate::jobs::{
-    DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd, send_lb_cmd, send_scrobble_cmd,
+    DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd,
     spawn_artist_image_workers, spawn_artwork_workers, spawn_db_writer, spawn_discord_worker,
     spawn_listenbrainz_worker, spawn_scrobble_worker,
 };
@@ -15,7 +15,7 @@ use crate::media_keys::OsMediaControls;
 use crate::mini_deck::MiniDeckState;
 use crate::modals::ModalState;
 use crate::panes::lyrics::LyricsState;
-use crate::panes::playlist::compile_columns;
+use crate::column_spec::compile_columns;
 use crate::panes::radio::RadioState;
 use crate::playback::PlaybackController;
 use crate::playlist_state::PlaylistWorkspace;
@@ -36,18 +36,7 @@ use tracing::{error, warn};
 
 impl Drop for KassetteApp {
     fn drop(&mut self) {
-        if let Some(item) = self.scrobble_tracker.on_stop_or_clear(&self.lastfm) {
-            send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
-        }
-        if let Some(item) = self
-            .lb_tracker
-            .on_stop_or_clear_enabled(self.listenbrainz.enabled)
-        {
-            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
-        }
-        if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
-            self.record_completed_play(done);
-        }
+        self.finalize_active_play_session();
         if let Some(ref tx) = self.scrobble_tx {
             let _ = tx.send(ScrobbleCmd::Shutdown);
         }

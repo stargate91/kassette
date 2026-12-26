@@ -1,20 +1,11 @@
 use crate::db::{decode_db_path, encode_db_path, upsert_track_tx};
-use crate::metadata::{is_audio_file, read_track_metadata};
-use crate::{LibraryDb, LibraryError, ScanStats, cue};
-use rayon::prelude::*;
+use crate::scanner_probe::{ScanItem, discover_scan_inputs, probe_audio_files_and_cues};
+use crate::{LibraryDb, LibraryError, ScanStats};
 use rb_core::{AudioProperties, Track, TrackId};
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, UNIX_EPOCH};
 use tracing::{info, warn};
-
-enum ScanItem {
-    Skipped(Option<(String, i64, TrackId)>),
-    Parsed(Result<Track, String>),
-}
 
 /// Prepared scan batch computed on a read snapshot + parallel worker pool prior to DB commit.
 pub struct PreparedScan {
@@ -79,63 +70,11 @@ impl LibraryDb {
         self.prepare_scan_with_progress(paths, true, true, false, on_progress)
     }
 
-    fn prepare_scan_with_progress(
+    fn load_existing_track_mtimes(
         &self,
-        roots: &[PathBuf],
+        audio_files: &[PathBuf],
         in_library: bool,
-        collect_ids: bool,
-        reconcile_missing: bool,
-        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
-    ) -> Result<PreparedScan, LibraryError> {
-        let mut audio_files = Vec::new();
-        let mut cue_files = Vec::new();
-        let mut reconcile_live_roots = Vec::new();
-        let mut last_discover_emit = Instant::now() - Duration::from_secs(1);
-
-        for root in roots {
-            if reconcile_missing && root.is_dir() && std::fs::read_dir(root).is_ok() {
-                reconcile_live_roots.push(root.clone());
-            }
-            on_progress(audio_files.len(), 0, root);
-            collect_files_with_progress(
-                root,
-                &mut audio_files,
-                &mut cue_files,
-                &mut |count, cur_path| {
-                    if last_discover_emit.elapsed() >= Duration::from_millis(60) {
-                        last_discover_emit = Instant::now();
-                        on_progress(count, 0, cur_path);
-                    }
-                },
-            );
-        }
-
-        let mut stats = ScanStats {
-            files_seen: audio_files.len(),
-            ..Default::default()
-        };
-
-        // Parse CUE sheets first so we know which companion audio files are CUE-backed (avoiding duplicate album entries).
-        let mut all_cue_tracks: Vec<Track> = Vec::new();
-        let mut cue_backed_paths: HashSet<PathBuf> = HashSet::new();
-        for cue_path in &cue_files {
-            match cue::parse_cue_file(cue_path) {
-                Ok(cue_tracks) => {
-                    for ct in cue_tracks {
-                        if ct.path.is_file() {
-                            cue_backed_paths.insert(ct.path.clone());
-                            all_cue_tracks.push(ct);
-                        }
-                    }
-                }
-                Err(e) => {
-                    warn!("Failed to parse CUE sheet '{}': {e}", cue_path.display());
-                    stats.errors += 1;
-                }
-            }
-        }
-
-        // Load existing (path, subsong=0) -> (id, file_size, modified_unix) to skip unchanged files.
+    ) -> Result<HashMap<String, (i64, u64, i64)>, LibraryError> {
         // When scanning library roots (`in_library == true`), only skip entries already marked `in_library = 1`
         // so previously ad-hoc playlist tracks under a newly added root get promoted cleanly.
         let mut existing: HashMap<String, (i64, u64, i64)> = HashMap::new();
@@ -146,7 +85,7 @@ impl LibraryDb {
                 "SELECT id, file_size, modified_unix FROM tracks WHERE path = ?1 AND subsong_index = 0"
             };
             let mut stmt = self.conn.prepare_cached(sql)?;
-            for p in &audio_files {
+            for p in audio_files {
                 let db_key = encode_db_path(self.portable_root.as_deref(), p);
                 let raw_key = p.to_string_lossy();
                 let mut rows = stmt.query_map(params![db_key.as_str()], |row| {
@@ -182,95 +121,43 @@ impl LibraryDb {
                 existing.insert(decoded.to_string_lossy().into_owned(), (id, sz, mtime));
             }
         }
+        Ok(existing)
+    }
 
-        let total_files = audio_files.len();
-        let scanned_done = AtomicUsize::new(0);
-        let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
-        let emit_progress = |done: usize, p: &Path| {
-            if done == total_files
-                || last_emit
-                    .try_lock()
-                    .ok()
-                    .is_some_and(|mut t| {
-                        if t.elapsed() >= Duration::from_millis(60) {
-                            *t = Instant::now();
-                            true
-                        } else {
-                            false
-                        }
-                    })
-            {
-                on_progress(done, total_files, p);
-            }
+    fn prepare_scan_with_progress(
+        &self,
+        roots: &[PathBuf],
+        in_library: bool,
+        collect_ids: bool,
+        reconcile_missing: bool,
+        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
+    ) -> Result<PreparedScan, LibraryError> {
+        let discovered = discover_scan_inputs(roots, reconcile_missing, on_progress);
+        let mut stats = ScanStats {
+            files_seen: discovered.audio_files.len(),
+            errors: discovered.cue_errors,
+            ..Default::default()
         };
 
-        let scan_items: Vec<ScanItem> = audio_files
-            .par_iter()
-            .map(|p| {
-                let item = if cue_backed_paths.contains(p) {
-                    ScanItem::Skipped(None)
-                } else {
-                    let key = p.to_string_lossy();
-                    let mut skipped_existing = None;
-                    if let Ok(meta) = std::fs::metadata(p) {
-                        let sz = meta.len();
-                        let mtime = meta
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-                        if let Some(&(existing_id, ex_sz, ex_mtime)) = existing.get(key.as_ref())
-                            && (ex_sz, ex_mtime) == (sz, mtime)
-                        {
-                            skipped_existing = Some(ScanItem::Skipped(
-                                collect_ids.then(|| (key.into_owned(), 0, TrackId(existing_id))),
-                            ));
-                        }
-                    }
-                    match skipped_existing {
-                        Some(s) => s,
-                        None => ScanItem::Parsed(
-                            read_track_metadata(p).map_err(|e| format!("{}: {e}", p.display())),
-                        ),
-                    }
-                };
-                let done = scanned_done.fetch_add(1, Ordering::Relaxed) + 1;
-                emit_progress(done, p);
-                item
-            })
-            .collect();
+        let existing = self.load_existing_track_mtimes(&discovered.audio_files, in_library)?;
+        let (scan_items, cue_audio_props, cue_prop_errors) = probe_audio_files_and_cues(
+            &discovered.audio_files,
+            &discovered.cue_backed_paths,
+            &existing,
+            collect_ids,
+            on_progress,
+        );
+        stats.errors += cue_prop_errors;
 
-        let cue_audio_results: Vec<(PathBuf, Result<AudioProperties, String>)> = cue_backed_paths
-            .par_iter()
-            .map(|p| {
-                let res = read_track_metadata(p)
-                    .map(|t| t.audio)
-                    .map_err(|e| format!("{e}"));
-                (p.clone(), res)
-            })
-            .collect();
-        let mut cue_audio_props: HashMap<PathBuf, AudioProperties> =
-            HashMap::with_capacity(cue_audio_results.len());
-        for (path, res) in cue_audio_results {
-            match res {
-                Ok(audio) => {
-                    cue_audio_props.insert(path, audio);
-                }
-                Err(e) => {
-                    warn!("Failed to read CUE audio properties '{}': {e}", path.display());
-                    stats.errors += 1;
-                }
-            }
-        }
-
-        let (seen_audio_keys, seen_cue_keys) = if !reconcile_live_roots.is_empty() {
-            let audio_keys: HashSet<String> = audio_files
+        let (seen_audio_keys, seen_cue_keys) = if !discovered.reconcile_live_roots.is_empty() {
+            let audio_keys: HashSet<String> = discovered
+                .audio_files
                 .iter()
-                .filter(|p| !cue_backed_paths.contains(*p))
+                .filter(|p| !discovered.cue_backed_paths.contains(*p))
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect();
-            let cue_keys: HashSet<(String, i64)> = all_cue_tracks
+            let cue_keys: HashSet<(String, i64)> = discovered
+                .all_cue_tracks
                 .iter()
                 .map(|ct| {
                     (
@@ -287,12 +174,12 @@ impl LibraryDb {
         Ok(PreparedScan {
             stats,
             scan_items,
-            cue_backed_paths,
-            all_cue_tracks,
+            cue_backed_paths: discovered.cue_backed_paths,
+            all_cue_tracks: discovered.all_cue_tracks,
             cue_audio_props,
             in_library,
             collect_ids,
-            reconcile_live_roots,
+            reconcile_live_roots: discovered.reconcile_live_roots,
             seen_audio_keys,
             seen_cue_keys,
         })
@@ -440,62 +327,5 @@ impl LibraryDb {
     ) -> Result<Vec<TrackId>, LibraryError> {
         let prepared = self.prepare_scan_library_paths_collecting_ids(paths)?;
         self.commit_prepared_scan(prepared).map(|(_, ids)| ids)
-    }
-}
-
-fn collect_files_with_progress(
-    dir: &Path,
-    audio: &mut Vec<PathBuf>,
-    cues: &mut Vec<PathBuf>,
-    on_found: &mut dyn FnMut(usize, &Path),
-) {
-    if dir.is_file() {
-        if dir
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-        {
-            cues.push(dir.to_path_buf());
-        } else if is_audio_file(dir) {
-            audio.push(dir.to_path_buf());
-            on_found(audio.len(), dir);
-        }
-        return;
-    }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            warn!("Failed to read directory {}: {e}", dir.display());
-            return;
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!("Failed reading directory entry in {}: {e}", dir.display());
-                continue;
-            }
-        };
-        let path = entry.path();
-        let is_dir = match entry.file_type() {
-            Ok(ft) => ft.is_dir(),
-            Err(e) => {
-                warn!("Failed checking file type for {}: {e}", path.display());
-                path.is_dir()
-            }
-        };
-        if is_dir {
-            collect_files_with_progress(&path, audio, cues, on_found);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-        {
-            cues.push(path);
-        } else if is_audio_file(&path) {
-            audio.push(path.clone());
-            on_found(audio.len(), &path);
-        }
     }
 }

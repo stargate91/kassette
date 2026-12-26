@@ -129,7 +129,7 @@ impl KassetteApp {
         }
     }
 
-    pub(crate) fn stop_playback(&mut self) {
+    pub(crate) fn finalize_active_play_session(&mut self) {
         if let Some(item) = self.scrobble_tracker.on_stop_or_clear(&self.lastfm) {
             send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
         }
@@ -139,10 +139,14 @@ impl KassetteApp {
         {
             send_lb_cmd(self.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
         }
-        self.sync_discord_presence(PlaybackState::Stopped, 0, true);
         if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
             self.record_completed_play(done);
         }
+    }
+
+    pub(crate) fn stop_playback(&mut self) {
+        self.finalize_active_play_session();
+        self.sync_discord_presence(PlaybackState::Stopped, 0, true);
         self.yt_session.clear_pending_play();
         self.mpv.stop();
         self.video_player.stop();
@@ -682,16 +686,6 @@ impl KassetteApp {
             idx = (idx + 1) % len;
         }
         self.play_visible_row(idx);
-    }
-
-    pub(crate) fn set_always_on_top(&mut self, ctx: &eframe::egui::Context, on_top: bool) {
-        self.always_on_top = on_top;
-        let effective = on_top || self.mini_deck.active;
-        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::WindowLevel(if effective {
-            eframe::egui::WindowLevel::AlwaysOnTop
-        } else {
-            eframe::egui::WindowLevel::Normal
-        }));
     }
 }
 

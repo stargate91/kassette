@@ -9,7 +9,7 @@ pub(crate) use crate::playlist_view::{
     compute_display_row_offsets, push_undo_snapshot_to, reorder_tab_with_active,
 };
 use crate::cell_cache::TrackedSelection;
-use crate::panes::playlist::ColumnSpec;
+use crate::column_spec::ColumnSpec;
 use eframe::egui;
 use rayon::prelude::*;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
@@ -839,7 +839,7 @@ mod tests {
         let catalog = LibraryCatalog::new(tracks, vec![PathBuf::from("/music")]);
         let facets = FacetState::new(default_facet_patterns());
         let cols = ColumnSpec::defaults();
-        let compiled = crate::panes::playlist::compile_columns(&cols);
+        let compiled = crate::column_spec::compile_columns(&cols);
 
         let pl = Playlist {
             id: PlaylistId(1),

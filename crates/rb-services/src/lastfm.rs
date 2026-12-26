@@ -1,6 +1,6 @@
 pub use crate::md5::md5_hex;
 use crate::http::build_http_agent;
-use rb_core::{TagMap, Track};
+use crate::scrobble::{ScrobblePayload, glob_match};
 use rb_library::PendingScrobble;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -103,66 +103,11 @@ impl LastfmConfig {
     }
 }
 
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0_usize, 0_usize);
-    let (mut star_pi, mut star_ti) = (None::<usize>, 0_usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastfmCredentials {
     pub api_key: String,
     pub api_secret: String,
     pub session_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScrobblePayload {
-    pub artist: String,
-    pub track: String,
-    pub album: Option<String>,
-    pub track_number: Option<u32>,
-    pub duration_secs: Option<u32>,
-    pub mbid: Option<String>,
-}
-
-impl ScrobblePayload {
-    pub fn into_pending(self, timestamp_unix: i64) -> PendingScrobble {
-        PendingScrobble {
-            id: 0,
-            artist: self.artist,
-            track: self.track,
-            album: self.album,
-            track_number: self.track_number,
-            duration_secs: self.duration_secs,
-            mbid: self.mbid,
-            timestamp_unix,
-            attempts: 0,
-            last_error: None,
-            last_attempt_unix: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,65 +136,6 @@ pub struct BatchScrobbleReport {
     pub accepted_ids: Vec<i64>,
     pub accepted_labels: Vec<String>,
     pub ignored_ids: Vec<i64>,
-}
-
-/// Extracts strictly the **first** `ARTIST` value (never falls back to `ALBUM ARTIST`,
-/// never joins multiple artists, and preserves commas within a single artist name).
-pub fn extract_primary_artist(track: &Track) -> Option<String> {
-    for raw in track.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value_iter(raw) {
-            if !part.is_empty() {
-                return Some(part.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Builds Last.fm metadata for a track. Never emits or falls back to `ALBUM ARTIST`.
-pub fn extract_scrobble_meta(track: &Track) -> Option<ScrobblePayload> {
-    let artist = extract_primary_artist(track)?;
-    let title = track
-        .tags
-        .get_first("TITLE")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_string();
-
-    let album = if track.is_stream() {
-        None
-    } else {
-        track
-            .tags
-            .get_first("ALBUM")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-
-    let track_number = track.tags.get_first("TRACKNUMBER").and_then(|raw| {
-        let head = raw.split('/').next().unwrap_or(raw).trim();
-        head.parse::<u32>().ok().filter(|&n| n > 0)
-    });
-
-    let dur_ms = track.effective_duration_ms();
-    let duration_secs = (dur_ms >= 1000).then_some((dur_ms / 1000) as u32);
-
-    let mbid = track
-        .tags
-        .get_first("MUSICBRAINZ_TRACKID")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    Some(ScrobblePayload {
-        artist,
-        track: title,
-        album,
-        track_number,
-        duration_secs,
-        mbid,
-    })
 }
 
 pub fn sign_params(params: &BTreeMap<String, String>, secret: &str) -> String {
@@ -546,31 +432,6 @@ pub fn set_track_love(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rb_core::{AudioProperties, ReplayGainInfo, TrackId};
-    use std::path::PathBuf;
-
-    fn make_track() -> Track {
-        Track {
-            id: TrackId(1),
-            path: PathBuf::from("/music/01.flac"),
-            subsong_index: None,
-            start_ms: None,
-            end_ms: None,
-            file_size: 1000,
-            modified_unix_secs: 0,
-            added_unix_secs: 0,
-            last_played_unix_secs: None,
-            audio: AudioProperties {
-                duration_ms: 215_000,
-                ..Default::default()
-            },
-            replay_gain: ReplayGainInfo::default(),
-            tags: TagMap::new(),
-            rating: None,
-            play_count: 0,
-            in_library: true,
-        }
-    }
 
     #[test]
     fn sign_params_sorts_keys_skips_format_and_appends_secret() {
@@ -581,37 +442,6 @@ mod tests {
         p.insert("format".into(), "json".into());
         let expected = md5_hex(b"api_keyKEY123methodauth.getSessiontokenTOKSECRET");
         assert_eq!(sign_params(&p, "SECRET"), expected);
-    }
-
-    #[test]
-    fn extract_scrobble_meta_uses_only_first_artist_and_never_album_artist() {
-        let mut t = make_track();
-        t.tags.set_multi("ARTIST", "Four Tet; Burial; Thom Yorke");
-        t.tags.set_single("ALBUM ARTIST", "Various Artists");
-        t.tags.set_single("ALBUM", "Compilation Vol. 1");
-        t.tags.set_single("TITLE", "Nova");
-        t.tags.set_single("TRACKNUMBER", "02/10");
-
-        let meta = extract_scrobble_meta(&t).expect("valid scrobble meta");
-        assert_eq!(meta.artist, "Four Tet");
-        assert_eq!(meta.track, "Nova");
-        assert_eq!(meta.album.as_deref(), Some("Compilation Vol. 1"));
-        assert_eq!(meta.track_number, Some(2));
-        assert_eq!(meta.duration_secs, Some(215));
-
-        // Comma inside a single artist name must not be split
-        let mut t_comma = make_track();
-        t_comma.tags.add("ARTIST", "Tyler, The Creator");
-        t_comma.tags.add("ARTIST", "Kali Uchis");
-        t_comma.tags.set_single("TITLE", "See You Again");
-        let meta_comma = extract_scrobble_meta(&t_comma).unwrap();
-        assert_eq!(meta_comma.artist, "Tyler, The Creator");
-
-        // Missing ARTIST must NOT fall back to ALBUM ARTIST
-        let mut t_no_artist = make_track();
-        t_no_artist.tags.set_single("ALBUM ARTIST", "Album Artist Should Not Be Sent");
-        t_no_artist.tags.set_single("TITLE", "Orphan Track");
-        assert!(extract_scrobble_meta(&t_no_artist).is_none());
     }
 
     #[test]

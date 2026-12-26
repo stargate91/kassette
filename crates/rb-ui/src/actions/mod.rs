@@ -1,5 +1,6 @@
 mod file_dialogs;
 mod library;
+pub(crate) mod modals;
 mod playlist;
 mod prefs;
 mod queue;

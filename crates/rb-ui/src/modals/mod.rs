@@ -1,4 +1,5 @@
 pub mod about;
+pub mod abx;
 pub mod artwork_fullscreen;
 pub mod bit_compare;
 pub mod converter;
@@ -9,6 +10,7 @@ pub mod file_ops;
 mod lastfm_popover;
 pub mod masstagger;
 pub mod musicbrainz;
+pub mod open_location;
 pub mod playlist_dialogs;
 pub mod prefs;
 pub mod properties;
@@ -19,6 +21,7 @@ pub mod text_tools;
 pub mod verify_report;
 
 pub(crate) use about::show_about_window;
+pub(crate) use abx::show_abx_window;
 pub use bit_compare::{BitCompareDialog, show_bit_compare_dialog};
 pub use converter::{ConverterDialog, show_converter_dialog};
 pub(crate) use discogs::{DiscogsDialog, DiscogsDialogAction, show_discogs_dialog};
@@ -31,9 +34,10 @@ pub use verify_report::{VerifyReportDialog, show_verify_report_dialog};
 pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
 pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
+pub use open_location::{OpenLocationAction, OpenLocationDialog, show_open_location_dialog};
 pub use playlist_dialogs::{
-    AutoplaylistDialog, OpenLocationAction, OpenLocationDialog, RenamePlaylistDialog,
-    show_autoplaylist_dialog, show_open_location_dialog, show_rename_playlist_dialog,
+    AutoplaylistDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
+    show_rename_playlist_dialog,
 };
 pub use prefs::{PrefTab, PreferencesState};
 pub(crate) use prefs::show_preferences_window;

@@ -1,5 +1,6 @@
-use super::spectrogram::{TranscodeAssessment, TranscodeVerdict, compute_spectrogram};
-use crate::decoder::{TrackPcmStream, verify_symphonia_file};
+use super::spectrogram::compute_spectrogram;
+use super::transcode::{TranscodeAssessment, TranscodeVerdict};
+use crate::decoder::{TrackPcmStream, prefers_ffmpeg_container, verify_symphonia_file};
 use rayon::prelude::*;
 use rb_core::{Track, TrackId};
 use std::collections::HashMap;
@@ -122,9 +123,7 @@ fn verify_file_path(path: &std::path::Path) -> FileVerifyProbe {
             }
         }
         Err(sym_err) => {
-            if matches!(ext.as_deref(), Some("opus" | "mkv" | "webm"))
-                && rb_core::tools::find_existing_tool_binary("ffmpeg", None).is_some()
-            {
+            if prefers_ffmpeg_container(path) {
                 return verify_via_pcm_stream(path);
             }
             FileVerifyProbe {

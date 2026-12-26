@@ -1,18 +1,19 @@
+mod artwork_tab;
 mod tabs;
 
 use crate::KassetteApp;
 use crate::artwork_cache::CoverSelectionState;
-use crate::file_dialogs::{spawn_export_cover, spawn_pick_cover_embed};
 use crate::i18n::{t, tf};
 use crate::jobs::spawn_load_properties_artwork;
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
 use crate::theme::ThemeTokens;
+use artwork_tab::draw_artwork_tab;
 use eframe::egui;
 use egui::{CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, TrackId};
 use rb_library::cover_art::PictureSlot;
-use tabs::{draw_artwork_tab, draw_details_tab, draw_metadata_tab, draw_replaygain_tab};
+use tabs::{draw_details_tab, draw_metadata_tab, draw_replaygain_tab};
 
 #[derive(Clone, Default)]
 pub(crate) enum SlotUiStatus {
@@ -442,18 +443,15 @@ fn draw_properties_contents(
                 .iter()
                 .filter_map(|&tid| app.get_track(tid).cloned())
                 .collect();
-            spawn_pick_cover_embed(tracks, PictureSlot::FrontCover, app.bg_tx.clone());
+            action.tools.pick_embed_cover = Some((tracks, PictureSlot::FrontCover));
             ui.close();
         }
         if matches!(summary.cover_state, CoverSelectionState::Single(Some(_)))
             && let Some(first_track) = app.get_track(first_track_id)
             && ui.button(t("modals.properties.export_cover")).clicked()
         {
-            spawn_export_cover(
-                first_track.path.clone(),
-                PictureSlot::FrontCover,
-                app.bg_tx.clone(),
-            );
+            action.tools.export_cover =
+                Some((first_track.path.clone(), PictureSlot::FrontCover));
             ui.close();
         }
         if any_youtube && ui.button(t("modals.properties.keep_clip")).clicked() {
@@ -873,13 +871,12 @@ mod tests {
                             PropertiesTab::ReplayGain | PropertiesTab::Artwork => {
                                 if tab == PropertiesTab::Artwork {
                                     let art_state = PropertiesArtworkState::default();
-                                    tabs::draw_artwork_slots(
+                                    artwork_tab::draw_artwork_slots(
                                         &mut child,
                                         &art_state,
                                         &track.path,
                                         std::slice::from_ref(&track),
                                         false,
-                                        None,
                                         &tokens,
                                         &mut action,
                                     );

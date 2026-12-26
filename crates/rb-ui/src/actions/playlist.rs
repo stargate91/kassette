@@ -1,5 +1,5 @@
 use crate::KassetteApp;
-use crate::panes::playlist::{ColumnSpec, compile_columns};
+use crate::column_spec::{ColumnSpec, compile_columns};
 use crate::playlist_state::PlaylistSortField;
 use eframe::egui;
 use std::path::PathBuf;

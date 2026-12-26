@@ -3,12 +3,11 @@ use super::{BgJobMsg, DbWriter};
 use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 use rb_library::{LibraryDb, PendingScrobble};
 use rb_services::discord_rpc::{DiscordActivity, DiscordIpcClient, DiscordRpcConfig};
-use rb_services::lastfm::ScrobblePayload;
 use rb_services::listenbrainz::{
     ListenBrainzConfig, ListenBrainzError, submit_listens_batch, submit_playing_now,
     validate_token,
 };
-use rb_services::scrobble::{ScrobbleTransition, backoff_secs, now_unix_secs};
+use rb_services::scrobble::{ScrobblePayload, ScrobbleTransition, backoff_secs, now_unix_secs};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};

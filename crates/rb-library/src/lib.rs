@@ -6,6 +6,7 @@ pub mod file_ops;
 pub mod m3u;
 pub mod metadata;
 pub mod scanner;
+mod scanner_probe;
 pub mod watcher;
 
 pub use db::{

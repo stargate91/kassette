@@ -3,17 +3,17 @@ use crate::file_dialogs::{
     FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder,
 };
 use crate::i18n::{set_active_locale, t};
-use crate::jobs::{self, DbWriteMsg, DiscordCmd, LbCmd, send_discord_cmd, send_lb_cmd};
+use crate::jobs::{self, DiscordCmd, LbCmd, send_discord_cmd, send_lb_cmd};
 use crate::modals::prefs::{
     LastfmPrefActions, LibraryPrefActions, PrefActions, PresencePrefActions, ToolsPrefActions,
     UiPrefActions, YtdlpPrefActions,
 };
+use crate::column_spec::compile_columns;
 use crate::modals::show_preferences_window;
-use crate::panes::playlist::{compile_columns, sync_playlist_table_state};
+use crate::panes::playlist::sync_playlist_table_state;
 use crate::theme::{ThemeTokens, apply_theme};
 use eframe::egui;
 use std::path::PathBuf;
-use tracing::warn;
 
 pub(crate) fn process_preferences_window(
     app: &mut KassetteApp,
@@ -184,30 +184,7 @@ fn apply_library_pref_actions(app: &mut KassetteApp, actions: LibraryPrefActions
         spawn_pick_folder(FileDialogTarget::AddLibraryRoot, app.bg_tx.clone());
     }
     if let Some(r) = actions.remove_root {
-        app.catalog.roots.retain(|root| root != &r);
-        app.catalog.demote_outside_roots();
-        let dispatched = app.db_writer.as_ref().is_some_and(|w| {
-            w.send(DbWriteMsg::RemoveLibraryRoot {
-                root: r.clone(),
-                remaining_roots: app.catalog.roots.clone(),
-            })
-        });
-        if !dispatched {
-            if let Err(e) = app.db.remove_root(&r) {
-                warn!("Failed to remove root {}: {e}", r.display());
-                app.log(format!("DB error removing root {}: {e}", r.display()));
-            }
-            if let Err(e) = app.db.demote_tracks_outside_roots(&app.catalog.roots) {
-                warn!("Failed to update library membership after root removal: {e}");
-                app.log(format!(
-                    "DB error updating library membership after root removal: {e}"
-                ));
-            }
-        }
-        app.catalog.rebuild_track_index();
-        app.invalidate_all_library_views();
-        app.refresh_autoplaylists();
-        app.rebuild_visible_rows();
+        app.remove_library_root(r);
     }
     if actions.rescan_now {
         app.trigger_rescan(Vec::new());
@@ -216,43 +193,7 @@ fn apply_library_pref_actions(app: &mut KassetteApp, actions: LibraryPrefActions
         spawn_pick_executable(FileDialogTarget::PickFpcalcBinary, app);
     }
     if actions.identify_unlinked_library {
-        let linked = match app.db.load_linked_track_ids() {
-            Ok(ids) => ids,
-            Err(e) => {
-                tracing::error!("Failed loading linked track IDs before AcoustID run: {e}");
-                app.log(format!("AcoustID failed reading DB links: {e}"));
-                return;
-            }
-        };
-        let targets: Vec<rb_core::Track> = app
-            .catalog
-            .tracks
-            .iter()
-            .filter(|t| {
-                t.in_library
-                    && t.id.0 > 0
-                    && t.subsong_index.is_none()
-                    && !t.is_stream()
-                    && !linked.contains(&t.id)
-            })
-            .map(|t| (**t).clone())
-            .collect();
-        if targets.is_empty() {
-            app.log("All library tracks are already entity-linked.");
-        } else if let Some(writer) = app.db_writer.clone() {
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Identifying {} unlinked library track(s) via Chromaprint / AcoustID...",
-                targets.len()
-            ));
-            jobs::spawn_acoustid_identify(
-                app.db_path.clone(),
-                writer,
-                app.acoustid.clone(),
-                targets,
-                app.bg_tx.clone(),
-            );
-        }
+        app.identify_unlinked_library_tracks();
     }
 }
 

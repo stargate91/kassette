@@ -1,3 +1,6 @@
+use crate::color_utils::{
+    SpectrogramPalette, rasterize_palette_scale_rgba, rasterize_spectrogram_rgba,
+};
 use crate::file_dialogs::spawn_save_spectrogram_png;
 use crate::i18n::{t, tf};
 use crate::jobs::BgJobMsg;
@@ -7,100 +10,6 @@ use eframe::egui;
 use egui::{Color32, ColorImage, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use rb_audio::{SpectrogramData, TranscodeVerdict};
 use rb_core::format_duration_ms;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SpectrogramPalette {
-    #[default]
-    SpekClassic,
-    Inferno,
-    Viridis,
-    Kassette,
-}
-
-impl SpectrogramPalette {
-    const ALL: [Self; 4] = [Self::SpekClassic, Self::Inferno, Self::Viridis, Self::Kassette];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::SpekClassic => "Spek",
-            Self::Inferno => "Inferno",
-            Self::Viridis => "Viridis",
-            Self::Kassette => "Kassette",
-        }
-    }
-
-    pub(crate) fn map_norm(self, t: f32, accent: Color32) -> Color32 {
-        let stops: &[(f32, [u8; 3])] = match self {
-            Self::SpekClassic => &[
-                (0.00, [4, 4, 12]),
-                (0.20, [26, 20, 96]),
-                (0.42, [120, 22, 130]),
-                (0.64, [215, 68, 32]),
-                (0.84, [248, 198, 42]),
-                (1.00, [255, 255, 255]),
-            ],
-            Self::Inferno => &[
-                (0.00, [0, 0, 4]),
-                (0.25, [87, 16, 110]),
-                (0.50, [187, 55, 84]),
-                (0.75, [249, 142, 9]),
-                (1.00, [252, 255, 164]),
-            ],
-            Self::Viridis => &[
-                (0.00, [68, 1, 84]),
-                (0.25, [59, 82, 139]),
-                (0.50, [33, 145, 140]),
-                (0.75, [94, 201, 98]),
-                (1.00, [253, 231, 37]),
-            ],
-            Self::Kassette => {
-                let mid = [
-                    accent.r().saturating_add(25),
-                    accent.g().saturating_add(25),
-                    accent.b().saturating_add(25),
-                ];
-                let dim = [
-                    (accent.r() / 3).max(8),
-                    (accent.g() / 3).max(8),
-                    (accent.b() / 3).max(16),
-                ];
-                let hi = [
-                    accent.r().saturating_add(160),
-                    accent.g().saturating_add(160),
-                    accent.b().saturating_add(160),
-                ];
-                return interpolate_stops(
-                    t,
-                    &[
-                        (0.00, [6, 8, 12]),
-                        (0.25, dim),
-                        (0.55, [accent.r(), accent.g(), accent.b()]),
-                        (0.82, mid),
-                        (1.00, hi),
-                    ],
-                );
-            }
-        };
-        interpolate_stops(t, stops)
-    }
-}
-
-fn interpolate_stops(t: f32, stops: &[(f32, [u8; 3])]) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    for w in stops.windows(2) {
-        let (t0, c0) = w[0];
-        let (t1, c1) = w[1];
-        if t <= t1 {
-            let f = ((t - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
-            let r = (c0[0] as f32 + (c1[0] as f32 - c0[0] as f32) * f).round() as u8;
-            let g = (c0[1] as f32 + (c1[1] as f32 - c0[1] as f32) * f).round() as u8;
-            let b = (c0[2] as f32 + (c1[2] as f32 - c0[2] as f32) * f).round() as u8;
-            return Color32::from_rgb(r, g, b);
-        }
-    }
-    let last = stops.last().map(|s| s.1).unwrap_or([255, 255, 255]);
-    Color32::from_rgb(last[0], last[1], last[2])
-}
 
 pub struct SpectrogramDialog {
     pub open: bool,
@@ -154,25 +63,16 @@ impl SpectrogramDialog {
 
         let w = data.width;
         let h = data.height;
-        let inv_span = 1.0 / (data.db_ceil - data.db_floor).max(1.0);
-        self.rgba_cache.resize(w * h * 4, 255);
-
-        // Invert Y so Nyquist (row = h - 1) is painted at the top of the image.
-        for img_y in 0..h {
-            let src_row = h - 1 - img_y;
-            let src_off = src_row * w;
-            let dst_off = img_y * w * 4;
-            for col in 0..w {
-                let db = data.bins_db[src_off + col];
-                let norm = ((db - data.db_floor) * inv_span).clamp(0.0, 1.0);
-                let c = self.palette.map_norm(norm, accent);
-                let p = dst_off + col * 4;
-                self.rgba_cache[p] = c.r();
-                self.rgba_cache[p + 1] = c.g();
-                self.rgba_cache[p + 2] = c.b();
-                self.rgba_cache[p + 3] = 255;
-            }
-        }
+        rasterize_spectrogram_rgba(
+            &data.bins_db,
+            w,
+            h,
+            data.db_floor,
+            data.db_ceil,
+            self.palette,
+            accent,
+            &mut self.rgba_cache,
+        );
 
         let img = ColorImage::from_rgba_unmultiplied([w, h], &self.rgba_cache);
         self.texture = Some(ctx.load_texture(
@@ -182,12 +82,7 @@ impl SpectrogramDialog {
         ));
 
         let scale_h = 256_usize;
-        let mut scale_rgba = Vec::with_capacity(scale_h * 4);
-        for y in 0..scale_h {
-            let norm = 1.0 - (y as f32 / (scale_h - 1) as f32);
-            let c = self.palette.map_norm(norm, accent);
-            scale_rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
-        }
+        let scale_rgba = rasterize_palette_scale_rgba(self.palette, accent, scale_h);
         let scale_img = ColorImage::from_rgba_unmultiplied([1, scale_h], &scale_rgba);
         self.scale_texture = Some(ctx.load_texture(
             format!("spectrogram_scale_{}", self.gen_id),

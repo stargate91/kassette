@@ -1,5 +1,5 @@
 use crate::http::build_http_agent;
-use crate::lastfm::ScrobblePayload;
+use crate::scrobble::ScrobblePayload;
 use rb_library::PendingScrobble;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

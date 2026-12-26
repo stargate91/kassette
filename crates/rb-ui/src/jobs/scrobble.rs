@@ -4,11 +4,12 @@ use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 use rb_core::TrackId;
 use rb_library::{LibraryDb, LibraryError, PendingScrobble};
 use rb_services::lastfm::{
-    AuthSessionPoll, LastfmConfig, LastfmError, ScrobblePayload, auth_get_session, auth_get_token,
+    AuthSessionPoll, LastfmConfig, LastfmError, auth_get_session, auth_get_token,
     set_track_love, update_now_playing,
 };
 use rb_services::scrobble::{
-    ScrobbleStore, ScrobbleTransition, ScrobbleWorkerState, flush_pending_scrobbles_with_store,
+    ScrobblePayload, ScrobbleStore, ScrobbleTransition, ScrobbleWorkerState,
+    flush_pending_scrobbles_with_store,
 };
 use std::path::PathBuf;
 use std::thread::JoinHandle;

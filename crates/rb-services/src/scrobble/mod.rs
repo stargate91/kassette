@@ -1,16 +1,132 @@
-use crate::lastfm::{
-    LastfmConfig, LastfmCredentials, LastfmError, ScrobblePayload, BatchScrobbleReport,
-    extract_scrobble_meta, scrobble_batch,
+pub mod queue;
+
+pub use queue::{
+    FOURTEEN_DAYS_SECS, ScrobbleStore, ScrobbleWorkerState, backoff_secs, flush_pending_scrobbles,
+    flush_pending_scrobbles_with, flush_pending_scrobbles_with_store,
 };
-use rb_core::{PlaybackState, Track};
-use rb_library::{LibraryDb, LibraryError, PendingScrobble};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tracing::warn;
+
+use crate::lastfm::LastfmConfig;
+use rb_core::{PlaybackState, TagMap, Track};
+use rb_library::PendingScrobble;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MIN_SCROBBLE_DURATION_MS: u64 = 30_000;
 const MAX_SCROBBLE_WAIT_MS: u64 = 240_000;
 const MIN_RADIO_SEGMENT_MS: u64 = 30_000;
-pub const FOURTEEN_DAYS_SECS: i64 = 14 * 24 * 60 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrobblePayload {
+    pub artist: String,
+    pub track: String,
+    pub album: Option<String>,
+    pub track_number: Option<u32>,
+    pub duration_secs: Option<u32>,
+    pub mbid: Option<String>,
+}
+
+impl ScrobblePayload {
+    pub fn into_pending(self, timestamp_unix: i64) -> PendingScrobble {
+        PendingScrobble {
+            id: 0,
+            artist: self.artist,
+            track: self.track,
+            album: self.album,
+            track_number: self.track_number,
+            duration_secs: self.duration_secs,
+            mbid: self.mbid,
+            timestamp_unix,
+            attempts: 0,
+            last_error: None,
+            last_attempt_unix: None,
+        }
+    }
+}
+
+/// Extracts strictly the **first** `ARTIST` value (never falls back to `ALBUM ARTIST`,
+/// never joins multiple artists, and preserves commas within a single artist name).
+pub fn extract_primary_artist(track: &Track) -> Option<String> {
+    for raw in track.tags.get_all("ARTIST") {
+        for part in TagMap::split_multi_value_iter(raw) {
+            if !part.is_empty() {
+                return Some(part.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Builds scrobble metadata for a track. Never emits or falls back to `ALBUM ARTIST`.
+pub fn extract_scrobble_meta(track: &Track) -> Option<ScrobblePayload> {
+    let artist = extract_primary_artist(track)?;
+    let title = track
+        .tags
+        .get_first("TITLE")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    let album = if track.is_stream() {
+        None
+    } else {
+        track
+            .tags
+            .get_first("ALBUM")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let track_number = track.tags.get_first("TRACKNUMBER").and_then(|raw| {
+        let head = raw.split('/').next().unwrap_or(raw).trim();
+        head.parse::<u32>().ok().filter(|&n| n > 0)
+    });
+
+    let dur_ms = track.effective_duration_ms();
+    let duration_secs = (dur_ms >= 1000).then_some((dur_ms / 1000) as u32);
+
+    let mbid = track
+        .tags
+        .get_first("MUSICBRAINZ_TRACKID")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    Some(ScrobblePayload {
+        artist,
+        track: title,
+        album,
+        track_number,
+        duration_secs,
+        mbid,
+    })
+}
+
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0_usize, 0_usize);
+    let (mut star_pi, mut star_ti) = (None::<usize>, 0_usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
 
 #[derive(Debug, Clone)]
 pub struct ActiveScrobbleSession {
@@ -263,183 +379,6 @@ impl ScrobbleTracker {
     }
 }
 
-pub fn backoff_secs(attempts: u32) -> u64 {
-    match attempts {
-        0 => 0,
-        1 => 15,
-        2 => 30,
-        3 => 60,
-        4 => 180,
-        5 => 300,
-        _ => 900,
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ScrobbleWorkerState {
-    pub auth_invalid: bool,
-    pub last_scrobbled: Option<String>,
-    pub last_error: Option<String>,
-}
-
-/// Abstraction over scrobble queue persistence so callers can route writes through a FIFO writer.
-pub trait ScrobbleStore {
-    fn load_pending_scrobbles(&self, limit: usize) -> Result<Vec<PendingScrobble>, LibraryError>;
-    fn pending_scrobble_count(&self) -> Result<usize, LibraryError>;
-    fn delete_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError>;
-    fn mark_scrobbles_failed(
-        &mut self,
-        ids: &[i64],
-        err: &str,
-        now_unix: i64,
-    ) -> Result<(), LibraryError>;
-}
-
-impl ScrobbleStore for LibraryDb {
-    fn load_pending_scrobbles(&self, limit: usize) -> Result<Vec<PendingScrobble>, LibraryError> {
-        LibraryDb::load_pending_scrobbles(self, limit)
-    }
-
-    fn pending_scrobble_count(&self) -> Result<usize, LibraryError> {
-        LibraryDb::pending_scrobble_count(self)
-    }
-
-    fn delete_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError> {
-        LibraryDb::delete_scrobbles(self, ids)
-    }
-
-    fn mark_scrobbles_failed(
-        &mut self,
-        ids: &[i64],
-        err: &str,
-        now_unix: i64,
-    ) -> Result<(), LibraryError> {
-        LibraryDb::mark_scrobbles_failed(self, ids, err, now_unix)
-    }
-}
-
-/// Flushes queued offline scrobbles against Last.fm, pruning items older than 14 days
-/// and returning a retry delay when more batches or transient retries remain.
-pub fn flush_pending_scrobbles(
-    db: &mut LibraryDb,
-    cfg: &LastfmConfig,
-    state: &mut ScrobbleWorkerState,
-) -> Option<Duration> {
-    flush_pending_scrobbles_with(db, cfg, now_unix_secs(), state, scrobble_batch)
-}
-
-pub fn flush_pending_scrobbles_with_store<S: ScrobbleStore>(
-    db: &mut S,
-    cfg: &LastfmConfig,
-    state: &mut ScrobbleWorkerState,
-) -> Option<Duration> {
-    flush_pending_scrobbles_with(db, cfg, now_unix_secs(), state, scrobble_batch)
-}
-
-pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
-    db: &mut S,
-    cfg: &LastfmConfig,
-    now_unix: i64,
-    state: &mut ScrobbleWorkerState,
-    send_batch: impl FnOnce(&LastfmCredentials, &[PendingScrobble]) -> Result<BatchScrobbleReport, LastfmError>,
-) -> Option<Duration> {
-    if !cfg.enabled || state.auth_invalid {
-        return None;
-    }
-    let creds = cfg.resolve_session()?;
-
-    let rows = match db.load_pending_scrobbles(50) {
-        Ok(r) => r,
-        Err(e) => {
-            warn!("Failed to read pending scrobbles: {e}");
-            state.last_error = Some(e.to_string());
-            return Some(Duration::from_secs(30));
-        }
-    };
-    if rows.is_empty() {
-        return None;
-    }
-
-    // Prune items older than Last.fm's 14-day scrobble acceptance window and defer items still in backoff.
-    let mut expired_ids = Vec::new();
-    let mut ready_rows = Vec::new();
-    let mut min_backoff_secs: Option<u64> = None;
-    for item in rows {
-        if now_unix.saturating_sub(item.timestamp_unix) > FOURTEEN_DAYS_SECS {
-            expired_ids.push(item.id);
-        } else if item.attempts > 0
-            && let Some(last) = item.last_attempt_unix
-        {
-            let wait_until = last.saturating_add(backoff_secs(item.attempts) as i64);
-            if now_unix < wait_until {
-                let rem = (wait_until - now_unix) as u64;
-                min_backoff_secs = Some(min_backoff_secs.map_or(rem, |m| m.min(rem)));
-            } else {
-                ready_rows.push(item);
-            }
-        } else {
-            ready_rows.push(item);
-        }
-    }
-    if !expired_ids.is_empty()
-        && let Err(e) = db.delete_scrobbles(&expired_ids)
-    {
-        warn!("Failed to delete expired scrobbles: {e}");
-    }
-    if ready_rows.is_empty() {
-        return min_backoff_secs.map(|s| Duration::from_secs(s.max(1)));
-    }
-
-    let ids: Vec<i64> = ready_rows.iter().map(|r| r.id).collect();
-    let max_attempts = ready_rows.iter().map(|r| r.attempts).max().unwrap_or(0);
-
-    match send_batch(&creds, &ready_rows) {
-        Ok(report) => {
-            if let Some(last_lbl) = report.accepted_labels.last() {
-                state.last_scrobbled = Some(last_lbl.clone());
-            }
-            state.last_error = None;
-            let mut to_delete = report.accepted_ids;
-            to_delete.extend(report.ignored_ids);
-            if !to_delete.is_empty()
-                && let Err(e) = db.delete_scrobbles(&to_delete)
-            {
-                warn!("Failed to remove sent scrobbles from DB: {e}");
-            }
-            let remaining = match db.pending_scrobble_count() {
-                Ok(n) => n,
-                Err(e) => {
-                    warn!("Failed to count remaining pending scrobbles: {e}");
-                    0
-                }
-            };
-            (remaining > 0).then(|| Duration::from_secs(1))
-        }
-        Err(LastfmError::AuthInvalid(msg)) => {
-            warn!("Last.fm auth invalid during scrobble batch: {msg}");
-            state.auth_invalid = true;
-            state.last_error = Some(msg);
-            None
-        }
-        Err(LastfmError::Rejected(msg)) => {
-            warn!("Last.fm permanently rejected batch ({}): {msg}", ids.len());
-            state.last_error = Some(msg);
-            if let Err(e) = db.delete_scrobbles(&ids) {
-                warn!("Failed to delete rejected scrobbles: {e}");
-            }
-            None
-        }
-        Err(LastfmError::Transient(msg)) => {
-            warn!("Last.fm temporary scrobble failure: {msg}");
-            state.last_error = Some(msg.clone());
-            if let Err(e) = db.mark_scrobbles_failed(&ids, &msg, now_unix) {
-                warn!("Failed to update scrobble retry count: {e}");
-            }
-            Some(Duration::from_secs(backoff_secs(max_attempts + 1)))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,15 +420,27 @@ mod tests {
         }
     }
 
-    fn connected_cfg() -> LastfmConfig {
-        LastfmConfig {
-            enabled: true,
-            username: Some("tester".into()),
-            session_key: Some("sess-key".into()),
-            custom_api_key: "api-key".into(),
-            custom_api_secret: "api-secret".into(),
-            ..Default::default()
-        }
+    #[test]
+    fn extract_scrobble_meta_uses_only_first_artist_and_never_album_artist() {
+        let mut t = make_test_track(1, 215_000, "Four Tet; Burial; Thom Yorke", "Nova", false);
+        t.tags.set_single("ALBUM", "Compilation Vol. 1");
+        t.tags.set_single("TRACKNUMBER", "02/10");
+
+        let meta = extract_scrobble_meta(&t).expect("valid scrobble meta");
+        assert_eq!(meta.artist, "Four Tet");
+        assert_eq!(meta.track, "Nova");
+        assert_eq!(meta.album.as_deref(), Some("Compilation Vol. 1"));
+        assert_eq!(meta.track_number, Some(2));
+        assert_eq!(meta.duration_secs, Some(215));
+
+        let mut t_comma = make_test_track(2, 215_000, "", "See You Again", false);
+        t_comma.tags.add("ARTIST", "Tyler, The Creator");
+        t_comma.tags.add("ARTIST", "Kali Uchis");
+        let meta_comma = extract_scrobble_meta(&t_comma).unwrap();
+        assert_eq!(meta_comma.artist, "Tyler, The Creator");
+
+        let t_no_artist = make_test_track(3, 215_000, "", "Orphan Track", false);
+        assert!(extract_scrobble_meta(&t_no_artist).is_none());
     }
 
     #[test]
@@ -549,72 +500,6 @@ mod tests {
         let np2 = t2.now_playing.expect("second radio NowPlaying");
         assert_eq!(np2.artist, "Artist B");
         assert_eq!(np2.track, "Track Two");
-    }
-
-    #[test]
-    fn flush_prunes_expired_handles_transient_retry_and_auth_invalid() {
-        let mut db = LibraryDb::open_in_memory().unwrap();
-        let cfg = connected_cfg();
-        let now = 2_000_000_000_i64;
-
-        let expired = PendingScrobble {
-            id: 0,
-            artist: "Old".into(),
-            track: "Expired".into(),
-            album: None,
-            track_number: None,
-            duration_secs: Some(180),
-            mbid: None,
-            timestamp_unix: now - FOURTEEN_DAYS_SECS - 10,
-            attempts: 0,
-            last_error: None,
-            last_attempt_unix: None,
-        };
-        let fresh = PendingScrobble {
-            timestamp_unix: now - 60,
-            artist: "Burial".into(),
-            track: "Archangel".into(),
-            ..expired.clone()
-        };
-        db.enqueue_scrobble(&expired).unwrap();
-        db.enqueue_scrobble(&fresh).unwrap();
-
-        let mut st = ScrobbleWorkerState::default();
-        let retry = flush_pending_scrobbles_with(&mut db, &cfg, now, &mut st, |_, items| {
-            assert_eq!(items.len(), 1);
-            assert_eq!(items[0].track, "Archangel");
-            Err(LastfmError::Transient("HTTP 503".into()))
-        });
-        assert_eq!(retry, Some(Duration::from_secs(backoff_secs(1))));
-        assert_eq!(st.last_error.as_deref(), Some("HTTP 503"));
-        assert!(!st.auth_invalid);
-        assert_eq!(db.pending_scrobble_count().unwrap(), 1);
-
-        let retry2 = flush_pending_scrobbles_with(
-            &mut db,
-            &cfg,
-            now + backoff_secs(1) as i64,
-            &mut st,
-            |_, items| {
-                assert_eq!(items.len(), 1);
-                Ok(BatchScrobbleReport {
-                    accepted_ids: vec![items[0].id],
-                    accepted_labels: vec!["Burial - Archangel".into()],
-                    ..Default::default()
-                })
-            },
-        );
-        assert_eq!(retry2, None);
-        assert_eq!(st.last_scrobbled.as_deref(), Some("Burial - Archangel"));
-        assert_eq!(st.last_error, None);
-        assert_eq!(db.pending_scrobble_count().unwrap(), 0);
-
-        db.enqueue_scrobble(&fresh).unwrap();
-        let retry3 = flush_pending_scrobbles_with(&mut db, &cfg, now, &mut st, |_, _| {
-            Err(LastfmError::AuthInvalid("bad session".into()))
-        });
-        assert_eq!(retry3, None);
-        assert!(st.auth_invalid);
     }
 }
 

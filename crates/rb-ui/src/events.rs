@@ -84,22 +84,9 @@ fn tick_sleep_timer(app: &mut KassetteApp, ctx: &egui::Context, st: PlaybackStat
         .map(|t| t.effective_duration_ms())
         .filter(|&d| d > 0)
         .map(|dur| dur.saturating_sub(app.active_position_ms()));
-    let cur_album_key = cur_tid.and_then(|id| app.get_track(id)).map(|t| {
-        let art = t
-            .tags
-            .get_first("ALBUM ARTIST")
-            .or_else(|| t.tags.get_first("ARTIST"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let alb = t
-            .tags
-            .get_first("ALBUM")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        format!("{art}::{alb}")
-    });
+    let cur_album_key = cur_tid
+        .and_then(|id| app.get_track(id))
+        .map(crate::scheduler::track_album_key);
 
     let outcome = app.sleep_timer.tick(
         now,
@@ -302,18 +289,7 @@ fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
         && app.playback.playing_track_id == Some(finished_tid)
     {
         if app.playback.on_track_finished_stop_check() {
-            if let Some(item) = app.scrobble_tracker.on_stop_or_clear(&app.lastfm) {
-                send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
-            }
-            if let Some(item) = app
-                .lb_tracker
-                .on_stop_or_clear_enabled(app.listenbrainz.enabled)
-            {
-                send_lb_cmd(app.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
-            }
-            if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
-                app.record_completed_play(done);
-            }
+            app.finalize_active_play_session();
             app.refresh_active_autoplaylist_if_stale();
             app.log("Stopped playback (Stop After Current).");
         } else {
@@ -381,18 +357,7 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
             }
             AudioEvent::TrackFinished(_tid) => {
                 if app.playback.on_track_finished_stop_check() {
-                    if let Some(item) = app.scrobble_tracker.on_stop_or_clear(&app.lastfm) {
-                        send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
-                    }
-                    if let Some(item) = app
-                        .lb_tracker
-                        .on_stop_or_clear_enabled(app.listenbrainz.enabled)
-                    {
-                        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
-                    }
-                    if let Some(done) = app.playback.play_tracker.on_stop_or_clear() {
-                        app.record_completed_play(done);
-                    }
+                    app.finalize_active_play_session();
                     app.video_player.stop();
                     app.refresh_active_autoplaylist_if_stale();
                     app.log("Stopped playback (Stop After Current).");

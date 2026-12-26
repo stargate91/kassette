@@ -165,5 +165,15 @@ impl KassetteApp {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
+
+    pub(crate) fn set_always_on_top(&mut self, ctx: &egui::Context, on_top: bool) {
+        self.always_on_top = on_top;
+        let effective = on_top || self.mini_deck.active;
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if effective {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+    }
 }
 

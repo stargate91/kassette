@@ -1,6 +1,23 @@
-use rb_core::TrackId;
+use rb_core::{Track, TrackId};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
+
+pub(crate) fn track_album_key(track: &Track) -> String {
+    let art = track
+        .tags
+        .get_first("ALBUM ARTIST")
+        .or_else(|| track.tags.get_first("ARTIST"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let alb = track
+        .tags
+        .get_first("ALBUM")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    format!("{art}::{alb}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SleepTrigger {

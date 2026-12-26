@@ -36,6 +36,8 @@ pub(crate) struct ToolActions {
     pub(crate) open_musicbrainz: Option<Vec<Track>>,
     pub(crate) open_discogs: Option<Vec<Track>>,
     pub(crate) identify_acoustid_tracks: Option<Vec<Track>>,
+    pub(crate) pick_embed_cover: Option<(Vec<Track>, PictureSlot)>,
+    pub(crate) export_cover: Option<(std::path::PathBuf, PictureSlot)>,
     pub(crate) embed_cover: Option<(Vec<Track>, PictureSlot, Vec<u8>)>,
     pub(crate) remove_artwork_slot: Option<(Vec<Track>, PictureSlot)>,
     pub(crate) open_abx: Option<(Track, Track)>,
@@ -212,6 +214,14 @@ impl ToolActions {
                 tracks,
                 app.bg_tx.clone(),
             );
+        }
+        if let Some((tracks, slot)) = self.pick_embed_cover
+            && !tracks.is_empty()
+        {
+            crate::file_dialogs::spawn_pick_cover_embed(tracks, slot, app.bg_tx.clone());
+        }
+        if let Some((path, slot)) = self.export_cover {
+            crate::file_dialogs::spawn_export_cover(path, slot, app.bg_tx.clone());
         }
         if let Some((tracks, slot, img_bytes)) = self.embed_cover
             && !tracks.is_empty()

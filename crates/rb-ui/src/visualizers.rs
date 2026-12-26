@@ -1,4 +1,4 @@
-use crate::modals::spectrogram::SpectrogramPalette;
+use crate::color_utils::SpectrogramPalette;
 use eframe::egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 use rb_audio::{SPECTRUM_BANDS, SharedPlaybackMetrics, SpectrumAnalyzer, WATERFALL_BINS};
 use serde::{Deserialize, Serialize};

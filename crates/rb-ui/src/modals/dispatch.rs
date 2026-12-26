@@ -39,7 +39,7 @@ pub(crate) fn handle_modals_and_dialogs(
 
     if let Some((base_dir, pattern, tracks)) =
         show_file_ops_dialog(ctx, &mut app.modals.file_ops, &app.bg_tx, tokens)
-        && let Some(writer) = app.db_writer.clone()
+        && let Some(writer) = app.db.clone_writer()
     {
         app.active_bg_jobs += 1;
         app.log(format!("Running File Operations on {} track(s)...", tracks.len()));
@@ -60,7 +60,7 @@ pub(crate) fn handle_modals_and_dialogs(
         apply_mb_dialog_action(app, mb_act);
     }
 
-    let has_discogs_token = app.discogs.has_token();
+    let has_discogs_token = app.services.discogs.has_token();
     if let Some(dg_act) =
         show_discogs_dialog(ctx, &mut app.modals.discogs, has_discogs_token, tokens)
     {

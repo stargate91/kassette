@@ -15,12 +15,12 @@ pub(crate) fn draw_player_dock(
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
 ) {
-    let bass_glow = if app.theme.audio_reactive_glow {
+    let bass_glow = if app.appearance.theme.audio_reactive_glow {
         app.visualizers.spectrum_visual.bass_energy
     } else {
         0.0
     };
-    let panel = match app.theme.dock_position {
+    let panel = match app.appearance.theme.dock_position {
         PlayerDockPosition::Top => egui::Panel::top("player_dock"),
         PlayerDockPosition::Bottom => egui::Panel::bottom("player_dock"),
     };
@@ -28,7 +28,7 @@ pub(crate) fn draw_player_dock(
     let stroke_col = mix_color(tokens.border_subtle, tokens.accent, bass_glow * 0.85);
 
     let frame = egui::Frame::new()
-        .fill(tokens.header_fill(app.backdrop_rendered))
+        .fill(tokens.header_fill(app.appearance.backdrop_rendered))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .stroke(Stroke::new(1.0, stroke_col));
 
@@ -98,7 +98,7 @@ pub(crate) fn draw_player_dock(
 
     if bass_glow > 0.005 {
         let r = resp.response.rect;
-        let edge_y = match app.theme.dock_position {
+        let edge_y = match app.appearance.theme.dock_position {
             PlayerDockPosition::Bottom => r.top(),
             PlayerDockPosition::Top => r.bottom(),
         };
@@ -470,8 +470,9 @@ fn draw_dock_right_controls(
         ),
     );
 
-    let show_love =
-        app.lastfm.enabled && app.lastfm.is_connected() && app.playback.playing_track_id.is_some();
+    let show_love = app.services.lastfm.enabled
+        && app.services.lastfm.is_connected()
+        && app.playback.playing_track_id.is_some();
     let fixed_controls_w =
         meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0 + if show_love { 29.0 } else { 0.0 };
     let vol_w = (right_w - fixed_controls_w).clamp(36.0, 108.0);
@@ -518,8 +519,8 @@ fn draw_dock_right_controls(
         app.toggle_queue_view();
     }
 
-    if app.lastfm.enabled
-        && app.lastfm.is_connected()
+    if app.services.lastfm.enabled
+        && app.services.lastfm.is_connected()
         && let Some(tid) = app.playback.playing_track_id
     {
         let loved = app.is_track_loved(tid);

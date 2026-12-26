@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::file_dialogs::FileDialogTarget;
 use crate::jobs;
-use crate::theme::{WorkspaceBackdropMode, apply_theme};
+use crate::theme::WorkspaceBackdropMode;
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -32,22 +32,18 @@ pub(crate) fn apply_file_dialog_paths(
         }
         FileDialogTarget::PickBackgroundImage => {
             if let Some(path) = paths.into_iter().next() {
-                app.theme.background_image_path = Some(path);
-                app.theme.background_mode = WorkspaceBackdropMode::CustomImage;
-                app.backdrop.invalidate();
-                let eff = app.resolved_effective_accent();
-                app.last_effective_accent = eff;
-                app.active_tokens = apply_theme(ctx, &app.theme, Some(eff));
+                app.appearance.theme.background_image_path = Some(path);
+                app.appearance.theme.background_mode = WorkspaceBackdropMode::CustomImage;
+                app.appearance.backdrop.invalidate();
+                app.appearance.refresh_theme_immediate(ctx);
             }
         }
         FileDialogTarget::PickArtistArtFolder => {
             if let Some(dir) = paths.into_iter().next() {
-                app.theme.artist_art_folder = Some(dir);
+                app.appearance.theme.artist_art_folder = Some(dir);
                 app.artist_art.invalidate_folder_index();
-                app.backdrop.invalidate();
-                let eff = app.resolved_effective_accent();
-                app.last_effective_accent = eff;
-                app.active_tokens = apply_theme(ctx, &app.theme, Some(eff));
+                app.appearance.backdrop.invalidate();
+                app.appearance.refresh_theme_immediate(ctx);
             }
         }
         FileDialogTarget::PickArtistPortrait => {
@@ -59,7 +55,7 @@ pub(crate) fn apply_file_dialog_paths(
         }
         FileDialogTarget::PickFpcalcBinary => {
             if let Some(path) = paths.into_iter().next() {
-                app.acoustid.fpcalc_path = path.to_string_lossy().into_owned();
+                app.services.acoustid.fpcalc_path = path.to_string_lossy().into_owned();
             }
         }
         FileDialogTarget::PickYtdlpBinary => {
@@ -93,7 +89,7 @@ pub(crate) fn apply_file_dialog_paths(
                     .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
                     .collect();
                 if !tracks.is_empty()
-                    && let Some(writer) = app.db_writer.clone()
+                    && let Some(writer) = app.db.clone_writer()
                 {
                     app.active_bg_jobs += 1;
                     app.log(format!(

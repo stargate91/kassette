@@ -1,13 +1,11 @@
-use crate::http::{build_http_agent, url_encode_component};
-use rb_core::Track;
+use crate::http::{ApiRateLimiter, build_http_agent, url_encode_component};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const DISCOGS_USER_AGENT: &str = "Kassette/0.1.0 +https://github.com/stargate91/kassette";
 const DISCOGS_MIN_INTERVAL: Duration = Duration::from_millis(1050);
 
-static DISCOGS_NEXT_ALLOWED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static DISCOGS_RATE_LIMITER: ApiRateLimiter = ApiRateLimiter::new(DISCOGS_MIN_INTERVAL);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -56,28 +54,13 @@ pub struct DiscogsReleaseDetail {
     pub cover_url: Option<String>,
 }
 
-fn wait_for_rate_limit() {
-    let sleep_for = {
-        let mut guard = DISCOGS_NEXT_ALLOWED_AT
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let now = Instant::now();
-        let allowed = guard.map_or(now, |next| next.max(now));
-        *guard = Some(allowed + DISCOGS_MIN_INTERVAL);
-        allowed.saturating_duration_since(now)
-    };
-    if !sleep_for.is_zero() {
-        std::thread::sleep(sleep_for);
-    }
-}
-
 fn fetch_discogs_json(
     agent: &ureq::Agent,
     url: &str,
     token: &str,
     err_prefix: &str,
 ) -> Result<String, String> {
-    wait_for_rate_limit();
+    DISCOGS_RATE_LIMITER.wait();
     let req = agent
         .get(url)
         .header("Authorization", &format!("Discogs token={}", token.trim()));
@@ -215,7 +198,7 @@ pub fn fetch_release_details_and_cover(
     let detail = parse_release_detail(&body)?;
 
     let cover_bytes = if fetch_cover && let Some(ref cov_url) = detail.cover_url {
-        wait_for_rate_limit();
+        DISCOGS_RATE_LIMITER.wait();
         match agent
             .get(cov_url)
             .header("Authorization", &format!("Discogs token={}", cfg.token.trim()))
@@ -390,75 +373,9 @@ pub fn parse_release_detail(json_text: &str) -> Result<DiscogsReleaseDetail, Str
     })
 }
 
-/// Applies Discogs metadata fields onto a local track matched at `track_idx`.
-pub fn apply_discogs_release_to_track(
-    track: &mut Track,
-    release: &DiscogsReleaseDetail,
-    track_idx: usize,
-    normalize_vinyl_pos: bool,
-) {
-    if !release.artist.is_empty() {
-        track.tags.set_single("ALBUM ARTIST", release.artist.clone());
-        if track.tags.get_first("ARTIST").is_none() {
-            track.tags.set_single("ARTIST", release.artist.clone());
-        }
-    }
-    if !release.title.is_empty() {
-        track.tags.set_single("ALBUM", release.title.clone());
-    }
-    if !release.year.is_empty() {
-        track.tags.set_single("DATE", release.year.clone());
-    }
-    if !release.label.is_empty() {
-        track.tags.set_single("PUBLISHER", release.label.clone());
-    }
-    if !release.catno.is_empty() {
-        track.tags.set_single("CATALOGNUMBER", release.catno.clone());
-    }
-    if !release.format.is_empty() {
-        track.tags.set_single("MEDIATYPE", release.format.clone());
-    }
-
-    let mut genre_list = release.genres.clone();
-    for s in &release.styles {
-        if !genre_list.iter().any(|g| g.eq_ignore_ascii_case(s)) {
-            genre_list.push(s.clone());
-        }
-    }
-    if !genre_list.is_empty() {
-        track.tags.set_single("GENRE", "");
-        for g in &genre_list {
-            track.tags.add("GENRE", g.clone());
-        }
-    }
-    if !release.styles.is_empty() {
-        track.tags.set_single("STYLE", "");
-        for s in &release.styles {
-            track.tags.add("STYLE", s.clone());
-        }
-    }
-    track
-        .tags
-        .set_single("DISCOGS_RELEASE_ID", release.id.to_string());
-
-    if let Some(dtrack) = release.tracks.get(track_idx) {
-        if !dtrack.title.is_empty() {
-            track.tags.set_single("TITLE", dtrack.title.clone());
-        }
-        let num_val = if normalize_vinyl_pos || dtrack.position.is_empty() {
-            (track_idx + 1).to_string()
-        } else {
-            dtrack.position.clone()
-        };
-        track.tags.set_single("TRACKNUMBER", num_val);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rb_core::{AudioProperties, ReplayGainInfo, TagMap, TrackId};
-    use std::path::PathBuf;
 
     #[test]
     fn parses_discogs_search_and_vinyl_release_detail() {
@@ -506,29 +423,5 @@ mod tests {
         assert_eq!(detail.tracks.len(), 2);
         assert_eq!(detail.tracks[0].position, "A");
         assert_eq!(detail.tracks[0].duration_ms, Some(232_000));
-
-        let mut track = Track {
-            id: TrackId(1),
-            path: PathBuf::from("/music/01.flac"),
-            subsong_index: None,
-            start_ms: None,
-            end_ms: None,
-            file_size: 0,
-            modified_unix_secs: 0,
-            added_unix_secs: 0,
-            last_played_unix_secs: None,
-            audio: AudioProperties::default(),
-            replay_gain: ReplayGainInfo::default(),
-            tags: TagMap::new(),
-            rating: None,
-            play_count: 0,
-            in_library: true,
-        };
-        apply_discogs_release_to_track(&mut track, &detail, 1, true);
-        assert_eq!(track.tags.get_first("TITLE"), Some("Block Control VIP"));
-        assert_eq!(track.tags.get_first("TRACKNUMBER"), Some("2"));
-        assert_eq!(track.tags.get_first("CATALOGNUMBER"), Some("VSN009"));
-        assert_eq!(track.tags.get_first("PUBLISHER"), Some("Vision Recordings"));
-        assert_eq!(track.tags.get_first("DISCOGS_RELEASE_ID"), Some("987654"));
     }
 }

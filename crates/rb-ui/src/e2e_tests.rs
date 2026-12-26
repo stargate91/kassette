@@ -181,7 +181,7 @@ fn new_app(tmp: &TempDir, storage: Option<&dyn eframe::Storage>) -> (KassetteApp
 fn e2e_03_managed_tools_discovery_recovers_without_restart() {
     let tmp = TempDir::new("e2e03");
     let (app, _) = new_app(&tmp, None);
-    let tools_dir = app.db_path.parent().unwrap().join("tools");
+    let tools_dir = app.db.path.parent().unwrap().join("tools");
     std::fs::create_dir_all(&tools_dir).unwrap();
 
     let missing_cfg = tools_dir.join("nonexistent_ytdlp.exe").to_string_lossy().into_owned();
@@ -576,7 +576,7 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
     draft.dirty = true;
     draft.apply_to_tag_map(&mut track.tags);
 
-    let writer = app.db_writer.clone().unwrap();
+    let writer = app.db.clone_writer().unwrap();
     app.active_bg_jobs += 1;
     spawn_tag_updates(writer, vec![track], "Properties".into(), app.bg_tx.clone());
 
@@ -591,7 +591,7 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
     assert_eq!(live_t.tags.get_first("ALBUM"), Some("Updated Album Live"));
     assert!(app.catalog.metadata_rev() > rev_before);
 
-    let db_reloaded = app.db.load_tracks_by_ids(&[ids[0]]).unwrap();
+    let db_reloaded = app.db.conn.load_tracks_by_ids(&[ids[0]]).unwrap();
     assert_eq!(db_reloaded[0].tags.get_first("ALBUM"), Some("Updated Album Live"));
     app.stop_playback();
 }
@@ -616,7 +616,7 @@ fn e2e_31_custom_columns_persist_across_restart() {
     }
 
     let (app2, _) = new_app(&tmp, Some(&storage));
-    assert_eq!(LibraryDb::open(&app2.db_path).unwrap().load_all_tracks().unwrap().len(), 0);
+    assert_eq!(LibraryDb::open(&app2.db.path).unwrap().load_all_tracks().unwrap().len(), 0);
     assert_eq!(app2.columns[0].width, 188.0);
     let custom = app2.columns.iter().find(|c| c.title == "Codec Info").expect("custom column restored");
     assert_eq!(custom.pattern, "%codec% %samplerate%");
@@ -677,8 +677,8 @@ fn e2e_35_abx_blocks_scrobble_and_computes_p_value() {
 
     // Poll external events during ABX: must NOT record play_history or scrobble
     events::poll_external_events(&mut app, &ctx);
-    assert_eq!(app.db.load_active_play_history(None).unwrap().len(), 0);
-    assert_eq!(app.db.pending_scrobble_count().unwrap(), 0);
+    assert_eq!(app.db.conn.load_active_play_history(None).unwrap().len(), 0);
+    assert_eq!(app.db.conn.pending_scrobble_count().unwrap(), 0);
 
     app.modals.abx.open = false;
     app.stop_playback();
@@ -750,30 +750,30 @@ fn e2e_43_theme_contrast_adaptive_accent_and_debounce() {
     let tmp = TempDir::new("e2e43");
     let (mut app, ctx) = new_app(&tmp, None);
 
-    app.theme.preset = ThemePreset::PaperLight;
-    app.theme.adaptive_accent = true;
-    app.adaptive_accent_rgb = Some([220, 40, 80]);
-    app.theme.background_mode = crate::theme::WorkspaceBackdropMode::ArtistArt;
-    app.theme.accent_from_background = true;
-    app.backdrop.background_accent_rgb = Some([40, 110, 210]);
+    app.appearance.theme.preset = ThemePreset::PaperLight;
+    app.appearance.theme.adaptive_accent = true;
+    app.appearance.adaptive_accent_rgb = Some([220, 40, 80]);
+    app.appearance.theme.background_mode = crate::theme::WorkspaceBackdropMode::ArtistArt;
+    app.appearance.theme.accent_from_background = true;
+    app.appearance.backdrop.background_accent_rgb = Some([40, 110, 210]);
     // Cover accent takes priority over artist/background accent when adaptive_accent is enabled.
     let eff_light = app.resolved_effective_accent();
     assert_eq!(eff_light, [220, 40, 80]);
 
     // When cover accent is absent (or adaptive_accent disabled), falls back to backdrop accent.
-    app.adaptive_accent_rgb = None;
+    app.appearance.adaptive_accent_rgb = None;
     assert_eq!(app.resolved_effective_accent(), [40, 110, 210]);
-    app.adaptive_accent_rgb = Some([220, 40, 80]);
-    app.theme.adaptive_accent = false;
+    app.appearance.adaptive_accent_rgb = Some([220, 40, 80]);
+    app.appearance.theme.adaptive_accent = false;
     assert_eq!(app.resolved_effective_accent(), [40, 110, 210]);
 
-    app.theme.adaptive_accent = true;
-    let light_tokens = apply_theme(&ctx, &app.theme, Some(eff_light));
+    app.appearance.theme.adaptive_accent = true;
+    let light_tokens = apply_theme(&ctx, &app.appearance.theme, Some(eff_light));
     assert!(!light_tokens.is_dark);
     assert_ne!(light_tokens.text_primary, light_tokens.bg_canvas);
 
-    app.theme.preset = ThemePreset::KassetteMidnight;
-    let dark_tokens = apply_theme(&ctx, &app.theme, Some(eff_light));
+    app.appearance.theme.preset = ThemePreset::KassetteMidnight;
+    let dark_tokens = apply_theme(&ctx, &app.appearance.theme, Some(eff_light));
     assert!(dark_tokens.is_dark);
     assert_ne!(dark_tokens.text_primary, dark_tokens.bg_canvas);
 

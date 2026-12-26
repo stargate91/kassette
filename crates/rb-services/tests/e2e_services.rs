@@ -9,9 +9,8 @@ use rb_services::insights::{
 use rb_services::lastfm::{LastfmConfig, LastfmError};
 use rb_services::lyrics::parse_lyrics;
 use rb_services::lyrics_fetch::{extract_best_lyrics_from_get, extract_best_lyrics_from_search};
-use rb_services::musicbrainz::{
-    apply_release_to_track, fetch_mb_json, parse_mb_release_detail_json,
-};
+use rb_services::identification::apply_release_to_track;
+use rb_services::musicbrainz::{fetch_mb_json, parse_mb_release_detail_json};
 use rb_services::play_tracker::PlayCountTracker;
 use rb_services::scrobble::{
     FOURTEEN_DAYS_SECS, ScrobbleTracker, ScrobbleWorkerState, backoff_secs,

@@ -1,13 +1,11 @@
 use crate::{KassetteApp, UiCaches};
+use crate::appearance::AppearanceRuntime;
 use crate::artwork_cache::ArtworkCache;
-use crate::backdrop::BackdropState;
+use crate::db_runtime::DbRuntime;
 use crate::facets_state::FacetState;
 use crate::jobs::{
-    DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd,
-    spawn_artist_image_workers, spawn_artwork_workers, spawn_db_writer, spawn_discord_worker,
-    spawn_listenbrainz_worker, spawn_scrobble_worker,
+    spawn_artist_image_workers, spawn_artwork_workers,
 };
-use crate::lastfm_ui::LastfmUiStatus;
 use crate::library_catalog::LibraryCatalog;
 use crate::library_views::{LibraryBrowserState, LibraryViewCaches};
 use crate::library_watcher::LibraryWatcherState;
@@ -19,15 +17,15 @@ use crate::column_spec::compile_columns;
 use crate::panes::radio::RadioState;
 use crate::playback::PlaybackController;
 use crate::playlist_state::PlaylistWorkspace;
+use crate::services_runtime::ExternalServices;
 use crate::settings::PersistedUiState;
-use crate::theme::{apply_theme, install_fonts};
+use crate::theme::install_fonts;
 use crate::tray::SystemTray;
 use crate::visualizers::VisualizerState;
 use crossbeam_channel::unbounded;
 use rb_audio::AudioEngine;
 use rb_core::{Playlist, PlaylistId};
-use rb_library::{LibraryDb, LibraryWatcher};
-use rb_services::scrobble::ScrobbleTracker;
+use rb_library::LibraryWatcher;
 use rb_titlefmt::TitleFormat;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -37,33 +35,7 @@ use tracing::{error, warn};
 impl Drop for KassetteApp {
     fn drop(&mut self) {
         self.finalize_active_play_session();
-        if let Some(ref tx) = self.scrobble_tx {
-            let _ = tx.send(ScrobbleCmd::Shutdown);
-        }
-        self.scrobble_tx.take();
-        if let Some(j) = self.scrobble_join.take()
-            && j.join().is_err()
-        {
-            error!("Last.fm scrobble worker thread panicked during shutdown");
-        }
-        if let Some(ref tx) = self.lb_tx {
-            let _ = tx.send(LbCmd::Shutdown);
-        }
-        self.lb_tx.take();
-        if let Some(j) = self.lb_join.take()
-            && j.join().is_err()
-        {
-            error!("ListenBrainz worker thread panicked during shutdown");
-        }
-        if let Some(ref tx) = self.discord_tx {
-            let _ = tx.send(DiscordCmd::Shutdown);
-        }
-        self.discord_tx.take();
-        if let Some(j) = self.discord_join.take()
-            && j.join().is_err()
-        {
-            error!("Discord RPC worker thread panicked during shutdown");
-        }
+        self.services.shutdown();
 
         // Shut down artwork workers before joining db_writer so their cloned DbWriter
         // handles are released and the writer channel closes cleanly without deadlocking.
@@ -74,12 +46,7 @@ impl Drop for KassetteApp {
             }
         }
 
-        self.db_writer.take();
-        if let Some(j) = self.db_writer_join.take()
-            && j.join().is_err()
-        {
-            error!("DB writer thread panicked during shutdown");
-        }
+        self.db.shutdown();
     }
 }
 
@@ -162,7 +129,8 @@ impl KassetteApp {
             .join("tools");
         rb_core::tools::set_managed_tools_dir(tools_dir);
 
-        let mut db = LibraryDb::open(&db_path).expect("failed to open library database");
+        let (bg_tx, bg_rx) = unbounded();
+        let mut db = DbRuntime::open(db_path.clone(), bg_tx.clone());
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
@@ -171,8 +139,7 @@ impl KassetteApp {
 
         crate::i18n::set_active_locale(p.locale);
         install_fonts(egui_ctx);
-        let active_tokens = apply_theme(egui_ctx, &p.theme, None);
-        let last_effective_accent = p.theme.accent_rgb;
+        let appearance = AppearanceRuntime::new(egui_ctx, p.theme);
         let mut playback = PlaybackController::new(
             p.replay_gain_mode,
             p.rg_preamp_db,
@@ -195,9 +162,11 @@ impl KassetteApp {
             &p.ytdlp.ytdlp_path,
         );
         let tracks = db
+            .conn
             .load_all_tracks()
             .expect("failed to load library tracks from SQLite database");
         let mut playlists = db
+            .conn
             .load_playlists()
             .expect("failed to load playlists from SQLite database");
         if playlists.is_empty() {
@@ -209,12 +178,14 @@ impl KassetteApp {
                 auto_query: None,
             };
             pl.id = db
+                .conn
                 .save_playlist(&pl)
                 .expect("failed to persist initial default playlist");
             playlists.push(pl);
         }
 
         let roots = db
+            .conn
             .roots()
             .expect("failed to load library roots from SQLite database");
         let watcher = if roots.is_empty() {
@@ -230,27 +201,25 @@ impl KassetteApp {
             }
         };
 
-        let (bg_tx, bg_rx) = unbounded();
-        let (db_writer, db_writer_join) =
-            spawn_db_writer(db_path.clone(), bg_tx.clone()).expect("failed to start DB writer");
+        let db_writer = db.clone_writer().expect("db writer started");
         let (art_tx, art_worker_joins) =
             spawn_artwork_workers(db_path.clone(), db_writer.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
         let artist_art_tx = spawn_artist_image_workers(bg_tx.clone());
-        let (scrobble_tx, scrobble_join) =
-            spawn_scrobble_worker(db_path.clone(), db_writer.clone(), p.lastfm.clone(), bg_tx.clone());
-        let (lb_tx, lb_join) = spawn_listenbrainz_worker(
-            db_path.clone(),
-            db_writer.clone(),
-            p.listenbrainz.clone(),
+        let services = ExternalServices::start(
+            db_path,
+            db_writer,
             bg_tx.clone(),
+            p.lastfm,
+            p.listenbrainz,
+            p.discord_rpc,
+            p.acoustid,
+            p.discogs,
         );
-        let (discord_tx, discord_join) = spawn_discord_worker(p.discord_rpc.clone());
         let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
 
         let mut app = Self {
-            db_path,
             db,
             audio,
             os_media,
@@ -297,16 +266,8 @@ impl KassetteApp {
             current_window_title: String::new(),
             audio_cfg: p.audio_cfg,
             locale: p.locale,
-            theme: p.theme,
-            active_tokens,
-            last_effective_accent,
-            accent_transition: crate::color_utils::AccentTransition::new(last_effective_accent),
-            window_icon_accent: None,
-            pending_icon_accent: None,
-            adaptive_accent_rgb: None,
-            backdrop: BackdropState::default(),
+            appearance,
             artist_art: crate::artist_art::ArtistArtState::new(Some(artist_art_tx)),
-            backdrop_rendered: false,
             seeking_ms: None,
             last_live_seek: now,
             last_live_seek_ms: 0,
@@ -333,27 +294,10 @@ impl KassetteApp {
             active_bg_jobs: 0,
             job_progress: crate::jobs::TaskProgressTracker::new(egui_ctx.clone()),
             converter_progress: None,
-            db_writer: Some(db_writer),
-            db_writer_join: Some(db_writer_join),
             art_worker_joins,
-            lastfm: p.lastfm,
-            lastfm_status: LastfmUiStatus::default(),
-            listenbrainz: p.listenbrainz,
-            lb_status: LbUiStatus::default(),
-            lb_tracker: ScrobbleTracker::default(),
-            lb_tx: Some(lb_tx),
-            lb_join: Some(lb_join),
-            discord_rpc: p.discord_rpc,
-            discord_tx: Some(discord_tx),
-            discord_join: Some(discord_join),
-            last_discord_sig: None,
-            acoustid: p.acoustid,
-            discogs: p.discogs,
+            services,
             ytdlp: p.ytdlp,
             yt_session: crate::youtube_session::YoutubeSessionState::default(),
-            scrobble_tracker: ScrobbleTracker::default(),
-            scrobble_tx: Some(scrobble_tx),
-            scrobble_join: Some(scrobble_join),
             sleep_timer: crate::scheduler::SleepTimerState::default(),
             remote: crate::remote::RemoteRuntime::new(p.http_control),
             ipc_rx,
@@ -382,7 +326,7 @@ impl KassetteApp {
             muted: self.playback.muted,
             audio_cfg: self.audio_cfg.clone(),
             locale: self.locale,
-            theme: self.theme.clone(),
+            theme: self.appearance.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
             cursor_follows_playback: self.playback.cursor_follows_playback,
             skip_query_enabled: self.playback.skip_query_enabled,
@@ -404,11 +348,11 @@ impl KassetteApp {
             text_tool_presets: self.text_tool_presets.clone(),
             run_services: self.run_services.clone(),
             masstag_scripts: self.masstag_scripts.clone(),
-            lastfm: self.lastfm.clone(),
-            listenbrainz: self.listenbrainz.clone(),
-            discord_rpc: self.discord_rpc.clone(),
-            acoustid: self.acoustid.clone(),
-            discogs: self.discogs.clone(),
+            lastfm: self.services.lastfm.clone(),
+            listenbrainz: self.services.listenbrainz.clone(),
+            discord_rpc: self.services.discord_rpc.clone(),
+            acoustid: self.services.acoustid.clone(),
+            discogs: self.services.discogs.clone(),
             ytdlp: self.ytdlp.clone(),
             http_control: self.remote.cfg.clone(),
         };

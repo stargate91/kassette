@@ -56,25 +56,25 @@ fn handle_presence(app: &mut KassetteApp, msg: PresenceJobMsg) {
             last_error,
             auth_invalid,
         } => {
-            app.lb_status.pending_count = pending_count;
-            app.lb_status.auth_invalid = auth_invalid;
+            app.services.lb_status.pending_count = pending_count;
+            app.services.lb_status.auth_invalid = auth_invalid;
             if let Some(item) = last_scrobbled {
-                app.lb_status.last_scrobbled = Some(item);
+                app.services.lb_status.last_scrobbled = Some(item);
             }
-            app.lb_status.last_error = last_error;
+            app.services.lb_status.last_error = last_error;
         }
         PresenceJobMsg::LbTokenCheck(res) => {
-            app.lb_status.validating = false;
+            app.services.lb_status.validating = false;
             match res {
                 Ok(user) => {
-                    app.lb_status.auth_invalid = false;
-                    app.lb_status.last_error = None;
-                    app.lb_status.validated_user = Some(user.clone());
+                    app.services.lb_status.auth_invalid = false;
+                    app.services.lb_status.last_error = None;
+                    app.services.lb_status.validated_user = Some(user.clone());
                     app.log(format!("ListenBrainz token verified for '{user}'."));
                 }
                 Err(err) => {
-                    app.lb_status.validated_user = None;
-                    app.lb_status.last_error = Some(err.clone());
+                    app.services.lb_status.validated_user = None;
+                    app.services.lb_status.last_error = Some(err.clone());
                     app.log(format!("ListenBrainz token check failed: {err}"));
                 }
             }

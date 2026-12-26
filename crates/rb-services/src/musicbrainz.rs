@@ -1,28 +1,12 @@
-use crate::http::{build_http_agent, url_encode_component};
+use crate::http::{ApiRateLimiter, build_http_agent, url_encode_component};
 use serde::Deserialize;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
 const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
 const MB_MAX_ATTEMPTS: usize = 3;
 
-static MB_NEXT_ALLOWED_AT: Mutex<Option<Instant>> = Mutex::new(None);
-
-fn wait_for_mb_rate_limit() {
-    let sleep_for = {
-        let mut guard = MB_NEXT_ALLOWED_AT
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let now = Instant::now();
-        let allowed = guard.map_or(now, |next| next.max(now));
-        *guard = Some(allowed + MB_MIN_REQUEST_INTERVAL);
-        allowed.saturating_duration_since(now)
-    };
-    if !sleep_for.is_zero() {
-        std::thread::sleep(sleep_for);
-    }
-}
+static MB_RATE_LIMITER: ApiRateLimiter = ApiRateLimiter::new(MB_MIN_REQUEST_INTERVAL);
 
 fn is_retryable_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504)
@@ -46,7 +30,7 @@ fn format_mb_error(err_prefix: &str, err: &ureq::Error) -> String {
 
 pub fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
     for attempt in 0..MB_MAX_ATTEMPTS {
-        wait_for_mb_rate_limit();
+        MB_RATE_LIMITER.wait();
         match agent.get(url).call() {
             Ok(mut resp) => {
                 return resp
@@ -373,59 +357,6 @@ fn fetch_cover_art(agent: &ureq::Agent, cover_url: &str, mbid: &str) -> Option<V
     None
 }
 
-pub fn apply_release_to_track(
-    track: &mut rb_core::Track,
-    release: &MbReleaseCandidate,
-    track_idx: usize,
-) {
-    if !release.mbid.trim().is_empty() {
-        track.tags.set_single("MUSICBRAINZ_ALBUMID", release.mbid.trim());
-    }
-    if !release.artist.trim().is_empty() {
-        track.tags.set_single("ARTIST", release.artist.trim());
-        track.tags.set_single("ALBUM ARTIST", release.artist.trim());
-    }
-    if !release.artist_mbids.is_empty() {
-        track
-            .tags
-            .set_multi("MUSICBRAINZ_ALBUMARTISTID", &release.artist_mbids.join(";"));
-        track
-            .tags
-            .set_multi("MUSICBRAINZ_ARTISTID", &release.artist_mbids.join(";"));
-    }
-    if !release.title.trim().is_empty() {
-        track.tags.set_single("ALBUM", release.title.trim());
-    }
-    if !release.date.trim().is_empty() {
-        track.tags.set_single("DATE", release.date.trim());
-    }
-    if !release.label.trim().is_empty() {
-        track.tags.set_single("PUBLISHER", release.label.trim());
-    }
-    if let Some(mb_trk) = release.tracks.get(track_idx) {
-        if !mb_trk.title.trim().is_empty() {
-            track.tags.set_single("TITLE", mb_trk.title.trim());
-        }
-        if !mb_trk.number.trim().is_empty() {
-            track.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
-        }
-        track
-            .tags
-            .set_single("DISCNUMBER", mb_trk.disc.to_string());
-        if let Some(ref rec_mbid) = mb_trk.recording_mbid {
-            track.tags.set_single("MUSICBRAINZ_TRACKID", rec_mbid);
-        }
-        if let Some(ref isrc) = mb_trk.isrc {
-            track.tags.set_single("ISRC", isrc);
-        }
-        if !mb_trk.artist_mbids.is_empty() {
-            track
-                .tags
-                .set_multi("MUSICBRAINZ_ARTISTID", &mb_trk.artist_mbids.join(";"));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,39 +411,6 @@ mod tests {
         assert_eq!(detail.tracks.len(), 2);
         assert_eq!(detail.tracks[1].title, "An Eagle in Your Mind");
         assert_eq!(detail.tracks[1].disc, 1);
-
-        let mut tags = rb_core::TagMap::new();
-        tags.set_single("ARTIST", "Old");
-        tags.set_single("ALBUM", "OldAlb");
-        let mut trk = rb_core::Track {
-            id: rb_core::TrackId(10),
-            path: std::path::PathBuf::from("/music/10.flac"),
-            subsong_index: None,
-            start_ms: None,
-            end_ms: None,
-            file_size: 100,
-            modified_unix_secs: 0,
-            added_unix_secs: 0,
-            last_played_unix_secs: None,
-            audio: rb_core::AudioProperties::default(),
-            replay_gain: rb_core::ReplayGainInfo::default(),
-            tags,
-            rating: None,
-            play_count: 0,
-            in_library: true,
-        };
-        apply_release_to_track(&mut trk, &detail, 1);
-        assert_eq!(trk.tags.get_first("ARTIST"), Some("Boards of Canada"));
-        assert_eq!(trk.tags.get_first("ALBUM ARTIST"), Some("Boards of Canada"));
-        assert_eq!(trk.tags.get_first("ALBUM"), Some("Music Has the Right to Children"));
-        assert_eq!(trk.tags.get_first("DATE"), Some("1998-04-20"));
-        assert_eq!(trk.tags.get_first("TITLE"), Some("An Eagle in Your Mind"));
-        assert_eq!(trk.tags.get_first("TRACKNUMBER"), Some("2"));
-        assert_eq!(trk.tags.get_first("DISCNUMBER"), Some("1"));
-        assert_eq!(trk.tags.get_first("MUSICBRAINZ_ALBUMID"), Some("rel-123"));
-        assert_eq!(trk.tags.get_first("MUSICBRAINZ_TRACKID"), Some("rec-eagle"));
-        assert_eq!(trk.tags.get_first("MUSICBRAINZ_ARTISTID"), Some("art-boc"));
-        assert_eq!(trk.tags.get_first("ISRC"), Some("GBBPW9800002"));
     }
 
     #[test]

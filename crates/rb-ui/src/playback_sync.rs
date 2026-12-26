@@ -1,11 +1,5 @@
 use crate::KassetteApp;
-use crate::jobs::{
-    DiscordCmd, LbCmd, ScrobbleCmd, send_discord_cmd, send_lb_cmd, send_lb_transition,
-    send_scrobble_cmd, send_scrobble_transition,
-};
 use rb_core::{PlaybackState, Track};
-use rb_services::discord_rpc::activity_from_track;
-use rb_services::scrobble::ScrobbleRules;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackServiceSyncMode {
@@ -14,69 +8,27 @@ pub(crate) enum TrackServiceSyncMode {
 }
 
 impl KassetteApp {
-    pub(crate) fn lb_scrobble_rules(&self) -> ScrobbleRules {
-        ScrobbleRules {
-            enabled: self.listenbrainz.enabled,
-            send_now_playing: self.listenbrainz.send_now_playing,
-            scrobble_radio: self.listenbrainz.scrobble_radio,
-            threshold_pct: self.listenbrainz.threshold_pct,
-        }
-    }
-
     pub(crate) fn sync_discord_presence(
         &mut self,
         state: PlaybackState,
         pos_ms: u64,
         force: bool,
     ) {
-        if !self.discord_rpc.enabled || self.playback.abx_playback_active {
-            if self.last_discord_sig.take().is_some() {
-                send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(None));
-            }
-            return;
-        }
-        if state == PlaybackState::Stopped {
-            if self.last_discord_sig.take().is_some() {
-                send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(None));
-            }
-            return;
-        }
-        let Some(tid) = self.playback.playing_track_id else {
-            return;
-        };
-        let Some(t) = self.get_track(tid) else {
-            return;
-        };
-        let title_key = t.tags.get_first("TITLE").map(str::to_string);
-        let pos_bucket = pos_ms / 1000;
-        let changed = match &self.last_discord_sig {
-            Some((p_tid, p_st, p_title, p_pos)) => {
-                force
-                    || *p_tid != Some(tid)
-                    || *p_st != state
-                    || *p_title != title_key
-                    || pos_bucket.abs_diff(*p_pos) >= 4
-            }
-            None => true,
-        };
-        if !changed {
-            return;
-        }
-        let act = activity_from_track(t, pos_ms, state, &self.discord_rpc);
-        self.last_discord_sig = Some((Some(tid), state, title_key, pos_bucket));
-        send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(act));
+        let track = self
+            .playback
+            .playing_track_id
+            .and_then(|tid| self.catalog.get(tid).map(|t| (tid, t)));
+        self.services.sync_discord_presence(
+            track,
+            state,
+            pos_ms,
+            self.playback.abx_playback_active,
+            force,
+        );
     }
 
     pub(crate) fn finalize_active_play_session(&mut self) {
-        if let Some(item) = self.scrobble_tracker.on_stop_or_clear(&self.lastfm) {
-            send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
-        }
-        if let Some(item) = self
-            .lb_tracker
-            .on_stop_or_clear_enabled(self.listenbrainz.enabled)
-        {
-            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
-        }
+        self.services.finalize_scrobble_sessions();
         if let Some(done) = self.playback.play_tracker.on_stop_or_clear() {
             self.record_completed_play(done);
         }
@@ -89,7 +41,7 @@ impl KassetteApp {
         allow_art_fetch: bool,
     ) {
         if allow_art_fetch
-            && self.theme.auto_fetch_artist_art
+            && self.appearance.theme.auto_fetch_artist_art
             && let Some(artist) = rb_library::artist_art::primary_artist_for_art(track)
             && self.artist_art.resolve(&artist, Some(track)).is_empty()
         {
@@ -109,30 +61,19 @@ impl KassetteApp {
         ctx: Option<&eframe::egui::Context>,
     ) {
         let abx_active = self.playback.abx_playback_active;
-        let lb_rules = self.lb_scrobble_rules();
         match mode {
             TrackServiceSyncMode::TrackStarted => {
                 if let Some(done) = self.playback.play_tracker.on_track_started(track) {
                     self.record_completed_play(done);
                 }
-                let tr = self.scrobble_tracker.on_track_started(track, &self.lastfm);
-                send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
-                let lb_tr = self
-                    .lb_tracker
-                    .on_track_started_rules(track, lb_rules, false);
-                send_lb_transition(self.lb_tx.as_ref(), lb_tr);
+                self.services.on_track_started(track);
             }
             TrackServiceSyncMode::StreamMetadata => {
                 if !abx_active {
                     if let Some(done) = self.playback.play_tracker.on_stream_metadata(track) {
                         self.record_completed_play(done);
                     }
-                    let tr = self.scrobble_tracker.on_stream_metadata(track, &self.lastfm);
-                    send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
-                    let lb_tr = self
-                        .lb_tracker
-                        .on_stream_metadata_rules(track, lb_rules, false);
-                    send_lb_transition(self.lb_tx.as_ref(), lb_tr);
+                    self.services.on_stream_metadata(track);
                 }
             }
         }

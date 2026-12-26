@@ -98,7 +98,7 @@ pub(crate) fn show_artwork(
 
     if let Some((tid, native_size)) = tex_info {
         const AURA_CLEARANCE: f32 = 10.0;
-        let glow_enabled = app.theme.audio_reactive_glow && live_video.is_none();
+        let glow_enabled = app.appearance.theme.audio_reactive_glow && live_video.is_none();
         let bass_aura = if glow_enabled && is_showing_playing {
             app.visualizers.spectrum_visual.bass_energy.clamp(0.0, 1.0)
         } else {

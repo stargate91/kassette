@@ -31,19 +31,19 @@ pub(crate) fn draw_lastfm_popover(
         Some("kassette_lastfm_popover"),
         |ui| {
             ui.horizontal(|ui| {
-                if !app.lastfm.is_connected() {
+                if !app.services.lastfm.is_connected() {
                     ui.label(
                         RichText::new(t("modals.lastfm.not_connected"))
                             .strong()
                             .color(tokens.text_muted),
                     );
-                } else if app.lastfm_status.auth_invalid {
+                } else if app.services.lastfm_status.auth_invalid {
                     ui.label(
                         RichText::new(t("modals.lastfm.auth_invalid"))
                             .strong()
                             .color(tokens.danger),
                     );
-                } else if !app.lastfm.enabled {
+                } else if !app.services.lastfm.enabled {
                     ui.label(
                         RichText::new(t("modals.lastfm.paused_disabled"))
                             .strong()
@@ -51,6 +51,7 @@ pub(crate) fn draw_lastfm_popover(
                     );
                 } else {
                     let user = app
+                        .services
                         .lastfm
                         .username
                         .as_deref()
@@ -70,7 +71,7 @@ pub(crate) fn draw_lastfm_popover(
             ui.separator();
 
             if let Some((payload, listened_ms, threshold_ms, scrobbled)) =
-                app.scrobble_tracker.active_summary()
+                app.services.scrobble_tracker.active_summary()
             {
                 ui.label(
                     RichText::new(format!("{} - {}", payload.artist, payload.track))
@@ -89,7 +90,7 @@ pub(crate) fn draw_lastfm_popover(
                     )
                 };
                 ui.add(egui::ProgressBar::new(frac).text(status_line));
-                if app.lastfm.is_connected()
+                if app.services.lastfm.is_connected()
                     && let Some(tid) = app.playback.playing_track_id
                 {
                     let loved = app.is_track_loved(tid);
@@ -114,11 +115,12 @@ pub(crate) fn draw_lastfm_popover(
 
             ui.separator();
             ui.horizontal(|ui| {
-                let count_s = app.lastfm_status.pending_count.to_string();
+                let count_s = app.services.lastfm_status.pending_count.to_string();
                 ui.label(tf("modals.lastfm.offline_queue", &[("count", &count_s)]));
                 if ui
                     .add_enabled(
-                        app.lastfm.is_connected() && app.lastfm_status.pending_count > 0,
+                        app.services.lastfm.is_connected()
+                            && app.services.lastfm_status.pending_count > 0,
                         egui::Button::new(t("modals.lastfm.retry_flush")).small(),
                     )
                     .clicked()
@@ -126,15 +128,15 @@ pub(crate) fn draw_lastfm_popover(
                     flush_now = true;
                 }
             });
-            if let Some(ref err) = app.lastfm_status.last_error {
+            if let Some(ref err) = app.services.lastfm_status.last_error {
                 ui.colored_label(tokens.danger, err);
             }
 
-            if !app.lastfm_status.recent_events.is_empty() {
+            if !app.services.lastfm_status.recent_events.is_empty() {
                 ui.add_space(4.0);
                 ui.label(RichText::new(t("modals.lastfm.recent_activity")).small().strong());
                 egui::ScrollArea::vertical().max_height(90.0).show_kassette(ui, |ui| {
-                    for ev in &app.lastfm_status.recent_events {
+                    for ev in &app.services.lastfm_status.recent_events {
                         ui.label(RichText::new(format!("• {ev}")).small().color(tokens.text_muted));
                     }
                 });
@@ -149,7 +151,7 @@ pub(crate) fn draw_lastfm_popover(
         app.modals.lastfm_popover_open = false;
     }
     if flush_now {
-        crate::jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::FlushNow);
+        crate::jobs::send_scrobble_cmd(app.services.scrobble_tx.as_ref(), ScrobbleCmd::FlushNow);
     }
     if let Some(tid) = toggle_love_tid {
         app.toggle_track_love(tid);

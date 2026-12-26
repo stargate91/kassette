@@ -65,7 +65,7 @@ pub(crate) fn apply_mb_dialog_action(app: &mut KassetteApp, mb_act: MbDialogActi
             cover_bytes,
             link_only,
         } => {
-            if let Some(writer) = app.db_writer.clone() {
+            if let Some(writer) = app.db.clone_writer() {
                 app.active_bg_jobs += 1;
                 if link_only {
                     app.log(format!(
@@ -81,7 +81,7 @@ pub(crate) fn apply_mb_dialog_action(app: &mut KassetteApp, mb_act: MbDialogActi
                     ));
                 }
                 spawn_mb_apply(
-                    app.db_path.clone(),
+                    app.db.path.clone(),
                     writer,
                     tracks,
                     *release,
@@ -99,7 +99,7 @@ pub(crate) fn apply_discogs_dialog_action(app: &mut KassetteApp, dg_act: Discogs
         DiscogsDialogAction::Search { artist, query } => {
             app.modals.discogs.begin_search();
             app.active_bg_jobs += 1;
-            spawn_discogs_search(app.discogs.clone(), artist, query, app.bg_tx.clone());
+            spawn_discogs_search(app.services.discogs.clone(), artist, query, app.bg_tx.clone());
         }
         DiscogsDialogAction::FetchDetail {
             release_id,
@@ -108,7 +108,7 @@ pub(crate) fn apply_discogs_dialog_action(app: &mut KassetteApp, dg_act: Discogs
             app.modals.discogs.begin_detail();
             app.active_bg_jobs += 1;
             spawn_discogs_detail(
-                app.discogs.clone(),
+                app.services.discogs.clone(),
                 release_id,
                 fetch_cover,
                 app.bg_tx.clone(),
@@ -120,7 +120,7 @@ pub(crate) fn apply_discogs_dialog_action(app: &mut KassetteApp, dg_act: Discogs
             cover_bytes,
             normalize_vinyl_pos,
         } => {
-            if let Some(writer) = app.db_writer.clone() {
+            if let Some(writer) = app.db.clone_writer() {
                 app.active_bg_jobs += 1;
                 app.watcher_state
                     .suppress_for(std::time::Duration::from_secs(3));
@@ -130,7 +130,7 @@ pub(crate) fn apply_discogs_dialog_action(app: &mut KassetteApp, dg_act: Discogs
                     tracks.len()
                 ));
                 spawn_discogs_apply(
-                    app.db_path.clone(),
+                    app.db.path.clone(),
                     writer,
                     tracks,
                     *release,
@@ -165,7 +165,7 @@ pub(crate) fn apply_masstagger_submit(
         })
         .collect();
     if !updated.is_empty()
-        && let Some(writer) = app.db_writer.clone()
+        && let Some(writer) = app.db.clone_writer()
     {
         app.active_bg_jobs += 1;
         app.watcher_state

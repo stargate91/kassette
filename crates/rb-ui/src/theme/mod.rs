@@ -155,6 +155,35 @@ impl Default for ThemeConfig {
     }
 }
 
+impl ThemeConfig {
+    pub fn reset_appearance(&mut self) {
+        let def = Self::default();
+        self.preset = def.preset;
+        self.accent_rgb = def.accent_rgb;
+        self.adaptive_accent = def.adaptive_accent;
+        self.audio_reactive_glow = def.audio_reactive_glow;
+        self.dock_position = def.dock_position;
+        self.row_height = def.row_height;
+        self.font_scale = def.font_scale;
+    }
+
+    pub fn reset_backdrop(&mut self) {
+        let def = Self::default();
+        self.background_mode = def.background_mode;
+        self.background_image_path = def.background_image_path;
+        self.artist_art_folder = def.artist_art_folder;
+        self.auto_fetch_artist_art = def.auto_fetch_artist_art;
+        self.auto_fetch_artist_art_on_scan = def.auto_fetch_artist_art_on_scan;
+        self.artist_slideshow_secs = def.artist_slideshow_secs;
+        self.artist_fallback_to_album = def.artist_fallback_to_album;
+        self.background_dim = def.background_dim;
+        self.background_blur = def.background_blur;
+        self.panel_opacity = def.panel_opacity;
+        self.accent_from_background = def.accent_from_background;
+        self.audio_reactive_backdrop = def.audio_reactive_backdrop;
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
     pub is_dark: bool,

@@ -40,9 +40,9 @@ impl KassetteApp {
         is_playing: bool,
         effective_accent: [u8; 3],
     ) -> (bool, bool, bool, f32, egui::Color32) {
-        let reactive_active = self.theme.audio_reactive_glow
-            || (self.theme.audio_reactive_backdrop
-                && self.theme.background_mode != WorkspaceBackdropMode::None);
+        let reactive_active = self.appearance.theme.audio_reactive_glow
+            || (self.appearance.theme.audio_reactive_backdrop
+                && self.appearance.theme.background_mode != WorkspaceBackdropMode::None);
         let (has_spec, has_vu) = if !self.window_hidden && !self.mini_deck.active {
             active_visualizer_panes(&self.tree)
         } else {
@@ -64,12 +64,12 @@ impl KassetteApp {
             self.mini_deck.active,
         );
 
-        let bass_glow = if self.theme.audio_reactive_glow {
+        let bass_glow = if self.appearance.theme.audio_reactive_glow {
             self.visualizers.spectrum_visual.bass_energy
         } else {
             0.0
         };
-        let bass_backdrop = if self.theme.audio_reactive_backdrop {
+        let bass_backdrop = if self.appearance.theme.audio_reactive_backdrop {
             self.visualizers.spectrum_visual.bass_energy
         } else {
             0.0
@@ -161,7 +161,10 @@ impl KassetteApp {
             ctx.request_repaint();
         } else if is_playing {
             ctx.request_repaint_after(Duration::from_millis(50));
-        } else if self.scanning || self.active_bg_jobs > 0 || self.lastfm_status.auth_in_progress {
+        } else if self.scanning
+            || self.active_bg_jobs > 0
+            || self.services.lastfm_status.auth_in_progress
+        {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
     }

@@ -1,4 +1,4 @@
-use crate::musicbrainz::{MbReleaseCandidate, apply_release_to_track};
+use crate::musicbrainz::MbReleaseCandidate;
 use crate::scrobble::now_unix_secs;
 use rb_core::{Track, TrackId};
 use rb_library::cover_art::embed_album_art;
@@ -34,6 +34,60 @@ pub struct MbApplyOutcome {
     pub updated_tracks: Vec<Track>,
     pub linked_count: usize,
     pub errors: Vec<String>,
+}
+
+/// Maps MusicBrainz release metadata fields onto a local track matched at `track_idx`.
+pub fn apply_release_to_track(
+    track: &mut Track,
+    release: &MbReleaseCandidate,
+    track_idx: usize,
+) {
+    if !release.mbid.trim().is_empty() {
+        track.tags.set_single("MUSICBRAINZ_ALBUMID", release.mbid.trim());
+    }
+    if !release.artist.trim().is_empty() {
+        track.tags.set_single("ARTIST", release.artist.trim());
+        track.tags.set_single("ALBUM ARTIST", release.artist.trim());
+    }
+    if !release.artist_mbids.is_empty() {
+        track
+            .tags
+            .set_multi("MUSICBRAINZ_ALBUMARTISTID", &release.artist_mbids.join(";"));
+        track
+            .tags
+            .set_multi("MUSICBRAINZ_ARTISTID", &release.artist_mbids.join(";"));
+    }
+    if !release.title.trim().is_empty() {
+        track.tags.set_single("ALBUM", release.title.trim());
+    }
+    if !release.date.trim().is_empty() {
+        track.tags.set_single("DATE", release.date.trim());
+    }
+    if !release.label.trim().is_empty() {
+        track.tags.set_single("PUBLISHER", release.label.trim());
+    }
+    if let Some(mb_trk) = release.tracks.get(track_idx) {
+        if !mb_trk.title.trim().is_empty() {
+            track.tags.set_single("TITLE", mb_trk.title.trim());
+        }
+        if !mb_trk.number.trim().is_empty() {
+            track.tags.set_single("TRACKNUMBER", mb_trk.number.trim());
+        }
+        track
+            .tags
+            .set_single("DISCNUMBER", mb_trk.disc.to_string());
+        if let Some(ref rec_mbid) = mb_trk.recording_mbid {
+            track.tags.set_single("MUSICBRAINZ_TRACKID", rec_mbid);
+        }
+        if let Some(ref isrc) = mb_trk.isrc {
+            track.tags.set_single("ISRC", isrc);
+        }
+        if !mb_trk.artist_mbids.is_empty() {
+            track
+                .tags
+                .set_multi("MUSICBRAINZ_ARTISTID", &mb_trk.artist_mbids.join(";"));
+        }
+    }
 }
 
 /// Applies a MusicBrainz release to local tracks (optionally tagging files and embedding cover art)
@@ -214,6 +268,72 @@ mod tests {
         assert!(out.updated_tracks.is_empty());
         assert_eq!(out.linked_count, 1);
         assert!(db.load_linked_track_ids().unwrap().contains(&local.id));
+    }
+
+    #[test]
+    fn apply_release_to_track_maps_release_and_recording_tags() {
+        let detail = MbReleaseCandidate {
+            mbid: "rel-123".into(),
+            title: "Music Has the Right to Children".into(),
+            artist: "Boards of Canada".into(),
+            artist_mbids: vec!["art-boc".into()],
+            date: "1998-04-20".into(),
+            country: "GB".into(),
+            label: "Warp Records".into(),
+            track_count: 2,
+            tracks: vec![
+                MbTrackInfo {
+                    number: "1".into(),
+                    disc: 1,
+                    title: "Wildlife Analysis".into(),
+                    length_ms: Some(75_000),
+                    recording_mbid: None,
+                    isrc: None,
+                    artist_mbids: Vec::new(),
+                },
+                MbTrackInfo {
+                    number: "2".into(),
+                    disc: 1,
+                    title: "An Eagle in Your Mind".into(),
+                    length_ms: Some(385_000),
+                    recording_mbid: Some("rec-eagle".into()),
+                    isrc: Some("GBBPW9800002".into()),
+                    artist_mbids: Vec::new(),
+                },
+            ],
+        };
+        let mut tags = TagMap::new();
+        tags.set_single("ARTIST", "Old");
+        tags.set_single("ALBUM", "OldAlb");
+        let mut trk = Track {
+            id: TrackId(10),
+            path: PathBuf::from("/music/10.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        apply_release_to_track(&mut trk, &detail, 1);
+        assert_eq!(trk.tags.get_first("ARTIST"), Some("Boards of Canada"));
+        assert_eq!(trk.tags.get_first("ALBUM ARTIST"), Some("Boards of Canada"));
+        assert_eq!(trk.tags.get_first("ALBUM"), Some("Music Has the Right to Children"));
+        assert_eq!(trk.tags.get_first("DATE"), Some("1998-04-20"));
+        assert_eq!(trk.tags.get_first("TITLE"), Some("An Eagle in Your Mind"));
+        assert_eq!(trk.tags.get_first("TRACKNUMBER"), Some("2"));
+        assert_eq!(trk.tags.get_first("DISCNUMBER"), Some("1"));
+        assert_eq!(trk.tags.get_first("MUSICBRAINZ_ALBUMID"), Some("rel-123"));
+        assert_eq!(trk.tags.get_first("MUSICBRAINZ_TRACKID"), Some("rec-eagle"));
+        assert_eq!(trk.tags.get_first("MUSICBRAINZ_ARTISTID"), Some("art-boc"));
+        assert_eq!(trk.tags.get_first("ISRC"), Some("GBBPW9800002"));
     }
 }
 

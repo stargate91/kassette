@@ -43,7 +43,7 @@ pub(crate) fn draw_custom_titlebar(
     tokens: &ThemeTokens,
 ) {
     let accent = tokens.accent;
-    let titlebar_bg = tokens.header_fill(app.backdrop_rendered);
+    let titlebar_bg = tokens.header_fill(app.appearance.backdrop_rendered);
 
     egui::Panel::top("custom_titlebar")
         .frame(
@@ -535,15 +535,15 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
         ui.close();
     }
 
-    let mut scrobble_on = app.lastfm.enabled;
+    let mut scrobble_on = app.services.lastfm.enabled;
     if ui
         .checkbox(&mut scrobble_on, t("menu.scrobble_tracks"))
         .changed()
     {
-        app.lastfm.enabled = scrobble_on;
+        app.services.lastfm.enabled = scrobble_on;
         send_scrobble_cmd(
-            app.scrobble_tx.as_ref(),
-            ScrobbleCmd::UpdateConfig(app.lastfm.clone()),
+            app.services.scrobble_tx.as_ref(),
+            ScrobbleCmd::UpdateConfig(app.services.lastfm.clone()),
         );
     }
 

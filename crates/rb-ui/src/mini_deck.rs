@@ -60,7 +60,7 @@ pub(crate) fn toggle_mini_mode(app: &mut KassetteApp, ctx: &egui::Context) {
         app.mini_deck.normal_window_size = inner_size;
         app.mini_deck.normal_window_pos = outer_pos;
         app.mini_deck.active = true;
-        let scale = app.theme.font_scale.max(1.0);
+        let scale = app.appearance.theme.font_scale.max(1.0);
         ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
             (430.0 * scale).round(),
@@ -460,8 +460,8 @@ pub(crate) fn draw_mini_deck(
             }
 
             if right_w >= 312.0
-                && app.lastfm.enabled
-                && app.lastfm.is_connected()
+                && app.services.lastfm.enabled
+                && app.services.lastfm.is_connected()
                 && let Some(ref trk) = active_track
             {
                 let loved = app.is_track_loved(trk.id);
@@ -532,7 +532,7 @@ fn draw_cassette_deck_graphic(
     }
     let p = ui.painter_at(rect);
 
-    let bass_glow = if app.theme.audio_reactive_glow
+    let bass_glow = if app.appearance.theme.audio_reactive_glow
         && app.active_playback_state() == PlaybackState::Playing
     {
         app.visualizers.spectrum_visual.bass_energy

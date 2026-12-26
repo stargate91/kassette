@@ -157,7 +157,7 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
     egui::Panel::bottom("status_bar")
         .frame(
             egui::Frame::new()
-                .fill(tokens.header_fill(app.backdrop_rendered))
+                .fill(tokens.header_fill(app.appearance.backdrop_rendered))
                 .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
                 .inner_margin(egui::Margin::symmetric(10, 3)),
         )
@@ -217,23 +217,26 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                             .on_hover_text(tip);
                     }
                 }
-                if app.lastfm.enabled || app.lastfm.is_connected() || app.lastfm_status.pending_count > 0 {
+                if app.services.lastfm.enabled
+                    || app.services.lastfm.is_connected()
+                    || app.services.lastfm_status.pending_count > 0
+                {
                     ui.separator();
-                    let (lfm_text, lfm_col, lfm_tip) = if !app.lastfm.is_connected() {
+                    let (lfm_text, lfm_col, lfm_tip) = if !app.services.lastfm.is_connected() {
                         (
                             t("status_bar.lfm_off").to_string(),
                             tokens.text_muted,
                             t("status_bar.lfm_off_tip"),
                         )
-                    } else if app.lastfm_status.auth_invalid {
+                    } else if app.services.lastfm_status.auth_invalid {
                         (
                             "LFM !".to_string(),
                             tokens.danger,
                             t("status_bar.lfm_expired_tip"),
                         )
-                    } else if app.lastfm_status.pending_count > 0 {
+                    } else if app.services.lastfm_status.pending_count > 0 {
                         (
-                            format!("LFM ({})", app.lastfm_status.pending_count),
+                            format!("LFM ({})", app.services.lastfm_status.pending_count),
                             tokens.warn,
                             t("status_bar.lfm_pending_tip"),
                         )

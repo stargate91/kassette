@@ -31,7 +31,7 @@ impl egui::DroppedFile for TestDroppedFile {
 fn gherkin_38_short_track_and_paused_time_do_not_scrobble() {
     let tmp = TempDir::new("g38");
     let (mut app, ctx) = new_app(&tmp, None, false, None);
-    app.lastfm = LastfmConfig {
+    app.services.lastfm = LastfmConfig {
         enabled: true,
         custom_api_key: "k".into(),
         custom_api_secret: "s".into(),
@@ -48,22 +48,22 @@ fn gherkin_38_short_track_and_paused_time_do_not_scrobble() {
     // 1. Short track (< 30s metadata duration)
     let mut short_t = make_track(short_wav, "A", "A", "Alb", "Intro", "Rock", 22_000, 44_100);
     short_t.id = rb_core::TrackId(1);
-    let tr = app.scrobble_tracker.on_track_started(&short_t, &app.lastfm);
+    let tr = app.services.scrobble_tracker.on_track_started(&short_t, &app.services.lastfm);
     assert!(tr.finalized.is_none());
-    assert!(app.scrobble_tracker.active_summary().is_none());
+    assert!(app.services.scrobble_tracker.active_summary().is_none());
 
     // 2. 120s track paused immediately — ticking while Paused must accumulate 0 listened_ms
     let mut long_t = make_track(long_wav, "A", "A", "Alb", "Long", "Rock", 120_000, 44_100);
     long_t.id = rb_core::TrackId(2);
-    let _ = app.scrobble_tracker.on_track_started(&long_t, &app.lastfm);
+    let _ = app.services.scrobble_tracker.on_track_started(&long_t, &app.services.lastfm);
     std::thread::sleep(Duration::from_millis(60));
-    let item = app.scrobble_tracker.tick(PlaybackState::Paused, false, &app.lastfm);
+    let item = app.services.scrobble_tracker.tick(PlaybackState::Paused, false, &app.services.lastfm);
     assert!(item.is_none());
-    let (_, listened, _, scrobbled) = app.scrobble_tracker.active_summary().unwrap();
+    let (_, listened, _, scrobbled) = app.services.scrobble_tracker.active_summary().unwrap();
     assert_eq!(listened, 0);
     assert!(!scrobbled);
     pump_once(&mut app, &ctx);
-    assert_eq!(app.db.pending_scrobble_count().unwrap(), 0);
+    assert_eq!(app.db.conn.pending_scrobble_count().unwrap(), 0);
 }
 
 /// Feature: Last.fm Scrobbling & Listening Insights
@@ -102,8 +102,8 @@ fn gherkin_39_offline_scrobbles_persist_prune_14_days_and_flush_via_http() {
             last_error: None,
             last_attempt_unix: None,
         };
-        app.db.enqueue_scrobble(&fresh).unwrap();
-        app.db.enqueue_scrobble(&stale).unwrap();
+        app.db.conn.enqueue_scrobble(&fresh).unwrap();
+        app.db.conn.enqueue_scrobble(&stale).unwrap();
     }
 
     // Reopen SQLite after simulated restart & flush with real batch handler.
@@ -144,7 +144,7 @@ fn gherkin_39_offline_scrobbles_persist_prune_14_days_and_flush_via_http() {
 fn gherkin_40_ignored_path_suppresses_now_playing_and_scrobble() {
     let tmp = TempDir::new("g40");
     let (mut app, _ctx) = new_app(&tmp, None, false, None);
-    app.lastfm = LastfmConfig {
+    app.services.lastfm = LastfmConfig {
         enabled: true,
         custom_api_key: "k".into(),
         custom_api_secret: "s".into(),
@@ -165,9 +165,9 @@ fn gherkin_40_ignored_path_suppresses_now_playing_and_scrobble() {
         44_100,
     );
     sfx.id = rb_core::TrackId(1);
-    let tr_sfx = app.scrobble_tracker.on_track_started(&sfx, &app.lastfm);
+    let tr_sfx = app.services.scrobble_tracker.on_track_started(&sfx, &app.services.lastfm);
     assert!(tr_sfx.now_playing.is_none());
-    assert!(app.scrobble_tracker.active_summary().is_none());
+    assert!(app.services.scrobble_tracker.active_summary().is_none());
 
     let mut song = make_track(
         tmp.path().join("Music/track.wav"),
@@ -180,9 +180,9 @@ fn gherkin_40_ignored_path_suppresses_now_playing_and_scrobble() {
         44_100,
     );
     song.id = rb_core::TrackId(2);
-    let tr_song = app.scrobble_tracker.on_track_started(&song, &app.lastfm);
+    let tr_song = app.services.scrobble_tracker.on_track_started(&song, &app.services.lastfm);
     assert!(tr_song.now_playing.is_some());
-    assert!(app.scrobble_tracker.active_summary().is_some());
+    assert!(app.services.scrobble_tracker.active_summary().is_some());
 }
 
 /// Feature: Internet Radio & Lyrics
@@ -309,7 +309,7 @@ fn gherkin_42_clicking_synced_lrc_line_seeks_playback() {
 fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
     let tmp = TempDir::new("g43");
     let (mut app, ctx) = new_app(&tmp, None, false, None);
-    app.lastfm = LastfmConfig {
+    app.services.lastfm = LastfmConfig {
         enabled: true,
         custom_api_key: "k".into(),
         custom_api_secret: "s".into(),
@@ -329,7 +329,7 @@ fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
         .catalog
         .apply_stream_metadata(ids[0], "Artist A - Song A")
         .unwrap();
-    let tr1 = app.scrobble_tracker.on_stream_metadata(&seg1, &app.lastfm);
+    let tr1 = app.services.scrobble_tracker.on_stream_metadata(&seg1, &app.services.lastfm);
     assert_eq!(tr1.now_playing.as_ref().unwrap().artist, "Artist A");
     assert_eq!(tr1.now_playing.as_ref().unwrap().track, "Song A");
     assert!(tr1.finalized.is_none());
@@ -338,13 +338,14 @@ fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
     // and must cleanly transition Now Playing + catalog metadata to Song B.
     std::thread::sleep(Duration::from_millis(60));
     let _ = app
+        .services
         .scrobble_tracker
-        .tick(PlaybackState::Playing, false, &app.lastfm);
+        .tick(PlaybackState::Playing, false, &app.services.lastfm);
     let seg2 = app
         .catalog
         .apply_stream_metadata(ids[0], "Artist B - Song B")
         .unwrap();
-    let tr2 = app.scrobble_tracker.on_stream_metadata(&seg2, &app.lastfm);
+    let tr2 = app.services.scrobble_tracker.on_stream_metadata(&seg2, &app.services.lastfm);
     assert!(
         tr2.finalized.is_none(),
         "radio segment under 30s should not finalize scrobble"
@@ -355,7 +356,7 @@ fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
         Some("Song B")
     );
     pump_once(&mut app, &ctx);
-    assert_eq!(app.db.pending_scrobble_count().unwrap(), 0);
+    assert_eq!(app.db.conn.pending_scrobble_count().unwrap(), 0);
 }
 
 /// Feature: Desktop Integration, OS Drag-Drop, IPC & Lifecycle
@@ -405,7 +406,7 @@ fn gherkin_45_portable_mode_and_os_drop_library_reject_vs_playlist_import() {
 
     let (mut app, ctx) = new_app(&tmp, None, true, None);
     assert!(app.portable_mode);
-    assert_eq!(app.db_path, tmp.path().join("library.db"));
+    assert_eq!(app.db.path, tmp.path().join("library.db"));
 
     // 1. Drop onto Facets pane via real RawInput (with pointer inside pane) -> must be rejected.
     let mut raw_drop = egui::RawInput::default();
@@ -467,7 +468,8 @@ fn gherkin_46_shutdown_during_active_scrobble_and_db_write_joins_cleanly() {
         );
         app.create_playlist_with_tracks("ShutdownSave".into(), ids.clone());
         let pl_snapshot = app.playlist.playlists[1].clone();
-        app.db_writer
+        app.db
+            .writer
             .as_ref()
             .unwrap()
             .send(DbWriteMsg::SavePlaylist(pl_snapshot));
@@ -486,7 +488,7 @@ fn gherkin_46_shutdown_during_active_scrobble_and_db_write_joins_cleanly() {
             last_error: None,
             last_attempt_unix: None,
         };
-        if let Some(ref tx) = app.scrobble_tx {
+        if let Some(ref tx) = app.services.scrobble_tx {
             let _ = tx.send(ScrobbleCmd::EnqueueAndFlush(pending));
         }
         // Drop runs KassetteApp::drop, joining scrobble_join, art_worker_joins, and db_writer_join.

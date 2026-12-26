@@ -319,7 +319,7 @@ pub(crate) fn show_artwork_fullscreen(
         })
     };
     let glow_color = thumb_accent
-        .or(app.backdrop.background_accent_rgb)
+        .or(app.appearance.backdrop.background_accent_rgb)
         .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
         .unwrap_or(tokens.accent);
 
@@ -328,7 +328,7 @@ pub(crate) fn show_artwork_fullscreen(
             app.artwork_fullscreen.sync_theater_slides(
                 ctx,
                 target_track.as_ref(),
-                app.theme.artist_slideshow_secs,
+                app.appearance.theme.artist_slideshow_secs,
                 &mut app.artist_art,
             )
         } else {
@@ -411,7 +411,7 @@ pub(crate) fn show_artwork_fullscreen(
                 let theater_fallback = if app.artwork_fullscreen.theater && is_looping_canvas {
                     app.video_player.current_texture_handle().cloned()
                 } else if app.artwork_fullscreen.theater && theater_cur.is_none() {
-                    app.backdrop.texture.clone()
+                    app.appearance.backdrop.texture.clone()
                 } else {
                     None
                 };

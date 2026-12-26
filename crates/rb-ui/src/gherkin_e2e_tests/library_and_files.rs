@@ -620,7 +620,7 @@ fn gherkin_25_case_only_rename_on_windows_succeeds() {
     let track = app.get_track(ids[0]).unwrap().clone();
     app.active_bg_jobs += 1;
     spawn_file_ops(
-        app.db_writer.clone().unwrap(),
+        app.db.clone_writer().unwrap(),
         out_dir.clone(),
         tf,
         vec![track],
@@ -657,7 +657,7 @@ fn gherkin_26_file_ops_move_updates_catalog_and_invalidates_artwork_cache() {
     let tf = rb_titlefmt::TitleFormat::compile("%artist%/%album%/%title%").unwrap();
     app.active_bg_jobs += 1;
     spawn_file_ops(
-        app.db_writer.clone().unwrap(),
+        app.db.clone_writer().unwrap(),
         dst_dir.clone(),
         tf,
         vec![track],
@@ -711,8 +711,8 @@ fn gherkin_27_musicbrainz_link_only_preserves_local_files() {
 
     app.active_bg_jobs += 1;
     spawn_mb_apply(
-        app.db_path.clone(),
-        app.db_writer.clone().unwrap(),
+        app.db.path.clone(),
+        app.db.clone_writer().unwrap(),
         vec![track],
         release,
         None,
@@ -725,7 +725,7 @@ fn gherkin_27_musicbrainz_link_only_preserves_local_files() {
     }));
     let after_bytes = std::fs::read(&flac).unwrap();
     assert_eq!(before_bytes, after_bytes, "Link Only modified file bytes on disk");
-    let linked = app.db.load_linked_track_ids().unwrap();
+    let linked = app.db.conn.load_linked_track_ids().unwrap();
     assert!(linked.contains(&ids[0]));
 }
 
@@ -739,7 +739,7 @@ fn gherkin_28_acoustid_without_fpcalc_fails_cleanly_and_clears_busy() {
     write_wav_file(&wav, 44_100, 1000, 440.0);
 
     let (mut app, ctx) = new_app(&tmp, None, false, None);
-    app.acoustid = AcoustIdConfig {
+    app.services.acoustid = AcoustIdConfig {
         api_key: "test-key".into(),
         fpcalc_path: tmp.path().join("missing_fpcalc.exe").to_string_lossy().into_owned(),
     };
@@ -810,8 +810,8 @@ fn gherkin_29_musicbrainz_apply_more_release_tracks_than_local_tracks() {
 
     app.active_bg_jobs += 1;
     spawn_mb_apply(
-        app.db_path.clone(),
-        app.db_writer.clone().unwrap(),
+        app.db.path.clone(),
+        app.db.clone_writer().unwrap(),
         local_tracks,
         release,
         None,

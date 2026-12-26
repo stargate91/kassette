@@ -137,6 +137,13 @@ impl PlaybackController {
         )
     }
 
+    pub(crate) fn reset_playback_prefs(&mut self) {
+        self.replay_gain_mode = ReplayGainMode::default();
+        self.rg_preamp_db = 0.0;
+        self.rg_prevent_clipping = true;
+        self.order = PlaybackOrder::default();
+    }
+
     pub(crate) fn clear_playing(&mut self) {
         self.stop_after_current = false;
         self.playing_track_id = None;

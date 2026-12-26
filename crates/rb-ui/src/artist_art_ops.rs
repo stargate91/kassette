@@ -13,29 +13,21 @@ use tracing::warn;
 
 impl KassetteApp {
     pub(crate) fn effective_artist_art_folder(&self) -> PathBuf {
-        self.theme
-            .artist_art_folder
-            .as_ref()
-            .filter(|p| !p.as_os_str().is_empty())
-            .cloned()
-            .unwrap_or_else(|| rb_library::artist_art::default_artist_art_folder(&self.db_path))
+        self.appearance.effective_artist_art_folder(&self.db.path)
     }
 
     pub(crate) fn ensure_artist_art_folder_configured(&mut self) -> PathBuf {
-        let dir = self.effective_artist_art_folder();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            warn!("Failed to create artist art folder {}: {e}", dir.display());
-            self.log(format!("Failed to create artist art folder: {e}"));
-        }
-        if self
-            .theme
-            .artist_art_folder
-            .as_ref()
-            .is_none_or(|p| p.as_os_str().is_empty())
+        match self
+            .appearance
+            .ensure_artist_art_folder_configured(&self.db.path)
         {
-            self.theme.artist_art_folder = Some(dir.clone());
+            Ok(dir) => dir,
+            Err(msg) => {
+                warn!("{msg}");
+                self.log(msg);
+                self.effective_artist_art_folder()
+            }
         }
-        dir
     }
 
     pub(crate) fn save_artist_image_files(&mut self, artist: String, files: Vec<PathBuf>) {

@@ -165,7 +165,7 @@ pub(crate) fn show_lyrics_pane(
         if let Some(t) = app.get_track(tid).cloned() {
             app.lyrics.loading = Some(tid);
             crate::jobs::spawn_load_local_lyrics(
-                app.db_path.clone(),
+                app.db.path.clone(),
                 t,
                 app.bg_tx.clone(),
             );

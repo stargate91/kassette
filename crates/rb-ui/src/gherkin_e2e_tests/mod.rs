@@ -290,6 +290,6 @@ pub(super) fn seed_tracks_into_app(app: &mut KassetteApp, tracks: Vec<Track>) ->
 }
 
 pub(super) fn default_tokens(ctx: &egui::Context, app: &KassetteApp) -> crate::theme::ThemeTokens {
-    apply_theme(ctx, &app.theme, None)
+    apply_theme(ctx, &app.appearance.theme, None)
 }
 

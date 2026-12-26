@@ -18,7 +18,8 @@ pub(crate) fn show_console(
         ui.strong(t("console.title"));
         if pane_pill_button(ui, t("console.open_log_folder"), false, tokens).clicked() {
             let log_dir = app
-                .db_path
+                .db
+                .path
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join("logs");

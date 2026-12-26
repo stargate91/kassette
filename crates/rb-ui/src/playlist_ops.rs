@@ -6,12 +6,12 @@ use tracing::{error, warn};
 impl KassetteApp {
     pub(crate) fn toggle_album_group(&mut self, key: &str) {
         self.playlist
-            .toggle_album_group(key, &self.catalog, self.theme.row_height);
+            .toggle_album_group(key, &self.catalog, self.appearance.theme.row_height);
     }
 
     pub(crate) fn rebuild_display_rows(&mut self) {
         self.playlist
-            .rebuild_display_rows(&self.catalog, self.theme.row_height);
+            .rebuild_display_rows(&self.catalog, self.appearance.theme.row_height);
     }
 
     pub(crate) fn save_playlist_persist(&mut self, pl_idx: usize) {
@@ -19,11 +19,13 @@ impl KassetteApp {
             return;
         };
         if pl_snapshot.id.0 > 0
-            && let Some(ref writer) = self.db_writer
+            && self
+                .db
+                .enqueue(crate::jobs::DbWriteMsg::SavePlaylist(pl_snapshot.clone()))
         {
-            if writer.send(crate::jobs::DbWriteMsg::SavePlaylist(pl_snapshot.clone())) {
-                return;
-            }
+            return;
+        }
+        if pl_snapshot.id.0 > 0 && self.db.writer.is_some() {
             warn!(
                 "DB writer channel closed while queueing save for playlist '{}'; writing synchronously",
                 pl_snapshot.name
@@ -214,7 +216,7 @@ impl KassetteApp {
             &self.facets,
             &self.columns,
             &self.compiled_cols,
-            self.theme.row_height,
+            self.appearance.theme.row_height,
         );
         self.sync_playing_row_idx();
         self.rebuild_shuffle_deck();
@@ -227,7 +229,7 @@ impl KassetteApp {
             &self.catalog,
             &self.columns,
             &self.compiled_cols,
-            self.theme.row_height,
+            self.appearance.theme.row_height,
         );
         self.sync_playing_row_idx();
     }
@@ -574,7 +576,7 @@ mod tests {
         app.playlist.group_by_album = false;
         let ids = seed_dummy_tracks(&mut app, &tmp.0, 4);
         app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
-        let tokens = apply_theme(&ctx, &app.theme, None);
+        let tokens = apply_theme(&ctx, &app.appearance.theme, None);
 
         // First frame without pointer release to seed TableState / layout geometry.
         let mut out1 = ctx.run_ui(

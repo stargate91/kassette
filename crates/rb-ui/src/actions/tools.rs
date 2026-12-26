@@ -63,7 +63,7 @@ impl ToolActions {
             app.modals.prefs.open = true;
         }
         if let Some(album_tracks) = self.scan_album_rg_tracks
-            && let Some(writer) = app.db_writer.clone()
+            && let Some(writer) = app.db.clone_writer()
         {
             app.active_bg_jobs += 1;
             app.log(format!(
@@ -73,7 +73,7 @@ impl ToolActions {
             spawn_album_rg_scan(writer, album_tracks, app.bg_tx.clone());
         }
         for track in self.scan_rg_tracks {
-            if let Some(writer) = app.db_writer.clone() {
+            if let Some(writer) = app.db.clone_writer() {
                 app.active_bg_jobs += 1;
                 app.log(format!("Scanning ReplayGain for {}...", track.path.display()));
                 spawn_track_rg_scan(writer, track, app.bg_tx.clone());
@@ -105,7 +105,7 @@ impl ToolActions {
         }
         if let Some((bpm_tracks, range)) = self.scan_bpm_tracks
             && !bpm_tracks.is_empty()
-            && let Some(writer) = app.db_writer.clone()
+            && let Some(writer) = app.db.clone_writer()
         {
             app.active_bg_jobs += 1;
             app.log(format!(
@@ -165,7 +165,7 @@ impl ToolActions {
                 d.dirty = false;
             }
             if !updated.is_empty()
-                && let Some(writer) = app.db_writer.clone()
+                && let Some(writer) = app.db.clone_writer()
             {
                 app.active_bg_jobs += 1;
                 app.watcher_state
@@ -201,7 +201,7 @@ impl ToolActions {
         }
         if let Some(tracks) = self.identify_acoustid_tracks
             && !tracks.is_empty()
-            && let Some(writer) = app.db_writer.clone()
+            && let Some(writer) = app.db.clone_writer()
         {
             app.active_bg_jobs += 1;
             app.log(format!(
@@ -209,9 +209,9 @@ impl ToolActions {
                 tracks.len()
             ));
             spawn_acoustid_identify(
-                app.db_path.clone(),
+                app.db.path.clone(),
                 writer,
-                app.acoustid.clone(),
+                app.services.acoustid.clone(),
                 tracks,
                 app.bg_tx.clone(),
             );
@@ -250,7 +250,7 @@ impl ToolActions {
         if let Some(tid) = self.fetch_lyrics
             && app.lyrics.fetching != Some(tid)
             && let Some(t) = app.get_track(tid).cloned()
-            && let Some(writer) = app.db_writer.clone()
+            && let Some(writer) = app.db.clone_writer()
         {
             app.lyrics.fetching = Some(tid);
             app.lyrics.fetch_status = None;
@@ -294,7 +294,7 @@ impl ToolActions {
                 .collect();
             if !tracks.is_empty() {
                 if let Some(dest_dir) = app.ytdlp.effective_download_dir()
-                    && let Some(writer) = app.db_writer.clone()
+                    && let Some(writer) = app.db.clone_writer()
                 {
                     app.active_bg_jobs += 1;
                     app.log(format!(

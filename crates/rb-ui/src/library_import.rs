@@ -19,18 +19,16 @@ impl KassetteApp {
     pub(crate) fn remove_library_root(&mut self, root: PathBuf) {
         self.catalog.roots.retain(|r| r != &root);
         self.catalog.demote_outside_roots();
-        let dispatched = self.db_writer.as_ref().is_some_and(|w| {
-            w.send(DbWriteMsg::RemoveLibraryRoot {
-                root: root.clone(),
-                remaining_roots: self.catalog.roots.clone(),
-            })
+        let dispatched = self.db.enqueue(DbWriteMsg::RemoveLibraryRoot {
+            root: root.clone(),
+            remaining_roots: self.catalog.roots.clone(),
         });
         if !dispatched {
-            if let Err(e) = self.db.remove_root(&root) {
+            if let Err(e) = self.db.conn.remove_root(&root) {
                 warn!("Failed to remove root {}: {e}", root.display());
                 self.log(format!("DB error removing root {}: {e}", root.display()));
             }
-            if let Err(e) = self.db.demote_tracks_outside_roots(&self.catalog.roots) {
+            if let Err(e) = self.db.conn.demote_tracks_outside_roots(&self.catalog.roots) {
                 warn!("Failed to update library membership after root removal: {e}");
                 self.log(format!(
                     "DB error updating library membership after root removal: {e}"
@@ -44,7 +42,7 @@ impl KassetteApp {
     }
 
     pub(crate) fn identify_unlinked_library_tracks(&mut self) {
-        let linked = match self.db.load_linked_track_ids() {
+        let linked = match self.db.conn.load_linked_track_ids() {
             Ok(ids) => ids,
             Err(e) => {
                 error!("Failed loading linked track IDs before AcoustID run: {e}");
@@ -67,16 +65,16 @@ impl KassetteApp {
             .collect();
         if targets.is_empty() {
             self.log("All library tracks are already entity-linked.");
-        } else if let Some(writer) = self.db_writer.clone() {
+        } else if let Some(writer) = self.db.clone_writer() {
             self.active_bg_jobs += 1;
             self.log(format!(
                 "Identifying {} unlinked library track(s) via Chromaprint / AcoustID...",
                 targets.len()
             ));
             jobs::spawn_acoustid_identify(
-                self.db_path.clone(),
+                self.db.path.clone(),
                 writer,
-                self.acoustid.clone(),
+                self.services.acoustid.clone(),
                 targets,
                 self.bg_tx.clone(),
             );
@@ -94,7 +92,7 @@ impl KassetteApp {
                 self.log(format!("DB error adding root {}: {e}", r.display()));
             }
         }
-        self.catalog.roots = match self.db.roots() {
+        self.catalog.roots = match self.db.conn.roots() {
             Ok(r) => r,
             Err(e) => {
                 warn!("Failed to load library roots: {e}");
@@ -116,11 +114,11 @@ impl KassetteApp {
             }
         };
         self.watcher_state.set_watcher(watcher);
-        if let Some(writer) = self.db_writer.clone() {
+        if let Some(writer) = self.db.clone_writer() {
             self.scanning = true;
             self.log(format!("Scanning {} root folder(s)...", roots.len()));
             spawn_directory_scan(
-                self.db_path.clone(),
+                self.db.path.clone(),
                 writer,
                 roots,
                 std::sync::Arc::clone(&self.job_progress),
@@ -142,11 +140,11 @@ impl KassetteApp {
             );
             return;
         }
-        if let Some(ref writer) = self.db_writer {
+        if let Some(writer) = self.db.clone_writer() {
             self.scanning = true;
             spawn_incremental_library_scan(
-                self.db_path.clone(),
-                writer.clone(),
+                self.db.path.clone(),
+                writer,
                 paths,
                 std::sync::Arc::clone(&self.job_progress),
                 self.bg_tx.clone(),
@@ -263,12 +261,12 @@ impl KassetteApp {
             .and_then(|s| s.to_str())
             .unwrap_or("Imported Files")
             .to_string();
-        if let Some(writer) = self.db_writer.clone() {
+        if let Some(writer) = self.db.clone_writer() {
             let total = playlist_files.len() + media_paths.len();
             self.active_bg_jobs += 1;
             self.log(format!("Importing {total} path(s) ('{label}')..."));
             spawn_import_paths(
-                self.db_path.clone(),
+                self.db.path.clone(),
                 writer,
                 playlist_files,
                 media_paths,

@@ -136,6 +136,33 @@ impl AudioChainConfig {
         }
     }
 
+    pub(crate) fn reset_dsp(&mut self, actions: &mut AudioPrefActions) {
+        let def = Self::default();
+        self.eq_config = def.eq_config;
+        self.parametric_eq = def.parametric_eq;
+        self.crossfeed = def.crossfeed;
+        self.skip_silence = def.skip_silence;
+        self.downmix_mode = def.downmix_mode;
+        self.dsp_order = def.dsp_order;
+        self.limiter_enabled = def.limiter_enabled;
+        actions.eq_changed = true;
+        actions.peq_changed = true;
+        actions.crossfeed_changed = true;
+        actions.skip_silence_changed = true;
+        actions.downmix_changed = true;
+        actions.dsp_order_changed = true;
+        actions.limiter_changed = true;
+    }
+
+    pub(crate) fn reset_output(&mut self, actions: &mut AudioPrefActions) {
+        let def = Self::default();
+        self.output_device = def.output_device;
+        self.output_mode = def.output_mode;
+        self.dither_mode = def.dither_mode;
+        actions.set_output_config = Some((None, OutputMode::Shared));
+        actions.dither_changed = true;
+    }
+
     pub(crate) fn any_dsp_active(&self) -> bool {
         self.eq_config.enabled
             || (self.parametric_eq.enabled && !self.parametric_eq.bands.is_empty())

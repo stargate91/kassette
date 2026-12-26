@@ -191,7 +191,7 @@ fn gherkin_05_stop_after_current_halts_before_next_track() {
     });
     assert!(stopped, "playback did not stop after current track");
     assert!(app.playback.play_history.is_empty(), "track 2 should never have started: {:?}", app.playback.play_history);
-    assert!(app.scrobble_tracker.active_summary().is_none());
+    assert!(app.services.scrobble_tracker.active_summary().is_none());
 }
 
 /// Feature: Gapless, Crossfade & Playback Order
@@ -628,7 +628,7 @@ fn gherkin_35_abx_switching_tracks_position_and_computes_p_value() {
     }
     assert_eq!(app.modals.abx.correct_count(), 10);
     assert!(app.modals.abx.p_value() < 0.002);
-    assert!(app.scrobble_tracker.active_summary().is_none());
+    assert!(app.services.scrobble_tracker.active_summary().is_none());
 }
 
 /// Feature: Batch Audio Converter

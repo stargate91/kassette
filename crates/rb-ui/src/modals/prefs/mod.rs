@@ -13,22 +13,14 @@ mod shortcuts;
 use crate::ColumnSpec;
 use crate::audio_config::AudioChainConfig;
 use crate::i18n::{Locale, t};
-use crate::jobs::LbUiStatus;
-use crate::lastfm_ui::LastfmUiStatus;
 use crate::playback::PlaybackController;
 use crate::remote::RemoteRuntime;
+use crate::services_runtime::ExternalServices;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use crate::run_services::RunServiceEntry;
 use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
 use eframe::egui;
-use rb_audio::dsp::{CrossfeedConfig, DownmixMode, DspKind, EqConfig, ParametricEqConfig, SkipSilenceConfig};
-use rb_audio::{DitherMode, OutputMode, TrackCrossfadeConfig};
-use rb_core::{PlaybackOrder, ReplayGainMode};
-use rb_services::acoustid::AcoustIdConfig;
-use rb_services::discord_rpc::DiscordRpcConfig;
-use rb_services::discogs::DiscogsConfig;
-use rb_services::lastfm::LastfmConfig;
-use rb_services::listenbrainz::ListenBrainzConfig;
+use rb_audio::{OutputMode, TrackCrossfadeConfig};
 use rb_services::tools_install::ExternalToolStatus;
 use rb_services::ytdlp::YtdlpConfig;
 use section::pref_tree_row;
@@ -205,14 +197,8 @@ pub(crate) fn show_preferences_window(
     artist_art_dir: &std::path::Path,
     artist_art_stats: (usize, usize),
     artist_art_batch: Option<(usize, usize, usize)>,
-    lastfm_cfg: &mut LastfmConfig,
-    lastfm_status: &LastfmUiStatus,
-    lb_cfg: &mut ListenBrainzConfig,
-    lb_status: &mut LbUiStatus,
-    discord_cfg: &mut DiscordRpcConfig,
+    services: &mut ExternalServices,
     remote: &mut RemoteRuntime,
-    acoustid_cfg: &mut AcoustIdConfig,
-    discogs_cfg: &mut DiscogsConfig,
     ytdlp_cfg: &mut YtdlpConfig,
     run_services: &mut Vec<RunServiceEntry>,
     yt_cache_dir: &std::path::Path,
@@ -319,14 +305,8 @@ pub(crate) fn show_preferences_window(
                         artist_art_dir,
                         artist_art_stats,
                         artist_art_batch,
-                        lastfm_cfg,
-                        lastfm_status,
-                        lb_cfg,
-                        lb_status,
-                        discord_cfg,
+                        services,
                         remote,
-                        acoustid_cfg,
-                        discogs_cfg,
                         ytdlp_cfg,
                         run_services,
                         yt_cache_dir,
@@ -588,14 +568,8 @@ fn draw_active_page(
     artist_art_dir: &std::path::Path,
     artist_art_stats: (usize, usize),
     artist_art_batch: Option<(usize, usize, usize)>,
-    lastfm_cfg: &mut LastfmConfig,
-    lastfm_status: &LastfmUiStatus,
-    lb_cfg: &mut ListenBrainzConfig,
-    lb_status: &mut LbUiStatus,
-    discord_cfg: &mut DiscordRpcConfig,
+    services: &mut ExternalServices,
     remote: &mut RemoteRuntime,
-    acoustid_cfg: &mut AcoustIdConfig,
-    discogs_cfg: &mut DiscogsConfig,
     ytdlp_cfg: &mut YtdlpConfig,
     run_services: &mut Vec<RunServiceEntry>,
     yt_cache_dir: &std::path::Path,
@@ -646,21 +620,28 @@ fn draw_active_page(
             library::show_library_tab(ui, roots, tokens, &mut actions.library);
         }
         PrefTab::AcoustId => {
-            library::show_acoustid_tab(ui, acoustid_cfg, tokens, &mut actions.library);
+            library::show_acoustid_tab(ui, &mut services.acoustid, tokens, &mut actions.library);
         }
         PrefTab::Discogs => {
-            library::show_discogs_tab(ui, discogs_cfg, tokens);
+            library::show_discogs_tab(ui, &mut services.discogs, tokens);
         }
         PrefTab::Lastfm => {
-            lastfm::show_lastfm_tab(ui, ctx, lastfm_cfg, lastfm_status, tokens, &mut actions.lastfm);
+            lastfm::show_lastfm_tab(
+                ui,
+                ctx,
+                &mut services.lastfm,
+                &services.lastfm_status,
+                tokens,
+                &mut actions.lastfm,
+            );
         }
         PrefTab::Presence => {
             presence::show_presence_tab(
                 ui,
                 ctx,
-                lb_cfg,
-                lb_status,
-                discord_cfg,
+                &mut services.listenbrainz,
+                &mut services.lb_status,
+                &mut services.discord_rpc,
                 tokens,
                 &mut actions.presence,
             );
@@ -693,32 +674,14 @@ fn reset_active_page(
     shortcuts: &mut BTreeMap<ShortcutAction, ShortcutCombo>,
     actions: &mut PrefActions,
 ) {
-    let def_theme = ThemeConfig::default();
     match state.tab {
         PrefTab::Appearance => {
-            theme.preset = def_theme.preset;
-            theme.accent_rgb = def_theme.accent_rgb;
-            theme.adaptive_accent = def_theme.adaptive_accent;
-            theme.audio_reactive_glow = def_theme.audio_reactive_glow;
-            theme.dock_position = def_theme.dock_position;
-            theme.row_height = def_theme.row_height;
-            theme.font_scale = def_theme.font_scale;
+            theme.reset_appearance();
             state.pending_scale_commit_at = None;
             actions.ui.theme_changed = true;
         }
         PrefTab::Backdrop => {
-            theme.background_mode = def_theme.background_mode;
-            theme.background_image_path = def_theme.background_image_path;
-            theme.artist_art_folder = def_theme.artist_art_folder;
-            theme.auto_fetch_artist_art = def_theme.auto_fetch_artist_art;
-            theme.auto_fetch_artist_art_on_scan = def_theme.auto_fetch_artist_art_on_scan;
-            theme.artist_slideshow_secs = def_theme.artist_slideshow_secs;
-            theme.artist_fallback_to_album = def_theme.artist_fallback_to_album;
-            theme.background_dim = def_theme.background_dim;
-            theme.background_blur = def_theme.background_blur;
-            theme.panel_opacity = def_theme.panel_opacity;
-            theme.accent_from_background = def_theme.accent_from_background;
-            theme.audio_reactive_backdrop = def_theme.audio_reactive_backdrop;
+            theme.reset_backdrop();
             state.pending_blur_commit_at = None;
             actions.ui.theme_changed = true;
         }
@@ -731,35 +694,15 @@ fn reset_active_page(
             state.capturing_shortcut = None;
         }
         PrefTab::Playback => {
-            playback.replay_gain_mode = ReplayGainMode::default();
-            playback.rg_preamp_db = 0.0;
-            playback.rg_prevent_clipping = true;
-            playback.order = PlaybackOrder::default();
+            playback.reset_playback_prefs();
             audio_cfg.track_crossfade = TrackCrossfadeConfig::default();
             actions.audio.track_crossfade_changed = true;
         }
         PrefTab::Equalizer => {
-            audio_cfg.eq_config = EqConfig::default();
-            audio_cfg.parametric_eq = ParametricEqConfig::default();
-            audio_cfg.crossfeed = CrossfeedConfig::default();
-            audio_cfg.skip_silence = SkipSilenceConfig::default();
-            audio_cfg.downmix_mode = DownmixMode::Off;
-            audio_cfg.dsp_order = DspKind::DEFAULT_ORDER.to_vec();
-            audio_cfg.limiter_enabled = false;
-            actions.audio.eq_changed = true;
-            actions.audio.peq_changed = true;
-            actions.audio.crossfeed_changed = true;
-            actions.audio.skip_silence_changed = true;
-            actions.audio.downmix_changed = true;
-            actions.audio.dsp_order_changed = true;
-            actions.audio.limiter_changed = true;
+            audio_cfg.reset_dsp(&mut actions.audio);
         }
         PrefTab::Output => {
-            audio_cfg.output_device = None;
-            audio_cfg.output_mode = OutputMode::Shared;
-            audio_cfg.dither_mode = DitherMode::Tpdf;
-            actions.audio.set_output_config = Some((None, OutputMode::Shared));
-            actions.audio.dither_changed = true;
+            audio_cfg.reset_output(&mut actions.audio);
         }
         PrefTab::Library
         | PrefTab::AcoustId
@@ -776,6 +719,7 @@ fn reset_active_page(
 mod tests {
     use super::*;
     use crate::theme::ThemePreset;
+    use rb_core::{PlaybackOrder, ReplayGainMode};
 
     #[test]
     fn reset_active_page_restores_defaults_without_touching_sibling_pages() {
@@ -885,14 +829,8 @@ mod tests {
         let mut shortcuts = default_shortcuts();
         let roots = vec![PathBuf::from("C:/Music")];
         let artist_dir = std::env::temp_dir();
-        let mut lastfm_cfg = LastfmConfig::default();
-        let lastfm_status = LastfmUiStatus::default();
-        let mut lb_cfg = ListenBrainzConfig::default();
-        let mut lb_status = LbUiStatus::default();
-        let mut discord_cfg = DiscordRpcConfig::default();
+        let mut services = ExternalServices::headless_for_test();
         let mut remote = RemoteRuntime::new(Default::default());
-        let mut acoustid_cfg = AcoustIdConfig::default();
-        let mut discogs_cfg = DiscogsConfig::default();
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
         let yt_cache = std::env::temp_dir();
@@ -937,14 +875,8 @@ mod tests {
                 &artist_dir,
                 (0, 0),
                 None,
-                &mut lastfm_cfg,
-                &lastfm_status,
-                &mut lb_cfg,
-                &mut lb_status,
-                &mut discord_cfg,
+                &mut services,
                 &mut remote,
-                &mut acoustid_cfg,
-                &mut discogs_cfg,
                 &mut ytdlp_cfg,
                 &mut run_services,
                 &yt_cache,
@@ -976,14 +908,8 @@ mod tests {
         let mut shortcuts = default_shortcuts();
         let roots = Vec::new();
         let artist_dir = std::env::temp_dir();
-        let mut lastfm_cfg = LastfmConfig::default();
-        let lastfm_status = LastfmUiStatus::default();
-        let mut lb_cfg = ListenBrainzConfig::default();
-        let mut lb_status = LbUiStatus::default();
-        let mut discord_cfg = DiscordRpcConfig::default();
+        let mut services = ExternalServices::headless_for_test();
         let mut remote = RemoteRuntime::new(Default::default());
-        let mut acoustid_cfg = AcoustIdConfig::default();
-        let mut discogs_cfg = DiscogsConfig::default();
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
         let yt_cache = std::env::temp_dir();
@@ -1017,14 +943,8 @@ mod tests {
                 &artist_dir,
                 (0, 0),
                 None,
-                &mut lastfm_cfg,
-                &lastfm_status,
-                &mut lb_cfg,
-                &mut lb_status,
-                &mut discord_cfg,
+                &mut services,
                 &mut remote,
-                &mut acoustid_cfg,
-                &mut discogs_cfg,
                 &mut ytdlp_cfg,
                 &mut run_services,
                 &yt_cache,

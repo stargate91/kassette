@@ -37,7 +37,7 @@ pub(crate) fn show_spectrum(
     });
 
     let painter = ui.painter_at(rect);
-    let bg_col = if app.backdrop_rendered {
+    let bg_col = if app.appearance.backdrop_rendered {
         Color32::from_rgba_unmultiplied(
             tokens.bg_canvas.r(),
             tokens.bg_canvas.g(),

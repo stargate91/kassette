@@ -1,5 +1,4 @@
 use crate::KassetteApp;
-use crate::jobs::{LbCmd, ScrobbleCmd, send_lb_cmd, send_scrobble_cmd};
 use crate::library_watcher::WatcherAction;
 use crate::playback_sync::TrackServiceSyncMode;
 use crate::tray::TrayAction;
@@ -33,20 +32,8 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     {
         app.record_completed_play(done);
     }
-    if let Some(item) = app.scrobble_tracker.tick(
-        st,
-        app.playback.abx_playback_active,
-        &app.lastfm,
-    ) {
-        send_scrobble_cmd(app.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
-    }
-    if let Some(item) = app.lb_tracker.tick_enabled(
-        st,
-        app.playback.abx_playback_active,
-        app.listenbrainz.enabled,
-    ) {
-        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
-    }
+    app.services
+        .tick_scrobblers(st, app.playback.abx_playback_active);
     let pos_ms = app.active_position_ms();
     app.os_media.sync_playback(st, pos_ms);
     app.sync_discord_presence(st, pos_ms, false);

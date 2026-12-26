@@ -63,7 +63,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                                 None
                             };
                             if !tracks.is_empty()
-                                && let Some(writer) = app.db_writer.clone()
+                                && let Some(writer) = app.db.clone_writer()
                             {
                                 let in_library = add_to_playlist
                                     || app.catalog.roots.iter().any(|r| dest_dir.starts_with(r));

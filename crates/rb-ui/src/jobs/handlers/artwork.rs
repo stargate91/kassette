@@ -25,7 +25,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 && let Some(t) = app.get_track(tid)
                 && *key == ArtworkKey::for_track(t)
             {
-                app.adaptive_accent_rgb = dominant_rgb;
+                app.appearance.adaptive_accent_rgb = dominant_rgb;
             }
         }
         ArtworkJobMsg::FullDone { track_id, image } => {
@@ -39,10 +39,8 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             accent_rgb,
             error,
         } => {
-            app.backdrop.on_loaded(ctx, generation, image, accent_rgb);
-            let eff = app.resolved_effective_accent();
-            app.last_effective_accent = eff;
-            app.active_tokens = crate::theme::apply_theme(ctx, &app.theme, Some(eff));
+            app.appearance
+                .on_backdrop_loaded(ctx, generation, image, accent_rgb);
             if let Some(msg) = error {
                 warn!("{msg}");
                 app.log(msg);
@@ -57,7 +55,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
         ArtworkJobMsg::ArtistArtIndexReady { gen_id, index } => {
             let count = index.len();
             app.artist_art.on_index_ready(gen_id, index);
-            app.backdrop.invalidate();
+            app.appearance.backdrop.invalidate();
             if count > 0 {
                 app.log(format!("Indexed artist artwork for {count} artist(s)."));
             }
@@ -70,7 +68,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             let n = saved_paths.len();
             if n > 0 {
                 app.artist_art.on_saved_images(&artist, saved_paths);
-                app.backdrop.invalidate();
+                app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
                 app.log(format!("Saved {n} artist image(s) for '{artist}'."));
             }
@@ -88,7 +86,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             let got_one = saved_path.is_some();
             app.artist_art.finish_fetch(&artist, saved_path);
             if got_one {
-                app.backdrop.invalidate();
+                app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
                 app.log(format!("Fetched and saved artist image for '{artist}'."));
             } else if let Some(err) = error {
@@ -111,7 +109,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 .artist_art
                 .on_batch_progress(gen_id, &artist, saved_path, done, total)
             {
-                app.backdrop.invalidate();
+                app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
                 app.log(format!(
                     "[{done}/{total}] Fetched artist photo for '{artist}'."
@@ -141,11 +139,11 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             rgba_64,
             rgba_32,
         } => {
-            if app.pending_icon_accent == Some(accent) {
-                app.pending_icon_accent = None;
+            if app.appearance.pending_icon_accent == Some(accent) {
+                app.appearance.pending_icon_accent = None;
             }
             if accent == app.resolved_effective_accent() {
-                app.window_icon_accent = Some(accent);
+                app.appearance.window_icon_accent = Some(accent);
                 app.tray.set_accent_rgba(accent, rgba_32);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
                     egui::IconData {

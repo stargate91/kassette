@@ -20,7 +20,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
                 stats.tracks_skipped,
                 stats.cue_tracks_added
             ));
-            if app.theme.auto_fetch_artist_art_on_scan {
+            if app.appearance.theme.auto_fetch_artist_art_on_scan {
                 app.trigger_batch_fetch_missing_artist_art(true);
             }
         }
@@ -44,7 +44,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
             app.refresh_autoplaylists();
             app.rebuild_visible_rows();
             app.log(format!("Incremental scan updated {count} track(s)."));
-            if app.theme.auto_fetch_artist_art_on_scan {
+            if app.appearance.theme.auto_fetch_artist_art_on_scan {
                 app.trigger_batch_fetch_missing_artist_art(true);
             }
         }

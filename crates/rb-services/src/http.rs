@@ -1,4 +1,37 @@
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Thread-safe minimum-interval rate limiter for outbound API clients.
+pub struct ApiRateLimiter {
+    min_interval: Duration,
+    next_allowed_at: Mutex<Option<Instant>>,
+}
+
+impl ApiRateLimiter {
+    pub const fn new(min_interval: Duration) -> Self {
+        Self {
+            min_interval,
+            next_allowed_at: Mutex::new(None),
+        }
+    }
+
+    /// Blocks until the next request slot is available, reserving the subsequent slot atomically.
+    pub fn wait(&self) {
+        let sleep_for = {
+            let mut guard = self
+                .next_allowed_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = Instant::now();
+            let allowed = guard.map_or(now, |next| next.max(now));
+            *guard = Some(allowed + self.min_interval);
+            allowed.saturating_duration_since(now)
+        };
+        if !sleep_for.is_zero() {
+            std::thread::sleep(sleep_for);
+        }
+    }
+}
 
 pub fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()

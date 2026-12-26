@@ -2,6 +2,7 @@ mod abx;
 mod actions;
 mod album_cards;
 mod app_lifecycle;
+mod appearance;
 mod artist_art;
 mod artist_art_ops;
 mod artwork_cache;
@@ -13,6 +14,7 @@ mod cell_cache;
 mod color_utils;
 mod column_spec;
 mod command_palette;
+mod db_runtime;
 mod events;
 mod facets_state;
 mod file_dialogs;
@@ -46,6 +48,7 @@ mod playlist_view;
 mod remote;
 mod run_services;
 mod scheduler;
+mod services_runtime;
 mod settings;
 mod shortcuts;
 mod slideshow;
@@ -74,24 +77,17 @@ pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
 pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
 
 use actions::PendingAction;
+use appearance::AppearanceRuntime;
 use artwork_cache::ArtworkCache;
 use artist_art::ArtistArtState;
 use audio_config::AudioChainConfig;
-use backdrop::BackdropState;
 use command_palette::show_command_palette;
 use crossbeam_channel::{Receiver, Sender};
+use db_runtime::DbRuntime;
 use eframe::egui;
 use egui_tiles::{TileId, Tiles, Tree};
 use facets_state::FacetState;
-use jobs::{BgJobMsg, DbWriter, DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd};
-use lastfm_ui::LastfmUiStatus;
-use rb_services::acoustid::AcoustIdConfig;
-use rb_services::discord_rpc::DiscordRpcConfig;
-use rb_services::discogs::DiscogsConfig;
-use rb_services::lastfm::LastfmConfig;
-use rb_services::listenbrainz::ListenBrainzConfig;
-use rb_services::scrobble::ScrobbleTracker;
-use rb_services::ytdlp::YtdlpConfig;
+use jobs::BgJobMsg;
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
 use mini_deck::{MiniDeckState, draw_mini_deck};
@@ -112,7 +108,9 @@ use playlist_state::PlaylistWorkspace;
 use rb_audio::AudioEngine;
 use rb_core::{PlaybackState, Track, TrackId};
 use rb_library::LibraryDb;
+use rb_services::ytdlp::YtdlpConfig;
 use rb_titlefmt::{StyledSpan, TitleFormat};
+use services_runtime::ExternalServices;
 use shortcuts::{ShortcutAction, ShortcutCombo};
 use status_bar::draw_status_bar;
 use std::cell::RefCell;
@@ -122,7 +120,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tag_draft::TagEditDraft;
-use theme::{ThemeTokens, apply_theme};
 use tray::SystemTray;
 use visualizers::VisualizerState;
 use window_chrome::handle_window_resize_edges;
@@ -162,8 +159,7 @@ impl UiCaches {
 }
 
 pub struct KassetteApp {
-    pub(crate) db_path: PathBuf,
-    pub(crate) db: LibraryDb,
+    pub(crate) db: DbRuntime,
     pub(crate) audio: AudioEngine,
     pub(crate) os_media: OsMediaControls,
     pub(crate) tray: SystemTray,
@@ -198,16 +194,8 @@ pub struct KassetteApp {
 
     pub(crate) audio_cfg: AudioChainConfig,
     pub(crate) locale: Locale,
-    pub(crate) theme: ThemeConfig,
-    pub(crate) active_tokens: ThemeTokens,
-    pub(crate) last_effective_accent: [u8; 3],
-    pub(crate) accent_transition: color_utils::AccentTransition,
-    pub(crate) window_icon_accent: Option<[u8; 3]>,
-    pub(crate) pending_icon_accent: Option<[u8; 3]>,
-    pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
-    pub(crate) backdrop: BackdropState,
+    pub(crate) appearance: AppearanceRuntime,
     pub(crate) artist_art: ArtistArtState,
-    pub(crate) backdrop_rendered: bool,
     pub(crate) seeking_ms: Option<u64>,
     pub(crate) last_live_seek: Instant,
     pub(crate) last_live_seek_ms: u64,
@@ -235,27 +223,10 @@ pub struct KassetteApp {
     pub(crate) job_progress: std::sync::Arc<jobs::TaskProgressTracker>,
     pub(crate) converter_progress: Option<(usize, usize)>,
 
-    pub(crate) db_writer: Option<DbWriter>,
-    pub(crate) db_writer_join: Option<JoinHandle<()>>,
     pub(crate) art_worker_joins: Vec<JoinHandle<()>>,
-    pub(crate) lastfm: LastfmConfig,
-    pub(crate) lastfm_status: LastfmUiStatus,
-    pub(crate) listenbrainz: ListenBrainzConfig,
-    pub(crate) lb_status: LbUiStatus,
-    pub(crate) lb_tracker: ScrobbleTracker,
-    pub(crate) lb_tx: Option<Sender<LbCmd>>,
-    pub(crate) lb_join: Option<JoinHandle<()>>,
-    pub(crate) discord_rpc: DiscordRpcConfig,
-    pub(crate) discord_tx: Option<Sender<DiscordCmd>>,
-    pub(crate) discord_join: Option<JoinHandle<()>>,
-    pub(crate) last_discord_sig: Option<(Option<TrackId>, rb_core::PlaybackState, Option<String>, u64)>,
-    pub(crate) acoustid: AcoustIdConfig,
-    pub(crate) discogs: DiscogsConfig,
+    pub(crate) services: ExternalServices,
     pub(crate) ytdlp: YtdlpConfig,
     pub(crate) yt_session: YoutubeSessionState,
-    pub(crate) scrobble_tracker: ScrobbleTracker,
-    pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
-    pub(crate) scrobble_join: Option<JoinHandle<()>>,
     pub(crate) sleep_timer: scheduler::SleepTimerState,
     pub(crate) remote: remote::RemoteRuntime,
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
@@ -267,29 +238,11 @@ impl KassetteApp {
         &mut self,
         f: impl FnOnce(&mut LibraryDb) -> Result<T, rb_library::LibraryError> + Send + 'static,
     ) -> Result<T, rb_library::LibraryError> {
-        if let Some(ref writer) = self.db_writer {
-            writer.exec_sync(f)
-        } else {
-            f(&mut self.db)
-        }
+        self.db.write_sync(f)
     }
 
     pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
-        if self.theme.adaptive_accent
-            && let Some(rgb) = self.adaptive_accent_rgb
-        {
-            return rgb;
-        }
-        if self.theme.accent_from_background
-            && matches!(
-                self.theme.background_mode,
-                theme::WorkspaceBackdropMode::CustomImage | theme::WorkspaceBackdropMode::ArtistArt
-            )
-            && let Some(rgb) = self.backdrop.background_accent_rgb
-        {
-            return rgb;
-        }
-        self.theme.accent_rgb
+        self.appearance.resolved_effective_accent()
     }
 
     /// Opens the standalone Properties / Tag Editor modal for the selected tracks
@@ -332,7 +285,7 @@ impl KassetteApp {
 
     pub(crate) fn ensure_insights(&mut self) {
         self.views
-            .ensure_insights(&mut self.catalog, &self.db, &self.db_path, &self.bg_tx);
+            .ensure_insights(&mut self.catalog, &self.db.conn, &self.db.path, &self.bg_tx);
     }
 
     pub(crate) fn invalidate_all_library_views(&mut self) {
@@ -354,11 +307,11 @@ impl KassetteApp {
             };
             track.path = std::path::PathBuf::from(local_path);
         }
-        if let Some(ref writer) = self.db_writer {
+        if let Some(writer) = self.db.clone_writer() {
             self.caches.waveform_pending.insert(tid);
             jobs::spawn_load_waveform(
-                self.db_path.clone(),
-                writer.clone(),
+                self.db.path.clone(),
+                writer,
                 track,
                 self.bg_tx.clone(),
             );
@@ -372,7 +325,7 @@ impl KassetteApp {
                 .borrow_mut()
                 .get_or_request_thumb_for_track(t)
                 .and_then(|(_, d)| d);
-            self.adaptive_accent_rgb = dom;
+            self.appearance.adaptive_accent_rgb = dom;
         }
     }
 
@@ -462,31 +415,12 @@ impl eframe::App for KassetteApp {
             .playback
             .playing_track_id
             .and_then(|tid| self.catalog.get(tid));
-        self.backdrop.sync(
+        let (tokens, effective_accent) = self.appearance.sync_frame(
             &ctx,
-            &self.theme,
             playing_track_ref,
             &mut self.artist_art,
             &self.bg_tx,
         );
-
-        let target_accent = self.resolved_effective_accent();
-        let (effective_accent, accent_animating) =
-            self.accent_transition.step(target_accent, Instant::now());
-        if effective_accent != self.last_effective_accent {
-            self.last_effective_accent = effective_accent;
-            self.active_tokens = apply_theme(&ctx, &self.theme, Some(effective_accent));
-        }
-        if accent_animating {
-            ctx.request_repaint();
-        }
-        if self.window_icon_accent != Some(target_accent)
-            && self.pending_icon_accent != Some(target_accent)
-        {
-            self.pending_icon_accent = Some(target_accent);
-            jobs::spawn_build_accent_icons(target_accent, self.bg_tx.clone());
-        }
-        let tokens = self.active_tokens;
 
         let is_playing = self.active_playback_state() == PlaybackState::Playing;
         let (has_spec, has_vu, reactive_active, bass_backdrop, border_col) =
@@ -494,7 +428,7 @@ impl eframe::App for KassetteApp {
         handle_window_resize_edges(&ctx, border_col);
 
         if self.mini_deck.active {
-            self.backdrop_rendered = false;
+            self.appearance.backdrop_rendered = false;
             draw_mini_deck(self, &ctx, ui, &tokens);
             show_command_palette(self, &ctx, &tokens);
             if !self.window_hidden && is_playing {
@@ -505,8 +439,8 @@ impl eframe::App for KassetteApp {
             return;
         }
 
-        let backdrop_rendered = self.backdrop.paint(&ctx, &tokens, bass_backdrop);
-        self.backdrop_rendered = backdrop_rendered;
+        let backdrop_rendered = self.appearance.backdrop.paint(&ctx, &tokens, bass_backdrop);
+        self.appearance.backdrop_rendered = backdrop_rendered;
 
         draw_custom_titlebar(self, ui, &ctx, &tokens);
         draw_status_bar(self, ui, &tokens);

@@ -320,7 +320,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     }
 
     fn default_row_height(&self) -> f32 {
-        self.app.theme.row_height
+        self.app.appearance.theme.row_height
     }
 
     fn is_row_selected(&self, row_nr: u64) -> bool {

@@ -3,15 +3,12 @@ use crate::file_dialogs::{
     FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder,
 };
 use crate::i18n::{set_active_locale, t};
-use crate::jobs::{self, DiscordCmd, LbCmd, send_discord_cmd, send_lb_cmd};
-use crate::modals::prefs::{
-    LastfmPrefActions, LibraryPrefActions, PrefActions, PresencePrefActions, ToolsPrefActions,
-    UiPrefActions, YtdlpPrefActions,
-};
+use crate::jobs::{self};
+use crate::modals::prefs::{PrefActions, UiPrefActions};
 use crate::column_spec::compile_columns;
 use crate::modals::show_preferences_window;
 use crate::panes::playlist::sync_playlist_table_state;
-use crate::theme::{ThemeTokens, apply_theme};
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -49,20 +46,14 @@ pub(crate) fn process_preferences_window(
         &mut app.audio_cfg,
         &mut app.playback,
         &mut app.columns,
-        &mut app.theme,
+        &mut app.appearance.theme,
         &mut app.shortcuts,
         &app.catalog.roots,
         &artist_art_dir,
         (with_art, total_artists),
         app.artist_art.batch_status(),
-        &mut app.lastfm,
-        &app.lastfm_status,
-        &mut app.listenbrainz,
-        &mut app.lb_status,
-        &mut app.discord_rpc,
+        &mut app.services,
         &mut app.remote,
-        &mut app.acoustid,
-        &mut app.discogs,
         &mut app.ytdlp,
         &mut app.run_services,
         &yt_cache_dir,
@@ -89,37 +80,24 @@ fn apply_preferences_actions(
     }
     apply_ui_pref_actions(app, ctx, pref_actions.ui, prev_sort_col);
     apply_library_pref_actions(app, pref_actions.library);
-    apply_lastfm_pref_actions(app, pref_actions.lastfm);
-    apply_presence_pref_actions(app, pref_actions.presence);
+    {
+        let mut logs = Vec::new();
+        app.services
+            .apply_lastfm_pref_actions(pref_actions.lastfm, &mut |line| logs.push(line));
+        for line in logs {
+            app.log(line);
+        }
+    }
+    if app.services.apply_presence_pref_actions(pref_actions.presence) {
+        let st = app.active_playback_state();
+        let pos = app.active_position_ms();
+        app.sync_discord_presence(st, pos, true);
+    }
     if pref_actions.remote_restart {
         app.remote.restart();
     }
     apply_ytdlp_pref_actions(app, pref_actions.ytdlp);
     apply_tools_pref_actions(app, pref_actions.tools);
-}
-
-fn apply_presence_pref_actions(app: &mut KassetteApp, actions: PresencePrefActions) {
-    if actions.lb_changed {
-        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::UpdateConfig(app.listenbrainz.clone()));
-    }
-    if actions.lb_validate {
-        send_lb_cmd(
-            app.lb_tx.as_ref(),
-            LbCmd::ValidateToken(app.listenbrainz.clone()),
-        );
-    }
-    if actions.lb_flush {
-        send_lb_cmd(app.lb_tx.as_ref(), LbCmd::FlushNow);
-    }
-    if actions.discord_changed {
-        send_discord_cmd(
-            app.discord_tx.as_ref(),
-            DiscordCmd::UpdateConfig(app.discord_rpc.clone()),
-        );
-        let st = app.active_playback_state();
-        let pos = app.active_position_ms();
-        app.sync_discord_presence(st, pos, true);
-    }
 }
 
 fn apply_ui_pref_actions(
@@ -152,10 +130,7 @@ fn apply_ui_pref_actions(
         }
     }
     if actions.theme_changed {
-        let eff = app.resolved_effective_accent();
-        app.last_effective_accent = eff;
-        app.accent_transition.snap(eff);
-        app.active_tokens = apply_theme(ctx, &app.theme, Some(eff));
+        app.appearance.refresh_theme_immediate(ctx);
         app.rebuild_display_rows();
     }
     if actions.pick_background_image {
@@ -179,7 +154,10 @@ fn apply_ui_pref_actions(
     }
 }
 
-fn apply_library_pref_actions(app: &mut KassetteApp, actions: LibraryPrefActions) {
+fn apply_library_pref_actions(
+    app: &mut KassetteApp,
+    actions: crate::modals::prefs::LibraryPrefActions,
+) {
     if actions.pick_add_root {
         spawn_pick_folder(FileDialogTarget::AddLibraryRoot, app.bg_tx.clone());
     }
@@ -197,47 +175,10 @@ fn apply_library_pref_actions(app: &mut KassetteApp, actions: LibraryPrefActions
     }
 }
 
-fn apply_lastfm_pref_actions(app: &mut KassetteApp, actions: LastfmPrefActions) {
-    if actions.cfg_changed {
-        jobs::send_scrobble_cmd(
-            app.scrobble_tx.as_ref(),
-            jobs::ScrobbleCmd::UpdateConfig(app.lastfm.clone()),
-        );
-    }
-    if actions.start_auth
-        && let Some((api_key, api_secret)) = app.lastfm.resolve_api_pair()
-    {
-        match app.scrobble_tx.as_ref() {
-            Some(tx) => match tx.send(jobs::ScrobbleCmd::StartAuth {
-                api_key,
-                api_secret,
-            }) {
-                Ok(()) => app.lastfm_status.begin_auth(),
-                Err(e) => {
-                    tracing::warn!("Last.fm worker command channel closed: {e}");
-                    app.lastfm_status.cancel_auth();
-                    app.log(format!("Last.fm auth unavailable (worker closed): {e}"));
-                }
-            },
-            None => {
-                app.lastfm_status.cancel_auth();
-                app.log("Last.fm auth unavailable: background scrobble worker is not running.");
-            }
-        }
-    }
-    if actions.poll_auth {
-        jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), jobs::ScrobbleCmd::PollAuthOnce);
-    }
-    if actions.cancel_auth {
-        app.lastfm_status.cancel_auth();
-        jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), jobs::ScrobbleCmd::CancelAuth);
-    }
-    if actions.flush_now {
-        jobs::send_scrobble_cmd(app.scrobble_tx.as_ref(), jobs::ScrobbleCmd::FlushNow);
-    }
-}
-
-fn apply_ytdlp_pref_actions(app: &mut KassetteApp, actions: YtdlpPrefActions) {
+fn apply_ytdlp_pref_actions(
+    app: &mut KassetteApp,
+    actions: crate::modals::prefs::YtdlpPrefActions,
+) {
     if actions.pick_binary {
         spawn_pick_executable(FileDialogTarget::PickYtdlpBinary, app);
     }
@@ -280,7 +221,10 @@ fn apply_ytdlp_pref_actions(app: &mut KassetteApp, actions: YtdlpPrefActions) {
     }
 }
 
-fn apply_tools_pref_actions(app: &mut KassetteApp, actions: ToolsPrefActions) {
+fn apply_tools_pref_actions(
+    app: &mut KassetteApp,
+    actions: crate::modals::prefs::ToolsPrefActions,
+) {
     if actions.install_missing || actions.update_all {
         let tools_dir = resolved_tools_dir(app);
         let status = rb_services::tools_install::detect_external_tools(&app.ytdlp.ytdlp_path, &tools_dir);
@@ -312,7 +256,8 @@ fn apply_tools_pref_actions(app: &mut KassetteApp, actions: ToolsPrefActions) {
 
 fn resolved_tools_dir(app: &KassetteApp) -> PathBuf {
     rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
-        app.db_path
+        app.db
+            .path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .join("tools")

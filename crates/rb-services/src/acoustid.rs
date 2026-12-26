@@ -1,9 +1,8 @@
-use crate::http::build_http_agent;
+use crate::http::{ApiRateLimiter, build_http_agent};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const ACOUSTID_ENDPOINT: &str = "https://api.acoustid.org/v2/lookup";
 const ACOUSTID_USER_AGENT: &str = "Kassette/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
@@ -12,7 +11,7 @@ const ACOUSTID_MAX_ATTEMPTS: usize = 3;
 const ACOUSTID_MIN_SCORE: f64 = 0.80;
 const COMPILE_TIME_ACOUSTID_KEY: Option<&str> = option_env!("KASSETTE_ACOUSTID_API_KEY");
 
-static ACOUSTID_NEXT_ALLOWED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static ACOUSTID_RATE_LIMITER: ApiRateLimiter = ApiRateLimiter::new(ACOUSTID_MIN_INTERVAL);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct AcoustIdConfig {
@@ -194,21 +193,6 @@ pub fn parse_acoustid_response(raw: &str) -> Result<Option<AcoustIdMatch>, Strin
     Ok(best)
 }
 
-fn wait_for_acoustid_rate_limit() {
-    let sleep_for = {
-        let mut guard = ACOUSTID_NEXT_ALLOWED_AT
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let now = Instant::now();
-        let allowed = guard.map_or(now, |next| next.max(now));
-        *guard = Some(allowed + ACOUSTID_MIN_INTERVAL);
-        allowed.saturating_duration_since(now)
-    };
-    if !sleep_for.is_zero() {
-        std::thread::sleep(sleep_for);
-    }
-}
-
 pub fn lookup_acoustid(
     api_key: &str,
     duration_secs: u64,
@@ -218,7 +202,7 @@ pub fn lookup_acoustid(
     let dur_str = duration_secs.to_string();
 
     for attempt in 0..ACOUSTID_MAX_ATTEMPTS {
-        wait_for_acoustid_rate_limit();
+        ACOUSTID_RATE_LIMITER.wait();
         let resp = agent.post(ACOUSTID_ENDPOINT).send_form([
             ("client", api_key),
             ("duration", dur_str.as_str()),

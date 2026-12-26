@@ -1,12 +1,11 @@
 use crate::KassetteApp;
-use crate::jobs::{DbWriteMsg, ScrobbleCmd};
+use crate::jobs::DbWriteMsg;
 use rb_core::TrackId;
-use rb_services::scrobble;
 use rb_services::play_tracker::CompletedPlay;
 
 impl KassetteApp {
     fn enqueue_db_write(&self, msg: DbWriteMsg) -> bool {
-        self.db_writer.as_ref().is_some_and(|w| w.send(msg))
+        self.db.enqueue(msg)
     }
 
     pub(crate) fn record_completed_play(&mut self, play: CompletedPlay) {
@@ -44,7 +43,7 @@ impl KassetteApp {
             increment_track: play.increment_track,
         };
         let queued = self.enqueue_db_write(DbWriteMsg::RecordPlay(Box::new(event.clone())));
-        if !queued && let Err(e) = self.db.record_play_event(&event) {
+        if !queued && let Err(e) = self.db.conn.record_play_event(&event) {
             tracing::warn!("Failed to record play event: {e}");
             return;
         }
@@ -67,7 +66,7 @@ impl KassetteApp {
             return;
         }
         let queued = self.enqueue_db_write(DbWriteMsg::ResetTracksPlayCount(valid_ids.clone()));
-        if !queued && let Err(e) = self.db.reset_tracks_play_count_batch(&valid_ids) {
+        if !queued && let Err(e) = self.db.conn.reset_tracks_play_count_batch(&valid_ids) {
             tracing::error!(
                 "Failed to reset play_count for {} track(s): {e}",
                 valid_ids.len()
@@ -93,7 +92,7 @@ impl KassetteApp {
         }
         let queued =
             self.enqueue_db_write(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped));
-        if !queued && let Err(e) = self.db.set_tracks_rating_batch(&valid_ids, clamped) {
+        if !queued && let Err(e) = self.db.conn.set_tracks_rating_batch(&valid_ids, clamped) {
             tracing::error!(
                 "Failed to update rating for {} track(s): {e}",
                 valid_ids.len()
@@ -103,20 +102,13 @@ impl KassetteApp {
         }
         self.catalog.apply_rating_in_memory(&valid_ids, clamped);
         self.views.insights.invalidate();
-        if clamped == Some(5) && self.lastfm.enabled && self.lastfm.auto_love_5star {
+        if clamped == Some(5)
+            && self.services.lastfm.enabled
+            && self.services.lastfm.auto_love_5star
+        {
             for &tid in &valid_ids {
-                if let Some(t) = self.get_track(tid)
-                    && let Some(meta) = scrobble::extract_scrobble_meta(t)
-                {
-                    crate::jobs::send_scrobble_cmd(
-                        self.scrobble_tx.as_ref(),
-                        ScrobbleCmd::SetLove {
-                            track_id: tid,
-                            artist: meta.artist,
-                            track: meta.track,
-                            loved: true,
-                        },
-                    );
+                if let Some(t) = self.get_track(tid) {
+                    let _ = self.services.send_love(tid, t, true);
                 }
             }
         }
@@ -125,32 +117,20 @@ impl KassetteApp {
     }
 
     pub(crate) fn is_track_loved(&self, tid: TrackId) -> bool {
-        self.lastfm_status
-            .loved_cache
-            .is_some_and(|(id, loved)| id == tid && loved)
+        self.services.is_track_loved(tid)
     }
 
     pub(crate) fn toggle_track_love(&mut self, tid: TrackId) {
-        if !self.lastfm.is_connected() {
+        if !self.services.lastfm.is_connected() {
             return;
         }
         let Some(t) = self.get_track(tid) else {
             return;
         };
-        let Some(meta) = scrobble::extract_scrobble_meta(t) else {
-            self.log("Cannot love track on Last.fm: missing ARTIST or TITLE tag.");
-            return;
-        };
         let next_loved = !self.is_track_loved(tid);
-        crate::jobs::send_scrobble_cmd(
-            self.scrobble_tx.as_ref(),
-            ScrobbleCmd::SetLove {
-                track_id: tid,
-                artist: meta.artist,
-                track: meta.track,
-                loved: next_loved,
-            },
-        );
+        if let Err(msg) = self.services.send_love(tid, t, next_loved) {
+            self.log(msg);
+        }
     }
 }
 

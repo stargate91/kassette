@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 impl KassetteApp {
     pub(crate) fn yt_cache_dir(&self) -> PathBuf {
-        crate::youtube_session::YoutubeSessionState::cache_dir(&self.db_path, &self.ytdlp)
+        crate::youtube_session::YoutubeSessionState::cache_dir(&self.db.path, &self.ytdlp)
     }
 
     pub(crate) fn cached_youtube_streams(
@@ -19,7 +19,7 @@ impl KassetteApp {
         source_url: &str,
     ) -> Option<YtdlpResolvedStreams> {
         self.yt_session
-            .cached_streams(tid, source_url, &self.db_path, &self.ytdlp)
+            .cached_streams(tid, source_url, &self.db.path, &self.ytdlp)
     }
 
     pub(crate) fn play_resolved_youtube_track(

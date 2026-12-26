@@ -135,6 +135,8 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     show_dr_report_dialog(ctx, &mut app.modals.dr_report, &app.bg_tx, tokens);
+    crate::modals::show_verify_report_dialog(ctx, &mut app.modals.verify_report, &app.bg_tx, tokens);
+    crate::modals::show_bit_compare_dialog(ctx, &mut app.modals.bit_compare, tokens);
 
     if app.modals.signal_path_open {
         let mut sp_open = app.modals.signal_path_open;

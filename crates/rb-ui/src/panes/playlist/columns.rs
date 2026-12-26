@@ -32,6 +32,7 @@ impl ColumnSpec {
         ("Rating", "%rating_stars%", 92.0),
         ("Play Count", "%play_count%", 72.0),
         ("Genre", "%genre%", 110.0),
+        ("BPM", "%bpm%", 56.0),
         ("Year", "%date%", 58.0),
         ("Path", "%path%", 320.0),
     ];

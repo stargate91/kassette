@@ -2,11 +2,14 @@ use super::{AudioToolsJobMsg, BgJobMsg, DbWriteMsg, DbWriter, TaggingJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
-use rb_audio::{ConverterFormat, convert_track_range, scan_album_replay_gain, scan_replay_gain};
+use rb_audio::{
+    BpmRange, ConverterFormat, convert_track_range, scan_album_replay_gain, scan_bpm_tracks,
+    scan_replay_gain,
+};
 use rb_core::Track;
 use rb_library::LibraryDb;
 use rb_library::file_ops::sanitize_filename;
-use rb_library::metadata::{apply_replay_gain_to_track, write_track_tags};
+use rb_library::metadata::{apply_bpm_to_track, apply_replay_gain_to_track, write_track_tags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -124,6 +127,59 @@ pub(crate) fn spawn_dr_analysis(title: String, tracks: Vec<Track>, tx: Sender<Bg
                 );
             }
         }
+    });
+}
+
+pub(crate) fn spawn_verify_tracks(title: String, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
+    spawn_worker("rb-verify", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let summary = rb_audio::verify_tracks(&tracks);
+        send_bg(tx, AudioToolsJobMsg::VerifyDone { title, summary });
+    });
+}
+
+pub(crate) fn spawn_bit_compare(track_a: Track, track_b: Track, tx: Sender<BgJobMsg>) {
+    spawn_worker("rb-bitcmp", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let result = rb_audio::bit_compare_tracks(&track_a, &track_b);
+        send_bg(tx, AudioToolsJobMsg::BitCompareDone(result));
+    });
+}
+
+pub(crate) fn spawn_bpm_scan(
+    db_writer: DbWriter,
+    tracks: Vec<Track>,
+    range: BpmRange,
+    tx: Sender<BgJobMsg>,
+) {
+    spawn_worker("rb-bpm-scan", tx, BgJobMsg::TrackedJobError, move |tx| {
+        let (updates, mut errors) = scan_bpm_tracks(&tracks, range);
+        let mut updated_tracks = Vec::with_capacity(updates.len());
+        for u in &updates {
+            if let Some(orig) = tracks.iter().find(|t| t.id == u.track_id) {
+                let mut updated = orig.clone();
+                apply_bpm_to_track(&mut updated, u.bpm);
+                if orig.subsong_index.is_none()
+                    && let Err(e) = write_track_tags(&updated.path, &updated.tags)
+                {
+                    warn!("Failed to write BPM tag to {}: {e}", updated.path.display());
+                    errors.push(format!("{}: {e}", updated.path.display()));
+                }
+                updated_tracks.push(updated);
+            }
+        }
+        if !updated_tracks.is_empty() {
+            let batch = updated_tracks.clone();
+            if let Err(e) = db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
+                warn!("Failed to persist BPM batch in DB: {e}");
+                send_bg(tx, BgJobMsg::Warning(format!("DB error saving BPM: {e}")));
+            }
+        }
+        send_bg(
+            tx,
+            TaggingJobMsg::BpmScanDone {
+                tracks: updated_tracks,
+                errors,
+            },
+        );
     });
 }
 

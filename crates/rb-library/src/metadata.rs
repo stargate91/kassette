@@ -234,6 +234,7 @@ fn item_key_to_field_name(key: ItemKey) -> std::borrow::Cow<'static, str> {
         ItemKey::MusicBrainzWorkId => "MUSICBRAINZ_WORKID",
         ItemKey::MusicBrainzReleaseType => "MUSICBRAINZ_ALBUMTYPE",
         ItemKey::Isrc => "ISRC",
+        ItemKey::Bpm => "BPM",
         ItemKey::AcoustId => "ACOUSTID_ID",
         ItemKey::AcoustIdFingerprint => "ACOUSTID_FINGERPRINT",
         other => {
@@ -356,6 +357,7 @@ pub fn write_track_tags(
     set_or_remove(tag, ItemKey::ReplayGainTrackPeak, "REPLAYGAIN_TRACK_PEAK");
     set_or_remove(tag, ItemKey::ReplayGainAlbumGain, "REPLAYGAIN_ALBUM_GAIN");
     set_or_remove(tag, ItemKey::ReplayGainAlbumPeak, "REPLAYGAIN_ALBUM_PEAK");
+    set_or_remove(tag, ItemKey::Bpm, "BPM");
 
     const HANDLED_KEYS: &[&str] = &[
         "TITLE",
@@ -371,6 +373,7 @@ pub fn write_track_tags(
         "PUBLISHER",
         "CONDUCTOR",
         "LYRICS",
+        "BPM",
         "REPLAYGAIN_TRACK_GAIN",
         "REPLAYGAIN_TRACK_PEAK",
         "REPLAYGAIN_ALBUM_GAIN",
@@ -436,6 +439,11 @@ pub fn apply_replay_gain_to_track(
             .tags
             .set_single("REPLAYGAIN_ALBUM_PEAK", format!("{ap:.6}"));
     }
+}
+
+/// Applies detected BPM (rounded integer) to `track.tags`.
+pub fn apply_bpm_to_track(track: &mut Track, bpm: u16) {
+    track.tags.set_single("BPM", bpm.to_string());
 }
 
 #[cfg(test)]

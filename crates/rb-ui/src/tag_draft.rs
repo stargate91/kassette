@@ -32,6 +32,7 @@ impl TagEditDraft {
             ("TRACKNUMBER", "modals.properties.field_tracknumber"),
             ("DISCNUMBER", "modals.properties.field_discnumber"),
             ("GENRE", "modals.properties.field_genre"),
+            ("BPM", "modals.properties.field_bpm"),
             ("COMMENT", "modals.properties.field_comment"),
             ("COMPOSER", "modals.properties.field_composer"),
             ("PUBLISHER", "modals.properties.field_publisher"),

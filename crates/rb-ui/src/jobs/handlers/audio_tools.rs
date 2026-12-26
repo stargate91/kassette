@@ -39,6 +39,26 @@ pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
             app.modals.dr_report.summary = Some(summary);
             app.modals.dr_report.open = true;
         }
+        AudioToolsJobMsg::VerifyDone { title, summary } => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            app.log(format!(
+                "Integrity verification finished ({title}): {} OK, {} warning(s), {} error(s).",
+                summary.ok_count, summary.warn_count, summary.error_count
+            ));
+            app.modals.verify_report.title = title;
+            app.modals.verify_report.issues_only = summary.error_count > 0;
+            app.modals.verify_report.summary = Some(summary);
+            app.modals.verify_report.open = true;
+        }
+        AudioToolsJobMsg::BitCompareDone(result) => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            app.log(format!(
+                "Bit-compare finished ({} vs {}): {:?}.",
+                result.label_a, result.label_b, result.status
+            ));
+            app.modals.bit_compare.result = Some(result);
+            app.modals.bit_compare.open = true;
+        }
         AudioToolsJobMsg::AutoEqImported(res) => match res {
             Ok(parsed) => {
                 app.audio_cfg.set_parametric_eq(parsed, &app.audio);

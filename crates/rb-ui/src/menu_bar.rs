@@ -259,6 +259,31 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                 ui.close();
                 pending.tools.scan_album_rg_tracks = Some(materialize_tracks(app));
             }
+            if ui.button(t("ctx_menu.verify_integrity")).clicked() {
+                ui.close();
+                let tracks = materialize_tracks(app);
+                let label = if tracks.len() == 1 {
+                    tracks[0]
+                        .tags
+                        .get_first("TITLE")
+                        .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
+                        .to_string()
+                } else {
+                    let count_s = tracks.len().to_string();
+                    tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
+                };
+                pending.tools.verify_tracks = Some((label, tracks));
+            }
+            if sel_ids.len() == 2 && ui.button(t("ctx_menu.bit_compare")).clicked() {
+                ui.close();
+                let tracks = materialize_tracks(app);
+                if tracks.len() == 2 {
+                    pending.tools.bit_compare_tracks = Some((tracks[0].clone(), tracks[1].clone()));
+                }
+            }
+            crate::panes::playlist::draw_bpm_scan_submenu(ui, &mut pending.tools, || {
+                materialize_tracks(app)
+            });
             ui.separator();
             if shortcut_menu_button_enabled(
                 ui,

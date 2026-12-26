@@ -109,6 +109,13 @@ pub(super) fn draw_group_context_menu(
         action.tools.analyze_dr_tracks = Some((group_key.to_string(), collect_album_tracks()));
         ui.close();
     }
+    if track_count > 0 && ui.button(t("ctx_menu.verify_integrity")).clicked() {
+        action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks()));
+        ui.close();
+    }
+    if track_count > 0 {
+        draw_bpm_scan_submenu(ui, &mut action.tools, collect_album_tracks);
+    }
     if track_count > 0 && ui.button(t("ctx_menu.edit_album_tags")).clicked() {
         action.tools.open_properties = Some(Some(track_rows.clone().collect()));
         ui.close();
@@ -189,6 +196,22 @@ pub(super) fn draw_track_context_menu(
         action.tools.analyze_dr_tracks = Some((label, tracks));
         ui.close();
     }
+    if ui.button(t("ctx_menu.verify_integrity")).clicked() {
+        let tracks = materialize_tracks();
+        let label = if tracks.len() == 1 {
+            tracks[0]
+                .tags
+                .get_first("TITLE")
+                .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
+                .to_string()
+        } else {
+            let count_s = tracks.len().to_string();
+            tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
+        };
+        action.tools.verify_tracks = Some((label, tracks));
+        ui.close();
+    }
+    draw_bpm_scan_submenu(ui, &mut action.tools, materialize_tracks);
     let edit_tags_lbl = if sel_ids.len() > 1 {
         let count_s = sel_ids.len().to_string();
         tf("ctx_menu.edit_tags_multi", &[("count", &count_s)])
@@ -220,6 +243,13 @@ pub(super) fn draw_track_context_menu(
         let tracks = materialize_tracks();
         if tracks.len() == 2 {
             action.tools.open_abx = Some((tracks[0].clone(), tracks[1].clone()));
+        }
+        ui.close();
+    }
+    if sel_ids.len() == 2 && ui.button(t("ctx_menu.bit_compare")).clicked() {
+        let tracks = materialize_tracks();
+        if tracks.len() == 2 {
+            action.tools.bit_compare_tracks = Some((tracks[0].clone(), tracks[1].clone()));
         }
         ui.close();
     }
@@ -315,6 +345,29 @@ pub(super) fn draw_track_context_menu(
     {
         action.playlist.remove_selected = true;
         ui.close();
+    }
+}
+
+pub(crate) fn draw_bpm_scan_submenu(
+    ui: &mut egui::Ui,
+    tools: &mut crate::actions::ToolActions,
+    build_tracks: impl FnOnce() -> Vec<Track>,
+) {
+    let mut selected_range = None;
+    ui.menu_button(t("ctx_menu.detect_bpm"), |ui| {
+        for (range, key) in [
+            (rb_audio::BpmRange::Auto, "ctx_menu.bpm_auto"),
+            (rb_audio::BpmRange::DnbJungle, "ctx_menu.bpm_dnb"),
+            (rb_audio::BpmRange::TechnoHouse, "ctx_menu.bpm_techno"),
+        ] {
+            if ui.button(t(key)).clicked() {
+                selected_range = Some(range);
+                ui.close();
+            }
+        }
+    });
+    if let Some(range) = selected_range {
+        tools.scan_bpm_tracks = Some((build_tracks(), range));
     }
 }
 

@@ -25,8 +25,8 @@ pub(crate) use artist_art::{
     spawn_scan_artist_art_folder,
 };
 pub(crate) use audio::{
-    spawn_album_rg_scan, spawn_converter, spawn_dr_analysis, spawn_list_output_devices,
-    spawn_load_waveform, spawn_track_rg_scan,
+    spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan, spawn_converter, spawn_dr_analysis,
+    spawn_list_output_devices, spawn_load_waveform, spawn_track_rg_scan, spawn_verify_tracks,
 };
 pub(crate) use backdrop::{BackdropSource, spawn_load_backdrop};
 pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};

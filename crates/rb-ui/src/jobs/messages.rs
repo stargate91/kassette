@@ -175,6 +175,10 @@ pub(crate) enum TaggingJobMsg {
         skipped: usize,
         errors: Vec<String>,
     },
+    BpmScanDone {
+        tracks: Vec<Track>,
+        errors: Vec<String>,
+    },
 }
 
 pub(crate) enum AudioToolsJobMsg {
@@ -198,6 +202,11 @@ pub(crate) enum AudioToolsJobMsg {
         title: String,
         summary: rb_audio::AlbumDrSummary,
     },
+    VerifyDone {
+        title: String,
+        summary: rb_audio::VerifySummary,
+    },
+    BitCompareDone(rb_audio::BitCompareResult),
     AutoEqImported(Result<rb_audio::ParametricEqConfig, String>),
     OutputDevicesLoaded(Vec<String>),
 }

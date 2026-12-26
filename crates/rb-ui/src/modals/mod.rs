@@ -1,5 +1,6 @@
 pub mod about;
 pub mod artwork_fullscreen;
+pub mod bit_compare;
 pub mod converter;
 pub mod dispatch;
 pub mod dr_report;
@@ -10,11 +11,14 @@ pub mod playlist_dialogs;
 pub mod prefs;
 pub mod properties;
 pub mod signal_path;
+pub mod verify_report;
 
 pub(crate) use about::show_about_window;
+pub use bit_compare::{BitCompareDialog, show_bit_compare_dialog};
 pub use converter::{ConverterDialog, show_converter_dialog};
 pub(crate) use dispatch::handle_modals_and_dialogs;
 pub use dr_report::{DrReportDialog, show_dr_report_dialog};
+pub use verify_report::{VerifyReportDialog, show_verify_report_dialog};
 pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
 pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
@@ -44,6 +48,8 @@ pub(crate) struct ModalState {
     pub(crate) musicbrainz: MusicBrainzDialog,
     pub(crate) open_location: OpenLocationDialog,
     pub(crate) dr_report: DrReportDialog,
+    pub(crate) verify_report: VerifyReportDialog,
+    pub(crate) bit_compare: BitCompareDialog,
     pub(crate) abx: AbxState,
     pub(crate) command_palette: CommandPaletteState,
     pub(crate) properties_open: bool,

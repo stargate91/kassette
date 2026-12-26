@@ -13,9 +13,12 @@ use musepack::MpcWorkerDecoder;
 use rb_core::Track;
 use resampler::StereoResampler;
 use std::path::{Path, PathBuf};
-use symphonia::SymphoniaDecoder;
+pub(crate) use symphonia::verify_symphonia_file;
+#[cfg(test)]
+pub(crate) use symphonia::verify_symphonia_source;
 #[cfg(test)]
 use ::symphonia::core::io::MediaSourceStream;
+use symphonia::SymphoniaDecoder;
 use tracing::{info, warn};
 use wavpack::WavPackFileDecoder;
 
@@ -66,6 +69,25 @@ impl DecoderBackend {
                 let (sym, rate, ch) = SymphoniaDecoder::open_path(path, start_offset_ms)?;
                 let total = sym.total_frames();
                 Ok((Self::Symphonia(sym), rate, ch, total))
+            }
+        }
+    }
+
+    fn read_native_i32_into(&mut self, dst: &mut Vec<i32>) -> Result<Option<u64>, AudioError> {
+        match self {
+            Self::Symphonia(s) => s.read_native_i32_into(dst),
+            _ => {
+                let mut fbuf = Vec::new();
+                let res = self.read_native_into(&mut fbuf)?;
+                dst.clear();
+                if res.is_some() {
+                    dst.reserve(fbuf.len());
+                    for s in fbuf {
+                        let scaled = (s as f64 * 2_147_483_648.0).round();
+                        dst.push(scaled.clamp(i32::MIN as f64, i32::MAX as f64) as i32);
+                    }
+                }
+                Ok(res)
             }
         }
     }
@@ -137,6 +159,26 @@ impl TrackPcmStream {
                 })
             }
         }
+    }
+
+    pub(crate) fn open_strict_native(path: &Path, start_ms: Option<u64>) -> Result<Self, AudioError> {
+        let start_offset_ms = start_ms.unwrap_or(0);
+        let (backend, rate, channels, total_frames) =
+            DecoderBackend::open_native(path, start_offset_ms)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            backend,
+            rate,
+            channels,
+            total_frames,
+        })
+    }
+
+    pub(crate) fn next_native_i32_block(
+        &mut self,
+        dst: &mut Vec<i32>,
+    ) -> Result<Option<u64>, AudioError> {
+        self.backend.read_native_i32_into(dst)
     }
 
     /// Decodes all frames within `[start_ms, end_ms)`, invoking `on_pcm` with each interleaved f32 buffer.

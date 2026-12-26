@@ -15,8 +15,11 @@ pub mod spectrum;
 pub mod wasapi_out;
 
 pub use analysis::{
-    AlbumDrSummary, TrackDrResult, TrackReplayGainUpdate, analyze_album_dr, compute_track_dr_range,
-    compute_waveform_peaks_range, scan_album_replay_gain, scan_replay_gain,
+    AlbumDrSummary, BitCompareResult, BitCompareStatus, BpmRange, SampleDiffStats, TrackBpmUpdate,
+    TrackDrResult, TrackReplayGainUpdate, TrackVerifyResult, VerifyStatus, VerifySummary,
+    analyze_album_dr, bit_compare_tracks, compute_track_dr_range, compute_waveform_peaks_range,
+    detect_bpm_for_track, scan_album_replay_gain, scan_bpm_tracks, scan_replay_gain,
+    verify_tracks,
 };
 pub use convert::{
     ConverterFormat, build_ffmpeg_convert_args, convert_track_range, stream_as_wav,

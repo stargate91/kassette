@@ -1,8 +1,8 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_acoustid_identify, spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis,
-    spawn_lyrics_fetch, spawn_radio_search, spawn_remove_picture_slot, spawn_tag_updates,
-    spawn_track_rg_scan,
+    spawn_acoustid_identify, spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan,
+    spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch, spawn_radio_search,
+    spawn_remove_picture_slot, spawn_tag_updates, spawn_track_rg_scan, spawn_verify_tracks,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -16,6 +16,9 @@ pub(crate) struct ToolActions {
     pub(crate) scan_album_rg_tracks: Option<Vec<Track>>,
     pub(crate) scan_rg_tracks: Vec<Track>,
     pub(crate) analyze_dr_tracks: Option<(String, Vec<Track>)>,
+    pub(crate) verify_tracks: Option<(String, Vec<Track>)>,
+    pub(crate) bit_compare_tracks: Option<(Track, Track)>,
+    pub(crate) scan_bpm_tracks: Option<(Vec<Track>, rb_audio::BpmRange)>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) reset_play_count: Option<Vec<TrackId>>,
@@ -67,6 +70,32 @@ impl ToolActions {
                 dr_tracks.len()
             ));
             spawn_dr_analysis(dr_title, dr_tracks, app.bg_tx.clone());
+        }
+        if let Some((verify_title, verify_tracks)) = self.verify_tracks
+            && !verify_tracks.is_empty()
+        {
+            app.active_bg_jobs += 1;
+            app.log(format!(
+                "Verifying file integrity for {} track(s)...",
+                verify_tracks.len()
+            ));
+            spawn_verify_tracks(verify_title, verify_tracks, app.bg_tx.clone());
+        }
+        if let Some((track_a, track_b)) = self.bit_compare_tracks {
+            app.active_bg_jobs += 1;
+            app.log("Running bit-compare on 2 selected tracks...");
+            spawn_bit_compare(track_a, track_b, app.bg_tx.clone());
+        }
+        if let Some((bpm_tracks, range)) = self.scan_bpm_tracks
+            && !bpm_tracks.is_empty()
+            && let Some(writer) = app.db_writer.clone()
+        {
+            app.active_bg_jobs += 1;
+            app.log(format!(
+                "Detecting BPM ({range:?}) for {} track(s)...",
+                bpm_tracks.len()
+            ));
+            spawn_bpm_scan(writer, bpm_tracks, range, app.bg_tx.clone());
         }
         if self.discard_tags {
             app.tag_draft = None;

@@ -237,17 +237,26 @@ pub(crate) fn spawn_export_cover(src_path: PathBuf, slot: PictureSlot, tx: Sende
 }
 
 pub(crate) fn spawn_save_dr_report(report_text: String, tx: Sender<BgJobMsg>) {
+    spawn_save_text_report("dr_report.txt", report_text, tx);
+}
+
+pub(crate) fn spawn_save_text_report(
+    default_filename: &str,
+    report_text: String,
+    tx: Sender<BgJobMsg>,
+) {
+    let default_name = default_filename.to_string();
     run_file_dialog_thread(tx, move |tx| {
         if let Some(dest) = rfd::FileDialog::new()
-            .set_file_name("dr_report.txt")
+            .set_file_name(&default_name)
             .save_file()
         {
             match std::fs::write(&dest, report_text) {
                 Ok(()) => send_bg(
                     tx,
-                    BgJobMsg::Info(format!("Saved DR report to {}", dest.display())),
+                    BgJobMsg::Info(format!("Saved report to {}", dest.display())),
                 ),
-                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Save DR report failed: {e}"))),
+                Err(e) => send_bg(tx, BgJobMsg::Error(format!("Save report failed: {e}"))),
             }
         }
     });

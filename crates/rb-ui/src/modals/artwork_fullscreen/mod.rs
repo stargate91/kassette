@@ -284,17 +284,10 @@ pub(crate) fn show_artwork_fullscreen(
     let mpv_video = is_showing_playing
         .then(|| app.mpv.paint_stage_resources())
         .flatten();
-    let (live_video, mpv_cb) = match mpv_video {
+    let (video_clip_mode, mpv_cb) = match mpv_video {
         Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
-        None => (
-            is_showing_playing
-                .then(|| app.video_player.current_texture())
-                .flatten(),
-            None,
-        ),
+        None => (None, None),
     };
-    let is_looping_canvas = mpv_cb.is_none() && app.video_player.is_looping_canvas();
-    let video_clip_mode = live_video.filter(|_| !is_looping_canvas);
 
     if video_clip_mode.is_some()
         && !app.artwork_fullscreen.os_fullscreen
@@ -408,26 +401,13 @@ pub(crate) fn show_artwork_fullscreen(
                 } else {
                     0.0
                 };
-                let theater_fallback = if app.artwork_fullscreen.theater && is_looping_canvas {
-                    app.video_player.current_texture_handle().cloned()
-                } else if app.artwork_fullscreen.theater && theater_cur.is_none() {
+                let theater_fallback = if app.artwork_fullscreen.theater && theater_cur.is_none() {
                     app.appearance.backdrop.texture.clone()
                 } else {
                     None
                 };
                 let has_theater_bg = app.artwork_fullscreen.theater
-                    && (is_looping_canvas || theater_cur.is_some() || theater_fallback.is_some());
-
-                let active_theater_cur = if is_looping_canvas {
-                    None
-                } else {
-                    theater_cur.as_ref()
-                };
-                let active_theater_prev = if is_looping_canvas {
-                    None
-                } else {
-                    theater_prev.as_ref()
-                };
+                    && (theater_cur.is_some() || theater_fallback.is_some());
 
                 let is_showcase = effective_layout == TheaterLayoutMode::Showcase;
                 paint_backdrop_and_atmosphere(
@@ -436,8 +416,8 @@ pub(crate) fn show_artwork_fullscreen(
                     tokens,
                     has_theater_bg,
                     app.artwork_fullscreen.fit_mode,
-                    active_theater_cur,
-                    active_theater_prev,
+                    theater_cur.as_ref(),
+                    theater_prev.as_ref(),
                     theater_alpha,
                     theater_fallback.as_ref(),
                     time_secs,

@@ -68,12 +68,7 @@ pub(crate) fn show_artwork(
         .flatten();
     let (live_video, mpv_cb) = match mpv_video {
         Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
-        None => (
-            is_showing_playing
-                .then(|| app.video_player.current_texture())
-                .flatten(),
-            None,
-        ),
+        None => (None, None),
     };
     let tex_info = live_video.or_else(|| {
         target_tid.and_then(|tid| {

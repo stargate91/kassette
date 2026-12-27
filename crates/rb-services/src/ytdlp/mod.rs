@@ -1,70 +1,62 @@
-mod cache;
 mod parse;
 mod runner;
 
-pub use cache::{cache_dir_stats, clear_ytdlp_cache, evict_cache_if_needed, find_cached_video_file};
 pub use parse::{
     extract_youtube_video_id, is_youtube_url, parse_ytdlp_metadata_json, parse_ytdlp_stream_urls,
 };
 pub use runner::{
-    cache_ytdlp_clip, cache_ytdlp_clip_with_progress, detect_ytdlp_js_runtime,
-    fetch_thumbnail_bytes, fetch_ytdlp_metadata, resolve_ytdlp_binary, resolve_ytdlp_live_streams,
+    detect_ytdlp_js_runtime, fetch_thumbnail_bytes, fetch_ytdlp_metadata, resolve_ytdlp_binary,
     resolve_ytdlp_streams, save_ytdlp_clip_to_folder, save_ytdlp_clip_to_folder_with_progress,
 };
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Clips up to 15 minutes are cached locally for instant replay/seek and waveform support;
-/// longer mixes/concerts or livestreams stream via `m3u8` HLS to avoid multi-hundred-MB waits.
-pub const YTDLP_CACHE_MAX_DURATION_MS: u64 = 15 * 60 * 1000;
-const DEFAULT_YTDLP_CACHE_LIMIT_MB: u64 = 2048;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", content = "mb", rename_all = "snake_case")]
-pub enum YtdlpCacheLimit {
-    Off,
-    MaxMb(u64),
-    Unlimited,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum YtdlpMediaMode {
+    #[default]
+    VideoAndAudio,
+    AudioOnly,
 }
 
-impl Default for YtdlpCacheLimit {
-    fn default() -> Self {
-        Self::MaxMb(DEFAULT_YTDLP_CACHE_LIMIT_MB)
-    }
+impl YtdlpMediaMode {
+    pub const ALL: [Self; 2] = [Self::VideoAndAudio, Self::AudioOnly];
 }
 
-impl YtdlpCacheLimit {
-    pub const PRESETS: [Self; 8] = [
-        Self::Off,
-        Self::MaxMb(512),
-        Self::MaxMb(1024),
-        Self::MaxMb(2048),
-        Self::MaxMb(5120),
-        Self::MaxMb(10240),
-        Self::MaxMb(25600),
-        Self::Unlimited,
-    ];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum YtdlpAudioFormat {
+    #[default]
+    Mp3,
+    Opus,
+    M4a,
+    Flac,
+    Wav,
+}
 
-    pub fn is_enabled(self) -> bool {
-        !matches!(self, Self::Off | Self::MaxMb(0))
-    }
+impl YtdlpAudioFormat {
+    pub const ALL: [Self; 5] = [Self::Mp3, Self::Opus, Self::M4a, Self::Flac, Self::Wav];
 
-    pub fn limit_bytes(self) -> Option<u64> {
+    pub fn ext(self) -> &'static str {
         match self {
-            Self::Off | Self::MaxMb(0) => Some(0),
-            Self::MaxMb(mb) => Some(mb.saturating_mul(1024 * 1024)),
-            Self::Unlimited => None,
+            Self::Mp3 => "mp3",
+            Self::Opus => "opus",
+            Self::M4a => "m4a",
+            Self::Flac => "flac",
+            Self::Wav => "wav",
         }
     }
 
-    pub fn label(self) -> String {
+    pub fn ytdlp_audio_format(self) -> &'static str {
+        self.ext()
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Off | Self::MaxMb(0) => "0 MB (No Cache - Stream Only)".to_string(),
-            Self::MaxMb(mb) if mb >= 1024 && mb % 1024 == 0 => format!("{} GB", mb / 1024),
-            Self::MaxMb(mb) if mb >= 1024 => format!("{:.1} GB", mb as f64 / 1024.0),
-            Self::MaxMb(mb) => format!("{mb} MB"),
-            Self::Unlimited => "Unlimited (Keep Forever)".to_string(),
+            Self::Mp3 => "MP3 (.mp3)",
+            Self::Opus => "Opus (.opus)",
+            Self::M4a => "M4A / AAC (.m4a)",
+            Self::Flac => "FLAC (.flac)",
+            Self::Wav => "WAV (.wav)",
         }
     }
 }
@@ -121,37 +113,25 @@ impl YtdlpVideoQuality {
 #[serde(default)]
 pub struct YtdlpConfig {
     pub ytdlp_path: String,
+    pub media_mode: YtdlpMediaMode,
+    pub audio_format: YtdlpAudioFormat,
     pub preferred_quality: YtdlpVideoQuality,
     pub cookies_from_browser: String,
     pub download_dir: String,
-    pub cache_dir: String,
-    pub cache_limit: YtdlpCacheLimit,
 }
 
 impl YtdlpConfig {
-    pub fn effective_cache_limit(&self) -> YtdlpCacheLimit {
-        self.cache_limit
-    }
-
-    pub fn set_cache_limit(&mut self, limit: YtdlpCacheLimit) {
-        self.cache_limit = match limit {
-            YtdlpCacheLimit::MaxMb(0) => YtdlpCacheLimit::Off,
-            other => other,
-        };
+    pub fn effective_media_mode(&self, mpv_available: bool) -> YtdlpMediaMode {
+        if mpv_available {
+            self.media_mode
+        } else {
+            YtdlpMediaMode::AudioOnly
+        }
     }
 
     pub fn effective_download_dir(&self) -> Option<PathBuf> {
         let trimmed = self.download_dir.trim();
         (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
-    }
-
-    pub fn effective_cache_dir(&self, default_cache_dir: &Path) -> PathBuf {
-        let trimmed = self.cache_dir.trim();
-        if trimmed.is_empty() {
-            default_cache_dir.to_path_buf()
-        } else {
-            PathBuf::from(trimmed)
-        }
     }
 }
 
@@ -168,7 +148,6 @@ pub struct YtdlpTrackEntry {
 pub struct YtdlpResolvedStreams {
     pub audio_url: String,
     pub video_url: Option<String>,
-    pub is_cached_local: bool,
 }
 
 #[cfg(test)]
@@ -186,27 +165,25 @@ mod tests {
     }
 
     #[test]
-    fn cache_limit_off_and_custom_dirs_behave_consistently() {
+    fn effective_media_mode_disables_video_when_mpv_missing_and_formats_expose_extensions() {
         let mut cfg = YtdlpConfig::default();
-        assert!(cfg.effective_cache_limit().is_enabled());
-        cfg.set_cache_limit(YtdlpCacheLimit::Off);
-        assert!(!cfg.effective_cache_limit().is_enabled());
-        assert_eq!(cfg.effective_cache_limit().limit_bytes(), Some(0));
+        assert_eq!(cfg.effective_media_mode(true), YtdlpMediaMode::VideoAndAudio);
+        assert_eq!(cfg.effective_media_mode(false), YtdlpMediaMode::AudioOnly);
 
-        cfg.set_cache_limit(YtdlpCacheLimit::Unlimited);
-        assert_eq!(cfg.cache_limit, YtdlpCacheLimit::Unlimited);
-        assert_eq!(cfg.effective_cache_limit().limit_bytes(), None);
+        cfg.media_mode = YtdlpMediaMode::AudioOnly;
+        assert_eq!(cfg.effective_media_mode(true), YtdlpMediaMode::AudioOnly);
+        assert_eq!(YtdlpAudioFormat::default(), YtdlpAudioFormat::Mp3);
+        assert_eq!(YtdlpAudioFormat::Mp3.ext(), "mp3");
+        assert_eq!(YtdlpAudioFormat::Opus.ext(), "opus");
+        assert_eq!(YtdlpAudioFormat::M4a.ext(), "m4a");
+        assert_eq!(YtdlpAudioFormat::Flac.ext(), "flac");
+        assert_eq!(YtdlpAudioFormat::Wav.ext(), "wav");
 
-        let fallback = Path::new("/default/yt_cache");
-        assert_eq!(cfg.effective_cache_dir(fallback), fallback);
-        cfg.cache_dir = "D:\\Cache\\YT".to_string();
-        assert_eq!(cfg.effective_cache_dir(fallback), Path::new("D:\\Cache\\YT"));
         assert!(cfg.effective_download_dir().is_none());
         cfg.download_dir = "D:\\Downloads".to_string();
         assert_eq!(
             cfg.effective_download_dir().as_deref(),
-            Some(Path::new("D:\\Downloads"))
+            Some(std::path::Path::new("D:\\Downloads"))
         );
     }
 }
-

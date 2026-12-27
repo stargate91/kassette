@@ -226,12 +226,10 @@ pub fn parse_ytdlp_stream_urls(stdout: &str) -> Result<YtdlpResolvedStreams, Str
         [single] => Ok(YtdlpResolvedStreams {
             audio_url: single.clone(),
             video_url: Some(single.clone()),
-            is_cached_local: false,
         }),
         [video, audio, ..] => Ok(YtdlpResolvedStreams {
             audio_url: audio.clone(),
             video_url: Some(video.clone()),
-            is_cached_local: false,
         }),
         [] => Err("yt-dlp returned no playable stream URLs".to_string()),
     }
@@ -371,7 +369,6 @@ mod tests {
             mux.video_url.as_deref(),
             Some("https://rr2.googlevideo.com/muxed")
         );
-        assert!(!mux.is_cached_local);
     }
 
     #[test]

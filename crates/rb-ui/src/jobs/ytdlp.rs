@@ -5,8 +5,8 @@ use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_services::ytdlp::{
-    YtdlpConfig, cache_ytdlp_clip_with_progress, fetch_thumbnail_bytes, fetch_ytdlp_metadata,
-    resolve_ytdlp_live_streams, resolve_ytdlp_streams, save_ytdlp_clip_to_folder_with_progress,
+    YtdlpConfig, fetch_thumbnail_bytes, fetch_ytdlp_metadata, resolve_ytdlp_streams,
+    save_ytdlp_clip_to_folder_with_progress,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -71,23 +71,16 @@ pub(crate) fn spawn_ytdlp_metadata(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_ytdlp_resolve_streams(
     cfg: YtdlpConfig,
-    cache_dir: Option<PathBuf>,
+    mpv_available: bool,
     track_id: TrackId,
     gen_id: u64,
     url: String,
-    duration_ms: u64,
-    stream_only: bool,
     tx: Sender<BgJobMsg>,
 ) {
     super::runtime::spawn_worker("rb-ytdlp-stream", tx, BgJobMsg::Error, move |tx| {
-        let result = if stream_only {
-            resolve_ytdlp_live_streams(&cfg, &url, cache_dir.as_deref())
-        } else {
-            resolve_ytdlp_streams(&cfg, &url, duration_ms, cache_dir.as_deref())
-        };
+        let result = resolve_ytdlp_streams(&cfg, &url, mpv_available);
         send_bg(
             tx,
             YtdlpJobMsg::StreamsResolved {
@@ -100,45 +93,10 @@ pub(crate) fn spawn_ytdlp_resolve_streams(
     });
 }
 
-pub(crate) fn spawn_ytdlp_cache_clip(
-    cfg: YtdlpConfig,
-    cache_dir: PathBuf,
-    url: String,
-    video_id: String,
-    display_title: String,
-    progress: Arc<super::TaskProgressTracker>,
-    tx: Sender<BgJobMsg>,
-) {
-    let vid_err = video_id.clone();
-    super::runtime::spawn_worker(
-        "rb-ytdlp-cache",
-        tx,
-        move |err| YtdlpJobMsg::ClipCached {
-            video_id: vid_err.clone(),
-            result: Err(err),
-        }
-        .into(),
-        move |tx| {
-            let pg = progress.start(1, "Caching", display_title.clone());
-            let result =
-                cache_ytdlp_clip_with_progress(&cfg, &url, &cache_dir, &mut |frac, detail| {
-                    let pct = frac.map(|f| format!("{:.0}%", f * 100.0)).or_else(|| {
-                        (!detail.is_empty()).then(|| detail.to_string())
-                    });
-                    pg.update(display_title.clone(), frac, pct);
-                });
-            send_bg(
-                tx,
-                YtdlpJobMsg::ClipCached { video_id, result },
-            );
-        },
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_save_youtube_clips(
     cfg: YtdlpConfig,
-    cache_dir: PathBuf,
+    mpv_available: bool,
     db_writer: DbWriter,
     tracks: Vec<Track>,
     dest_dir: PathBuf,
@@ -172,7 +130,7 @@ pub(crate) fn spawn_save_youtube_clips(
                 );
                 match save_ytdlp_clip_to_folder_with_progress(
                     &cfg,
-                    Some(&cache_dir),
+                    mpv_available,
                     &url,
                     &dest_dir,
                     &artist,
@@ -229,4 +187,3 @@ pub(crate) fn spawn_save_youtube_clips(
         },
     );
 }
-

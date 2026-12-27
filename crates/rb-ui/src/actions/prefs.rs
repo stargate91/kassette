@@ -38,7 +38,7 @@ pub(crate) fn process_preferences_window(
     } else {
         app.artist_art.index.len()
     };
-    let yt_cache_dir = app.yt_cache_dir();
+    let mpv_available = app.mpv.is_available();
     let pref_actions = show_preferences_window(
         ctx,
         &mut app.modals.prefs,
@@ -55,8 +55,8 @@ pub(crate) fn process_preferences_window(
         &mut app.services,
         &mut app.remote,
         &mut app.ytdlp,
+        mpv_available,
         &mut app.run_services,
-        &yt_cache_dir,
         tokens,
     );
     apply_preferences_actions(app, ctx, pref_actions, prev_sort_col);
@@ -189,35 +189,6 @@ fn apply_ytdlp_pref_actions(
         && let Some(dir) = app.ytdlp.effective_download_dir()
     {
         open_dir_ensuring_exists(app, &dir, "download");
-    }
-    if actions.pick_cache_dir {
-        spawn_pick_folder(FileDialogTarget::PickYoutubeCacheDir, app.bg_tx.clone());
-    }
-    if actions.open_cache_dir {
-        let dir = app.yt_cache_dir();
-        open_dir_ensuring_exists(app, &dir, "cache");
-    }
-    if actions.clear_cache {
-        let dir = app.yt_cache_dir();
-        match rb_services::ytdlp::clear_ytdlp_cache(&dir) {
-            Ok((deleted, freed)) => {
-                app.modals.prefs.cached_yt_cache_stats = Some((0, 0));
-                app.yt_session.clear_local_cache_entries();
-                app.log(format!(
-                    "Cleared YouTube cache ({deleted} clip(s), {:.1} MiB freed).",
-                    freed as f64 / (1024.0 * 1024.0)
-                ));
-            }
-            Err(e) => app.log(format!("Failed clearing YouTube cache: {e}")),
-        }
-    }
-    if actions.enforce_cache_limit {
-        let limit = app.ytdlp.effective_cache_limit();
-        if matches!(limit, rb_services::ytdlp::YtdlpCacheLimit::MaxMb(_)) {
-            let dir = app.yt_cache_dir();
-            rb_services::ytdlp::evict_cache_if_needed(&dir, None, limit);
-            app.modals.prefs.cached_yt_cache_stats = None;
-        }
     }
 }
 

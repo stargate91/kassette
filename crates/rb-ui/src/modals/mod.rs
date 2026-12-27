@@ -35,7 +35,9 @@ pub use verify_report::{VerifyReportDialog, show_verify_report_dialog};
 pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
 pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
-pub use open_location::{OpenLocationAction, OpenLocationDialog, show_open_location_dialog};
+pub use open_location::{
+    OpenLocationAction, OpenLocationDialog, OpenLocationOutcome, show_open_location_dialog,
+};
 pub use playlist_dialogs::{
     AutoplaylistDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
     show_rename_playlist_dialog,

@@ -16,7 +16,6 @@ mod scrobble;
 mod tagging;
 mod tools;
 mod ui_cache;
-pub(crate) mod video;
 mod ytdlp;
 
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
@@ -64,6 +63,5 @@ pub(crate) use ui_cache::{
     spawn_rebuild_facets, spawn_rebuild_insights,
 };
 pub(crate) use ytdlp::{
-    spawn_save_youtube_clips, spawn_ytdlp_cache_clip, spawn_ytdlp_metadata,
-    spawn_ytdlp_resolve_streams,
+    spawn_save_youtube_clips, spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,
 };

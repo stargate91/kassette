@@ -1,12 +1,8 @@
-use super::cache::{evict_cache_if_needed, find_cached_video_file, unique_dest_path};
 use super::parse::{
     extract_youtube_video_id, parse_ytdlp_metadata_json, parse_ytdlp_progress_line,
     parse_ytdlp_stream_urls, sanitize_clip_stem,
 };
-use super::{
-    YTDLP_CACHE_MAX_DURATION_MS, YtdlpCacheLimit, YtdlpConfig, YtdlpResolvedStreams,
-    YtdlpTrackEntry,
-};
+use super::{YtdlpConfig, YtdlpMediaMode, YtdlpResolvedStreams, YtdlpTrackEntry};
 use crate::http::build_http_agent;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -61,7 +57,7 @@ fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String>
     let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
     let out = build_ytdlp_command(cfg, args).output().map_err(|e| {
         format!(
-            "Failed to launch '{}' (install yt-dlp or set path in Preferences -> Media Library): {e}",
+            "Failed to launch '{}' (install yt-dlp or set path in Preferences -> External Tools): {e}",
             bin.display()
         )
     })?;
@@ -90,7 +86,7 @@ fn run_ytdlp_download_with_progress(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         format!(
-            "Failed to launch '{}' (install yt-dlp or set path in Preferences -> Media Library): {e}",
+            "Failed to launch '{}' (install yt-dlp or set path in Preferences -> External Tools): {e}",
             bin.display()
         )
     })?;
@@ -151,12 +147,26 @@ pub fn fetch_ytdlp_metadata(
     parse_ytdlp_metadata_json(&stdout, url)
 }
 
+fn unique_dest_path(dest_dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dest_dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for idx in 2..=9999_u32 {
+        let cand = dest_dir.join(format!("{stem} ({idx}).{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    dest_dir.join(format!("{stem}_{}.{ext}", std::process::id()))
+}
+
 fn download_ytdlp_clip_atomically(
     cfg: &YtdlpConfig,
+    mpv_available: bool,
     url: &str,
     dest_dir: &Path,
     dest_stem: &str,
-    unique_dest: bool,
     tmp_tag: &str,
     on_progress: &mut dyn FnMut(Option<f32>, &str),
 ) -> Result<PathBuf, String> {
@@ -175,14 +185,37 @@ fn download_ytdlp_clip_atomically(
     }
     let _cleanup = TmpCleanup(tmp_dir.clone());
 
-    let fmt = cfg.preferred_quality.download_format_selector();
+    let effective_mode = cfg.effective_media_mode(mpv_available);
     let out_tmpl = tmp_dir.join("clip.%(ext)s").to_string_lossy().into_owned();
     let ffmpeg_loc = rb_core::tools::find_existing_tool_binary("ffmpeg", None)
         .map(|p| p.to_string_lossy().into_owned());
+    let video_fmt = cfg.preferred_quality.download_format_selector();
+    let audio_fmt = cfg.audio_format.ytdlp_audio_format();
 
-    let mut args: Vec<&str> = vec![
-        "-f",
-        &fmt,
+    let mut args: Vec<&str> = Vec::with_capacity(20);
+    let expected_ext: &str;
+    match effective_mode {
+        YtdlpMediaMode::VideoAndAudio => {
+            expected_ext = "mkv";
+            args.extend([
+                "-f",
+                &video_fmt,
+                "--merge-output-format",
+                "mkv",
+            ]);
+        }
+        YtdlpMediaMode::AudioOnly => {
+            expected_ext = cfg.audio_format.ext();
+            args.extend([
+                "-x",
+                "--audio-format",
+                audio_fmt,
+                "--audio-quality",
+                "0",
+            ]);
+        }
+    }
+    args.extend([
         "--no-playlist",
         "--no-warnings",
         "--no-mtime",
@@ -193,9 +226,7 @@ fn download_ytdlp_clip_atomically(
         "3",
         "--fragment-retries",
         "3",
-        "--merge-output-format",
-        "mkv",
-    ];
+    ]);
     if let Some(ref ff) = ffmpeg_loc {
         args.push("--ffmpeg-location");
         args.push(ff);
@@ -212,10 +243,10 @@ fn download_ytdlp_clip_atomically(
             tmp_dir.display()
         )
     })?;
-    let produced = rd
+    let candidates: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .find(|p| {
+        .filter(|p| {
             p.is_file()
                 && p.file_stem().and_then(|s| s.to_str()) == Some("clip")
                 && !matches!(
@@ -223,17 +254,23 @@ fn download_ytdlp_clip_atomically(
                     Some("part" | "ytdl" | "tmp")
                 )
         })
+        .collect();
+    let produced = candidates
+        .iter()
+        .find(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(expected_ext))
+        })
+        .or_else(|| candidates.first())
+        .cloned()
         .ok_or_else(|| "yt-dlp produced no output media file".to_string())?;
 
     let ext = produced
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("mkv");
-    let final_path = if unique_dest {
-        unique_dest_path(dest_dir, dest_stem, ext)
-    } else {
-        dest_dir.join(format!("{dest_stem}.{ext}"))
-    };
+        .unwrap_or(expected_ext);
+    let final_path = unique_dest_path(dest_dir, dest_stem, ext);
     if let Err(rename_err) = std::fs::rename(&produced, &final_path) {
         debug!(
             "Could not atomically rename '{}' to '{}' ({rename_err}); copying instead",
@@ -241,16 +278,16 @@ fn download_ytdlp_clip_atomically(
             final_path.display()
         );
         std::fs::copy(&produced, &final_path)
-            .map_err(|e| format!("Failed to store downloaded clip: {e}"))?;
+            .map_err(|e| format!("Failed to store downloaded file: {e}"))?;
     }
     Ok(final_path)
 }
 
-/// Permanently saves a YouTube clip into `dest_dir` (`Artist - Title.mkv`), reusing an existing
-/// cached file from `cache_dir` if present (and moving it out of cache).
+/// Downloads and persists a YouTube URL into `dest_dir` (`Artist - Title.<ext>`),
+/// either as video+audio (`.mkv`) or audio-only in `cfg.audio_format` (e.g. `.mp3`).
 pub fn save_ytdlp_clip_to_folder(
     cfg: &YtdlpConfig,
-    cache_dir: Option<&Path>,
+    mpv_available: bool,
     url: &str,
     dest_dir: &Path,
     artist: &str,
@@ -258,7 +295,7 @@ pub fn save_ytdlp_clip_to_folder(
 ) -> Result<PathBuf, String> {
     save_ytdlp_clip_to_folder_with_progress(
         cfg,
-        cache_dir,
+        mpv_available,
         url,
         dest_dir,
         artist,
@@ -270,7 +307,7 @@ pub fn save_ytdlp_clip_to_folder(
 /// Same as `save_ytdlp_clip_to_folder`, emitting download progress `(fraction, detail)`.
 pub fn save_ytdlp_clip_to_folder_with_progress(
     cfg: &YtdlpConfig,
-    cache_dir: Option<&Path>,
+    mpv_available: bool,
     url: &str,
     dest_dir: &Path,
     artist: &str,
@@ -280,257 +317,57 @@ pub fn save_ytdlp_clip_to_folder_with_progress(
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
     let stem = sanitize_clip_stem(artist, title);
-    if let Some(dir) = cache_dir
-        && let Some(cached) = find_cached_video_file(dir, url)
-    {
-        let ext = cached
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("mkv");
-        let dest = unique_dest_path(dest_dir, &stem, ext);
-        if let Err(rename_err) = std::fs::rename(&cached, &dest) {
-            debug!(
-                "Could not move cached clip '{}' to '{}' ({rename_err}); copying instead",
-                cached.display(),
-                dest.display()
-            );
-            std::fs::copy(&cached, &dest)
-                .map_err(|e| format!("Failed copying cached clip to {}: {e}", dest.display()))?;
-            if let Err(e) = std::fs::remove_file(&cached) {
-                warn!("Failed removing moved cache file '{}': {e}", cached.display());
-            }
-        }
-        on_progress(Some(1.0), "Moved from cache");
-        return Ok(dest);
-    }
     let tmp_tag = extract_youtube_video_id(url).unwrap_or_else(|| "clip".to_string());
-    download_ytdlp_clip_atomically(cfg, url, dest_dir, &stem, true, &tmp_tag, on_progress)
-}
-
-fn verify_cached_clip_size(
-    path: &Path,
-    limit: YtdlpCacheLimit,
-    url: &str,
-) -> Result<Option<u64>, String> {
-    let size = match path.metadata() {
-        Ok(m) => m.len(),
-        Err(e) => {
-            if let Err(rm_err) = std::fs::remove_file(path) {
-                warn!(
-                    "Failed removing unreadable cached clip '{}': {rm_err}",
-                    path.display()
-                );
-            }
-            return Err(format!(
-                "Failed inspecting downloaded YouTube clip '{}': {e}",
-                path.display()
-            ));
-        }
-    };
-    if let Some(max_bytes) = limit.limit_bytes()
-        && size > max_bytes
-    {
-        if let Err(rm_err) = std::fs::remove_file(path) {
-            warn!(
-                "Failed removing oversized cached clip '{}': {rm_err}",
-                path.display()
-            );
-        }
-        info!(
-            "Skipped caching '{}' ({} bytes exceeds cache limit {} bytes)",
-            url, size, max_bytes
-        );
-        return Ok(None);
-    }
-    Ok(Some(size))
-}
-
-/// Downloads a single clip into `cache_dir` (respecting `cache_limit`), returning `Ok(Some(path))`
-/// when stored or `Ok(None)` if caching is disabled or the clip alone exceeds the cache budget.
-pub fn cache_ytdlp_clip(
-    cfg: &YtdlpConfig,
-    url: &str,
-    cache_dir: &Path,
-) -> Result<Option<PathBuf>, String> {
-    cache_ytdlp_clip_with_progress(cfg, url, cache_dir, &mut |_, _| {})
-}
-
-/// Same as `cache_ytdlp_clip`, emitting download progress `(fraction, detail)`.
-pub fn cache_ytdlp_clip_with_progress(
-    cfg: &YtdlpConfig,
-    url: &str,
-    cache_dir: &Path,
-    on_progress: &mut dyn FnMut(Option<f32>, &str),
-) -> Result<Option<PathBuf>, String> {
-    let limit = cfg.effective_cache_limit();
-    if !limit.is_enabled() {
-        return Ok(None);
-    }
-    if let Some(existing) = find_cached_video_file(cache_dir, url) {
-        return Ok(Some(existing));
-    }
-    let Some(video_id) = extract_youtube_video_id(url) else {
-        return Ok(None);
-    };
-
-    let path = download_ytdlp_clip_atomically(
+    download_ytdlp_clip_atomically(
         cfg,
+        mpv_available,
         url,
-        cache_dir,
-        &video_id,
-        false,
-        &video_id,
+        dest_dir,
+        &stem,
+        &tmp_tag,
         on_progress,
-    )?;
-    let size = verify_cached_clip_size(&path, limit, url)?;
-    let Some(size) = size else {
-        return Ok(None);
-    };
-    evict_cache_if_needed(cache_dir, Some(&path), limit);
-    info!(
-        "Cached YouTube clip to {} ({:.1} MiB, quality={:?})",
-        path.display(),
-        size as f64 / (1024.0 * 1024.0),
-        cfg.preferred_quality
-    );
-    Ok(Some(path))
+    )
 }
 
-/// Resolves direct playable stream URLs (or local cached `.mkv` if already downloaded and cache is enabled)
-/// without blocking playback on a full upfront file download. Ideal for `libmpv` streaming.
-pub fn resolve_ytdlp_live_streams(
-    cfg: &YtdlpConfig,
-    url: &str,
-    cache_dir: Option<&Path>,
-) -> Result<YtdlpResolvedStreams, String> {
-    if cfg.effective_cache_limit().is_enabled()
-        && let Some(dir) = cache_dir
-        && let Some(cached) = find_cached_video_file(dir, url)
-    {
-        info!(
-            "YouTube stream resolved from local cache: {}",
-            cached.display()
-        );
-        let s = cached.to_string_lossy().into_owned();
-        return Ok(YtdlpResolvedStreams {
-            audio_url: s.clone(),
-            video_url: Some(s),
-            is_cached_local: true,
-        });
-    }
-    let fmt = cfg.preferred_quality.download_format_selector();
-    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
-    info!(
-        "Resolving direct YouTube streams for libmpv (bin={}, quality={:?}, js_rt={:?}, cookies={})",
-        bin.display(),
-        cfg.preferred_quality,
-        detect_ytdlp_js_runtime(),
-        if cfg.cookies_from_browser.trim().is_empty() {
-            "none"
-        } else {
-            cfg.cookies_from_browser.trim()
-        }
-    );
-    let stdout = run_ytdlp_command(
-        cfg,
-        &["-f", &fmt, "-g", "--no-playlist", "--no-warnings", url],
-    )?;
-    parse_ytdlp_stream_urls(&stdout)
-}
-
-/// Resolves playback via local cache (for clips <= 15 min when cache enabled) or `m3u8` HLS streaming.
+/// Resolves direct playable stream URLs via `yt-dlp -g` without caching to disk.
 pub fn resolve_ytdlp_streams(
     cfg: &YtdlpConfig,
     url: &str,
-    duration_ms: u64,
-    cache_dir: Option<&Path>,
+    mpv_available: bool,
 ) -> Result<YtdlpResolvedStreams, String> {
-    let limit = cfg.effective_cache_limit();
-    if limit.is_enabled()
-        && let Some(dir) = cache_dir
-    {
-        if let Some(cached) = find_cached_video_file(dir, url) {
+    let effective_mode = cfg.effective_media_mode(mpv_available);
+    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
+    match effective_mode {
+        YtdlpMediaMode::VideoAndAudio => {
+            let fmt = cfg.preferred_quality.download_format_selector();
             info!(
-                "YouTube stream resolved from local cache: {} (duration={} ms)",
-                cached.display(),
-                duration_ms
+                "Resolving YouTube video+audio streams (bin={}, quality={:?}, js_rt={:?})",
+                bin.display(),
+                cfg.preferred_quality,
+                detect_ytdlp_js_runtime()
             );
-            let s = cached.to_string_lossy().into_owned();
-            return Ok(YtdlpResolvedStreams {
-                audio_url: s.clone(),
-                video_url: Some(s),
-                is_cached_local: true,
-            });
-        }
-        if duration_ms > 0
-            && duration_ms <= YTDLP_CACHE_MAX_DURATION_MS
-            && let Some(video_id) = extract_youtube_video_id(url)
-        {
-            match download_ytdlp_clip_atomically(
+            let stdout = run_ytdlp_command(
                 cfg,
-                url,
-                dir,
-                &video_id,
-                false,
-                &video_id,
-                &mut |_, _| {},
-            ) {
-                Ok(path) => match verify_cached_clip_size(&path, limit, url) {
-                    Ok(Some(_)) => {
-                        evict_cache_if_needed(dir, Some(&path), limit);
-                        info!(
-                            "Cached YouTube clip to {} (quality={:?}, duration={} ms)",
-                            path.display(),
-                            cfg.preferred_quality,
-                            duration_ms
-                        );
-                        let s = path.to_string_lossy().into_owned();
-                        return Ok(YtdlpResolvedStreams {
-                            audio_url: s.clone(),
-                            video_url: Some(s),
-                            is_cached_local: true,
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        warn!("YouTube cache verification failed, falling back to m3u8 stream: {e}");
-                    }
-                }
-                Err(e) => {
-                    warn!("YouTube cache download failed, falling back to m3u8 stream: {e}");
-                }
-            }
+                &["-f", &fmt, "-g", "--no-playlist", "--no-warnings", url],
+            )?;
+            parse_ytdlp_stream_urls(&stdout)
+        }
+        YtdlpMediaMode::AudioOnly => {
+            let fmt = "bestaudio/ba[protocol*=m3u8]/best";
+            info!(
+                "Resolving YouTube audio-only stream (bin={}, js_rt={:?})",
+                bin.display(),
+                detect_ytdlp_js_runtime()
+            );
+            let stdout = run_ytdlp_command(
+                cfg,
+                &["-f", fmt, "-g", "--no-playlist", "--no-warnings", url],
+            )?;
+            let mut parsed = parse_ytdlp_stream_urls(&stdout)?;
+            parsed.video_url = None;
+            Ok(parsed)
         }
     }
-
-    let stream_fmt = cfg.preferred_quality.stream_format_selector();
-    info!(
-        "Resolving live YouTube stream (uncached, duration={} ms, quality={:?}, fmt={stream_fmt})",
-        duration_ms, cfg.preferred_quality
-    );
-    let stdout = match run_ytdlp_command(
-        cfg,
-        &["-f", &stream_fmt, "-g", "--no-playlist", "--no-warnings", url],
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!(
-                "yt-dlp primary stream query failed ({stream_fmt}): {e}; trying audio-only selector"
-            );
-            run_ytdlp_command(
-                cfg,
-                &[
-                    "-f",
-                    "ba[protocol*=m3u8]/bestaudio/best",
-                    "-g",
-                    "--no-playlist",
-                    "--no-warnings",
-                    url,
-                ],
-            )?
-        }
-    };
-    parse_ytdlp_stream_urls(&stdout)
 }
 
 /// Downloads a small cover thumbnail from a resolved YouTube `thumbnail_url` (capped at 4 MB).
@@ -561,3 +398,23 @@ pub fn fetch_thumbnail_bytes(url: &str) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_dest_path_avoids_overwriting_existing_files() {
+        let tmp = std::env::temp_dir().join(format!("kassette_unique_dest_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let p1 = unique_dest_path(&tmp, "Artist - Track", "mp3");
+        assert_eq!(p1, tmp.join("Artist - Track.mp3"));
+        std::fs::write(&p1, b"x").unwrap();
+
+        let p2 = unique_dest_path(&tmp, "Artist - Track", "mp3");
+        assert_eq!(p2, tmp.join("Artist - Track (2).mp3"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

@@ -2,7 +2,7 @@ use rb_audio::dsp::ParametricFilterKind;
 use rb_audio::{ConverterFormat, DitherMode, DownmixMode, DspKind};
 use rb_core::PlaybackOrder;
 use rb_services::insights::InsightRange;
-use rb_services::ytdlp::{YtdlpCacheLimit, YtdlpVideoQuality};
+use rb_services::ytdlp::{YtdlpAudioFormat, YtdlpVideoQuality};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -242,22 +242,13 @@ pub(crate) fn ytdlp_quality_label(q: YtdlpVideoQuality) -> &'static str {
     }
 }
 
-pub(crate) fn ytdlp_cache_limit_label(limit: YtdlpCacheLimit) -> String {
-    match limit {
-        YtdlpCacheLimit::Off | YtdlpCacheLimit::MaxMb(0) => t("enums.yt_cache_off").to_string(),
-        YtdlpCacheLimit::MaxMb(mb) if mb >= 1024 && mb % 1024 == 0 => {
-            let gb = (mb / 1024).to_string();
-            tf("enums.yt_cache_gb_int", &[("gb", &gb)])
-        }
-        YtdlpCacheLimit::MaxMb(mb) if mb >= 1024 => {
-            let gb = format!("{:.1}", mb as f64 / 1024.0);
-            tf("enums.yt_cache_gb_frac", &[("gb", &gb)])
-        }
-        YtdlpCacheLimit::MaxMb(mb) => {
-            let s = mb.to_string();
-            tf("enums.yt_cache_mb", &[("mb", &s)])
-        }
-        YtdlpCacheLimit::Unlimited => t("enums.yt_cache_unlimited").to_string(),
+pub(crate) fn ytdlp_audio_format_label(fmt: YtdlpAudioFormat) -> &'static str {
+    match fmt {
+        YtdlpAudioFormat::Mp3 => t("enums.yt_audio_mp3"),
+        YtdlpAudioFormat::Opus => t("enums.yt_audio_opus"),
+        YtdlpAudioFormat::M4a => t("enums.yt_audio_m4a"),
+        YtdlpAudioFormat::Flac => t("enums.yt_audio_flac"),
+        YtdlpAudioFormat::Wav => t("enums.yt_audio_wav"),
     }
 }
 

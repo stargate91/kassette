@@ -59,7 +59,6 @@ mod text_tools;
 mod theme;
 mod track_ops;
 mod tray;
-mod video_player;
 mod visualizers;
 mod widgets;
 mod window_chrome;
@@ -205,7 +204,6 @@ pub struct KassetteApp {
     pub(crate) artwork_fullscreen: ArtworkFullscreenState,
     pub(crate) lyrics: LyricsState,
     pub(crate) visualizers: VisualizerState,
-    pub(crate) video_player: video_player::VideoPlayerState,
     pub(crate) mpv: mpv::MpvPlayer,
     pub(crate) gl_get_proc_address: Option<mpv::gl_renderer::GlGetProcAddress>,
     pub(crate) mini_deck: MiniDeckState,
@@ -298,14 +296,11 @@ impl KassetteApp {
         if self.caches.waveform.contains_key(&tid) || self.caches.waveform_pending.contains(&tid) {
             return;
         }
-        let Some(mut track) = self.get_track(tid).cloned() else {
+        let Some(track) = self.get_track(tid).cloned() else {
             return;
         };
         if track.is_stream() {
-            let Some(local_path) = self.yt_session.has_local_cached_audio(tid) else {
-                return;
-            };
-            track.path = std::path::PathBuf::from(local_path);
+            return;
         }
         if let Some(writer) = self.db.clone_writer() {
             self.caches.waveform_pending.insert(tid);
@@ -398,14 +393,6 @@ impl eframe::App for KassetteApp {
         }
         events::poll_external_events(self, &ctx);
         self.poll_bg_jobs(&ctx);
-        if !self.mpv.is_active() {
-            self.video_player.sync_frame(
-                &ctx,
-                self.playback.playing_track_id,
-                self.audio.metrics.position_ms(),
-                self.audio.metrics.state(),
-            );
-        }
         actions::handle_shortcuts(self, &ctx);
 
         let eff_artist_dir = self.effective_artist_art_folder();

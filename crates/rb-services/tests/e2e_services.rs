@@ -17,9 +17,7 @@ use rb_services::scrobble::{
     flush_pending_scrobbles_with,
 };
 use rb_services::ytdlp::{
-    YTDLP_CACHE_MAX_DURATION_MS, YtdlpCacheLimit, YtdlpConfig, YtdlpVideoQuality,
-    clear_ytdlp_cache, evict_cache_if_needed, find_cached_video_file, parse_ytdlp_stream_urls,
-    save_ytdlp_clip_to_folder_with_progress,
+    YtdlpAudioFormat, YtdlpConfig, YtdlpMediaMode, YtdlpVideoQuality, parse_ytdlp_stream_urls,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,14 +53,15 @@ impl Drop for TempDir {
     }
 }
 
-/// E2E-17: YouTube duration cache threshold (<= 15 min vs > 15 min / livestream) & format selectors.
+/// E2E-17: YouTube stream URL parsing & media mode/format configuration.
 #[test]
-fn e2e_17_ytdlp_duration_threshold_and_stream_url_parsing() {
-    assert_eq!(YTDLP_CACHE_MAX_DURATION_MS, 15 * 60 * 1000);
-    let short_ms = YTDLP_CACHE_MAX_DURATION_MS - 1_000;
-    let long_mix_ms = YTDLP_CACHE_MAX_DURATION_MS + 60_000;
-    assert!(short_ms <= YTDLP_CACHE_MAX_DURATION_MS);
-    assert!(long_mix_ms > YTDLP_CACHE_MAX_DURATION_MS);
+fn e2e_17_ytdlp_media_mode_and_stream_url_parsing() {
+    let mut cfg = YtdlpConfig::default();
+    assert_eq!(cfg.effective_media_mode(true), YtdlpMediaMode::VideoAndAudio);
+    assert_eq!(cfg.effective_media_mode(false), YtdlpMediaMode::AudioOnly);
+    cfg.media_mode = YtdlpMediaMode::AudioOnly;
+    assert_eq!(cfg.effective_media_mode(true), YtdlpMediaMode::AudioOnly);
+    assert_eq!(cfg.audio_format, YtdlpAudioFormat::Mp3);
 
     for q in YtdlpVideoQuality::ALL {
         let dl_sel = q.download_format_selector();
@@ -75,86 +74,12 @@ fn e2e_17_ytdlp_duration_threshold_and_stream_url_parsing() {
         "https://rr1.googlevideo.com/videoplayback?mime=video/mp4\nhttps://rr1.googlevideo.com/videoplayback?mime=audio/webm\n",
     )
     .unwrap();
-    assert!(!split.is_cached_local);
     assert!(split.video_url.as_deref().unwrap().contains("video/mp4"));
     assert!(split.audio_url.contains("audio/webm"));
 
     // Single muxed HLS livestream URL
     let hls = parse_ytdlp_stream_urls("https://manifest.googlevideo.com/api/manifest/hls_variant/index.m3u8\n").unwrap();
     assert_eq!(Some(hls.audio_url.as_str()), hls.video_url.as_deref());
-}
-
-/// E2E-19: YouTube cache LRU eviction enforces byte cap while protecting active/locked clip, and Clear Cache resets disk.
-#[test]
-fn e2e_19_ytdlp_cache_eviction_active_file_protection() {
-    let tmp = TempDir::new("e2e19");
-    let cache_dir = tmp.path().join("yt_cache");
-    std::fs::create_dir_all(&cache_dir).unwrap();
-
-    // Create 3 cached clips (400 KB each = 1.2 MB), limit = 1 MB? Use 0 MB / MaxMb(1)
-    // MaxMb(1) = 1_048_576 bytes, 90% target = 943_718 bytes
-    let old1 = cache_dir.join("vidOLD00001.mkv");
-    let old2 = cache_dir.join("vidOLD00002.mkv");
-    let active = cache_dir.join("dQw4w9WgXcQ.mkv");
-
-    std::fs::write(&old1, vec![1u8; 450_000]).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(&old2, vec![2u8; 450_000]).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(&active, vec![3u8; 450_000]).unwrap();
-
-    // Keep an open file handle on active (simulating playback lock)
-    let _active_handle = std::fs::File::open(&active).unwrap();
-
-    evict_cache_if_needed(&cache_dir, Some(&active), YtdlpCacheLimit::MaxMb(1));
-
-    assert!(active.is_file(), "currently playing active cached clip must be preserved");
-    assert!(!old1.is_file(), "oldest inactive clip must be evicted under 1 MB limit");
-    assert!(
-        find_cached_video_file(&cache_dir, "https://www.youtube.com/watch?v=dQw4w9WgXcQ").is_some()
-    );
-
-    drop(_active_handle);
-    let (deleted, freed) = clear_ytdlp_cache(&cache_dir).unwrap();
-    assert!(deleted >= 1 && freed >= 450_000);
-    assert!(!active.is_file());
-}
-
-/// E2E-20: Save Clip moves/copies cached video to destination folder without overwriting existing file and cleans temp files.
-#[test]
-fn e2e_20_ytdlp_save_clip_collision_creates_unique_file_and_moves_cache() {
-    let tmp = TempDir::new("e2e20");
-    let cache_dir = tmp.path().join("yt_cache");
-    let dest_dir = tmp.path().join("saved_clips");
-    std::fs::create_dir_all(&cache_dir).unwrap();
-    std::fs::create_dir_all(&dest_dir).unwrap();
-
-    let url = "https://youtu.be/abcDEF12345";
-    let cached = cache_dir.join("abcDEF12345.mkv");
-    std::fs::write(&cached, b"FAKE_MKV_BYTES_12345").unwrap();
-
-    // Pre-existing file with the exact target name in dest_dir
-    let existing = dest_dir.join("Artist - My Song.mkv");
-    std::fs::write(&existing, b"EXISTING_CLIP_DO_NOT_OVERWRITE").unwrap();
-
-    let mut progress_events = Vec::new();
-    let cfg = YtdlpConfig::default();
-    let saved = save_ytdlp_clip_to_folder_with_progress(
-        &cfg,
-        Some(&cache_dir),
-        url,
-        &dest_dir,
-        "Artist",
-        "My: Song?",
-        &mut |frac, msg| progress_events.push((frac, msg.to_string())),
-    )
-    .expect("save_ytdlp_clip_to_folder_with_progress");
-
-    assert!(saved.is_file());
-    assert_ne!(saved, existing, "must not overwrite pre-existing file");
-    assert_eq!(std::fs::read(&existing).unwrap(), b"EXISTING_CLIP_DO_NOT_OVERWRITE");
-    assert_eq!(std::fs::read(&saved).unwrap(), b"FAKE_MKV_BYTES_12345");
-    assert!(!progress_events.is_empty());
 }
 
 /// E2E-29: MusicBrainz multi-disc release parsing & track tagging + offline closed-port error handling.

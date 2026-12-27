@@ -3,25 +3,10 @@ use crate::jobs::spawn_ytdlp_resolve_streams;
 use crate::playback_order::mix_seed;
 use rb_audio::AudioCommand;
 use rb_core::{Track, TrackId};
-use rb_services::ytdlp::{
-    YTDLP_CACHE_MAX_DURATION_MS, YtdlpResolvedStreams, is_youtube_url,
-};
+use rb_services::ytdlp::{YtdlpMediaMode, YtdlpResolvedStreams, is_youtube_url};
 use std::path::PathBuf;
 
 impl KassetteApp {
-    pub(crate) fn yt_cache_dir(&self) -> PathBuf {
-        crate::youtube_session::YoutubeSessionState::cache_dir(&self.db.path, &self.ytdlp)
-    }
-
-    pub(crate) fn cached_youtube_streams(
-        &self,
-        tid: TrackId,
-        source_url: &str,
-    ) -> Option<YtdlpResolvedStreams> {
-        self.yt_session
-            .cached_streams(tid, source_url, &self.db.path, &self.ytdlp)
-    }
-
     pub(crate) fn play_resolved_youtube_track(
         &mut self,
         tid: TrackId,
@@ -47,7 +32,6 @@ impl KassetteApp {
             track: play_track,
             replay_gain_linear: rg,
         });
-        self.video_player.stop();
         self.playback.playing_track_id = Some(tid);
         self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
         self.queue_next_track();
@@ -74,7 +58,6 @@ impl KassetteApp {
         }
         self.audio.send(AudioCommand::QueueNext(None));
         self.audio.send(AudioCommand::Stop);
-        self.video_player.stop();
 
         let (max_w, max_h) = self.ytdlp.preferred_quality.max_bounds();
         let fmt = crate::mpv::player::mpv_ytdl_format_for_bounds(max_w, max_h);
@@ -105,91 +88,58 @@ impl KassetteApp {
         track: &Track,
     ) -> bool {
         let url_str = track.path.to_string_lossy().into_owned();
-        let cache_dir_opt = self
-            .ytdlp
-            .effective_cache_limit()
-            .is_enabled()
-            .then(|| self.yt_cache_dir());
-        if self.mpv.is_available() {
-            if is_youtube_url(&url_str) {
-                if let Some(streams) = self.cached_youtube_streams(tid, &url_str)
-                    && streams.is_cached_local
-                {
-                    let source = streams.video_url.as_deref().unwrap_or(&streams.audio_url);
-                    self.start_mpv_track(tid, row_idx, record_history, track, source, None);
-                    return true;
-                }
-                self.start_mpv_track(tid, row_idx, record_history, track, &url_str, None);
-                if self.ytdlp.effective_cache_limit().is_enabled()
-                    && track.audio.duration_ms > 0
-                    && let Some(video_id) = rb_services::ytdlp::extract_youtube_video_id(&url_str)
-                    && self.yt_session.try_start_cache_job(video_id.clone())
-                {
-                    let disp_title = rb_titlefmt::resolve_field("title", track).text;
-                    crate::jobs::spawn_ytdlp_cache_clip(
-                        self.ytdlp.clone(),
-                        self.yt_cache_dir(),
-                        url_str,
-                        video_id,
-                        disp_title,
-                        std::sync::Arc::clone(&self.job_progress),
-                        self.bg_tx.clone(),
-                    );
-                }
-                return true;
-            }
-            if !track.is_stream() && rb_library::metadata::is_video_file(&track.path) {
-                self.start_mpv_track(tid, row_idx, record_history, track, &url_str, None);
-                return true;
-            }
+        let mpv_ok = self.mpv.is_available();
+        if mpv_ok && !track.is_stream() && rb_library::metadata::is_video_file(&track.path) {
+            self.start_mpv_track(tid, row_idx, record_history, track, &url_str, None);
+            return true;
         }
 
-        self.mpv.stop();
         if is_youtube_url(&url_str) {
-            if let Some(streams) = self.cached_youtube_streams(tid, &url_str) {
-                self.yt_session
-                    .insert_resolved(tid, url_str, streams.clone());
+            if mpv_ok && self.ytdlp.effective_media_mode(true) == YtdlpMediaMode::VideoAndAudio {
+                self.start_mpv_track(tid, row_idx, record_history, track, &url_str, None);
+                return true;
+            }
+
+            self.mpv.stop();
+            if let Some(streams) = self.yt_session.resolved_streams(tid, &url_str) {
                 self.play_resolved_youtube_track(tid, row_idx, record_history, track, &streams);
                 return true;
             }
-            self.video_player.stop();
             let gen_id = self.yt_session.begin_resolve_play(tid);
             self.playback.playing_track_id = Some(tid);
             self.playback.playing_row_idx = self.resolve_playing_row_idx(tid, row_idx);
-            if cache_dir_opt.is_some()
-                && track.audio.duration_ms > 0
-                && track.audio.duration_ms <= YTDLP_CACHE_MAX_DURATION_MS
-            {
-                self.log("Caching & resolving YouTube clip...");
-            } else {
-                self.log("Resolving YouTube stream...");
-            }
+            self.log("Resolving YouTube audio stream...");
             spawn_ytdlp_resolve_streams(
                 self.ytdlp.clone(),
-                cache_dir_opt,
+                mpv_ok,
                 tid,
                 gen_id,
                 url_str,
-                track.audio.duration_ms,
-                false,
                 self.bg_tx.clone(),
             );
             return true;
         }
+
+        self.mpv.stop();
         false
     }
 
-    /// Rewrites `track.path` if it is a cached YouTube stream ready for `rb-audio` gapless preloading;
+    /// Rewrites `track.path` if it is a resolved YouTube audio stream ready for `rb-audio` gapless preloading;
     /// returns `false` when the track requires deferred `play_next` handoff (MPV video or unresolved YouTube).
     pub(crate) fn prepare_next_track_for_audio_queue(&self, track: &mut Track) -> bool {
         let url_str = track.path.to_string_lossy().into_owned();
         let is_yt = is_youtube_url(&url_str);
         let is_vid = !track.is_stream() && rb_library::metadata::is_video_file(&track.path);
-        if self.mpv.is_available() && (is_yt || is_vid) {
+        let mpv_ok = self.mpv.is_available();
+        if mpv_ok
+            && (is_vid
+                || (is_yt
+                    && self.ytdlp.effective_media_mode(true) == YtdlpMediaMode::VideoAndAudio))
+        {
             return false;
         }
         if is_yt {
-            if let Some(streams) = self.cached_youtube_streams(track.id, &url_str) {
+            if let Some(streams) = self.yt_session.resolved_streams(track.id, &url_str) {
                 track.path = PathBuf::from(streams.audio_url);
             } else {
                 return false;
@@ -198,4 +148,3 @@ impl KassetteApp {
         true
     }
 }
-

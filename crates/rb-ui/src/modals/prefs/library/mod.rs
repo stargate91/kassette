@@ -1,5 +1,4 @@
 mod tools;
-mod ytdlp;
 
 use super::LibraryPrefActions;
 use super::section::pref_section;
@@ -11,7 +10,6 @@ use rb_services::discogs::DiscogsConfig;
 use std::path::PathBuf;
 
 pub(super) use tools::show_external_tools_tab;
-pub(super) use ytdlp::show_ytdlp_tab;
 
 pub(super) fn show_library_tab(
     ui: &mut egui::Ui,

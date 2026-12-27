@@ -7,12 +7,12 @@ use crate::actions::modals::{
 use crate::command_palette::show_command_palette;
 use crate::jobs::{spawn_converter, spawn_file_ops};
 use crate::modals::{
-    SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover, show_about_window,
-    show_abx_window, show_autoplaylist_dialog, show_bit_compare_dialog, show_converter_dialog,
-    show_discogs_dialog, show_dr_report_dialog, show_file_ops_dialog, show_masstagger_dialog,
-    show_musicbrainz_dialog, show_open_location_dialog, show_rename_playlist_dialog,
-    show_sleep_timer_dialog, show_spectrogram_dialog, show_text_tools_dialog,
-    show_verify_report_dialog,
+    OpenLocationOutcome, PrefTab, SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover,
+    show_about_window, show_abx_window, show_autoplaylist_dialog, show_bit_compare_dialog,
+    show_converter_dialog, show_discogs_dialog, show_dr_report_dialog, show_file_ops_dialog,
+    show_masstagger_dialog, show_musicbrainz_dialog, show_open_location_dialog,
+    show_rename_playlist_dialog, show_sleep_timer_dialog, show_spectrogram_dialog,
+    show_text_tools_dialog, show_verify_report_dialog,
 };
 use crate::panes::queue::show_queue_window;
 use crate::theme::ThemeTokens;
@@ -121,10 +121,21 @@ pub(crate) fn handle_modals_and_dialogs(
 
     draw_lastfm_popover(app, ctx, tokens);
 
-    if let Some((url, title, action)) =
-        show_open_location_dialog(ctx, &mut app.modals.open_location, tokens)
-    {
-        app.execute_open_url_action(&url, title.as_deref(), action);
+    match show_open_location_dialog(
+        ctx,
+        &mut app.modals.open_location,
+        &app.ytdlp,
+        app.mpv.is_available(),
+        tokens,
+    ) {
+        Some(OpenLocationOutcome::Submit { url, title, action }) => {
+            app.execute_open_url_action(&url, title.as_deref(), action);
+        }
+        Some(OpenLocationOutcome::OpenSettings) => {
+            app.modals.prefs.tab = PrefTab::ExternalTools;
+            app.modals.prefs.open = true;
+        }
+        None => {}
     }
 
     if let Some(abx_act) = show_abx_window(

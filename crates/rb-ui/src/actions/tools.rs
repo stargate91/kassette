@@ -304,7 +304,7 @@ impl ToolActions {
                     ));
                     crate::jobs::spawn_save_youtube_clips(
                         app.ytdlp.clone(),
-                        app.yt_cache_dir(),
+                        app.mpv.is_available(),
                         writer,
                         tracks,
                         dest_dir,

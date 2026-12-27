@@ -11,7 +11,7 @@ use rb_audio::{
 use rb_core::{PlaybackOrder, ReplayGainMode};
 use rb_library::cue::parse_cue_file;
 use rb_library::metadata::read_track_metadata;
-use rb_services::ytdlp::{YTDLP_CACHE_MAX_DURATION_MS, YtdlpResolvedStreams};
+use rb_services::ytdlp::{YtdlpAudioFormat, YtdlpMediaMode, YtdlpResolvedStreams};
 
 /// Feature: Audio Output & Hardware Switching
 /// Rule: Exclusive output must handle device contention and format changes without hanging playback
@@ -281,73 +281,65 @@ fn gherkin_07_rapid_seekbar_scrubbing_ffmpeg_stream_stays_responsive() {
 }
 
 /// Feature: Seeking, Streaming & YouTube Playback
-/// Rule: Seeking and stream caching must recover from throttling and evicted cache files
-/// Scenario: Evicted local YouTube cache file falls back to re-resolution instead of failing silently
+/// Rule: YouTube playback must not create local disk cache bloat and must fall back cleanly to audio-only
+/// Scenario: Playing a YouTube link in audio-only mode resolves stream URLs in memory without disk caching
 #[test]
-fn gherkin_08_evicted_yt_cache_file_falls_back_instead_of_failing() {
+fn gherkin_08_youtube_audio_only_streams_without_disk_cache() {
     let tmp = TempDir::new("g08");
     let (mut app, _ctx) = new_app(&tmp, None, false, None);
+    app.ytdlp.media_mode = YtdlpMediaMode::AudioOnly;
 
     let yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
-    let mut yt_track = rb_core::Track::new_stream(yt_url.into(), Some("Cached Clip"));
+    let mut yt_track = rb_core::Track::new_stream(yt_url.into(), Some("Audio Stream"));
     yt_track.audio.duration_ms = 212_000;
     let ids = seed_tracks_into_app(&mut app, vec![yt_track]);
     let tid = ids[0];
-
-    let cached_file = app.yt_cache_dir().join("dQw4w9WgXcQ.mkv");
-    std::fs::create_dir_all(cached_file.parent().unwrap()).unwrap();
-    std::fs::write(&cached_file, b"fake-mkv-bytes").unwrap();
 
     app.yt_session.insert_resolved(
         tid,
         yt_url.to_string(),
         YtdlpResolvedStreams {
-            audio_url: cached_file.to_string_lossy().into_owned(),
-            video_url: Some(cached_file.to_string_lossy().into_owned()),
-            is_cached_local: true,
+            audio_url: "https://cdn.example/audio".into(),
+            video_url: None,
         },
     );
-    assert!(app.cached_youtube_streams(tid, yt_url).is_some());
+    assert!(app.yt_session.resolved_streams(tid, yt_url).is_some());
 
-    // Simulate external disk cleanup deleting the cached clip.
-    std::fs::remove_file(&cached_file).unwrap();
-    assert!(
-        app.cached_youtube_streams(tid, yt_url).is_none(),
-        "stale memory entry must not return deleted local cache path"
-    );
-
-    // Playing must enter async re-resolution instead of passing a dead file to AudioEngine.
+    app.yt_session.remove_resolved(tid);
     app.play_visible_row(0);
     assert!(
-        app.yt_session.has_pending_play() || app.mpv.is_active(),
-        "expected fallback to stream resolution when cached clip vanished"
+        app.yt_session.has_pending_play(),
+        "expected async stream resolution when no in-memory stream URL is present"
     );
+    assert!(!tmp.path().join("yt_cache").exists());
 }
 
 /// Feature: Seeking, Streaming & YouTube Playback
-/// Rule: Seeking and stream caching must recover from throttling and evicted cache files
-/// Scenario: Long YouTube concert (>15 minutes) streams via HLS without blocking on full download
+/// Rule: Video playback must be disabled when libmpv is absent, forcing audio-only mode
+/// Scenario: Audio-only fallback uses effective AudioOnly mode with configurable audio extension
 #[test]
-fn gherkin_09_long_youtube_concert_streams_via_hls_not_full_download() {
+fn gherkin_09_missing_mpv_forces_audio_only_mode_without_caching() {
     let tmp = TempDir::new("g09");
     let (mut app, _ctx) = new_app(&tmp, None, false, None);
 
+    assert_eq!(
+        app.ytdlp.effective_media_mode(false),
+        YtdlpMediaMode::AudioOnly
+    );
+    assert_eq!(app.ytdlp.audio_format, YtdlpAudioFormat::Mp3);
+
     let url = "https://www.youtube.com/watch?v=longconcert99";
     let mut concert = rb_core::Track::new_stream(url.into(), Some("2 Hour Concert"));
-    concert.audio.duration_ms = YTDLP_CACHE_MAX_DURATION_MS + 6_000_000;
+    concert.audio.duration_ms = 7_200_000;
     seed_tracks_into_app(&mut app, vec![concert]);
 
     app.play_visible_row(0);
     assert!(
-        app.console_log.iter().any(|l| l.contains("Resolving YouTube stream...")),
-        "expected streaming log instead of full download caching; logs={:?}",
         app.console_log
-    );
-    assert!(
-        !app.console_log
             .iter()
-            .any(|l| l.contains("Caching & resolving YouTube clip...")),
-        "long concert should bypass full clip download cache"
+            .any(|l| l.contains("Resolving YouTube audio stream...")),
+        "expected audio stream resolution log; logs={:?}",
+        app.console_log
     );
 }
 

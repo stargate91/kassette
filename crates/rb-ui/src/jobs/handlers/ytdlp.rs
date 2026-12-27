@@ -75,7 +75,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                                 ));
                                 crate::jobs::spawn_save_youtube_clips(
                                     app.ytdlp.clone(),
-                                    app.yt_cache_dir(),
+                                    app.mpv.is_available(),
                                     writer,
                                     tracks,
                                     dest_dir,
@@ -115,31 +115,15 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                     && let Some(orig) = app.get_track(track_id).cloned()
                 {
                     let row = app.playback.playing_row_idx;
-                    if app.mpv.is_available() {
+                    if app.mpv.is_available()
+                        && app.ytdlp.effective_media_mode(true)
+                            == rb_services::ytdlp::YtdlpMediaMode::VideoAndAudio
+                    {
                         let source = streams.video_url.as_deref().unwrap_or(&streams.audio_url);
-                        let ext_audio = (!streams.is_cached_local
-                            && streams.video_url.is_some()
+                        let ext_audio = (streams.video_url.is_some()
                             && streams.audio_url != source)
                             .then_some(streams.audio_url.as_str());
                         app.start_mpv_track(track_id, row, true, &orig, source, ext_audio);
-
-                        if !streams.is_cached_local
-                            && app.ytdlp.effective_cache_limit().is_enabled()
-                            && orig.audio.duration_ms > 0
-                            && let Some(video_id) = rb_services::ytdlp::extract_youtube_video_id(&url)
-                            && app.yt_session.try_start_cache_job(video_id.clone())
-                        {
-                            let disp_title = rb_titlefmt::resolve_field("title", &orig).text;
-                            crate::jobs::spawn_ytdlp_cache_clip(
-                                app.ytdlp.clone(),
-                                app.yt_cache_dir(),
-                                url,
-                                video_id,
-                                disp_title,
-                                std::sync::Arc::clone(&app.job_progress),
-                                app.bg_tx.clone(),
-                            );
-                        }
                     } else {
                         app.play_resolved_youtube_track(track_id, row, true, &orig, &streams);
                     }
@@ -155,37 +139,12 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                 app.log(format!("YouTube playback failed: {e}"));
             }
         },
-        YtdlpJobMsg::ClipCached { video_id, result } => {
-            app.yt_session.finish_cache_job(&video_id);
-            app.modals.prefs.cached_yt_cache_stats = None;
-            match result {
-                Ok(Some(path)) => match path.metadata() {
-                    Ok(meta) => {
-                        app.log(format!(
-                            "Cached YouTube clip ({:.1} MiB) for offline replay.",
-                            meta.len() as f64 / (1024.0 * 1024.0)
-                        ));
-                    }
-                    Err(e) => {
-                        warn!(
-                            "Failed reading cached YouTube clip metadata '{}': {e}",
-                            path.display()
-                        );
-                    }
-                },
-                Ok(None) => {}
-                Err(e) => {
-                    warn!("Background YouTube clip cache failed for {video_id}: {e}");
-                }
-            }
-        }
         YtdlpJobMsg::ClipsSaved {
             saved_tracks,
             errors,
             play_track_id,
         } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.modals.prefs.cached_yt_cache_stats = None;
             let saved_n = saved_tracks.len();
             let mut saved_play_ready = false;
             if saved_n > 0 {

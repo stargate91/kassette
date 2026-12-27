@@ -43,7 +43,6 @@ pub enum PrefTab {
     Lastfm,
     Presence,
     Remote,
-    Ytdlp,
     ExternalTools,
 }
 
@@ -63,7 +62,6 @@ impl PrefTab {
             Self::Lastfm => t("prefs.tree_lastfm"),
             Self::Presence => t("prefs.tree_presence"),
             Self::Remote => t("prefs.tree_remote"),
-            Self::Ytdlp => t("prefs.tree_ytdlp"),
             Self::ExternalTools => t("prefs.tree_external_tools"),
         }
     }
@@ -98,7 +96,6 @@ pub struct PreferencesState {
     pub tools_installing: bool,
     pub tools_install_status: Option<String>,
     pub cached_tools_status: Option<ExternalToolStatus>,
-    pub cached_yt_cache_stats: Option<(usize, u64)>,
     pub tree_collapsed_display: bool,
     pub tree_collapsed_playback: bool,
     pub tree_collapsed_tools: bool,
@@ -156,10 +153,6 @@ pub(crate) struct YtdlpPrefActions {
     pub(crate) pick_binary: bool,
     pub(crate) pick_download_dir: bool,
     pub(crate) open_download_dir: bool,
-    pub(crate) pick_cache_dir: bool,
-    pub(crate) open_cache_dir: bool,
-    pub(crate) clear_cache: bool,
-    pub(crate) enforce_cache_limit: bool,
 }
 
 #[derive(Default)]
@@ -200,14 +193,13 @@ pub(crate) fn show_preferences_window(
     services: &mut ExternalServices,
     remote: &mut RemoteRuntime,
     ytdlp_cfg: &mut YtdlpConfig,
+    mpv_available: bool,
     run_services: &mut Vec<RunServiceEntry>,
-    yt_cache_dir: &std::path::Path,
     tokens: &ThemeTokens,
 ) -> PrefActions {
     let mut actions = PrefActions::default();
     if !state.open {
         state.cached_tools_status = None;
-        state.cached_yt_cache_stats = None;
         return actions;
     }
 
@@ -308,8 +300,8 @@ pub(crate) fn show_preferences_window(
                         services,
                         remote,
                         ytdlp_cfg,
+                        mpv_available,
                         run_services,
-                        yt_cache_dir,
                         tokens,
                         &mut actions,
                     );
@@ -533,16 +525,6 @@ fn draw_nav_tree(ui: &mut egui::Ui, state: &mut PreferencesState, tokens: &Theme
         if pref_tree_row(
             ui,
             tokens,
-            t("prefs.tree_ytdlp"),
-            state.tab == PrefTab::Ytdlp,
-            14.0,
-            None,
-        ) {
-            state.tab = PrefTab::Ytdlp;
-        }
-        if pref_tree_row(
-            ui,
-            tokens,
             t("prefs.tree_external_tools"),
             state.tab == PrefTab::ExternalTools,
             14.0,
@@ -571,8 +553,8 @@ fn draw_active_page(
     services: &mut ExternalServices,
     remote: &mut RemoteRuntime,
     ytdlp_cfg: &mut YtdlpConfig,
+    mpv_available: bool,
     run_services: &mut Vec<RunServiceEntry>,
-    yt_cache_dir: &std::path::Path,
     tokens: &ThemeTokens,
     actions: &mut PrefActions,
 ) {
@@ -649,16 +631,15 @@ fn draw_active_page(
         PrefTab::Remote => {
             actions.remote_restart = remote::show_remote_tab(ui, ctx, remote, tokens);
         }
-        PrefTab::Ytdlp => {
-            library::show_ytdlp_tab(ui, state, ytdlp_cfg, yt_cache_dir, tokens, &mut actions.ytdlp);
-        }
         PrefTab::ExternalTools => {
             library::show_external_tools_tab(
                 ui,
                 state,
-                &ytdlp_cfg.ytdlp_path,
+                ytdlp_cfg,
+                mpv_available,
                 run_services,
                 tokens,
+                &mut actions.ytdlp,
                 &mut actions.tools,
             );
         }
@@ -710,7 +691,6 @@ fn reset_active_page(
         | PrefTab::Lastfm
         | PrefTab::Presence
         | PrefTab::Remote
-        | PrefTab::Ytdlp
         | PrefTab::ExternalTools => {}
     }
 }
@@ -833,7 +813,6 @@ mod tests {
         let mut remote = RemoteRuntime::new(Default::default());
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
-        let yt_cache = std::env::temp_dir();
         let tokens = ThemeTokens::from_config(&theme, None);
 
         let all_tabs = [
@@ -850,7 +829,6 @@ mod tests {
             PrefTab::Lastfm,
             PrefTab::Presence,
             PrefTab::Remote,
-            PrefTab::Ytdlp,
             PrefTab::ExternalTools,
         ];
 
@@ -878,8 +856,8 @@ mod tests {
                 &mut services,
                 &mut remote,
                 &mut ytdlp_cfg,
+                true,
                 &mut run_services,
-                &yt_cache,
                 &tokens,
             );
             let mut out = ctx.end_pass();
@@ -912,7 +890,6 @@ mod tests {
         let mut remote = RemoteRuntime::new(Default::default());
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
-        let yt_cache = std::env::temp_dir();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {
             open: true,
@@ -946,8 +923,8 @@ mod tests {
                 &mut services,
                 &mut remote,
                 &mut ytdlp_cfg,
+                true,
                 &mut run_services,
-                &yt_cache,
                 &tokens,
             );
             let mut out = ctx.end_pass();
@@ -996,7 +973,6 @@ mod tests {
         let mut remote = RemoteRuntime::new(Default::default());
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
-        let yt_cache = std::env::temp_dir();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {
             open: true,
@@ -1039,8 +1015,8 @@ mod tests {
             &mut services,
             &mut remote,
             &mut ytdlp_cfg,
+            true,
             &mut run_services,
-            &yt_cache,
             &tokens,
         );
         ctx.end_pass().textures_delta.clear();
@@ -1065,8 +1041,8 @@ mod tests {
             &mut services,
             &mut remote,
             &mut ytdlp_cfg,
+            true,
             &mut run_services,
-            &yt_cache,
             &tokens,
         );
         ctx.end_pass().textures_delta.clear();

@@ -293,23 +293,6 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
                 app.playback.record_history(tid);
                 app.ensure_waveform(tid);
                 let track_opt = app.get_track(tid).cloned();
-                if let Some(ref t) = track_opt {
-                    let yt_video = app
-                        .yt_session
-                        .cached_video_url(tid, &t.path.to_string_lossy())
-                        .or_else(|| {
-                            let url = t.path.to_string_lossy().into_owned();
-                            rb_services::ytdlp::is_youtube_url(&url)
-                                .then(|| app.cached_youtube_streams(tid, &url))
-                                .flatten()
-                                .and_then(|streams| {
-                                    let vid = streams.video_url.clone();
-                                    app.yt_session.insert_resolved(tid, url, streams);
-                                    vid
-                                })
-                        });
-                    app.video_player.start_for_track(t, yt_video.as_deref(), 0);
-                }
                 app.on_active_track_started(tid, track_opt.as_ref(), None, Some(ctx));
             }
             AudioEvent::StreamMetadata { track_id, title } => {
@@ -327,7 +310,6 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
             AudioEvent::TrackFinished(_tid) => {
                 if app.playback.on_track_finished_stop_check() {
                     app.finalize_active_play_session();
-                    app.video_player.stop();
                     app.refresh_active_autoplaylist_if_stale();
                     app.log("Stopped playback (Stop After Current).");
                 } else if app.playback.queued_next_unresolved_youtube {

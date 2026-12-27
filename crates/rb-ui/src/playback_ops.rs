@@ -39,7 +39,6 @@ impl KassetteApp {
             return;
         }
         self.audio.send(AudioCommand::SeekMs(new_ms));
-        self.video_player.on_seek(new_ms);
         self.sync_discord_presence(self.active_playback_state(), new_ms, true);
     }
 
@@ -72,7 +71,6 @@ impl KassetteApp {
         self.sync_discord_presence(PlaybackState::Stopped, 0, true);
         self.yt_session.clear_pending_play();
         self.mpv.stop();
-        self.video_player.stop();
         self.playback.clear_playing();
         self.audio.send(AudioCommand::Stop);
         self.refresh_active_autoplaylist_if_stale();
@@ -242,7 +240,6 @@ impl KassetteApp {
             self.playback.record_history(tid);
         }
         let rg = self.playback.linear_gain_for(&track);
-        self.video_player.stop();
         self.audio.send(AudioCommand::PlayTrack {
             track,
             replay_gain_linear: rg,

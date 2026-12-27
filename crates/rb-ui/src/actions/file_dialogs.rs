@@ -74,12 +74,6 @@ pub(crate) fn apply_file_dialog_paths(
                 app.modals.pending_url_download = None;
             }
         }
-        FileDialogTarget::PickYoutubeCacheDir => {
-            if let Some(dir) = paths.into_iter().next() {
-                app.ytdlp.cache_dir = dir.to_string_lossy().into_owned();
-                app.modals.prefs.cached_yt_cache_stats = None;
-            }
-        }
         FileDialogTarget::SaveYoutubeClips => {
             let tids = std::mem::take(&mut app.modals.pending_save_clips_ids);
             if let Some(dest_dir) = paths.into_iter().next() {
@@ -99,7 +93,7 @@ pub(crate) fn apply_file_dialog_paths(
                     ));
                     jobs::spawn_save_youtube_clips(
                         app.ytdlp.clone(),
-                        app.yt_cache_dir(),
+                        app.mpv.is_available(),
                         writer,
                         tracks,
                         dest_dir,

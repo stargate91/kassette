@@ -279,7 +279,6 @@ impl KassetteApp {
             ),
             lyrics: LyricsState::new(p.lyrics_backdrop),
             visualizers: VisualizerState::new(p.spectrum_style, p.vu_meter_style),
-            video_player: crate::video_player::VideoPlayerState::default(),
             mpv,
             gl_get_proc_address,
             mini_deck: MiniDeckState::default(),

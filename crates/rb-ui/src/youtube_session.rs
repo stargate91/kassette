@@ -1,75 +1,29 @@
 use rb_core::TrackId;
-use rb_services::ytdlp::{YtdlpConfig, YtdlpResolvedStreams, find_cached_video_file};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use rb_services::ytdlp::YtdlpResolvedStreams;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const YOUTUBE_CACHE_TTL_SECS: u64 = 3600;
 
-/// Owns YouTube stream URL cache, resolution generation tokens, and background clip-caching tracking.
+/// Owns in-memory YouTube stream URL cache (TTL-bounded) and resolution generation tokens.
 #[derive(Default)]
 pub(crate) struct YoutubeSessionState {
     resolved: HashMap<TrackId, (String, Instant, YtdlpResolvedStreams)>,
     pending_play: Option<(TrackId, u64)>,
     pending_download_play: Option<(TrackId, u64)>,
-    active_cache_ids: HashSet<String>,
     resolve_gen: u64,
 }
 
 impl YoutubeSessionState {
-    pub(crate) fn cache_dir(db_path: &Path, ytdlp: &YtdlpConfig) -> PathBuf {
-        let default_dir = db_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("yt_cache");
-        ytdlp.effective_cache_dir(&default_dir)
-    }
-
-    pub(crate) fn cached_streams(
+    pub(crate) fn resolved_streams(
         &self,
         tid: TrackId,
         source_url: &str,
-        db_path: &Path,
-        ytdlp: &YtdlpConfig,
     ) -> Option<YtdlpResolvedStreams> {
-        if let Some((_, ts, streams)) = self
-            .resolved
-            .get(&tid)
-            .filter(|(u, _, _)| u == source_url)
-        {
-            if streams.is_cached_local {
-                if Path::new(&streams.audio_url).is_file() {
-                    return Some(streams.clone());
-                }
-            } else if ts.elapsed() < Duration::from_secs(YOUTUBE_CACHE_TTL_SECS) {
-                return Some(streams.clone());
-            }
-        }
-        if !ytdlp.effective_cache_limit().is_enabled() {
-            return None;
-        }
-        let disk = find_cached_video_file(&Self::cache_dir(db_path, ytdlp), source_url)?;
-        let s = disk.to_string_lossy().into_owned();
-        Some(YtdlpResolvedStreams {
-            audio_url: s.clone(),
-            video_url: Some(s),
-            is_cached_local: true,
-        })
-    }
-
-    pub(crate) fn cached_video_url(&self, tid: TrackId, source_url: &str) -> Option<String> {
         self.resolved
             .get(&tid)
-            .filter(|(u, _, _)| u == source_url)
-            .and_then(|(_, _, st)| st.video_url.clone())
-    }
-
-    pub(crate) fn has_local_cached_audio(&self, tid: TrackId) -> Option<String> {
-        self.resolved
-            .get(&tid)
-            .filter(|(_, _, st)| st.is_cached_local)
-            .map(|(_, _, st)| st.audio_url.clone())
-            .filter(|p| Path::new(p).is_file())
+            .filter(|(u, ts, _)| u == source_url && ts.elapsed() < Duration::from_secs(YOUTUBE_CACHE_TTL_SECS))
+            .map(|(_, _, streams)| streams.clone())
     }
 
     pub(crate) fn insert_resolved(
@@ -83,10 +37,6 @@ impl YoutubeSessionState {
 
     pub(crate) fn remove_resolved(&mut self, tid: TrackId) {
         self.resolved.remove(&tid);
-    }
-
-    pub(crate) fn clear_local_cache_entries(&mut self) {
-        self.resolved.retain(|_, (_, _, s)| !s.is_cached_local);
     }
 
     pub(crate) fn begin_resolve_play(&mut self, tid: TrackId) -> u64 {
@@ -134,14 +84,6 @@ impl YoutubeSessionState {
             false
         }
     }
-
-    pub(crate) fn try_start_cache_job(&mut self, video_id: String) -> bool {
-        self.active_cache_ids.insert(video_id)
-    }
-
-    pub(crate) fn finish_cache_job(&mut self, video_id: &str) {
-        self.active_cache_ids.remove(video_id);
-    }
 }
 
 #[cfg(test)]
@@ -169,40 +111,19 @@ mod tests {
     }
 
     #[test]
-    fn cache_job_deduplicates_and_local_entries_clear_selectively() {
+    fn session_stream_cache_stores_and_removes_entries() {
         let mut yt = YoutubeSessionState::default();
-        assert!(yt.try_start_cache_job("abc123".into()));
-        assert!(!yt.try_start_cache_job("abc123".into()));
-        yt.finish_cache_job("abc123");
-        assert!(yt.try_start_cache_job("abc123".into()));
-
+        let url = "https://youtube.com/watch?v=1";
         yt.insert_resolved(
             TrackId(1),
-            "https://youtube.com/watch?v=1".into(),
+            url.into(),
             YtdlpResolvedStreams {
                 audio_url: "https://cdn/audio".into(),
                 video_url: Some("https://cdn/video".into()),
-                is_cached_local: false,
             },
         );
-        yt.insert_resolved(
-            TrackId(2),
-            "https://youtube.com/watch?v=2".into(),
-            YtdlpResolvedStreams {
-                audio_url: "/tmp/2.mkv".into(),
-                video_url: Some("/tmp/2.mkv".into()),
-                is_cached_local: true,
-            },
-        );
-        yt.clear_local_cache_entries();
-        assert_eq!(
-            yt.cached_video_url(TrackId(1), "https://youtube.com/watch?v=1"),
-            Some("https://cdn/video".to_string())
-        );
-        assert_eq!(
-            yt.cached_video_url(TrackId(2), "https://youtube.com/watch?v=2"),
-            None
-        );
+        assert!(yt.resolved_streams(TrackId(1), url).is_some());
+        yt.remove_resolved(TrackId(1));
+        assert!(yt.resolved_streams(TrackId(1), url).is_none());
     }
 }
-

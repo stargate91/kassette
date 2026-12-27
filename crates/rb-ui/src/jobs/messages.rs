@@ -303,10 +303,6 @@ pub(crate) enum YtdlpJobMsg {
         url: String,
         result: Result<rb_services::ytdlp::YtdlpResolvedStreams, String>,
     },
-    ClipCached {
-        video_id: String,
-        result: Result<Option<PathBuf>, String>,
-    },
     ClipsSaved {
         saved_tracks: Vec<Track>,
         errors: Vec<String>,

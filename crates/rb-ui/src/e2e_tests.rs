@@ -8,11 +8,10 @@ use crate::column_spec::{ColumnSpec, compile_columns};
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
 use crate::tag_draft::TagEditDraft;
 use crate::theme::{ThemePreset, apply_theme};
-use crate::video_player::find_companion_clip_for_track;
 use crate::{KassetteApp, events};
 use eframe::egui;
 use rb_core::{
-    AudioProperties, PlaybackOrder, PlaybackState, Playlist, PlaylistId, ReplayGainInfo, TagMap,
+    AudioProperties, PlaybackOrder, Playlist, PlaylistId, ReplayGainInfo, TagMap,
     Track, TrackId,
 };
 use rb_library::LibraryDb;
@@ -324,36 +323,6 @@ fn e2e_18_hybrid_audio_mpv_handoff_and_volume_sync() {
     app.play_visible_row(1);
     assert_eq!(app.playback.playing_track_id, Some(ids[1]));
     app.stop_playback();
-}
-
-/// E2E-21: Companion Canvas/Clip discovery + VideoPlayerState cleanup on track change.
-#[test]
-fn e2e_21_companion_canvas_clip_discovery_and_stop_cleanup() {
-    let tmp = TempDir::new("e2e21");
-    let song1 = tmp.path().join("01 - CanvasSong.flac");
-    let clip1 = tmp.path().join("01 - CanvasSong.gif");
-    let song2 = tmp.path().join("other_dir/02 - PlainSong.flac");
-    std::fs::create_dir_all(song2.parent().unwrap()).unwrap();
-    std::fs::write(&song1, b"flac").unwrap();
-    // Minimal valid 1x1 GIF header
-    std::fs::write(
-        &clip1,
-        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;",
-    )
-    .unwrap();
-    std::fs::write(&song2, b"flac2").unwrap();
-
-    let t1 = make_track(song1, "A", "A", "Alb", "CanvasSong", "Pop", 3000, 0);
-    let t2 = make_track(song2, "A", "A", "Alb", "PlainSong", "Pop", 3000, 0);
-
-    assert_eq!(find_companion_clip_for_track(&t1).as_deref(), Some(clip1.as_path()));
-    assert_eq!(find_companion_clip_for_track(&t2), None);
-
-    let (mut app, ctx) = new_app(&tmp, None);
-    app.video_player.sync_frame(&ctx, Some(TrackId(1)), 0, PlaybackState::Playing);
-    app.video_player.stop();
-    assert!(app.video_player.current_texture().is_none());
-    assert!(!app.video_player.is_looping_canvas());
 }
 
 /// E2E-22: Autoplaylist (%play_count% LESS 1) refreshes safely without corrupting active playback index.

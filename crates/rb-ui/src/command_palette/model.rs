@@ -329,7 +329,6 @@ pub(crate) fn build_palette_candidates(
         (PrefTab::Output, "prefs.tree_output"),
         (PrefTab::AcoustId, "prefs.tree_acoustid"),
         (PrefTab::Lastfm, "prefs.tree_lastfm"),
-        (PrefTab::Ytdlp, "prefs.tree_ytdlp"),
         (PrefTab::ExternalTools, "prefs.tree_external_tools"),
     ] {
         items.push(PaletteItem {

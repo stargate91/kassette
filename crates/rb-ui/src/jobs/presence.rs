@@ -1,7 +1,7 @@
 use crossbeam_channel::{Sender, unbounded};
 use rb_services::discord_rpc::{DiscordActivity, DiscordIpcClient, DiscordRpcConfig};
 use std::thread::JoinHandle;
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub(crate) enum DiscordCmd {
     UpdateConfig(DiscordRpcConfig),
@@ -17,6 +17,24 @@ pub(crate) fn send_discord_cmd(tx: Option<&Sender<DiscordCmd>>, cmd: DiscordCmd)
     }
 }
 
+fn record_rpc_res(last_err: &mut Option<String>, res: Result<(), String>, context: &str) {
+    match res {
+        Ok(()) => {
+            if last_err.take().is_some() {
+                debug!("Discord RPC recovered ({context})");
+            }
+        }
+        Err(e) => {
+            if last_err.as_deref() != Some(e.as_str()) {
+                warn!("Discord RPC {context} failed: {e}");
+                *last_err = Some(e);
+            } else {
+                debug!("Discord RPC {context} repeated failure: {e}");
+            }
+        }
+    }
+}
+
 pub(crate) fn spawn_discord_worker(
     initial_cfg: DiscordRpcConfig,
 ) -> (Sender<DiscordCmd>, JoinHandle<()>) {
@@ -26,6 +44,7 @@ pub(crate) fn spawn_discord_worker(
         .spawn(move || {
             let mut cfg = initial_cfg;
             let mut client = DiscordIpcClient::new();
+            let mut last_err: Option<String> = None;
 
             while let Ok(cmd) = rx.recv() {
                 match cmd {
@@ -34,22 +53,31 @@ pub(crate) fn spawn_discord_worker(
                         let id_changed = cfg.effective_client_id() != new_cfg.effective_client_id();
                         cfg = new_cfg;
                         if !cfg.enabled {
-                            if was_enabled && client.is_connected() {
-                                let _ = client.set_activity(cfg.effective_client_id(), None);
+                            if was_enabled
+                                && client.is_connected()
+                                && let Err(e) = client.set_activity(cfg.effective_client_id(), None)
+                            {
+                                debug!("Discord RPC clear on disable failed: {e}");
                             }
                             client.disconnect();
+                            last_err = None;
                         } else if id_changed {
                             client.disconnect();
+                            last_err = None;
                         }
                     }
                     DiscordCmd::SetActivity(act) => {
                         if cfg.enabled {
-                            let _ = client.set_activity(cfg.effective_client_id(), act.as_ref());
+                            let res = client.set_activity(cfg.effective_client_id(), act.as_ref());
+                            record_rpc_res(&mut last_err, res, "set_activity");
                         }
                     }
                     DiscordCmd::Shutdown => {
-                        if cfg.enabled && client.is_connected() {
-                            let _ = client.set_activity(cfg.effective_client_id(), None);
+                        if cfg.enabled
+                            && client.is_connected()
+                            && let Err(e) = client.set_activity(cfg.effective_client_id(), None)
+                        {
+                            debug!("Discord RPC clear on shutdown failed: {e}");
                         }
                         break;
                     }

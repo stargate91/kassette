@@ -80,14 +80,45 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
             format!("destination file already exists: {}", dest.display()),
         ));
     }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Some(parent) = dest.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!(
+            "Failed to create target directory '{}': {e}",
+            parent.display()
+        );
+        return Err(std::io::Error::new(
+            e.kind(),
+            format!("failed to create directory '{}': {e}", parent.display()),
+        ));
     }
     match std::fs::rename(src, dest) {
         Ok(()) => Ok(()),
         Err(err) if is_cross_device_error(&err) => {
-            // Fallback across filesystems: copy then remove; clean up copy if removal fails.
-            std::fs::copy(src, dest)?;
+            // Fallback across filesystems: copy then remove; clean up copy if removal/copy fails.
+            if let Err(copy_err) = std::fs::copy(src, dest) {
+                tracing::warn!(
+                    "Failed cross-device copy from '{}' to '{}': {copy_err}",
+                    src.display(),
+                    dest.display()
+                );
+                if dest.exists()
+                    && let Err(cleanup_err) = std::fs::remove_file(dest)
+                {
+                    tracing::warn!(
+                        "Failed to clean up partial copied file '{}': {cleanup_err}",
+                        dest.display()
+                    );
+                }
+                return Err(std::io::Error::new(
+                    copy_err.kind(),
+                    format!(
+                        "failed copying '{}' to '{}': {copy_err}",
+                        src.display(),
+                        dest.display()
+                    ),
+                ));
+            }
             if let Err(rm_err) = std::fs::remove_file(src) {
                 if let Err(cleanup_err) = std::fs::remove_file(dest) {
                     tracing::warn!(
@@ -95,11 +126,31 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
                         dest.display()
                     );
                 }
-                return Err(rm_err);
+                return Err(std::io::Error::new(
+                    rm_err.kind(),
+                    format!(
+                        "failed removing source '{}' after move: {rm_err}",
+                        src.display()
+                    ),
+                ));
             }
             Ok(())
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            tracing::warn!(
+                "Failed to move/rename '{}' to '{}': {err}",
+                src.display(),
+                dest.display()
+            );
+            Err(std::io::Error::new(
+                err.kind(),
+                format!(
+                    "failed moving '{}' to '{}': {err}",
+                    src.display(),
+                    dest.display()
+                ),
+            ))
+        }
     }
 }
 

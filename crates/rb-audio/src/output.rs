@@ -7,9 +7,10 @@ use crate::{
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use tracing::{debug, error, info, warn};
 
 /// Enumerates available audio output device names on the host.
@@ -49,6 +50,10 @@ pub(crate) fn output_manager_loop(
     let mut requested_mode: OutputMode = OutputMode::Shared;
     #[cfg(target_os = "windows")]
     let mut preferred_rate: Option<u32> = None;
+    let mut stream_gen: u64 = 0;
+    let mut last_fail: Option<(Instant, u32)> = None;
+    let mut force_disable_once = false;
+    let (stream_err_tx, stream_err_rx) = unbounded::<(u64, String)>();
 
     loop {
         // Drop previous sink before creating a new one so device handles release cleanly.
@@ -56,15 +61,21 @@ pub(crate) fn output_manager_loop(
         #[cfg(target_os = "windows")]
         wasapi_handle.take();
 
+        stream_gen = stream_gen.wrapping_add(1);
+        let cur_gen = stream_gen;
+
         let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
 
+        let attempt_open = !std::mem::take(&mut force_disable_once);
+
         #[cfg(target_os = "windows")]
-        let exclusive_attempt = if requested_mode == OutputMode::WasapiExclusive {
-            match wasapi_out::start_wasapi_exclusive(
+        let exclusive_attempt = if attempt_open && requested_mode == OutputMode::WasapiExclusive {
+            match wasapi_out::start_wasapi_exclusive_notified(
                 requested_device.as_deref(),
                 preferred_rate,
                 consumer,
                 Arc::clone(&metrics),
+                Some((stream_err_tx.clone(), cur_gen)),
             ) {
                 Ok(out) => {
                     wasapi_handle = Some(out.handle);
@@ -96,6 +107,10 @@ pub(crate) fn output_manager_loop(
 
         let opened = match exclusive_attempt {
             Ok(ok) => Some(ok),
+            Err(consumer) if !attempt_open => {
+                drop(consumer);
+                None
+            }
             Err(consumer) => match open_cpal_device(requested_device.as_deref()) {
                 Ok((device, config, sample_format, label)) => {
                     let r = config.sample_rate;
@@ -111,6 +126,7 @@ pub(crate) fn output_manager_loop(
                         sample_format,
                         consumer,
                         Arc::clone(&metrics),
+                        (stream_err_tx.clone(), cur_gen),
                     );
                     if let Err(e) = stream_res {
                         debug!("Fixed 80 ms CPAL buffer rejected ({e}); retrying with default buffer");
@@ -123,6 +139,7 @@ pub(crate) fn output_manager_loop(
                             sample_format,
                             fallback_cons,
                             Arc::clone(&metrics),
+                            (stream_err_tx.clone(), cur_gen),
                         );
                     }
                     match stream_res {
@@ -211,25 +228,60 @@ pub(crate) fn output_manager_loop(
         };
 
         loop {
-            match out_rx.recv() {
-                Ok(OutputRequest::UserConfig { device, mode }) => {
-                    requested_device = device;
-                    requested_mode = mode;
-                    break;
-                }
-                Ok(OutputRequest::PreferredRate(new_pref)) => {
-                    #[cfg(target_os = "windows")]
-                    {
-                        preferred_rate = Some(new_pref);
-                    }
-                    if requested_mode == OutputMode::WasapiExclusive
-                        && active_rate > 0
-                        && active_rate != new_pref
-                    {
+            select! {
+                recv(out_rx) -> msg => match msg {
+                    Ok(OutputRequest::UserConfig { device, mode }) => {
+                        requested_device = device;
+                        requested_mode = mode;
                         break;
                     }
-                }
-                Err(_) => return,
+                    Ok(OutputRequest::PreferredRate(new_pref)) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            preferred_rate = Some(new_pref);
+                        }
+                        if requested_mode == OutputMode::WasapiExclusive
+                            && active_rate > 0
+                            && active_rate != new_pref
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => return,
+                },
+                recv(stream_err_rx) -> msg => match msg {
+                    Ok((gen_id, reason)) => {
+                        if gen_id != cur_gen {
+                            debug!(
+                                "Ignoring stale stream failure from gen {gen_id} (active {cur_gen}): {reason}"
+                            );
+                            continue;
+                        }
+                        error!("Active audio stream failed (gen {gen_id}): {reason}");
+                        crate::emit_audio_event(
+                            &evt_tx,
+                            AudioEvent::Error(format!("Audio stream disconnected: {reason}")),
+                        );
+                        let now = Instant::now();
+                        let count = match last_fail {
+                            Some((prev_t, prev_n))
+                                if now.saturating_duration_since(prev_t).as_secs() < 3 =>
+                            {
+                                prev_n + 1
+                            }
+                            _ => 1,
+                        };
+                        last_fail = Some((now, count));
+                        if count >= 2 {
+                            warn!(
+                                "Repeated audio output stream failures ({count}); disabling active output until device config changes"
+                            );
+                            force_disable_once = true;
+                        }
+                        break;
+                    }
+                    Err(_) => return,
+                },
             }
         }
     }
@@ -273,14 +325,33 @@ fn with_shared_buffer(base: &StreamConfig) -> StreamConfig {
     cfg
 }
 
+fn notify_cpal_stream_error<E: std::fmt::Display>(
+    err: &E,
+    sent_failure: &AtomicBool,
+    err_tx: &Sender<(u64, String)>,
+    gen_id: u64,
+) {
+    error!("cpal stream error: {err}");
+    if !sent_failure.swap(true, Ordering::AcqRel)
+        && let Err(send_err) = err_tx.send((gen_id, err.to_string()))
+    {
+        debug!("Failed to notify output manager of CPAL stream error: {send_err}");
+    }
+}
+
 fn build_cpal_stream(
     device: &cpal::Device,
     config: &StreamConfig,
     sample_format: SampleFormat,
     consumer: rtrb::Consumer<f32>,
     metrics: Arc<SharedPlaybackMetrics>,
+    err_notify: (Sender<(u64, String)>, u64),
 ) -> Result<Stream, AudioError> {
-    let err_fn = |err| error!("cpal stream error: {err}");
+    let sent_failure = Arc::new(AtomicBool::new(false));
+    let (err_out_tx, gen_id) = err_notify;
+    let err_fn = move |err| {
+        notify_cpal_stream_error(&err, &sent_failure, &err_out_tx, gen_id);
+    };
     let out_channels = config.channels as usize;
     let dither_metrics = Arc::clone(&metrics);
     let mut state = CpalRenderState::new(consumer, metrics, out_channels);

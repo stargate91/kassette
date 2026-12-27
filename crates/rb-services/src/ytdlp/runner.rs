@@ -21,7 +21,7 @@ pub fn resolve_ytdlp_binary(configured: &str) -> PathBuf {
 
 /// Detects an installed JS runtime (`deno`, `node`, `bun`, `quickjs`) for `yt-dlp` YouTube EJS solving.
 pub fn detect_ytdlp_js_runtime() -> Option<&'static str> {
-    if rb_core::tools::find_existing_tool_binary("deno", None).is_some() {
+    let found = if rb_core::tools::find_existing_tool_binary("deno", None).is_some() {
         Some("deno")
     } else if rb_core::tools::find_existing_tool_binary("node", None).is_some() {
         Some("node")
@@ -31,7 +31,13 @@ pub fn detect_ytdlp_js_runtime() -> Option<&'static str> {
         Some("quickjs")
     } else {
         None
+    };
+    if let Some(rt) = found {
+        debug!("Using JS runtime '{rt}' for yt-dlp");
+    } else {
+        debug!("No JS runtime (deno/node/bun/qjs) found for yt-dlp");
     }
+    found
 }
 
 fn build_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Command {
@@ -65,14 +71,18 @@ fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String>
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let trimmed = stderr.trim();
-        if !trimmed.is_empty() {
-            warn!("yt-dlp ({}) failed:\n{}", bin.display(), trimmed);
-        }
+        let target = args.last().copied().unwrap_or("");
+        warn!(
+            "yt-dlp ({}) failed (status={}, target={target:?}): {}",
+            bin.display(),
+            out.status,
+            trimmed
+        );
         let detail = stderr
             .lines()
             .rfind(|l| !l.trim().is_empty())
             .unwrap_or("unknown error");
-        return Err(format!("yt-dlp failed: {detail}"));
+        return Err(format!("yt-dlp exited with {}: {detail}", out.status));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -102,9 +112,17 @@ fn run_ytdlp_download_with_progress(
     let stdout_handle = std::thread::spawn(move || {
         if let Some(so) = stdout {
             let reader = BufReader::new(so);
-            for line in reader.lines().map_while(Result::ok) {
-                if line_tx.send(line).is_err() {
-                    break;
+            for line_res in reader.lines() {
+                match line_res {
+                    Ok(line) => {
+                        if line_tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        warn!("Failed reading yt-dlp stdout line: {e}");
+                        break;
+                    }
                 }
             }
         }
@@ -150,12 +168,14 @@ fn run_ytdlp_download_with_progress(
             on_progress(frac, &detail);
         }
     }
-    let _ = stdout_handle.join();
+    if let Err(panic) = stdout_handle.join() {
+        warn!("yt-dlp stdout reader thread panicked: {panic:?}");
+    }
 
     let stderr_str = match stderr_handle.join() {
         Ok(s) => s,
-        Err(_) => {
-            warn!("yt-dlp stderr reader thread panicked");
+        Err(panic) => {
+            warn!("yt-dlp stderr reader thread panicked: {panic:?}");
             String::new()
         }
     };
@@ -164,14 +184,16 @@ fn run_ytdlp_download_with_progress(
     }
     if !status.success() {
         let trimmed = stderr_str.trim();
-        if !trimmed.is_empty() {
-            warn!("yt-dlp ({}) failed:\n{}", bin.display(), trimmed);
-        }
+        let target = args.last().copied().unwrap_or("");
+        warn!(
+            "yt-dlp ({}) download failed (status={status}, target={target:?}): {trimmed}",
+            bin.display()
+        );
         let detail = stderr_str
             .lines()
             .rfind(|l| !l.trim().is_empty())
             .unwrap_or("unknown error");
-        return Err(format!("yt-dlp failed: {detail}"));
+        return Err(format!("yt-dlp exited with {status}: {detail}"));
     }
     Ok(())
 }
@@ -188,9 +210,12 @@ pub fn fetch_ytdlp_metadata(
     cfg: &YtdlpConfig,
     url: &str,
 ) -> Result<Vec<YtdlpTrackEntry>, String> {
+    debug!("Fetching yt-dlp metadata for {url}");
     let args = metadata_fetch_args(url);
     let stdout = run_ytdlp_command(cfg, &args)?;
-    parse_ytdlp_metadata_json(&stdout, url)
+    let entries = parse_ytdlp_metadata_json(&stdout, url)?;
+    debug!("Parsed {} yt-dlp metadata entry/entries for {url}", entries.len());
+    Ok(entries)
 }
 
 fn unique_dest_path(dest_dir: &Path, stem: &str, ext: &str) -> PathBuf {
@@ -227,7 +252,14 @@ fn download_ytdlp_clip_atomically(
     struct TmpCleanup(PathBuf);
     impl Drop for TmpCleanup {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            if let Err(e) = std::fs::remove_dir_all(&self.0)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                debug!(
+                    "Failed cleaning up yt-dlp temp dir '{}': {e}",
+                    self.0.display()
+                );
+            }
         }
     }
     let _cleanup = TmpCleanup(tmp_dir.clone());
@@ -290,18 +322,26 @@ fn download_ytdlp_clip_atomically(
             tmp_dir.display()
         )
     })?;
-    let candidates: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_stem().and_then(|s| s.to_str()) == Some("clip")
-                && !matches!(
-                    p.extension().and_then(|e| e.to_str()),
-                    Some("part" | "ytdl" | "tmp")
-                )
-        })
-        .collect();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for entry_res in rd {
+        match entry_res {
+            Ok(entry) => {
+                let p = entry.path();
+                if p.is_file()
+                    && p.file_stem().and_then(|s| s.to_str()) == Some("clip")
+                    && !matches!(
+                        p.extension().and_then(|e| e.to_str()),
+                        Some("part" | "ytdl" | "tmp")
+                    )
+                {
+                    candidates.push(p);
+                }
+            }
+            Err(e) => {
+                warn!("Failed reading entry in yt-dlp temp dir '{}': {e}", tmp_dir.display());
+            }
+        }
+    }
     let produced = candidates
         .iter()
         .find(|p| {

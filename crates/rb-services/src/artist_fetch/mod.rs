@@ -77,7 +77,15 @@ fn combine_fetched_artist_images(
                 }
             }
         }
-        DeezerFetchResult::None | DeezerFetchResult::TransientError(_) => {
+        DeezerFetchResult::None => {
+            for wd in wikidata_imgs {
+                push_unique(wd);
+            }
+        }
+        DeezerFetchResult::TransientError(err) => {
+            tracing::debug!(
+                "Combining artist images with Wikidata only; Deezer transient error dropped: {err}"
+            );
             for wd in wikidata_imgs {
                 push_unique(wd);
             }
@@ -111,25 +119,38 @@ pub fn fetch_artist_images_streaming(
 
     std::thread::scope(|s| {
         let tx_dz = tx.clone();
-        s.spawn(move || {
+        let dz_handle = s.spawn(move || {
             let deezer_agent = build_http_agent(
                 Duration::from_secs(8),
                 "Kassette/0.1 (Desktop Audio Player)",
             );
-            let _ = tx_dz.send(FetchSourceMsg::Deezer(try_deezer_artist_photo(
-                &deezer_agent,
-                trimmed,
-            )));
+            if tx_dz
+                .send(FetchSourceMsg::Deezer(try_deezer_artist_photo(
+                    &deezer_agent,
+                    trimmed,
+                )))
+                .is_err()
+            {
+                tracing::debug!("Artist fetch streaming receiver dropped before Deezer finished for '{trimmed}'");
+            }
         });
         let tx_mb = tx;
-        s.spawn(move || {
-            let _ = tx_mb.send(FetchSourceMsg::Wikidata(try_mb_wikidata_artist_photos(
-                trimmed,
-            )));
+        let mb_handle = s.spawn(move || {
+            if tx_mb
+                .send(FetchSourceMsg::Wikidata(try_mb_wikidata_artist_photos(
+                    trimmed,
+                )))
+                .is_err()
+            {
+                tracing::debug!("Artist fetch streaming receiver dropped before MusicBrainz finished for '{trimmed}'");
+            }
         });
 
         for _ in 0..2 {
-            let Ok(msg) = rx.recv() else { break };
+            let Ok(msg) = rx.recv() else {
+                tracing::warn!("Artist fetch streaming channel closed early for '{trimmed}'");
+                break;
+            };
             match msg {
                 FetchSourceMsg::Deezer(DeezerFetchResult::Xl(dz_bytes)) => {
                     if !emitted.iter().any(|b| b == &dz_bytes) {
@@ -161,6 +182,14 @@ pub fn fetch_artist_images_streaming(
                 }
             }
         }
+        if let Err(panic) = dz_handle.join() {
+            tracing::error!("Deezer artist fetch worker panicked for '{trimmed}': {panic:?}");
+            dz_err.get_or_insert_with(|| "Deezer artist fetch worker panicked".to_string());
+        }
+        if let Err(panic) = mb_handle.join() {
+            tracing::error!("MusicBrainz+Wikidata artist fetch worker panicked for '{trimmed}': {panic:?}");
+            mb_err.get_or_insert_with(|| "MusicBrainz+Wikidata worker panicked".to_string());
+        }
     });
 
     if emitted.is_empty()
@@ -170,12 +199,24 @@ pub fn fetch_artist_images_streaming(
         on_batch(vec![big]);
     }
 
-    if emitted.is_empty()
-        && let Some(err) = mb_err.or(dz_err)
-    {
-        return Err(err);
+    if !emitted.is_empty() {
+        if let Some(ref err) = mb_err {
+            tracing::debug!("MusicBrainz+Wikidata error ignored for '{trimmed}' (Deezer succeeded): {err}");
+        }
+        if let Some(ref err) = dz_err {
+            tracing::debug!("Deezer error ignored for '{trimmed}' (MusicBrainz succeeded): {err}");
+        }
+        return Ok(emitted.len());
     }
-    Ok(emitted.len())
+
+    match (mb_err, dz_err) {
+        (Some(mb), Some(dz)) => {
+            tracing::debug!("Both artist photo sources failed for '{trimmed}': MB={mb}; Deezer={dz}");
+            Err(mb)
+        }
+        (Some(err), None) | (None, Some(err)) => Err(err),
+        (None, None) => Ok(0),
+    }
 }
 
 /// Fetches all available high-resolution artist images from MusicBrainz+Wikidata (up to 2560px)
@@ -196,23 +237,45 @@ pub fn fetch_artist_images(artist: &str) -> Result<Vec<Vec<u8>>, String> {
         });
         let mb_res = match mb_handle.join() {
             Ok(res) => res,
-            Err(_) => Err("MusicBrainz+Wikidata worker panicked".to_string()),
+            Err(panic) => {
+                tracing::error!("MusicBrainz+Wikidata worker panicked for '{trimmed}': {panic:?}");
+                Err("MusicBrainz+Wikidata worker panicked".to_string())
+            }
         };
-        let dz_res = dz_handle.join().unwrap_or(DeezerFetchResult::None);
+        let dz_res = match dz_handle.join() {
+            Ok(res) => res,
+            Err(panic) => {
+                tracing::error!("Deezer artist worker panicked for '{trimmed}': {panic:?}");
+                DeezerFetchResult::TransientError("Deezer artist worker panicked".to_string())
+            }
+        };
         (mb_res, dz_res)
     });
 
-    match mb_result {
-        Ok(wd_imgs) => Ok(combine_fetched_artist_images(wd_imgs, deezer_pick)),
-        Err(err) => {
-            let imgs = combine_fetched_artist_images(Vec::new(), deezer_pick);
+    match (mb_result, deezer_pick) {
+        (Ok(wd_imgs), DeezerFetchResult::TransientError(dz_err)) if wd_imgs.is_empty() => {
+            tracing::debug!(
+                "Artist image lookup for '{trimmed}' found nothing on MusicBrainz and failed transiently on Deezer: {dz_err}"
+            );
+            Err(dz_err)
+        }
+        (Ok(wd_imgs), dz_pick) => Ok(combine_fetched_artist_images(wd_imgs, dz_pick)),
+        (Err(mb_err), dz_pick) => {
+            let dz_err_msg = match &dz_pick {
+                DeezerFetchResult::TransientError(e) => Some(e.clone()),
+                _ => None,
+            };
+            let imgs = combine_fetched_artist_images(Vec::new(), dz_pick);
             if !imgs.is_empty() {
                 tracing::debug!(
-                    "MusicBrainz+Wikidata lookup failed for '{trimmed}' ({err}); keeping Deezer photos"
+                    "MusicBrainz+Wikidata lookup failed for '{trimmed}' ({mb_err}); keeping Deezer photos"
                 );
                 Ok(imgs)
+            } else if let Some(dz_e) = dz_err_msg {
+                tracing::debug!("Both MB ({mb_err}) and Deezer ({dz_e}) failed for '{trimmed}'");
+                Err(mb_err)
             } else {
-                Err(err)
+                Err(mb_err)
             }
         }
     }

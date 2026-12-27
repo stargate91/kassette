@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
+const OP_CLOSE: u32 = 2;
 const DEFAULT_CLIENT_ID: &str = "1316000000000000000";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +202,23 @@ impl DiscordIpcClient {
         .to_string();
         pipe.write_all(&encode_ipc_frame(OP_HANDSHAKE, &hs))
             .map_err(|e| format!("Discord handshake write failed: {e}"))?;
-        let (_op, _reply) = decode_ipc_frame(&mut pipe)?;
+        let (op, reply) = decode_ipc_frame(&mut pipe)?;
+        if op == OP_CLOSE {
+            tracing::warn!("Discord RPC closed handshake (op={op}): {reply}");
+            return Err(format!("Discord closed IPC handshake: {reply}"));
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&reply)
+            && v.get("evt").and_then(|e| e.as_str()) == Some("ERROR")
+        {
+            let msg = v
+                .get("data")
+                .and_then(|d| d.get("message"))
+                .and_then(|m| m.as_str())
+                .unwrap_or(&reply);
+            tracing::warn!("Discord RPC handshake returned error: {msg}");
+            return Err(format!("Discord handshake error: {msg}"));
+        }
+        tracing::debug!("Discord RPC IPC connected (client_id={client_id}, reply_op={op})");
         self.stream = Some(pipe);
         Ok(())
     }
@@ -273,11 +290,20 @@ impl DiscordIpcClient {
 
 #[cfg(target_os = "windows")]
 fn open_discord_pipe() -> Result<PipeStream, String> {
+    let mut last_other_err: Option<String> = None;
     for idx in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{idx}");
-        if let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
-            return Ok(file);
+        match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => return Ok(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::debug!("Discord IPC pipe '{path}' open error: {e}");
+                last_other_err = Some(format!("{path}: {e}"));
+            }
         }
+    }
+    if let Some(err) = last_other_err {
+        return Err(format!("Discord desktop client IPC pipe unavailable ({err})"));
     }
     Err("Discord desktop client IPC pipe not found".into())
 }
@@ -293,13 +319,22 @@ fn open_discord_pipe() -> Result<PipeStream, String> {
         }
     }
     dirs.push("/tmp".into());
+    let mut last_other_err: Option<String> = None;
     for dir in dirs {
         for idx in 0..10 {
             let path = format!("{dir}/discord-ipc-{idx}");
-            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
-                return Ok(stream);
+            match std::os::unix::net::UnixStream::connect(&path) {
+                Ok(stream) => return Ok(stream),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::debug!("Discord IPC socket '{path}' connect error: {e}");
+                    last_other_err = Some(format!("{path}: {e}"));
+                }
             }
         }
+    }
+    if let Some(err) = last_other_err {
+        return Err(format!("Discord desktop client UNIX socket unavailable ({err})"));
     }
     Err("Discord desktop client UNIX socket not found".into())
 }

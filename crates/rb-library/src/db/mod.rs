@@ -56,6 +56,14 @@ impl LibraryDb {
             portable_root,
         };
         db.init_schema()?;
+        tracing::info!(
+            "Opened library database at {} (portable_root={})",
+            path.display(),
+            db.portable_root
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "none".to_string())
+        );
         Ok(db)
     }
 
@@ -90,6 +98,9 @@ impl LibraryDb {
 
         let mut version = self.schema_version()?;
         if version > CURRENT_SCHEMA_VERSION {
+            tracing::error!(
+                "Database schema version {version} is newer than supported {CURRENT_SCHEMA_VERSION}"
+            );
             return Err(LibraryError::UnsupportedSchemaVersion {
                 found: version,
                 supported: CURRENT_SCHEMA_VERSION,
@@ -100,6 +111,7 @@ impl LibraryDb {
             if version >= target_version {
                 continue;
             }
+            tracing::info!("Migrating library schema from v{version} to v{target_version}");
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
             tx.pragma_update(None, "user_version", target_version)?;
@@ -122,14 +134,17 @@ pub(crate) fn encode_db_path(portable_root: Option<&Path>, path: &Path) -> Strin
 }
 
 pub(crate) fn decode_db_path(portable_root: Option<&Path>, stored: &str) -> PathBuf {
-    if let Some(rel) = stored.strip_prefix(PORTABLE_PATH_PREFIX)
-        && let Some(base) = portable_root
-    {
-        let mut out = base.to_path_buf();
-        for seg in rel.split('/').filter(|s| !s.is_empty()) {
-            out.push(seg);
+    if let Some(rel) = stored.strip_prefix(PORTABLE_PATH_PREFIX) {
+        if let Some(base) = portable_root {
+            let mut out = base.to_path_buf();
+            for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                out.push(seg);
+            }
+            return out;
         }
-        return out;
+        tracing::warn!(
+            "Cannot resolve portable DB path '{stored}' without an active portable root"
+        );
     }
     PathBuf::from(stored)
 }

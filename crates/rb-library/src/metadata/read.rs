@@ -13,7 +13,8 @@ use std::time::UNIX_EPOCH;
 
 /// Reads metadata and audio stream properties from a file using `lofty`.
 pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Error + Send + Sync>> {
-    let meta = std::fs::metadata(path)?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
     let file_size = meta.len();
     let modified_unix_secs = meta
         .modified()
@@ -24,7 +25,9 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
 
     // Skip reading embedded cover art during library/folder scanning so multi-MB artwork
     // payloads aren't allocated and immediately discarded for every track.
-    let tagged_file = match lofty::probe::Probe::open(path)?
+    let probe = lofty::probe::Probe::open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let tagged_file = match probe
         .options(lofty::config::ParseOptions::new().read_cover_art(false))
         .read()
     {
@@ -36,7 +39,7 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
             );
             return Ok(build_video_fallback_track(path, file_size, modified_unix_secs));
         }
-        Err(err) => return Err(Box::new(err)),
+        Err(err) => return Err(format!("failed to read tags from {}: {err}", path.display()).into()),
     };
     let props = tagged_file.properties();
     let sample_rate = match props.sample_rate() {
@@ -139,13 +142,15 @@ fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i
 pub fn read_file_tag_map(
     path: &Path,
 ) -> Result<TagMap, Box<dyn std::error::Error + Send + Sync>> {
-    let tagged_file = lofty::probe::Probe::open(path)?
+    let tagged_file = lofty::probe::Probe::open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?
         .options(
             lofty::config::ParseOptions::new()
                 .read_cover_art(false)
                 .read_properties(false),
         )
-        .read()?;
+        .read()
+        .map_err(|e| format!("failed to read tags from {}: {e}", path.display()))?;
     let mut tags = TagMap::new();
     let mut rg = ReplayGainInfo::default();
     if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) {
@@ -155,11 +160,32 @@ pub fn read_file_tag_map(
 }
 
 fn record_rg_and_tag(tags: &mut TagMap, rg: &mut ReplayGainInfo, field: &str, val: &str) {
+    let trimmed = val.trim();
     match field {
-        "REPLAYGAIN_TRACK_GAIN" => rg.track_gain_db = parse_rg_db(val),
-        "REPLAYGAIN_TRACK_PEAK" => rg.track_peak = val.trim().parse::<f32>().ok(),
-        "REPLAYGAIN_ALBUM_GAIN" => rg.album_gain_db = parse_rg_db(val),
-        "REPLAYGAIN_ALBUM_PEAK" => rg.album_peak = val.trim().parse::<f32>().ok(),
+        "REPLAYGAIN_TRACK_GAIN" => {
+            rg.track_gain_db = parse_rg_db(val);
+            if rg.track_gain_db.is_none() && !trimmed.is_empty() {
+                tracing::debug!("Failed to parse ReplayGain tag {field}={val:?}");
+            }
+        }
+        "REPLAYGAIN_TRACK_PEAK" => {
+            rg.track_peak = trimmed.parse::<f32>().ok();
+            if rg.track_peak.is_none() && !trimmed.is_empty() {
+                tracing::debug!("Failed to parse ReplayGain tag {field}={val:?}");
+            }
+        }
+        "REPLAYGAIN_ALBUM_GAIN" => {
+            rg.album_gain_db = parse_rg_db(val);
+            if rg.album_gain_db.is_none() && !trimmed.is_empty() {
+                tracing::debug!("Failed to parse ReplayGain tag {field}={val:?}");
+            }
+        }
+        "REPLAYGAIN_ALBUM_PEAK" => {
+            rg.album_peak = trimmed.parse::<f32>().ok();
+            if rg.album_peak.is_none() && !trimmed.is_empty() {
+                tracing::debug!("Failed to parse ReplayGain tag {field}={val:?}");
+            }
+        }
         _ => {}
     }
     tags.add_multi(field, val);

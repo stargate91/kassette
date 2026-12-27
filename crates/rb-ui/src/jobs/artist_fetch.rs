@@ -17,15 +17,22 @@ pub(crate) fn spawn_scan_artist_art_folder(
     gen_id: u64,
     tx: Sender<BgJobMsg>,
 ) {
-    if let Err(e) = std::thread::Builder::new()
-        .name("rb-artist-scan".into())
-        .spawn(move || {
+    super::runtime::spawn_worker(
+        "rb-artist-scan",
+        tx,
+        move |err| {
+            warn!("Artist art folder scan failed: {err}");
+            ArtworkJobMsg::ArtistArtIndexReady {
+                gen_id,
+                index: ArtistArtIndex::default(),
+            }
+            .into()
+        },
+        move |tx| {
             let index = ArtistArtIndex::build(&folder);
-            send_bg(&tx, ArtworkJobMsg::ArtistArtIndexReady { gen_id, index });
-        })
-    {
-        warn!("Failed to spawn artist art index scan thread: {e}");
-    }
+            send_bg(tx, ArtworkJobMsg::ArtistArtIndexReady { gen_id, index });
+        },
+    );
 }
 
 pub(crate) fn spawn_save_artist_images(
@@ -77,7 +84,10 @@ fn save_fetched_artist_blobs(
     for bytes in blobs {
         match save_artist_image_bytes(root, artist, &bytes) {
             Ok(dest) => saved.push(dest),
-            Err(e) => last_err = Some(e),
+            Err(e) => {
+                warn!("Failed saving fetched artist image for '{artist}': {e}");
+                last_err = Some(e);
+            }
         }
     }
     let err = if saved.is_empty() { last_err } else { None };
@@ -162,7 +172,7 @@ pub(crate) fn spawn_fetch_artist_art(
             if all_saved.is_empty() {
                 let parts = split_artist_credit_parts(&artist);
                 for sub in parts.into_iter().skip(1) {
-                    let (sub_saved, _) = stream_save_artist_images(&root, &sub, |paths| {
+                    let (sub_saved, sub_err) = stream_save_artist_images(&root, &sub, |paths| {
                         send_bg(
                             tx,
                             ArtworkJobMsg::ArtistArtSaved {
@@ -174,6 +184,8 @@ pub(crate) fn spawn_fetch_artist_art(
                     });
                     if !sub_saved.is_empty() {
                         sub_fulfilled = true;
+                    } else if let Some(e) = sub_err {
+                        debug!("Split artist credit fetch failed for '{sub}' (primary '{artist}'): {e}");
                     }
                 }
             }

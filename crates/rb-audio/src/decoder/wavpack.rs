@@ -29,6 +29,7 @@ pub(crate) struct WavPackFileDecoder {
     block_buf: Vec<u8>,
     corr_buf: Vec<u8>,
     native_scratch: Vec<f32>,
+    logged_missing_corr: bool,
 }
 
 impl WavPackFileDecoder {
@@ -102,6 +103,7 @@ impl WavPackFileDecoder {
             block_buf: first_buf,
             corr_buf: Vec::new(),
             native_scratch: Vec::new(),
+            logged_missing_corr: false,
         };
         if start_offset_ms > 0 && !dec.seek_ms(start_offset_ms) {
             return Err(AudioError::Decode(format!(
@@ -162,6 +164,16 @@ impl WavPackFileDecoder {
                 .copied();
 
             let mut used_float = false;
+            if self.corr_file.is_some()
+                && corr_entry.is_none()
+                && !self.logged_missing_corr
+            {
+                tracing::warn!(
+                    "WavPack .wvc correction block missing at block_index={}; decoding lossy layer",
+                    entry.block_index
+                );
+                self.logged_missing_corr = true;
+            }
             let decoded_ints = if let (Some(cf), Some(ce)) = (self.corr_file.as_mut(), corr_entry) {
                 self.corr_buf.resize(ce.len, 0);
                 cf.seek(SeekFrom::Start(ce.offset))?;

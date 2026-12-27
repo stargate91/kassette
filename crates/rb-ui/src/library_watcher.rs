@@ -80,7 +80,7 @@ impl LibraryWatcherState {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        warn!("Filesystem watcher channel disconnected");
+                        warn!("Filesystem watcher channel disconnected; live watching disabled");
                         disconnected = true;
                         break;
                     }

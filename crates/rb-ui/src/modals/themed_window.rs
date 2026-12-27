@@ -1,15 +1,6 @@
 use crate::theme::ThemeTokens;
 use eframe::egui;
 
-#[cfg(test)]
-pub(crate) fn mark_window_open_state(
-    ctx: &egui::Context,
-    layer_id: egui::LayerId,
-    is_open: bool,
-) {
-    rack_ui::mark_window_open_state(ctx, layer_id, is_open);
-}
-
 fn i18n_labels() -> rack_ui::WindowControlLabels<'static> {
     rack_ui::WindowControlLabels {
         minimize: crate::i18n::t("window.minimize"),

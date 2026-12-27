@@ -113,6 +113,9 @@ impl PersistedUiState {
             Ok(v) => v,
             Err(e) => {
                 error!("Failed reading '{UI_STATE_STORAGE_KEY}' from SQLite: {e}");
+                startup_logs.push(format!(
+                    "Warning: failed to load persisted UI state from database ({e}); using defaults."
+                ));
                 None
             }
         };
@@ -140,12 +143,22 @@ impl PersistedUiState {
 
         // Recover custom playlist columns independently if the primary UI payload was reset or empty.
         if !parsed_primary || state.columns.is_empty() {
-            let db_cols = db
-                .load_setting(COLUMNS_STORAGE_KEY)
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_str::<Vec<ColumnSpec>>(&raw).ok())
-                .filter(|c| !c.is_empty());
+            let db_cols = match db.load_setting(COLUMNS_STORAGE_KEY) {
+                Ok(Some(raw)) => match serde_json::from_str::<Vec<ColumnSpec>>(&raw) {
+                    Ok(cols) => (!cols.is_empty()).then_some(cols),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to parse persisted playlist columns ('{COLUMNS_STORAGE_KEY}'): {e}"
+                        );
+                        None
+                    }
+                },
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!("Failed reading '{COLUMNS_STORAGE_KEY}' from SQLite: {e}");
+                    None
+                }
+            };
             if let Some(cols) = db_cols {
                 state.columns = cols;
             }
@@ -169,14 +182,18 @@ impl PersistedUiState {
                 state.theme.preset,
                 crate::theme::ThemePreset::GraphiteBlack | crate::theme::ThemePreset::KassetteMidnight
             )
-            && db
-                .load_setting(ACCENT_V2_MIGRATED_KEY)
-                .ok()
-                .flatten()
-                .as_deref()
-                != Some("1")
         {
-            state.theme.accent_rgb = state.theme.preset.default_accent();
+            match db.load_setting(ACCENT_V2_MIGRATED_KEY) {
+                Ok(flag) if flag.as_deref() != Some("1") => {
+                    state.theme.accent_rgb = state.theme.preset.default_accent();
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed reading '{ACCENT_V2_MIGRATED_KEY}' from SQLite; skipping accent migration: {e}"
+                    );
+                }
+            }
         }
         (state, corrupt_backup)
     }

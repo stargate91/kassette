@@ -42,7 +42,14 @@ impl KassetteDropTarget {
     fn client_px(&self, pt: POINTL) -> [f32; 2] {
         let mut client = POINT { x: pt.x, y: pt.y };
         unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut client);
+            if !ScreenToClient(self.hwnd, &mut client).as_bool() {
+                debug!(
+                    "ScreenToClient failed for OLE drop point ({}, {}): {}",
+                    pt.x,
+                    pt.y,
+                    windows::core::Error::from_thread()
+                );
+            }
         }
         [client.x as f32, client.y as f32]
     }
@@ -144,14 +151,19 @@ impl KassetteDropTarget {
         };
         let mut paths = Vec::new();
         unsafe {
-            let Ok(mut medium) = data.GetData(&fmt) else {
-                return paths;
+            let mut medium: STGMEDIUM = match data.GetData(&fmt) {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!("OLE GetData(CF_HDROP) failed during drop: {e}");
+                    return paths;
+                }
             };
             let hdrop = HDROP(medium.u.hGlobal.0);
             let count = DragQueryFileW(hdrop, u32::MAX, None);
             for idx in 0..count {
                 let len = DragQueryFileW(hdrop, idx, None);
                 if len == 0 {
+                    warn!("DragQueryFileW returned 0 length for drop item #{idx}");
                     continue;
                 }
                 let mut buf = vec![0u16; (len as usize) + 1];
@@ -159,6 +171,8 @@ impl KassetteDropTarget {
                 if written > 0 {
                     let s = String::from_utf16_lossy(&buf[..written as usize]);
                     paths.push(PathBuf::from(s));
+                } else {
+                    warn!("DragQueryFileW failed copying path for drop item #{idx}");
                 }
             }
             ReleaseStgMedium(&mut medium);
@@ -307,7 +321,11 @@ impl IDropTarget_Impl for KassetteDropTarget_Impl {
                     warn!("Failed to forward OS drop event (UI receiver closed): {e}");
                 }
                 self.egui_ctx.request_repaint();
+            } else {
+                debug!("OLE Drop ignored: no paths or URLs could be extracted from data object");
             }
+        } else {
+            debug!("OLE Drop ignored: null IDataObject");
         }
         if !pdweffect.is_null() {
             unsafe {
@@ -336,8 +354,26 @@ pub(super) fn install_drop_target(
     let hwnd = HWND(win32.hwnd.get() as *mut c_void);
 
     let fmt_inet_url_w = unsafe { RegisterClipboardFormatW(w!("UniformResourceLocatorW")) } as u16;
+    if fmt_inet_url_w == 0 {
+        warn!(
+            "RegisterClipboardFormatW(UniformResourceLocatorW) failed: {}",
+            windows::core::Error::from_thread()
+        );
+    }
     let fmt_inet_url_a = unsafe { RegisterClipboardFormatW(w!("UniformResourceLocator")) } as u16;
+    if fmt_inet_url_a == 0 {
+        warn!(
+            "RegisterClipboardFormatW(UniformResourceLocator) failed: {}",
+            windows::core::Error::from_thread()
+        );
+    }
     let fmt_moz_url = unsafe { RegisterClipboardFormatW(w!("text/x-moz-url")) } as u16;
+    if fmt_moz_url == 0 {
+        warn!(
+            "RegisterClipboardFormatW(text/x-moz-url) failed: {}",
+            windows::core::Error::from_thread()
+        );
+    }
 
     let target: IDropTarget = KassetteDropTarget {
         hwnd,

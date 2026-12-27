@@ -51,16 +51,43 @@ fn has_existing_portrait(dir: &Path) -> bool {
 
 fn find_identical_existing_image(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
     let target_len = bytes.len() as u64;
-    let rd = std::fs::read_dir(dir).ok()?;
-    for entry in rd.flatten() {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            tracing::warn!("Failed to read artist image dir '{}': {e}", dir.display());
+            return None;
+        }
+    };
+    for entry_res in rd {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!(
+                    "Failed reading entry in artist image dir '{}': {e}",
+                    dir.display()
+                );
+                continue;
+            }
+        };
         let p = entry.path();
         if !p.is_file() || !is_supported_image(&p) {
             continue;
         }
-        if entry.metadata().ok().is_some_and(|m| m.len() == target_len)
-            && std::fs::read(&p).is_ok_and(|existing| existing == bytes)
-        {
-            return Some(p);
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("Failed to stat artist image '{}': {e}", p.display());
+                continue;
+            }
+        };
+        if meta.len() == target_len {
+            match std::fs::read(&p) {
+                Ok(existing) if existing == bytes => return Some(p),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("Failed to read artist image '{}': {e}", p.display());
+                }
+            }
         }
     }
     None

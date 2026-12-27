@@ -64,6 +64,8 @@ pub(super) struct SymphoniaDecoder {
     src_channels: usize,
     total_frames: u64,
     pcm_scratch: Vec<f32>,
+    skipped_corrupt_packets: u64,
+    decoded_any: bool,
 }
 
 impl SymphoniaDecoder {
@@ -112,28 +114,30 @@ impl SymphoniaDecoder {
             .map_err(|e| AudioError::Decode(e.to_string()))?;
 
         if start_offset_ms > 0 {
-            match Time::try_from_secs_f64(start_offset_ms as f64 / 1000.0) {
-                Some(time) => {
-                    if let Err(e) = reader.seek(
-                        SeekMode::Accurate,
-                        SeekTo::Time {
-                            time,
-                            track_id: Some(track_idx),
-                        },
-                    ) {
-                        warn!(
-                            "Initial CUE seek to {start_offset_ms} ms failed for {}: {e}",
-                            path.display()
-                        );
-                    }
-                }
-                None => {
+            let time = Time::try_from_secs_f64(start_offset_ms as f64 / 1000.0).ok_or_else(|| {
+                warn!(
+                    "Invalid CUE start timestamp ({start_offset_ms} ms) for {}",
+                    path.display()
+                );
+                AudioError::Decode(format!("Invalid CUE start timestamp {start_offset_ms} ms"))
+            })?;
+            reader
+                .seek(
+                    SeekMode::Accurate,
+                    SeekTo::Time {
+                        time,
+                        track_id: Some(track_idx),
+                    },
+                )
+                .map_err(|e| {
                     warn!(
-                        "Invalid CUE start timestamp ({start_offset_ms} ms) for {}",
+                        "Initial CUE seek to {start_offset_ms} ms failed for {}: {e}",
                         path.display()
                     );
-                }
-            }
+                    AudioError::Decode(format!(
+                        "Initial CUE seek to {start_offset_ms} ms failed: {e}"
+                    ))
+                })?;
         }
         debug!(
             "Opened Symphonia decoder: {} ({} Hz, {} ch)",
@@ -151,6 +155,8 @@ impl SymphoniaDecoder {
                 src_channels,
                 total_frames,
                 pcm_scratch: Vec::new(),
+                skipped_corrupt_packets: 0,
+                decoded_any: false,
             },
             src_rate,
             src_channels,
@@ -196,7 +202,23 @@ impl SymphoniaDecoder {
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(Some(pkt)) => pkt,
-                Ok(None) => return Ok(None),
+                Ok(None) => {
+                    if self.skipped_corrupt_packets > 0 {
+                        warn!(
+                            "Symphonia skipped {} corrupted packet(s) in {}",
+                            self.skipped_corrupt_packets,
+                            self.path.display()
+                        );
+                        if !self.decoded_any {
+                            return Err(AudioError::Decode(format!(
+                                "All {} packet(s) failed to decode in {}",
+                                self.skipped_corrupt_packets,
+                                self.path.display()
+                            )));
+                        }
+                    }
+                    return Ok(None);
+                }
                 Err(SymphoniaError::ResetRequired) => {
                     self.decoder.reset();
                     continue;
@@ -211,10 +233,19 @@ impl SymphoniaDecoder {
             let decoded = match self.decoder.decode(&packet) {
                 Ok(buf) => buf,
                 Err(SymphoniaError::DecodeError(msg)) => {
-                    debug!(
-                        "Skipping corrupted packet in {}: {msg}",
-                        self.path.display()
-                    );
+                    self.skipped_corrupt_packets += 1;
+                    if self.skipped_corrupt_packets == 1 {
+                        warn!(
+                            "Corrupted packet in {} (further skips logged at EOF): {msg}",
+                            self.path.display()
+                        );
+                    } else {
+                        debug!(
+                            "Skipping corrupted packet #{} in {}: {msg}",
+                            self.skipped_corrupt_packets,
+                            self.path.display()
+                        );
+                    }
                     continue;
                 }
                 Err(e) => return Err(AudioError::Decode(e.to_string())),
@@ -225,6 +256,7 @@ impl SymphoniaDecoder {
                 continue;
             }
 
+            self.decoded_any = true;
             dst.clear();
             decoded.copy_to_vec_interleaved(dst);
             return Ok(Some(frames as u64));

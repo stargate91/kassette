@@ -26,13 +26,21 @@ impl LibraryWatcher {
                 tracing::debug!("LibraryWatcher event receiver closed");
             }
         })?;
+        let mut watched_count = 0_usize;
         for root in roots {
-            if root.exists()
-                && let Err(e) = watcher.watch(root, RecursiveMode::Recursive)
-            {
-                warn!("Failed to watch {}: {e}", root.display());
+            if !root.exists() {
+                warn!(
+                    "Skipping non-existent library root from live file watch: {}",
+                    root.display()
+                );
+                continue;
+            }
+            match watcher.watch(root, RecursiveMode::Recursive) {
+                Ok(()) => watched_count += 1,
+                Err(e) => warn!("Failed to watch {}: {e}", root.display()),
             }
         }
+        tracing::info!("LibraryWatcher active for {watched_count}/{} root(s)", roots.len());
         Ok(Self {
             _watcher: watcher,
             events: rx,

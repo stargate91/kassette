@@ -271,8 +271,16 @@ impl KassetteApp {
     pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
         self.playlist.reorder_tab(from, to);
         let ordered_ids: Vec<PlaylistId> = self.playlist.playlists.iter().map(|p| p.id).collect();
-        self.db
-            .enqueue(crate::jobs::DbWriteMsg::ReorderPlaylists(ordered_ids));
+        if !self
+            .db
+            .enqueue(crate::jobs::DbWriteMsg::ReorderPlaylists(ordered_ids.clone()))
+        {
+            warn!("DB writer unavailable for playlist tab reorder; falling back to sync write");
+            if let Err(e) = self.write_db_sync(move |db| db.reorder_playlists(&ordered_ids)) {
+                error!("Failed persisting playlist tab order synchronously: {e}");
+                self.log(format!("DB error saving playlist tab order: {e}"));
+            }
+        }
     }
 
     pub(crate) fn sort_manual_playlist(&mut self, idx: usize, field: PlaylistSortField) {

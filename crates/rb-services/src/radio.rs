@@ -39,7 +39,12 @@ impl RadioStation {
 pub fn parse_radio_stations_json(raw: &str) -> Result<Vec<RadioStation>, String> {
     let mut stations: Vec<RadioStation> =
         serde_json::from_str(raw).map_err(|e| format!("Invalid Radio Browser JSON: {e}"))?;
+    let total = stations.len();
     stations.retain(|s| !s.name.trim().is_empty() && s.stream_url().is_some());
+    let dropped = total.saturating_sub(stations.len());
+    if dropped > 0 {
+        tracing::debug!("Filtered out {dropped}/{total} invalid Radio Browser station entries");
+    }
     Ok(stations)
 }
 
@@ -108,7 +113,7 @@ pub fn search_radio_stations(
                 return parse_radio_stations_json(&body);
             }
             Err(e) => {
-                tracing::warn!("Radio Browser mirror {host} failed: {e}");
+                tracing::warn!("Radio Browser mirror {host} failed (query={qs}): {e}");
                 last_err = e.to_string();
             }
         }

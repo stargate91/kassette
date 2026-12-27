@@ -342,8 +342,8 @@ fn prioritize_slides_for_theater(paths: &[PathBuf], viewport: Vec2) -> Vec<PathB
         .iter()
         .enumerate()
         .map(|(idx, path)| {
-            let score = image::image_dimensions(path)
-                .map(|(w, h)| {
+            let score = match image::image_dimensions(path) {
+                Ok((w, h)) => {
                     let sz = Vec2::new(w as f32, h as f32);
                     let tier_bonus = match classify_theater_render(viewport, sz, false) {
                         TheaterRenderPlan::SharpFill => 1_000_000_i64,
@@ -352,8 +352,15 @@ fn prioritize_slides_for_theater(paths: &[PathBuf], viewport: Vec2) -> Vec<PathB
                     };
                     let long_side = w.max(h).min(2560) as i64;
                     tier_bonus + long_side
-                })
-                .unwrap_or(0);
+                }
+                Err(e) => {
+                    tracing::debug!(
+                        "Failed to inspect artist slide dimensions for {}: {e}",
+                        path.display()
+                    );
+                    0
+                }
+            };
             (idx, score, path.clone())
         })
         .collect();

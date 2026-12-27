@@ -19,6 +19,8 @@ pub enum TitleFmtError {
     UnexpectedClosingBracket(usize),
     #[error("unterminated field '%' at byte {0}")]
     UnterminatedField(usize),
+    #[error("unterminated quote '\'' at byte {0}")]
+    UnterminatedQuote(usize),
     #[error("unterminated function call '${0}' at byte {1}")]
     UnterminatedFunction(String, usize),
     #[error("invalid query syntax: {0}")]

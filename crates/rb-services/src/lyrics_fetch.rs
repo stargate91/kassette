@@ -23,6 +23,7 @@ pub fn extract_best_lyrics_from_search(json_body: &str) -> Result<Option<String>
     let mut best_plain: Option<String> = None;
     for entry in entries {
         if entry.instrumental {
+            tracing::debug!("Skipping instrumental LRCLIB search entry");
             continue;
         }
         if let Some(synced) = entry.synced_lyrics.filter(|s| !s.trim().is_empty()) {
@@ -39,6 +40,7 @@ pub fn extract_best_lyrics_from_search(json_body: &str) -> Result<Option<String>
 
 fn pick_entry_lyrics(entry: LrclibEntry) -> Option<String> {
     if entry.instrumental {
+        tracing::debug!("Skipping instrumental LRCLIB get entry");
         return None;
     }
     entry
@@ -170,11 +172,17 @@ fn lrclib_get(
             let body = resp
                 .body_mut()
                 .read_to_string()
-                .map_err(|e| format!("Failed to read LRCLIB response: {e}"))?;
+                .map_err(|e| format!("Failed to read LRCLIB response for {artist:?} - {title:?}: {e}"))?;
             extract_best_lyrics_from_get(&body)
         }
-        Err(ureq::Error::StatusCode(404)) => Ok(None),
-        Err(e) => Err(format!("LRCLIB request failed: {e}")),
+        Err(ureq::Error::StatusCode(404)) => {
+            tracing::debug!("LRCLIB /api/get 404 miss for {artist:?} - {title:?}");
+            Ok(None)
+        }
+        Err(e) => {
+            tracing::warn!("LRCLIB /api/get failed for {artist:?} - {title:?}: {e}");
+            Err(format!("LRCLIB request failed ({artist} - {title}): {e}"))
+        }
     }
 }
 
@@ -190,11 +198,17 @@ fn lrclib_search(agent: &ureq::Agent, artist: &str, title: &str) -> Result<Optio
             let body = resp
                 .body_mut()
                 .read_to_string()
-                .map_err(|e| format!("Failed to read LRCLIB search response: {e}"))?;
+                .map_err(|e| format!("Failed to read LRCLIB search response for {artist:?} - {title:?}: {e}"))?;
             extract_best_lyrics_from_search(&body)
         }
-        Err(ureq::Error::StatusCode(404)) => Ok(None),
-        Err(e) => Err(format!("LRCLIB search failed: {e}")),
+        Err(ureq::Error::StatusCode(404)) => {
+            tracing::debug!("LRCLIB /api/search 404 miss for {artist:?} - {title:?}");
+            Ok(None)
+        }
+        Err(e) => {
+            tracing::warn!("LRCLIB /api/search failed for {artist:?} - {title:?}: {e}");
+            Err(format!("LRCLIB search failed ({artist} - {title}): {e}"))
+        }
     }
 }
 
@@ -238,18 +252,24 @@ pub fn fetch_lyrics_lrclib(
         let q = format!("{cleaned_artist} {cleaned_title}");
         match agent
             .get("https://lrclib.net/api/search")
-            .query("q", q)
+            .query("q", &q)
             .call()
         {
             Ok(mut resp) => {
                 let body = resp
                     .body_mut()
                     .read_to_string()
-                    .map_err(|e| format!("Failed to read LRCLIB query response: {e}"))?;
+                    .map_err(|e| format!("Failed to read LRCLIB query response for {q:?}: {e}"))?;
                 return extract_best_lyrics_from_search(&body);
             }
-            Err(ureq::Error::StatusCode(404)) => return Ok(None),
-            Err(e) => return Err(format!("LRCLIB query failed: {e}")),
+            Err(ureq::Error::StatusCode(404)) => {
+                tracing::debug!("LRCLIB /api/search?q= 404 miss for {q:?}");
+                return Ok(None);
+            }
+            Err(e) => {
+                tracing::warn!("LRCLIB /api/search?q= failed for {q:?}: {e}");
+                return Err(format!("LRCLIB query failed ({q}): {e}"));
+            }
         }
     }
 

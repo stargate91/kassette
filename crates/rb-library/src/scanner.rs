@@ -264,6 +264,12 @@ impl LibraryDb {
             ct.in_library = in_library;
             if let Some(audio) = cue_audio_props.get(&ct.path) {
                 ct.audio = audio.clone();
+            } else {
+                warn!(
+                    "Committing CUE subtrack #{} for '{}' with zeroed audio properties (companion file probe failed)",
+                    ct.subsong_index.unwrap_or(0),
+                    ct.path.display()
+                );
             }
             let sub_idx = ct.subsong_index.unwrap_or(0) as i64;
             let tid = upsert_track_tx(&tx, &ct, portable_root.as_deref())?;
@@ -309,11 +315,12 @@ impl LibraryDb {
 
         tx.commit()?;
         info!(
-            "Scan complete: seen={}, updated={}, skipped={}, cue={}, errors={}",
+            "Scan complete: seen={}, updated={}, skipped={}, cue={}, demoted={}, errors={}",
             stats.files_seen,
             stats.tracks_updated,
             stats.tracks_skipped,
             stats.cue_tracks_added,
+            demoted_ids.len(),
             stats.errors
         );
 

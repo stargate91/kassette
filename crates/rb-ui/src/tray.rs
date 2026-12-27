@@ -1,9 +1,10 @@
+use crossbeam_channel::TryRecvError;
 use crate::i18n::t;
 use crate::theme::ThemeConfig;
 use crate::cassette_icon::build_cassette_icon_rgba;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tracing::warn;
+use tracing::{debug, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -154,31 +155,53 @@ impl SystemTray {
 
     pub fn poll_actions(&self) -> Vec<TrayAction> {
         let mut out = Vec::new();
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if ev.id == self.id_play_pause {
-                out.push(TrayAction::PlayPause);
-            } else if ev.id == self.id_next {
-                out.push(TrayAction::Next);
-            } else if ev.id == self.id_prev {
-                out.push(TrayAction::Prev);
-            } else if ev.id == self.id_show {
-                out.push(TrayAction::ToggleVisible);
-            } else if ev.id == self.id_quit {
-                out.push(TrayAction::Quit);
+        loop {
+            match MenuEvent::receiver().try_recv() {
+                Ok(ev) => {
+                    if ev.id == self.id_play_pause {
+                        out.push(TrayAction::PlayPause);
+                    } else if ev.id == self.id_next {
+                        out.push(TrayAction::Next);
+                    } else if ev.id == self.id_prev {
+                        out.push(TrayAction::Prev);
+                    } else if ev.id == self.id_show {
+                        out.push(TrayAction::ToggleVisible);
+                    } else if ev.id == self.id_quit {
+                        out.push(TrayAction::Quit);
+                    } else {
+                        debug!("Ignoring unrecognized system tray MenuId: {:?}", ev.id);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.tray.is_some() {
+                        warn!("System tray MenuEvent receiver disconnected");
+                    }
+                    break;
+                }
             }
         }
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            match ev {
-                TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => out.push(TrayAction::ToggleVisible),
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => out.push(TrayAction::ToggleVisible),
-                _ => {}
+        loop {
+            match TrayIconEvent::receiver().try_recv() {
+                Ok(ev) => match ev {
+                    TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => out.push(TrayAction::ToggleVisible),
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } => out.push(TrayAction::ToggleVisible),
+                    _ => {}
+                },
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.tray.is_some() {
+                        warn!("System tray icon event receiver disconnected");
+                    }
+                    break;
+                }
             }
         }
         out

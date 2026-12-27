@@ -180,7 +180,15 @@ impl ScrobbleTracker {
         let finalized = self.finalize_pending_stream_rules(rules.enabled);
         self.last_tick = Some(Instant::now());
 
-        if !rules.enabled || path_ignored {
+        if !rules.enabled {
+            self.active = None;
+            return ScrobbleTransition {
+                finalized,
+                now_playing: None,
+            };
+        }
+        if path_ignored {
+            tracing::debug!("Scrobble skipped due to ignored path: {}", track.path.display());
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -189,6 +197,7 @@ impl ScrobbleTracker {
         }
         let is_stream = track.is_stream();
         if is_stream && !rules.scrobble_radio {
+            tracing::debug!("Scrobble skipped for radio stream (scrobble_radio disabled): {}", track.path.display());
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -196,6 +205,10 @@ impl ScrobbleTracker {
             };
         }
         let Some(payload) = extract_scrobble_meta(track) else {
+            tracing::debug!(
+                "Scrobble skipped due to missing ARTIST/TITLE metadata: {}",
+                track.path.display()
+            );
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -206,6 +219,11 @@ impl ScrobbleTracker {
         let dur_ms = track.effective_duration_ms();
         let now_playing = rules.send_now_playing.then(|| payload.clone());
         let Some(threshold_ms) = compute_threshold_ms(dur_ms, rules.threshold_pct, is_stream) else {
+            tracing::debug!(
+                "Scrobble skipped for short track ({dur_ms} ms < {MIN_SCROBBLE_DURATION_MS} ms): {} - {}",
+                payload.artist,
+                payload.track
+            );
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -250,7 +268,15 @@ impl ScrobbleTracker {
         let finalized = self.finalize_pending_stream_rules(rules.enabled);
         self.last_tick = Some(Instant::now());
 
-        if !rules.enabled || !rules.scrobble_radio || path_ignored {
+        if !rules.enabled || !rules.scrobble_radio {
+            self.active = None;
+            return ScrobbleTransition {
+                finalized,
+                now_playing: None,
+            };
+        }
+        if path_ignored {
+            tracing::debug!("Stream metadata scrobble skipped due to ignored path: {}", track.path.display());
             self.active = None;
             return ScrobbleTransition {
                 finalized,
@@ -258,6 +284,7 @@ impl ScrobbleTracker {
             };
         }
         let Some(payload) = extract_scrobble_meta(track) else {
+            tracing::debug!("Stream metadata scrobble skipped (missing ARTIST/TITLE): {}", track.path.display());
             self.active = None;
             return ScrobbleTransition {
                 finalized,

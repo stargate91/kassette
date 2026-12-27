@@ -153,9 +153,16 @@ impl TrackOpener {
                     if pre_rate != out_rate
                         && let Err(e) = opened.reconfigure_output_rate(out_rate)
                     {
-                        warn!("Failed to reconfigure preloaded resampler to {out_rate} Hz: {e}");
+                        warn!(
+                            "Dropping preloaded track; resampler reconfigure to {out_rate} Hz failed: {e}"
+                        );
+                        crate::emit_audio_event(
+                            evt_tx,
+                            AudioEvent::Error(format!("Preload resampler error: {e}")),
+                        );
+                    } else {
+                        *preloaded_next = Some(opened);
                     }
-                    *preloaded_next = Some(opened);
                 }
                 Err(e) => {
                     warn!("Failed to preload queued track: {e}");

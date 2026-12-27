@@ -6,7 +6,7 @@ use rb_library::cover_art::{PictureSlot, export_picture_slot};
 use rb_library::file_ops::sanitize_filename;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing::error;
+use tracing::{debug, error};
 
 pub(crate) fn open_dir_in_os(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
@@ -85,6 +85,7 @@ fn run_file_dialog_thread(tx: Sender<BgJobMsg>, f: impl FnOnce(&Sender<BgJobMsg>
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
+        debug!("Ignoring file dialog request while another OS file dialog is already open");
         return;
     }
     let tx_spawn = tx.clone();

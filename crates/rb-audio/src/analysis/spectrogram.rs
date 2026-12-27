@@ -178,11 +178,11 @@ impl StreamingSpectrogram {
         for (i, dst) in self.time_buf.iter_mut().enumerate() {
             *dst = samples[i] * self.window[i];
         }
-        if self
+        if let Err(e) = self
             .r2c
             .process_with_scratch(&mut self.time_buf, &mut self.spec_buf, &mut self.scratch)
-            .is_err()
         {
+            tracing::warn!("Spectrogram FFT process_window failed: {e}");
             return false;
         }
         map_spectrum_to_rows(
@@ -214,19 +214,23 @@ impl StreamingSpectrogram {
             for (i, dst) in self.time_buf.iter_mut().enumerate() {
                 *dst = self.ring[consumed + i] * self.window[i];
             }
-            if self
+            match self
                 .r2c
                 .process_with_scratch(&mut self.time_buf, &mut self.spec_buf, &mut self.scratch)
-                .is_ok()
             {
-                map_spectrum_to_rows(
-                    &self.spec_buf,
-                    self.max_bin,
-                    self.inv_norm,
-                    self.height,
-                    &mut self.col_scratch,
-                );
-                self.collector.push_column(&self.col_scratch);
+                Ok(()) => {
+                    map_spectrum_to_rows(
+                        &self.spec_buf,
+                        self.max_bin,
+                        self.inv_norm,
+                        self.height,
+                        &mut self.col_scratch,
+                    );
+                    self.collector.push_column(&self.col_scratch);
+                }
+                Err(e) => {
+                    tracing::warn!("Spectrogram FFT push_interleaved window failed: {e}");
+                }
             }
             consumed += self.hop.min(self.ring.len());
         }

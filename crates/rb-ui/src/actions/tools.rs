@@ -43,21 +43,30 @@ impl ToolActions {
             app.modals.prefs.tab = tab;
             app.modals.prefs.open = true;
         }
-        if let Some(album_tracks) = self.scan_album_rg_tracks
-            && let Some(writer) = app.db.clone_writer()
-        {
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Scanning Album ReplayGain for {} track(s)...",
-                album_tracks.len()
-            ));
-            spawn_album_rg_scan(writer, album_tracks, app.bg_tx.clone());
+        if let Some(album_tracks) = self.scan_album_rg_tracks {
+            if let Some(writer) = app.db.clone_writer() {
+                app.active_bg_jobs += 1;
+                app.log(format!(
+                    "Scanning Album ReplayGain for {} track(s)...",
+                    album_tracks.len()
+                ));
+                spawn_album_rg_scan(writer, album_tracks, app.bg_tx.clone());
+            } else {
+                tracing::warn!("Skipping Album ReplayGain scan: DB writer unavailable");
+                app.log("ReplayGain scan skipped: DB writer unavailable.");
+            }
         }
         for track in self.scan_rg_tracks {
             if let Some(writer) = app.db.clone_writer() {
                 app.active_bg_jobs += 1;
                 app.log(format!("Scanning ReplayGain for {}...", track.path.display()));
                 spawn_track_rg_scan(writer, track, app.bg_tx.clone());
+            } else {
+                tracing::warn!(
+                    "Skipping ReplayGain scan for {}: DB writer unavailable",
+                    track.path.display()
+                );
+                app.log("ReplayGain scan skipped: DB writer unavailable.");
             }
         }
         if let Some(track) = self.open_spectrogram {
@@ -104,22 +113,25 @@ impl ToolActions {
             if let Some(ref mut d) = app.tag_draft {
                 d.dirty = false;
             }
-            if !updated.is_empty()
-                && let Some(writer) = app.db.clone_writer()
-            {
-                app.active_bg_jobs += 1;
-                app.watcher_state
-                    .suppress_for(std::time::Duration::from_secs(3));
-                app.log(format!(
-                    "Tag Editor: saving tags for {} file(s)...",
-                    updated.len()
-                ));
-                spawn_tag_updates(
-                    writer,
-                    updated,
-                    "Tag Editor".to_string(),
-                    app.bg_tx.clone(),
-                );
+            if !updated.is_empty() {
+                if let Some(writer) = app.db.clone_writer() {
+                    app.active_bg_jobs += 1;
+                    app.watcher_state
+                        .suppress_for(std::time::Duration::from_secs(3));
+                    app.log(format!(
+                        "Tag Editor: saving tags for {} file(s)...",
+                        updated.len()
+                    ));
+                    spawn_tag_updates(
+                        writer,
+                        updated,
+                        "Tag Editor".to_string(),
+                        app.bg_tx.clone(),
+                    );
+                } else {
+                    tracing::warn!("Tag Editor save skipped: DB writer unavailable");
+                    app.log("Tag Editor save failed: DB writer unavailable.");
+                }
             }
         }
         if let Some(rows_opt) = self.open_properties {
@@ -183,27 +195,30 @@ impl ToolActions {
                 .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
                 .collect();
             if !tracks.is_empty() {
-                if let Some(dest_dir) = app.ytdlp.effective_download_dir()
-                    && let Some(writer) = app.db.clone_writer()
-                {
-                    app.active_bg_jobs += 1;
-                    app.log(format!(
-                        "Saving {} YouTube clip(s) permanently to {}...",
-                        tracks.len(),
-                        dest_dir.display()
-                    ));
-                    crate::jobs::spawn_save_youtube_clips(
-                        app.ytdlp.clone(),
-                        app.mpv.is_available(),
-                        writer,
-                        tracks,
-                        dest_dir,
-                        true,
-                        None,
-                        std::sync::Arc::clone(&app.shutdown_flag),
-                        std::sync::Arc::clone(&app.job_progress),
-                        app.bg_tx.clone(),
-                    );
+                if let Some(dest_dir) = app.ytdlp.effective_download_dir() {
+                    if let Some(writer) = app.db.clone_writer() {
+                        app.active_bg_jobs += 1;
+                        app.log(format!(
+                            "Downloading {} YouTube clip(s) to {}...",
+                            tracks.len(),
+                            dest_dir.display()
+                        ));
+                        crate::jobs::spawn_save_youtube_clips(
+                            app.ytdlp.clone(),
+                            app.mpv.is_available(),
+                            writer,
+                            tracks,
+                            dest_dir,
+                            true,
+                            None,
+                            std::sync::Arc::clone(&app.shutdown_flag),
+                            std::sync::Arc::clone(&app.job_progress),
+                            app.bg_tx.clone(),
+                        );
+                    } else {
+                        tracing::warn!("Skipping YouTube clip download: DB writer unavailable");
+                        app.log("Save YouTube clips skipped: DB writer unavailable.");
+                    }
                 } else {
                     app.modals.pending_save_clips_ids = tracks.into_iter().map(|t| t.id).collect();
                     crate::file_dialogs::spawn_pick_folder(

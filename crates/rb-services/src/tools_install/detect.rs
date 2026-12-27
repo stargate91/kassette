@@ -82,15 +82,32 @@ pub fn detect_external_tools_with_config(
             .or_else(|| find_existing_shared_library(mpv_library_filenames()))
     } else {
         let p = PathBuf::from(cfg.mpv_path.trim());
-        p.is_file().then_some(p)
+        if p.is_file() {
+            Some(p)
+        } else {
+            tracing::warn!(
+                "Configured mpv library override does not exist on disk: {}",
+                p.display()
+            );
+            None
+        }
     };
-    ExternalToolStatus {
+    let status = ExternalToolStatus {
         ffmpeg: resolve_bin("ffmpeg", &cfg.ffmpeg_path),
         ffprobe: resolve_bin("ffprobe", &cfg.ffprobe_path),
         ytdlp: resolve_bin("yt-dlp", &cfg.ytdlp_path),
         mpv_lib,
         tools_dir: effective_dir,
-    }
+    };
+    tracing::debug!(
+        "External tool detection (tools_dir={}): ffmpeg={:?}, ffprobe={:?}, ytdlp={:?}, mpv_lib={:?}",
+        status.tools_dir.display(),
+        status.ffmpeg,
+        status.ffprobe,
+        status.ytdlp,
+        status.mpv_lib
+    );
+    status
 }
 
 #[cfg(test)]

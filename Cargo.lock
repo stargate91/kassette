@@ -3661,6 +3661,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -3699,6 +3700,7 @@ version = "0.1.0"
 dependencies = [
  "rb-core",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

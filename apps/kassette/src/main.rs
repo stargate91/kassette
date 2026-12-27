@@ -14,8 +14,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 fn init_logging(log_dir: &Path) -> Option<WorkerGuard> {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,rb_audio=debug,rb_library=debug,rb_ui=debug"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("info,kassette=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug")
+    });
 
     let appender_res = std::fs::create_dir_all(log_dir)
         .map_err(|e| e.to_string())
@@ -52,7 +53,44 @@ fn init_logging(log_dir: &Path) -> Option<WorkerGuard> {
     }
 }
 
-fn resolve_portable_dir() -> Option<PathBuf> {
+fn install_panic_hook(log_dir: PathBuf) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_string()
+        };
+        tracing::error!("PANIC on thread '{thread_name}' at {location}: {payload}");
+        let crash_path = log_dir.join("crash.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&crash_path)
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "PANIC [{thread_name}] at {location}: {payload}");
+        }
+        prev(info);
+    }));
+}
+
+struct StartupResolution {
+    portable_dir: Option<PathBuf>,
+    exe_err: Option<String>,
+    startup_paths: Vec<PathBuf>,
+    ignored_args: Vec<String>,
+}
+
+fn resolve_portable_dir_with_diag() -> (Option<PathBuf>, Option<String>) {
     let flag = std::env::args_os().skip(1).any(|a| a == "--portable");
     let exe_dir = match std::env::current_exe() {
         Ok(exe) => exe.parent().map(Path::to_path_buf),
@@ -61,31 +99,51 @@ fn resolve_portable_dir() -> Option<PathBuf> {
                 !flag,
                 "--portable mode requires resolving executable path: {e}"
             );
-            return None;
+            return (None, Some(format!("current_exe() failed: {e}")));
         }
     };
     let Some(dir) = exe_dir else {
         assert!(!flag, "--portable mode requires a valid executable parent directory");
-        return None;
+        return (None, Some("current_exe() returned path without parent directory".into()));
     };
     let marker = dir.join("portable").exists() || dir.join("portable.txt").exists();
-    (flag || marker).then_some(dir)
+    ((flag || marker).then_some(dir), None)
 }
 
-fn collect_startup_paths() -> Vec<PathBuf> {
-    std::env::args_os()
-        .skip(1)
-        .filter(|a| a != "--portable")
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-        .collect()
+fn collect_startup_paths_with_diag() -> (Vec<PathBuf>, Vec<String>) {
+    let mut valid = Vec::new();
+    let mut ignored = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--portable" {
+            continue;
+        }
+        let p = PathBuf::from(&arg);
+        if p.exists() {
+            valid.push(p);
+        } else {
+            ignored.push(arg.to_string_lossy().into_owned());
+        }
+    }
+    (valid, ignored)
+}
+
+fn gather_startup_resolution() -> StartupResolution {
+    let (portable_dir, exe_err) = resolve_portable_dir_with_diag();
+    let (startup_paths, ignored_args) = collect_startup_paths_with_diag();
+    StartupResolution {
+        portable_dir,
+        exe_err,
+        startup_paths,
+        ignored_args,
+    }
 }
 
 fn main() -> eframe::Result {
-    let portable_dir = resolve_portable_dir();
+    let startup = gather_startup_resolution();
+    let portable_dir = startup.portable_dir;
     let portable_mode = portable_dir.is_some();
     rb_core::tools::set_portable_root(portable_dir.clone());
-    let startup_paths = collect_startup_paths();
+    let startup_paths = startup.startup_paths;
     let data_dir = portable_dir.clone().unwrap_or_else(|| {
         ProjectDirs::from("io", "kassette", "Kassette")
             .expect("OS did not provide a local data directory")
@@ -94,6 +152,13 @@ fn main() -> eframe::Result {
     });
     let log_dir = data_dir.join("logs");
     let _log_guard = init_logging(&log_dir);
+    install_panic_hook(log_dir.clone());
+    if let Some(ref err) = startup.exe_err {
+        tracing::warn!("Could not probe portable marker ({err})");
+    }
+    for arg in &startup.ignored_args {
+        tracing::debug!("Ignoring non-existent startup argument: {arg}");
+    }
     let db_path = data_dir.join("library.db");
 
     let ipc_port_file = data_dir.join("instance.port");
@@ -124,7 +189,7 @@ fn main() -> eframe::Result {
         native_options.persistence_path = Some(pdir.clone());
     }
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "Kassette",
         native_options,
         Box::new(move |cc| {
@@ -143,7 +208,11 @@ fn main() -> eframe::Result {
                 ipc_rx,
             )))
         }),
-    )
+    );
+    if let Err(ref e) = res {
+        tracing::error!("Application exited with eframe error: {e}");
+    }
+    res
 }
 
 #[cfg(test)]

@@ -60,11 +60,20 @@ impl CrossfadeMixer {
         }
     }
 
-    pub(crate) fn reconfigure_output_rate(&mut self, out_rate: u32) {
+    pub(crate) fn reconfigure_output_rate(
+        &mut self,
+        out_rate: u32,
+        evt_tx: &Sender<AudioEvent>,
+    ) {
         if let Some(ref mut xf) = self.active {
             xf.next_dsp.set_sample_rate(out_rate);
             if let Err(e) = xf.next.reconfigure_output_rate(out_rate) {
-                warn!("Failed to reconfigure crossfade resampler to {out_rate} Hz: {e}");
+                warn!("Cancelling active crossfade; resampler reconfigure to {out_rate} Hz failed: {e}");
+                crate::emit_audio_event(
+                    evt_tx,
+                    AudioEvent::Error(format!("Crossfade resampler error: {e}")),
+                );
+                self.active = None;
             }
         }
     }
@@ -165,16 +174,23 @@ impl CrossfadeMixer {
                 xf.total_frames,
             );
 
-            if let Ok(mut chunk) = producer.write_chunk(mix_samples) {
-                let (d1, d2) = chunk.as_mut_slices();
-                let n1 = d1.len();
-                d1.copy_from_slice(&self.mix_buf[..n1]);
-                d2.copy_from_slice(&self.mix_buf[n1..]);
-                chunk.commit_all();
-                current.out_pending_pos += mix_samples;
-                xf.next.out_pending_pos += mix_samples;
-                xf.elapsed_frames += mix_frames as u64;
-                committed_samples = mix_samples;
+            match producer.write_chunk(mix_samples) {
+                Ok(mut chunk) => {
+                    let (d1, d2) = chunk.as_mut_slices();
+                    let n1 = d1.len();
+                    d1.copy_from_slice(&self.mix_buf[..n1]);
+                    d2.copy_from_slice(&self.mix_buf[n1..]);
+                    chunk.commit_all();
+                    current.out_pending_pos += mix_samples;
+                    xf.next.out_pending_pos += mix_samples;
+                    xf.elapsed_frames += mix_frames as u64;
+                    committed_samples = mix_samples;
+                }
+                Err(e) => {
+                    warn!(
+                        "Crossfade ringbuffer write_chunk({mix_samples}) failed (out_channels={ch}): {e}"
+                    );
+                }
             }
         }
 

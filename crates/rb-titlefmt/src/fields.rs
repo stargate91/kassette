@@ -167,35 +167,28 @@ fn resolve_field_normalized_into(key: &str, track: &Track, out: &mut String) -> 
             _ => false,
         },
         "filename" => {
-            out.push_str(
-                track
-                    .path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(""),
-            );
-            true
+            let Some(stem) = track.path.file_stem() else {
+                return false;
+            };
+            let s = stem.to_string_lossy();
+            out.push_str(&s);
+            !s.is_empty()
         }
         "filename_ext" => {
-            out.push_str(
-                track
-                    .path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(""),
-            );
-            true
+            let Some(name) = track.path.file_name() else {
+                return false;
+            };
+            let s = name.to_string_lossy();
+            out.push_str(&s);
+            !s.is_empty()
         }
         "directoryname" => {
-            out.push_str(
-                track
-                    .path
-                    .parent()
-                    .and_then(Path::file_name)
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(""),
-            );
-            true
+            let Some(dir) = track.path.parent().and_then(Path::file_name) else {
+                return false;
+            };
+            let s = dir.to_string_lossy();
+            out.push_str(&s);
+            !s.is_empty()
         }
         "path" => {
             out.push_str(&track.path.to_string_lossy());

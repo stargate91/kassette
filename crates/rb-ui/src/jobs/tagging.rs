@@ -29,7 +29,11 @@ pub(crate) fn spawn_cover_embed(
             }
             match embed_picture_slot(&t.path, slot, &img_bytes) {
                 Ok(()) => embedded_ids.push(t.id),
-                Err(e) => errors.push(format!("{}: {e}", t.path.display())),
+                Err(e) => {
+                    let msg = format!("{}: {e}", t.path.display());
+                    warn!("Failed to embed {slot:?} artwork into {msg}");
+                    errors.push(msg);
+                }
             }
         }
         send_bg(
@@ -76,7 +80,11 @@ pub(crate) fn spawn_remove_picture_slot(
                     any_embedded_removed = true;
                 }
                 Ok(false) => {}
-                Err(e) => errors.push(format!("{}: {e}", t.path.display())),
+                Err(e) => {
+                    let msg = format!("{}: {e}", t.path.display());
+                    warn!("Failed to remove {slot:?} artwork from {msg}");
+                    errors.push(msg);
+                }
             }
         }
 
@@ -85,7 +93,11 @@ pub(crate) fn spawn_remove_picture_slot(
                 match remove_companion_front_cover(&sample_path) {
                     Ok(true) => removed_count += 1,
                     Ok(false) => {}
-                    Err(e) => errors.push(format!("{}: {e}", sample_path.display())),
+                    Err(e) => {
+                        let msg = format!("{}: {e}", sample_path.display());
+                        warn!("Failed to remove companion cover for {msg}");
+                        errors.push(msg);
+                    }
                 }
             }
         }
@@ -113,7 +125,14 @@ pub(crate) fn spawn_load_properties_tags(
             .filter(|t| !t.is_stream() && t.subsong_index.is_none())
             .filter_map(|t| match read_file_tag_map(&t.path) {
                 Ok(fresh) if fresh != t.tags => Some((t.id, fresh)),
-                _ => None,
+                Ok(_) => None,
+                Err(e) => {
+                    warn!(
+                        "Failed reading properties tags from {}: {e}",
+                        t.path.display()
+                    );
+                    None
+                }
             })
             .collect();
         send_bg(
@@ -292,6 +311,10 @@ pub(crate) fn spawn_tag_updates(
             match db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
                 Ok(_) => ready_for_db,
                 Err(e) => {
+                    tracing::error!(
+                        "{context_label} wrote tags to {} file(s), but DB save failed: {e}",
+                        ready_for_db.len()
+                    );
                     errors += ready_for_db.len();
                     error_samples.push(format!(
                         "Tags written to file(s), but DB save failed: {e}"
@@ -336,14 +359,30 @@ pub(crate) fn spawn_rating_tag_writes(
             .into_par_iter()
             .map(|t| match write_track_tags(&t.path, &t.tags) {
                 Ok(()) => {
-                    let stats = std::fs::metadata(&t.path).ok().map(|m| {
-                        let mtime = m
-                            .modified()
-                            .ok()
-                            .and_then(|mt| mt.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map_or(0, |d| d.as_secs() as i64);
-                        (t.id, m.len(), mtime)
-                    });
+                    let stats = match std::fs::metadata(&t.path) {
+                        Ok(m) => {
+                            let mtime = match m.modified() {
+                                Ok(mt) => mt
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |d| d.as_secs() as i64),
+                                Err(e) => {
+                                    warn!(
+                                        "Failed reading modified timestamp after rating write on {}: {e}",
+                                        t.path.display()
+                                    );
+                                    0
+                                }
+                            };
+                            Some((t.id, m.len(), mtime))
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Failed reading file metadata after rating write on {}: {e}",
+                                t.path.display()
+                            );
+                            None
+                        }
+                    };
                     (stats, None)
                 }
                 Err(e) => (

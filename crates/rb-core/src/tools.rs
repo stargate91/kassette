@@ -1,6 +1,30 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+fn read_lock<'a, T>(lock: &'a RwLock<T>, name: &str) -> RwLockReadGuard<'a, T> {
+    lock.read().unwrap_or_else(|poisoned| {
+        tracing::error!("Tools RwLock '{name}' poisoned on read: {poisoned}");
+        poisoned.into_inner()
+    })
+}
+
+fn write_lock<'a, T>(lock: &'a RwLock<T>, name: &str) -> RwLockWriteGuard<'a, T> {
+    lock.write().unwrap_or_else(|poisoned| {
+        tracing::error!("Tools RwLock '{name}' poisoned on write: {poisoned}");
+        poisoned.into_inner()
+    })
+}
+
+fn resolve_exe_path() -> Option<PathBuf> {
+    match std::env::current_exe() {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::warn!("Failed to determine current executable path while locating external tools: {e}");
+            None
+        }
+    }
+}
 
 /// Persisted paths for managed media tools and optional per-binary overrides.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,51 +49,37 @@ static TOOLS_CONFIG: RwLock<ExternalToolsConfig> = RwLock::new(ExternalToolsConf
 
 /// Registers the default directory where Kassette stores downloaded/managed external CLI tools.
 pub fn set_managed_tools_dir(dir: PathBuf) {
-    let mut guard = DEFAULT_MANAGED_TOOLS_DIR
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = write_lock(&DEFAULT_MANAGED_TOOLS_DIR, "DEFAULT_MANAGED_TOOLS_DIR");
     *guard = Some(dir);
 }
 
 /// Applies user-configured external tool overrides (`tools_dir`, `ffmpeg`, `ffprobe`, `yt-dlp`, `libmpv`).
 pub fn apply_external_tools_config(cfg: &ExternalToolsConfig) {
-    let mut guard = TOOLS_CONFIG
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = write_lock(&TOOLS_CONFIG, "TOOLS_CONFIG");
     *guard = cfg.clone();
 }
 
 /// Registers the portable application root directory when `--portable` mode is active.
 pub fn set_portable_root(dir: Option<PathBuf>) {
-    let mut guard = PORTABLE_ROOT_DIR
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = write_lock(&PORTABLE_ROOT_DIR, "PORTABLE_ROOT_DIR");
     *guard = dir;
 }
 
-/// Returns the configured portable root directory, if active.
+/// Returns the portable root directory, if active.
 pub fn portable_root() -> Option<PathBuf> {
-    PORTABLE_ROOT_DIR
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    read_lock(&PORTABLE_ROOT_DIR, "PORTABLE_ROOT_DIR").clone()
 }
 
 /// Returns the effective managed tools directory (user override first, otherwise default).
 pub fn managed_tools_dir() -> Option<PathBuf> {
-    let custom = TOOLS_CONFIG
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    let custom = read_lock(&TOOLS_CONFIG, "TOOLS_CONFIG")
         .tools_dir
         .trim()
         .to_string();
     if !custom.is_empty() {
         return Some(PathBuf::from(custom));
     }
-    DEFAULT_MANAGED_TOOLS_DIR
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    read_lock(&DEFAULT_MANAGED_TOOLS_DIR, "DEFAULT_MANAGED_TOOLS_DIR").clone()
 }
 
 fn configured_override_for_tool(tool_name: &str) -> Option<String> {
@@ -78,9 +88,7 @@ fn configured_override_for_tool(tool_name: &str) -> Option<String> {
         .trim_end_matches(".exe")
         .trim_end_matches(".EXE")
         .to_ascii_lowercase();
-    let cfg = TOOLS_CONFIG
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cfg = read_lock(&TOOLS_CONFIG, "TOOLS_CONFIG");
     let val = match stem.as_str() {
         "ffmpeg" => cfg.ffmpeg_path.trim(),
         "ffprobe" => cfg.ffprobe_path.trim(),
@@ -97,9 +105,7 @@ fn configured_mpv_override(names: &[&str]) -> Option<String> {
     if !is_mpv_query {
         return None;
     }
-    let cfg = TOOLS_CONFIG
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cfg = read_lock(&TOOLS_CONFIG, "TOOLS_CONFIG");
     let val = cfg.mpv_path.trim();
     (!val.is_empty()).then(|| val.to_string())
 }
@@ -135,17 +141,26 @@ pub fn resolve_tool_binary(tool_name: &str, configured_path: Option<&str>) -> Pa
         .map(str::to_string)
         .or_else(|| configured_override_for_tool(tool_name))
     {
-        return PathBuf::from(custom);
+        let p = PathBuf::from(custom);
+        if !p.is_file() {
+            tracing::warn!(
+                "Configured binary for '{tool_name}' does not exist or is not a file: {}",
+                p.display()
+            );
+        }
+        return p;
     }
     let bin_name = platform_exe_name(tool_name);
     let managed = managed_tools_dir();
-    let exe_path = std::env::current_exe().ok();
+    let exe_path = resolve_exe_path();
     let exe_dir = exe_path.as_deref().and_then(Path::parent);
     for candidate in candidate_paths_for(&bin_name, managed.as_deref(), exe_dir) {
         if candidate.is_file() {
+            tracing::debug!("Resolved tool '{tool_name}' to {}", candidate.display());
             return candidate;
         }
     }
+    tracing::debug!("Resolved tool '{tool_name}' via PATH lookup ({bin_name})");
     PathBuf::from(bin_name)
 }
 
@@ -159,11 +174,18 @@ pub fn find_existing_tool_binary(tool_name: &str, configured_path: Option<&str>)
         .or_else(|| configured_override_for_tool(tool_name))
     {
         let p = PathBuf::from(custom);
-        return p.is_file().then_some(p);
+        if p.is_file() {
+            return Some(p);
+        }
+        tracing::warn!(
+            "Configured binary override for '{tool_name}' not found on disk: {}",
+            p.display()
+        );
+        return None;
     }
     let bin_name = platform_exe_name(tool_name);
     let managed = managed_tools_dir();
-    let exe_path = std::env::current_exe().ok();
+    let exe_path = resolve_exe_path();
     let exe_dir = exe_path.as_deref().and_then(Path::parent);
     for candidate in candidate_paths_for(&bin_name, managed.as_deref(), exe_dir) {
         if candidate.is_file() {
@@ -178,6 +200,7 @@ pub fn find_existing_tool_binary(tool_name: &str, configured_path: Option<&str>)
             }
         }
     }
+    tracing::debug!("Tool '{tool_name}' ({bin_name}) not found in managed, exe, or PATH directories");
     None
 }
 
@@ -186,10 +209,17 @@ pub fn find_existing_tool_binary(tool_name: &str, configured_path: Option<&str>)
 pub fn find_existing_shared_library(names: &[&str]) -> Option<PathBuf> {
     if let Some(custom) = configured_mpv_override(names) {
         let p = PathBuf::from(custom);
-        return p.is_file().then_some(p);
+        if p.is_file() {
+            return Some(p);
+        }
+        tracing::warn!(
+            "Configured shared library override does not exist on disk: {}",
+            p.display()
+        );
+        return None;
     }
     let managed = managed_tools_dir();
-    let exe_path = std::env::current_exe().ok();
+    let exe_path = resolve_exe_path();
     let exe_dir = exe_path.as_deref().and_then(Path::parent);
     for name in names {
         for candidate in candidate_paths_for(name, managed.as_deref(), exe_dir) {
@@ -208,6 +238,7 @@ pub fn find_existing_shared_library(names: &[&str]) -> Option<PathBuf> {
             }
         }
     }
+    tracing::debug!("Shared library {:?} not found in configured, local, or PATH directories", names);
     None
 }
 

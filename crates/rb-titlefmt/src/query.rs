@@ -201,52 +201,79 @@ fn parse_primary(tokens: &[String], idx: &mut usize) -> Result<QueryExpr, TitleF
 
     let field = tok.clone();
     *idx += 1;
+    let is_field_token =
+        field.starts_with('%') && field.ends_with('%') && field.len() >= 2;
 
     if let Some(op) = tokens.get(*idx).map(String::as_str) {
-        match op {
-            "PRESENT" => {
-                *idx += 1;
-                return Ok(QueryExpr::Present { field });
+        let matched_op = if is_field_token {
+            match op.to_ascii_uppercase().as_str() {
+                "PRESENT" => Some("PRESENT"),
+                "MISSING" => Some("MISSING"),
+                "IS" => Some("IS"),
+                "HAS" => Some("HAS"),
+                "GREATER" => Some("GREATER"),
+                "LESS" => Some("LESS"),
+                "EQUAL" => Some("EQUAL"),
+                _ => None,
             }
-            "MISSING" => {
-                *idx += 1;
-                return Ok(QueryExpr::Missing { field });
+        } else {
+            match op {
+                "PRESENT" | "MISSING" | "IS" | "HAS" | "GREATER" | "LESS" | "EQUAL" => Some(op),
+                _ => None,
             }
-            "IS" | "HAS" | "GREATER" | "LESS" | "EQUAL" => {
-                *idx += 1;
-                let val = tokens
-                    .get(*idx)
-                    .ok_or_else(|| TitleFmtError::InvalidQuery(format!("missing operand for {op}")))?
-                    .clone();
-                *idx += 1;
-                return match op {
-                    "IS" => Ok(QueryExpr::Is { field, value: val }),
-                    "HAS" => Ok(QueryExpr::Has {
-                        field,
-                        value: val.to_lowercase(),
-                    }),
-                    "GREATER" => Ok(QueryExpr::Greater {
-                        field,
-                        value: val
-                            .parse()
-                            .map_err(|_| TitleFmtError::InvalidQuery("expected integer".into()))?,
-                    }),
-                    "LESS" => Ok(QueryExpr::Less {
-                        field,
-                        value: val
-                            .parse()
-                            .map_err(|_| TitleFmtError::InvalidQuery("expected integer".into()))?,
-                    }),
-                    "EQUAL" => Ok(QueryExpr::Equal {
-                        field,
-                        value: val
-                            .parse()
-                            .map_err(|_| TitleFmtError::InvalidQuery("expected integer".into()))?,
-                    }),
-                    _ => unreachable!(),
-                };
+        };
+        if let Some(canon_op) = matched_op {
+            match canon_op {
+                "PRESENT" => {
+                    *idx += 1;
+                    return Ok(QueryExpr::Present { field });
+                }
+                "MISSING" => {
+                    *idx += 1;
+                    return Ok(QueryExpr::Missing { field });
+                }
+                "IS" | "HAS" | "GREATER" | "LESS" | "EQUAL" => {
+                    *idx += 1;
+                    let val = tokens
+                        .get(*idx)
+                        .ok_or_else(|| {
+                            TitleFmtError::InvalidQuery(format!("missing operand for {canon_op}"))
+                        })?
+                        .clone();
+                    *idx += 1;
+                    return match canon_op {
+                        "IS" => Ok(QueryExpr::Is { field, value: val }),
+                        "HAS" => Ok(QueryExpr::Has {
+                            field,
+                            value: val.to_lowercase(),
+                        }),
+                        "GREATER" => Ok(QueryExpr::Greater {
+                            field,
+                            value: val
+                                .parse()
+                                .map_err(|_| TitleFmtError::InvalidQuery("expected integer".into()))?,
+                        }),
+                        "LESS" => Ok(QueryExpr::Less {
+                            field,
+                            value: val
+                                .parse()
+                                .map_err(|_| TitleFmtError::InvalidQuery("expected integer".into()))?,
+                        }),
+                        "EQUAL" => Ok(QueryExpr::Equal {
+                            field,
+                            value: val
+                                .parse()
+                                .map_err(|_| TitleFmtError::InvalidQuery("expected integer".into()))?,
+                        }),
+                        _ => unreachable!(),
+                    };
+                }
+                _ => {}
             }
-            _ => {}
+        } else if is_field_token && matches!(op, ">" | "<" | "=" | "==" | "!=") {
+            return Err(TitleFmtError::InvalidQuery(format!(
+                "unsupported comparison symbol '{op}' after {field}; use GREATER, LESS, or EQUAL"
+            )));
         }
     }
 

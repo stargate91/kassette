@@ -67,7 +67,13 @@ impl MpvPlayer {
         } else {
             #[cfg(not(windows))]
             {
-                MpvApi::load_default(names).is_ok()
+                match MpvApi::load_default(names) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        debug!("libmpv default probe failed during startup: {e}");
+                        false
+                    }
+                }
             }
             #[cfg(windows)]
             {
@@ -175,7 +181,13 @@ impl MpvPlayer {
 
             let warn_c = c"warn";
             unsafe {
-                (api.request_log_messages)(handle, warn_c.as_ptr());
+                let log_rc = (api.request_log_messages)(handle, warn_c.as_ptr());
+                if log_rc < 0 {
+                    warn!(
+                        "mpv_request_log_messages failed: {}",
+                        api.error_text(log_rc)
+                    );
+                }
                 (api.set_wakeup_callback)(
                     handle,
                     Some(on_mpv_wakeup),
@@ -267,7 +279,13 @@ impl MpvPlayer {
         } else {
             #[cfg(not(windows))]
             {
-                MpvApi::load_default(names).is_ok()
+                match MpvApi::load_default(names) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        debug!("libmpv default probe failed during refresh: {e}");
+                        false
+                    }
+                }
             }
             #[cfg(windows)]
             {
@@ -433,23 +451,37 @@ impl MpvPlayer {
         self.ui_frame_seq = self.ui_frame_seq.wrapping_add(1);
         if let Some(ref renderer) = self.renderer
             && self.is_active()
-            && let Ok(mut guard) = renderer.lock()
         {
-            guard.ensure_registered_texture(frame);
+            match renderer.lock() {
+                Ok(mut guard) => {
+                    guard.ensure_registered_texture(frame);
+                }
+                Err(e) => error!("libmpv renderer mutex poisoned in prepare_frame: {e}"),
+            }
         }
     }
 
     pub(crate) fn ensure_gl_init_callback(&self) -> Option<egui::PaintCallback> {
         let renderer = self.renderer.as_ref()?;
-        if renderer.lock().ok()?.is_render_ctx_ready() {
+        let ready = match renderer.lock() {
+            Ok(g) => g.is_render_ctx_ready(),
+            Err(e) => {
+                error!("libmpv renderer mutex poisoned in ensure_gl_init_callback: {e}");
+                return None;
+            }
+        };
+        if ready {
             return None;
         }
         let renderer_arc = Arc::clone(renderer);
         Some(egui::PaintCallback {
             rect: egui::Rect::NOTHING,
             callback: Arc::new(egui_glow::CallbackFn::new(move |_info, _painter| {
-                if let Ok(mut guard) = renderer_arc.lock() {
-                    guard.init_render_context();
+                match renderer_arc.lock() {
+                    Ok(mut guard) => {
+                        guard.init_render_context();
+                    }
+                    Err(e) => error!("libmpv renderer mutex poisoned during GL init: {e}"),
                 }
             })),
         })
@@ -463,7 +495,13 @@ impl MpvPlayer {
             return None;
         }
         let renderer = self.renderer.as_ref()?;
-        let tex_id = renderer.lock().ok()?.tex_id?;
+        let tex_id = match renderer.lock() {
+            Ok(g) => g.tex_id?,
+            Err(e) => {
+                error!("libmpv renderer mutex poisoned in paint_stage_resources: {e}");
+                return None;
+            }
+        };
         let native_sz = Vec2::new(self.video_size[0] as f32, self.video_size[1] as f32);
         let max_w = (self.video_size[0] as i32).clamp(2, 2560);
         let max_h = (self.video_size[1] as i32).clamp(2, 1440);
@@ -479,8 +517,9 @@ impl MpvPlayer {
         let cb = egui::PaintCallback {
             rect: egui::Rect::NOTHING,
             callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
-                if let Ok(mut guard) = renderer_arc.lock() {
-                    guard.render_if_needed(painter, target_w, target_h, ui_seq);
+                match renderer_arc.lock() {
+                    Ok(mut guard) => guard.render_if_needed(painter, target_w, target_h, ui_seq),
+                    Err(e) => error!("libmpv renderer mutex poisoned during render: {e}"),
                 }
             })),
         };
@@ -502,11 +541,24 @@ impl MpvPlayer {
                 break;
             }
             let ev: &mpv_event = unsafe { &*ev_ptr };
+            if ev.event_id != MPV_EVENT_NONE && ev.error < 0 {
+                warn!(
+                    "libmpv event_id={} reported error: {}",
+                    ev.event_id,
+                    api.error_text(ev.error)
+                );
+            }
             match ev.event_id {
                 MPV_EVENT_NONE => break,
                 MPV_EVENT_SHUTDOWN => {
+                    if self.active_track_id.is_some() || self.state != PlaybackState::Stopped {
+                        warn!("libmpv shut down unexpectedly while playback was active");
+                        out.errors
+                            .push("libmpv shut down unexpectedly during playback".to_string());
+                    }
                     self.active_track_id = None;
                     self.state = PlaybackState::Stopped;
+                    self.video_size = [0, 0];
                     break;
                 }
                 MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
@@ -542,7 +594,28 @@ impl MpvPlayer {
                             self.video_size = [0, 0];
                             out.track_finished = finished_tid;
                         }
-                        MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT => {}
+                        MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT => {
+                            if self.active_track_id.is_some() {
+                                let err_note = if end.error < 0 {
+                                    format!(" ({})", api.error_text(end.error))
+                                } else {
+                                    String::new()
+                                };
+                                warn!(
+                                    "libmpv ended active playback unexpectedly (reason={}{err_note})",
+                                    end.reason
+                                );
+                                if end.error < 0 {
+                                    out.errors.push(format!(
+                                        "libmpv stopped unexpectedly: {}",
+                                        api.error_text(end.error)
+                                    ));
+                                }
+                                self.active_track_id = None;
+                                self.state = PlaybackState::Stopped;
+                                self.video_size = [0, 0];
+                            }
+                        }
                         MPV_END_FILE_REASON_ERROR => {
                             let err = api.error_text(end.error);
                             self.active_track_id = None;
@@ -551,7 +624,12 @@ impl MpvPlayer {
                             out.errors.push(format!("libmpv playback error: {err}"));
                         }
                         other => {
-                            debug!("libmpv end_file reason={other}");
+                            warn!("libmpv end_file unexpected reason={other}");
+                            if self.active_track_id.is_some() {
+                                self.active_track_id = None;
+                                self.state = PlaybackState::Stopped;
+                                self.video_size = [0, 0];
+                            }
                         }
                     }
                 }
@@ -616,10 +694,11 @@ impl MpvPlayer {
     }
 
     pub(crate) fn shutdown(&mut self, gl: Option<&glow::Context>) {
-        if let Some(ref renderer) = self.renderer
-            && let Ok(mut guard) = renderer.lock()
-        {
-            guard.destroy(gl);
+        if let Some(ref renderer) = self.renderer {
+            match renderer.lock() {
+                Ok(mut guard) => guard.destroy(gl),
+                Err(e) => error!("libmpv renderer mutex poisoned during shutdown: {e}"),
+            }
         }
         self.renderer = None;
         if let Some(api) = self.api.clone()
@@ -634,21 +713,32 @@ impl MpvPlayer {
                     std::ptr::null_mut(),
                 );
             }
-            if self.active_track_id.is_some() {
-                let _ = api.command_args(handle_addr as *mut mpv_handle, &["stop"]);
+            if self.active_track_id.is_some()
+                && let Err(e) = api.command_args(handle_addr as *mut mpv_handle, &["stop"])
+            {
+                warn!("mpv stop command during shutdown failed: {e}");
             }
             let (done_tx, done_rx) = std::sync::mpsc::channel();
-            if std::thread::Builder::new()
+            let api_for_thread = Arc::clone(&api);
+            match std::thread::Builder::new()
                 .name("rb-mpv-shutdown".into())
                 .spawn(move || {
                     unsafe {
-                        (api.terminate_destroy)(handle_addr as *mut mpv_handle);
+                        (api_for_thread.terminate_destroy)(handle_addr as *mut mpv_handle);
                     }
                     let _ = done_tx.send(());
-                })
-                .is_ok()
-            {
-                let _ = done_rx.recv_timeout(std::time::Duration::from_millis(250));
+                }) {
+                Ok(_) => {
+                    if let Err(e) = done_rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                        warn!("libmpv terminate_destroy timed out/disconnected during shutdown: {e}");
+                    }
+                }
+                Err(e) => {
+                    warn!("Failed to spawn rb-mpv-shutdown thread ({e}); running terminate_destroy inline");
+                    unsafe {
+                        (api.terminate_destroy)(handle_addr as *mut mpv_handle);
+                    }
+                }
             }
         }
         self.wakeup_ctx_box = None;

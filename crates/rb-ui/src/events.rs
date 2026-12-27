@@ -6,8 +6,9 @@ use rb_audio::{AudioCommand, AudioEvent};
 use rb_core::PlaybackState;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use tracing::error;
+use tracing::{debug, error};
 
 /// Polls single-instance IPC, system tray, OS media keys, audio/mpv engine events, and FS watcher.
 pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
@@ -107,10 +108,22 @@ fn tick_sleep_timer(app: &mut KassetteApp, ctx: &egui::Context, st: PlaybackStat
 
 fn poll_ipc(app: &mut KassetteApp, ctx: &egui::Context) {
     let mut incoming_batches: Vec<Vec<PathBuf>> = Vec::new();
+    let mut disconnected = false;
     if let Some(ref rx) = app.ipc_rx {
-        while let Ok(paths) = rx.try_recv() {
-            incoming_batches.push(paths);
+        loop {
+            match rx.try_recv() {
+                Ok(paths) => incoming_batches.push(paths),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    error!("Single-instance IPC receiver disconnected unexpectedly");
+                    disconnected = true;
+                    break;
+                }
+            }
         }
+    }
+    if disconnected {
+        app.ipc_rx = None;
     }
     for paths in incoming_batches {
         if app.window_hidden {
@@ -183,7 +196,9 @@ fn poll_media_keys(app: &mut KassetteApp) {
                 };
                 app.seek_to_ms(target);
             }
-            _ => {}
+            other => {
+                debug!("Ignoring unhandled OS media control event: {other:?}");
+            }
         }
     }
 }
@@ -216,8 +231,21 @@ fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
+static AUDIO_EVENTS_DISC_LOGGED: AtomicBool = AtomicBool::new(false);
+
 fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
-    while let Ok(evt) = app.audio.events.try_recv() {
+    loop {
+        let evt = match app.audio.events.try_recv() {
+            Ok(evt) => evt,
+            Err(crossbeam_channel::TryRecvError::Empty) => break,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                if !AUDIO_EVENTS_DISC_LOGGED.swap(true, Ordering::AcqRel) {
+                    error!("Audio engine event channel disconnected unexpectedly");
+                    app.log("Audio engine thread disconnected unexpectedly.");
+                }
+                break;
+            }
+        };
         match evt {
             AudioEvent::TrackStarted(tid) => {
                 app.playback.record_history(tid);

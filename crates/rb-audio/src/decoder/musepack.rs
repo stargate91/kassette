@@ -26,8 +26,10 @@ pub(crate) struct MpcWorkerDecoder {
 impl Drop for MpcWorkerDecoder {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(MpcCmd::Shutdown);
-        if let Some(j) = self.worker.take() {
-            let _ = j.join();
+        if let Some(j) = self.worker.take()
+            && let Err(e) = j.join()
+        {
+            tracing::error!("Musepack decoder worker panicked during shutdown: {e:?}");
         }
     }
 }
@@ -77,11 +79,15 @@ impl MpcWorkerDecoder {
                 native_scratch: Vec::new(),
             }),
             Ok(Err(e)) => {
-                let _ = worker.join();
+                if let Err(je) = worker.join() {
+                    tracing::error!("Musepack decoder worker panicked after init error: {je:?}");
+                }
                 Err(AudioError::Decode(e))
             }
             Err(_) => {
-                let _ = worker.join();
+                if let Err(je) = worker.join() {
+                    tracing::error!("Musepack decoder worker panicked during init: {je:?}");
+                }
                 Err(AudioError::Decode("Musepack init worker aborted".into()))
             }
         }
@@ -241,7 +247,9 @@ fn run_mpc_worker(
                         }
                     }
                     Err(e) => {
-                        let _ = pcm_tx.send(Err(format!("Musepack decode error: {e}")));
+                        let msg = format!("Musepack decode error: {e}");
+                        tracing::warn!("{msg}");
+                        let _ = pcm_tx.send(Err(msg));
                         break;
                     }
                 }

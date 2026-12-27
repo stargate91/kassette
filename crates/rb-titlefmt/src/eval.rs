@@ -143,22 +143,40 @@ fn eval_func_into(name: &str, args: &[Vec<Node>], track: &Track, out: &mut Strin
         "num" => {
             use std::fmt::Write;
             let start = out.len();
-            let n = if let Some(arg0) = args.first() {
-                eval_nodes_into(arg0, track, out);
-                out[start..].trim().parse::<i64>().unwrap_or(0)
+            let (n, valid_num) = if let Some(arg0) = args.first() {
+                let arg_present = eval_nodes_into(arg0, track, out);
+                let trimmed = out[start..].trim();
+                match trimmed.parse::<i64>() {
+                    Ok(v) => (v, arg_present),
+                    Err(_) => {
+                        if !trimmed.is_empty() {
+                            tracing::debug!("$num() received non-integer value {trimmed:?}, coercing to 0");
+                        }
+                        (0, false)
+                    }
+                }
             } else {
-                0
+                (0, false)
             };
             out.truncate(start);
             let width = if let Some(arg1) = args.get(1) {
                 eval_nodes_into(arg1, track, out);
-                out[start..].trim().parse::<usize>().unwrap_or(1)
+                let trimmed = out[start..].trim();
+                match trimmed.parse::<usize>() {
+                    Ok(w) => w.min(32),
+                    Err(_) => {
+                        if !trimmed.is_empty() {
+                            tracing::debug!("$num() received invalid width {trimmed:?}, defaulting to 1");
+                        }
+                        1
+                    }
+                }
             } else {
                 1
             };
             out.truncate(start);
             let _ = write!(out, "{n:0width$}");
-            true
+            valid_num
         }
         "rgb" => {
             use std::fmt::Write;
@@ -274,18 +292,18 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
         "add" => {
             let sum: i64 = (0..args.len())
                 .filter_map(|i| arg(i).text.trim().parse::<i64>().ok())
-                .sum();
+                .fold(0_i64, |acc, v| acc.saturating_add(v));
             EvalValue::present(sum.to_string())
         }
         "sub" => {
             let a = arg(0).text.trim().parse::<i64>().unwrap_or(0);
             let b = arg(1).text.trim().parse::<i64>().unwrap_or(0);
-            EvalValue::present((a - b).to_string())
+            EvalValue::present(a.saturating_sub(b).to_string())
         }
         "mul" => {
             let prod: i64 = (0..args.len())
                 .filter_map(|i| arg(i).text.trim().parse::<i64>().ok())
-                .product();
+                .fold(1_i64, |acc, v| acc.saturating_mul(v));
             EvalValue::present(prod.to_string())
         }
         "div" => {
@@ -337,7 +355,10 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             }
             EvalValue::present(s)
         }
-        _ => EvalValue::empty(),
+        unknown => {
+            tracing::warn!("Unknown titlefmt function '${unknown}(...)'");
+            EvalValue::empty()
+        }
     }
 }
 

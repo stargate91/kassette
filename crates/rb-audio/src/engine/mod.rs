@@ -150,14 +150,19 @@ impl DecoderLoopState {
                         && mode == OutputMode::WasapiExclusive
                         && out_rate != exp
                         && Instant::now() < deadline
-                        && let Ok(Some(AudioCommand::SwapOutput {
-                            producer: p2,
-                            out_rate: r2,
-                            out_channels: c2,
-                            mode: m2,
-                        })) = self.drain_one_swap_within(deadline)
                     {
-                        self.apply_swap_output(p2, r2, c2, m2);
+                        match self.drain_one_swap_within(deadline) {
+                            Ok(Some(AudioCommand::SwapOutput {
+                                producer: p2,
+                                out_rate: r2,
+                                out_channels: c2,
+                                mode: m2,
+                            })) => {
+                                self.apply_swap_output(p2, r2, c2, m2);
+                            }
+                            Ok(_) => {}
+                            Err(()) => return false,
+                        }
                     }
                     return true;
                 }
@@ -220,7 +225,10 @@ impl DecoderLoopState {
                     }
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => return Ok(None),
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return Err(()),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    warn!("Audio command channel closed while waiting for second SwapOutput");
+                    return Err(());
+                }
             }
         }
         Ok(None)
@@ -242,10 +250,20 @@ impl DecoderLoopState {
                 if opened_rate != self.out.out_rate
                     && let Err(e) = opened.reconfigure_output_rate(self.out.out_rate)
                 {
-                    warn!(
+                    error!(
                         "Failed to reconfigure newly opened resampler to {} Hz: {e}",
                         self.out.out_rate
                     );
+                    emit_event(
+                        &self.out.evt_tx,
+                        AudioEvent::Error(format!("Audio resampler error: {e}")),
+                    );
+                    self.current = None;
+                    self.opener.pending_paused = false;
+                    self.out.metrics.playing_uses_ffmpeg.store(false, Ordering::Relaxed);
+                    self.out.metrics.set_state(PlaybackState::Stopped);
+                    self.out.metrics.clear_meters();
+                    return false;
                 }
 
                 let tid = opened.track.id;
@@ -300,10 +318,21 @@ impl DecoderLoopState {
         if (prev_out_rate != self.out.out_rate || opened.src_rate != self.out.out_rate)
             && let Err(e) = opened.reconfigure_output_rate(self.out.out_rate)
         {
-            warn!(
+            error!(
                 "Failed to reconfigure next track resampler to {} Hz: {e}",
                 self.out.out_rate
             );
+            emit_event(
+                &self.out.evt_tx,
+                AudioEvent::Error(format!("Audio resampler error: {e}")),
+            );
+            if let Some(fin) = finished_id {
+                emit_event(&self.out.evt_tx, AudioEvent::TrackFinished(fin));
+            }
+            self.current = None;
+            self.dsp.reset();
+            self.out.clear_metrics_on_stop(false);
+            return;
         }
 
         let tid = opened.track.id;
@@ -624,6 +653,10 @@ impl DecoderLoopState {
                 if self.out.metrics.state() == PlaybackState::Playing
                     && self.out.should_finalize_drain(due_frame, started_at)
                 {
+                    let buffered = self.out.current_buffered_samples();
+                    let diag_ctx = self.diag_context(buffered);
+                    self.diag
+                        .poll_rt_anomalies(&self.out.metrics, &self.out.evt_tx, diag_ctx);
                     self.finalize_eof(fin_id);
                     continue;
                 }

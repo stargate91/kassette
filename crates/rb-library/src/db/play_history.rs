@@ -74,14 +74,6 @@ pub struct PlayHistoryEntry {
 impl LibraryDb {
     pub fn record_play_event(&mut self, event: &PlayHistoryRecord) -> Result<(), LibraryError> {
         let tx = self.conn.transaction()?;
-        if event.increment_track
-            && let Some(track_id) = event.track_id
-        {
-            tx.execute(
-                "UPDATE tracks SET play_count = play_count + 1, last_played_unix = ?2 WHERE id = ?1",
-                params![track_id.0, event.played_at_unix],
-            )?;
-        }
         fn normalize_outcome(raw: &str) -> &'static str {
             match raw.trim().to_ascii_lowercase().as_str() {
                 PLAY_OUTCOME_PARTIAL => PLAY_OUTCOME_PARTIAL,
@@ -167,18 +159,43 @@ impl LibraryDb {
         )?;
         // When finalizing an active session cleanly (e.g. upgrading initial 'partial' at 50%
         // threshold to final 'completed' with total listened_ms), update the existing event_uid row.
-        if inserted == 0
-            && let Some(uid) = explicit_uid
+        let mut updated = 0_usize;
+        if inserted == 0 {
+            if let Some(ref uid) = explicit_uid {
+                updated = tx.execute(
+                    "UPDATE play_history
+                     SET listened_ms = MAX(listened_ms, ?2),
+                         outcome = ?3,
+                         sync_state = ?4,
+                         updated_at_unix = ?5
+                     WHERE event_uid = ?1 AND deleted_at_unix IS NULL",
+                    params![uid, listened_ms as i64, outcome, PLAY_SYNC_PENDING, updated_at],
+                )?;
+            }
+            if updated == 0 {
+                tracing::warn!(
+                    "Play history row skipped due to timestamp/identity collision (played_at={}, artist={:?}, title={:?}, uid={:?})",
+                    event.played_at_unix,
+                    event.artist.trim(),
+                    event.title.trim(),
+                    explicit_uid
+                );
+            }
+        }
+        if event.increment_track
+            && inserted > 0
+            && let Some(track_id) = event.track_id
         {
-            tx.execute(
-                "UPDATE play_history
-                 SET listened_ms = MAX(listened_ms, ?2),
-                     outcome = ?3,
-                     sync_state = ?4,
-                     updated_at_unix = ?5
-                 WHERE event_uid = ?1 AND deleted_at_unix IS NULL",
-                params![uid, listened_ms as i64, outcome, PLAY_SYNC_PENDING, updated_at],
+            let changed = tx.execute(
+                "UPDATE tracks SET play_count = play_count + 1, last_played_unix = ?2 WHERE id = ?1",
+                params![track_id.0, event.played_at_unix],
             )?;
+            if changed == 0 {
+                tracing::warn!(
+                    "record_play_event play_count increment matched 0 tracks for track_id={}",
+                    track_id.0
+                );
+            }
         }
         tx.commit()?;
         Ok(())

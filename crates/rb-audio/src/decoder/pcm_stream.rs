@@ -24,11 +24,11 @@ impl TrackPcmStream {
                 total_frames,
             }),
             Err(native_err) => {
+                let rate = 44_100;
                 info!(
-                    "Using FFmpeg fallback for {} analysis/conversion ({native_err})",
+                    "Using FFmpeg fallback at forced {rate} Hz stereo for {} analysis/conversion ({native_err})",
                     path.display()
                 );
-                let rate = 44_100;
                 let ff = FfmpegDecoder::open(path, start_offset_ms, rate)
                     .map_err(|ff_err| AudioError::Decode(format!("{native_err}; {ff_err}")))?;
                 Ok(Self {

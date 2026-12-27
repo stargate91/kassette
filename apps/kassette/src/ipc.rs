@@ -163,6 +163,16 @@ pub fn try_send_to_existing_instance(port_file: &Path, paths: &[PathBuf]) -> boo
     let payload = encode_ipc_payload(paths);
     if let Err(e) = stream.write_all(payload.as_bytes()).and_then(|()| stream.flush()) {
         warn!("Failed writing IPC payload to existing instance: {e}");
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::TimedOut
+        ) && let Err(rm_err) = std::fs::remove_file(port_file)
+        {
+            warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
+        }
         return false;
     }
 
@@ -224,8 +234,8 @@ fn handle_client(
                 paths.push(PathBuf::from(unescape_component(trimmed)));
             }
             Err(e) => {
-                debug!("IPC client payload read failed: {e}");
-                break;
+                warn!("IPC client payload read failed (discarding partial paths): {e}");
+                return;
             }
         }
     }
@@ -303,6 +313,12 @@ pub fn start_ipc_listener(
         })
     {
         warn!("Failed to spawn IPC listener thread: {e}");
+        if let Err(rm_err) = std::fs::remove_file(&port_file) {
+            warn!(
+                "Failed to clean up IPC port file {} after spawn failure: {rm_err}",
+                port_file.display()
+            );
+        }
         return None;
     }
 

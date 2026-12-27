@@ -48,12 +48,13 @@ impl OpusSymphoniaDecoder {
         if params.codec != CODEC_ID_OPUS {
             return unsupported_error("opus: invalid codec");
         }
-        let ch_count = params
-            .channels
-            .as_ref()
-            .map(|c| c.count())
-            .unwrap_or(2)
-            .clamp(1, 2);
+        let raw_ch = params.channels.as_ref().map(|c| c.count()).unwrap_or(2);
+        if raw_ch > 2 {
+            tracing::warn!(
+                "Opus stream has {raw_ch} channels; clamping native decoder output to stereo"
+            );
+        }
+        let ch_count = raw_ch.clamp(1, 2);
         let decoder = OpusDecoder::new(48_000, ch_count).map_err(|e| {
             tracing::warn!("OpusDecoder::new failed ({ch_count} ch): {e:?}");
             symphonia::core::errors::Error::Unsupported("opus: init failed")

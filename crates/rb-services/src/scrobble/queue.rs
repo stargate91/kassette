@@ -4,7 +4,7 @@ use crate::lastfm::{
 };
 use rb_library::{LibraryDb, LibraryError, PendingScrobble};
 use std::time::Duration;
-use tracing::warn;
+use tracing::{debug, info, warn};
 
 pub const FOURTEEN_DAYS_SECS: i64 = 14 * 24 * 60 * 60;
 
@@ -91,7 +91,10 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
     if !cfg.enabled || state.auth_invalid {
         return None;
     }
-    let creds = cfg.resolve_session()?;
+    let Some(creds) = cfg.resolve_session() else {
+        warn!("Last.fm scrobbling enabled without complete API/session credentials; skipping flush");
+        return None;
+    };
 
     let rows = match db.load_pending_scrobbles(50) {
         Ok(r) => r,
@@ -107,11 +110,15 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
 
     // Prune items older than Last.fm's 14-day scrobble acceptance window and defer items still in backoff.
     let mut expired_ids = Vec::new();
+    let mut expired_labels = Vec::new();
     let mut ready_rows = Vec::new();
     let mut min_backoff_secs: Option<u64> = None;
     for item in rows {
         if now_unix.saturating_sub(item.timestamp_unix) > FOURTEEN_DAYS_SECS {
             expired_ids.push(item.id);
+            if expired_labels.len() < 5 {
+                expired_labels.push(format!("{} - {}", item.artist, item.track));
+            }
         } else if item.attempts > 0
             && let Some(last) = item.last_attempt_unix
         {
@@ -126,16 +133,29 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
             ready_rows.push(item);
         }
     }
-    if !expired_ids.is_empty()
-        && let Err(e) = db.delete_scrobbles(&expired_ids)
-    {
-        warn!("Failed to delete expired scrobbles: {e}");
+    if !expired_ids.is_empty() {
+        warn!(
+            "Pruning {} expired pending scrobble(s) older than 14 days (e.g. {:?})",
+            expired_ids.len(),
+            expired_labels
+        );
+        if let Err(e) = db.delete_scrobbles(&expired_ids) {
+            warn!("Failed to delete expired scrobbles: {e}");
+        }
     }
     if ready_rows.is_empty() {
+        if let Some(secs) = min_backoff_secs {
+            debug!("All pending scrobbles deferred by retry backoff (next attempt in {}s)", secs.max(1));
+        }
         return min_backoff_secs.map(|s| Duration::from_secs(s.max(1)));
     }
 
     let ids: Vec<i64> = ready_rows.iter().map(|r| r.id).collect();
+    let batch_labels: Vec<String> = ready_rows
+        .iter()
+        .take(5)
+        .map(|r| format!("{} - {}", r.artist, r.track))
+        .collect();
     let max_attempts = ready_rows.iter().map(|r| r.attempts).max().unwrap_or(0);
 
     match send_batch(&creds, &ready_rows) {
@@ -144,6 +164,8 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
                 state.last_scrobbled = Some(last_lbl.clone());
             }
             state.last_error = None;
+            let accepted_n = report.accepted_ids.len();
+            let ignored_n = report.ignored_ids.len();
             let mut to_delete = report.accepted_ids;
             to_delete.extend(report.ignored_ids);
             if !to_delete.is_empty()
@@ -158,6 +180,9 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
                     0
                 }
             };
+            info!(
+                "Last.fm scrobble batch sent: accepted={accepted_n}, ignored={ignored_n}, remaining={remaining}"
+            );
             (remaining > 0).then(|| Duration::from_secs(1))
         }
         Err(LastfmError::AuthInvalid(msg)) => {
@@ -167,7 +192,11 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
             None
         }
         Err(LastfmError::Rejected(msg)) => {
-            warn!("Last.fm permanently rejected batch ({}): {msg}", ids.len());
+            warn!(
+                "Last.fm permanently rejected scrobble batch ({} item(s), sample={:?}): {msg}",
+                ids.len(),
+                batch_labels
+            );
             state.last_error = Some(msg);
             if let Err(e) = db.delete_scrobbles(&ids) {
                 warn!("Failed to delete rejected scrobbles: {e}");
@@ -175,12 +204,17 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
             None
         }
         Err(LastfmError::Transient(msg)) => {
-            warn!("Last.fm temporary scrobble failure: {msg}");
+            let next_delay = backoff_secs(max_attempts + 1);
+            warn!(
+                "Last.fm temporary scrobble failure ({} item(s), attempt={}, retry in {next_delay}s): {msg}",
+                ids.len(),
+                max_attempts + 1
+            );
             state.last_error = Some(msg.clone());
             if let Err(e) = db.mark_scrobbles_failed(&ids, &msg, now_unix) {
                 warn!("Failed to update scrobble retry count: {e}");
             }
-            Some(Duration::from_secs(backoff_secs(max_attempts + 1)))
+            Some(Duration::from_secs(next_delay))
         }
     }
 }

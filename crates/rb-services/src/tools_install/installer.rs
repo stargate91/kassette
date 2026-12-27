@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+use tracing::{debug, info, warn};
 
 const YTDLP_WIN_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
@@ -23,12 +24,21 @@ const FFMPEG_LINUX_LGPL_TAR_URL: &str =
 const MPV_WIN_RELEASES_API: &str =
     "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest";
 
+fn remove_temp_file_logged(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        debug!("Failed to remove temp file '{}': {e}", path.display());
+    }
+}
+
 fn download_url_to_file(
     agent: &ureq::Agent,
     url: &str,
     dest: &Path,
     max_bytes: u64,
 ) -> Result<u64, String> {
+    debug!("Downloading external tool from {url} -> {}", dest.display());
     let mut resp = agent
         .get(url)
         .call()
@@ -49,7 +59,7 @@ fn download_url_to_file(
             total += n as u64;
             if total > max_bytes {
                 drop(out);
-                let _ = std::fs::remove_file(&part);
+                remove_temp_file_logged(&part);
                 return Err(format!("Download exceeded {} MB limit", max_bytes / (1024 * 1024)));
             }
             out.write_all(&buf[..n])
@@ -59,12 +69,13 @@ fn download_url_to_file(
             .map_err(|e| format!("Flush failed for {}: {e}", part.display()))?;
     }
     if dest.exists() {
-        let _ = std::fs::remove_file(dest);
+        remove_temp_file_logged(dest);
     }
     std::fs::rename(&part, dest)
         .map_err(|e| format!("Failed saving {}: {e}", dest.display()))?;
     let meta = std::fs::metadata(dest)
         .map_err(|e| format!("Failed inspecting {}: {e}", dest.display()))?;
+    info!("Downloaded {} ({} bytes) -> {}", url, meta.len(), dest.display());
     Ok(meta.len())
 }
 
@@ -136,7 +147,12 @@ fn extract_ffmpeg_archive(archive: &Path, tools_dir: &Path) -> Result<(), String
         .map_err(|e| format!("Failed launching PowerShell zip extractor: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("Failed extracting FFmpeg zip: {}", stderr.trim()));
+        warn!(
+            "PowerShell FFmpeg zip extraction failed (status={}): {}",
+            out.status,
+            stderr.trim()
+        );
+        return Err(format!("Failed extracting FFmpeg zip ({}): {}", out.status, stderr.trim()));
     }
     let ffmpeg_dest = tools_dir.join("ffmpeg.exe");
     let ffprobe_dest = tools_dir.join("ffprobe.exe");
@@ -182,11 +198,11 @@ fn install_ffmpeg(agent: &ureq::Agent, tools_dir: &Path) -> Result<(), String> {
     let archive_path = tools_dir.join(format!("ffmpeg-lgpl.{ext}"));
     let dl_res = download_url_to_file(agent, url, &archive_path, 250 * 1024 * 1024);
     if let Err(e) = dl_res {
-        let _ = std::fs::remove_file(&archive_path);
+        remove_temp_file_logged(&archive_path);
         return Err(e);
     }
     let ext_res = extract_ffmpeg_archive(&archive_path, tools_dir);
-    let _ = std::fs::remove_file(&archive_path);
+    remove_temp_file_logged(&archive_path);
     ext_res
 }
 
@@ -283,12 +299,12 @@ fn install_libmpv(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, Stri
         &archive_path,
         250 * 1024 * 1024,
     ) {
-        let _ = std::fs::remove_file(&archive_path);
+        remove_temp_file_logged(&archive_path);
         return Err(e);
     }
 
     let extract_res = extract_libmpv_7z(&archive_path, tools_dir);
-    let _ = std::fs::remove_file(&archive_path);
+    remove_temp_file_logged(&archive_path);
     extract_res?;
 
     let dll = tools_dir.join("libmpv-2.dll");
@@ -304,17 +320,35 @@ fn extract_libmpv_7z(archive: &Path, tools_dir: &Path) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     if let Some(seven_z) = find_7z_binary() {
-        let out = Command::new(&seven_z)
+        match Command::new(&seven_z)
             .creation_flags(CREATE_NO_WINDOW)
             .arg("e")
             .arg(archive)
             .arg(format!("-o{}", tools_dir.display()))
             .args(["libmpv-2.dll", "-r", "-y"])
             .output()
-            .map_err(|e| format!("Failed launching 7z.exe: {e}"))?;
-        if out.status.success() && tools_dir.join("libmpv-2.dll").is_file() {
-            return Ok(());
+        {
+            Ok(out) if out.status.success() && tools_dir.join("libmpv-2.dll").is_file() => {
+                info!("Extracted libmpv-2.dll via {}", seven_z.display());
+                return Ok(());
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                warn!(
+                    "7z extractor '{}' did not produce libmpv-2.dll (status={}): stderr={:?}, stdout={:?}; falling back to tar",
+                    seven_z.display(),
+                    out.status,
+                    stderr.trim(),
+                    stdout.trim()
+                );
+            }
+            Err(e) => {
+                warn!("Failed launching 7z.exe '{}': {e}; falling back to tar", seven_z.display());
+            }
         }
+    } else {
+        debug!("No 7z binary found; attempting libmpv .7z extraction via tar");
     }
 
     let out = Command::new("tar")
@@ -326,13 +360,30 @@ fn extract_libmpv_7z(archive: &Path, tools_dir: &Path) -> Result<(), String> {
         .arg("--wildcards")
         .arg("*libmpv-2.dll")
         .output()
-        .map_err(|e| format!("Failed extracting mpv-dev.7z (install 7-Zip or place libmpv-2.dll in tools/): {e}"))?;
+        .map_err(|e| {
+            warn!("Failed launching tar for mpv-dev.7z: {e}");
+            format!("Failed extracting mpv-dev.7z (install 7-Zip or place libmpv-2.dll in tools/): {e}")
+        })?;
     if !out.status.success() || !tools_dir.join("libmpv-2.dll").is_file() {
-        return Err(
-            "Could not extract libmpv-2.dll from .7z archive (install 7-Zip or copy libmpv-2.dll manually into the tools folder)."
-                .to_string(),
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        warn!(
+            "tar extraction of mpv-dev.7z failed (status={}): stderr={:?}, stdout={:?}",
+            out.status,
+            stderr.trim(),
+            stdout.trim()
         );
+        let detail = stderr.trim();
+        let detail_suffix = if detail.is_empty() {
+            format!("exit {}", out.status)
+        } else {
+            format!("exit {}: {detail}", out.status)
+        };
+        return Err(format!(
+            "Could not extract libmpv-2.dll from .7z archive ({detail_suffix}; install 7-Zip or copy libmpv-2.dll manually into the tools folder)."
+        ));
     }
+    info!("Extracted libmpv-2.dll via tar into {}", tools_dir.display());
     Ok(())
 }
 

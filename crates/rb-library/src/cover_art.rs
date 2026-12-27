@@ -91,31 +91,35 @@ fn format_mime_label(mime: Option<&MimeType>, bytes: &[u8]) -> String {
     }
 }
 
+fn extract_embedded_picture_result(
+    path: &Path,
+    predicate: impl Fn(&Picture) -> bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let probe = lofty::probe::Probe::open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let tagged_file = probe
+        .options(lofty::config::ParseOptions::new().read_properties(false))
+        .read()
+        .map_err(|e| format!("failed to read tags from {}: {e}", path.display()))?;
+    if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())
+        && let Some(pic) = tag.pictures().iter().find(|p| predicate(p))
+    {
+        return Ok(Some(pic.data().to_vec()));
+    }
+    Ok(None)
+}
+
 fn extract_embedded_picture(
     path: &Path,
     predicate: impl Fn(&Picture) -> bool,
 ) -> Option<Vec<u8>> {
-    match lofty::probe::Probe::open(path) {
-        Ok(probe) => match probe
-            .options(lofty::config::ParseOptions::new().read_properties(false))
-            .read()
-        {
-            Ok(tagged_file) => {
-                if let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())
-                    && let Some(pic) = tag.pictures().iter().find(|p| predicate(p))
-                {
-                    return Some(pic.data().to_vec());
-                }
-            }
-            Err(e) => {
-                tracing::debug!("Cover probe read failed for {}: {e}", path.display());
-            }
-        },
+    match extract_embedded_picture_result(path, predicate) {
+        Ok(opt) => opt,
         Err(e) => {
-            tracing::debug!("Cover probe open failed for {}: {e}", path.display());
+            tracing::debug!("Cover probe skipped ({e})");
+            None
         }
     }
-    None
 }
 
 const COMPANION_COVER_CANDIDATES: &[&str] = &[
@@ -240,14 +244,17 @@ pub fn embed_picture_slot(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mime = detect_image_mime(image_bytes)
         .ok_or("unsupported cover image format (expected PNG, JPEG, GIF, or WebP)")?;
-    let mut tagged_file = lofty::read_from_path(path)?;
+    let mut tagged_file = lofty::read_from_path(path).map_err(|e| {
+        tracing::warn!("Failed to read {} for cover embed: {e}", path.display());
+        format!("failed to read {}: {e}", path.display())
+    })?;
     let primary_type = tagged_file.primary_tag_type();
     if tagged_file.primary_tag().is_none() {
         tagged_file.insert_tag(Tag::new(primary_type));
     }
     let tag = tagged_file
         .primary_tag_mut()
-        .ok_or("failed to create primary tag")?;
+        .ok_or_else(|| format!("failed to create primary tag in {}", path.display()))?;
     for &pt in slot.matching_types() {
         tag.remove_picture_type(pt);
     }
@@ -256,7 +263,12 @@ pub fn embed_picture_slot(
         .mime_type(mime)
         .build();
     tag.push_picture(pic);
-    tagged_file.save_to_path(path, WriteOptions::default())?;
+    tagged_file
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|e| {
+            tracing::warn!("Failed to save embedded cover into {}: {e}", path.display());
+            format!("failed to save {}: {e}", path.display())
+        })?;
     Ok(())
 }
 
@@ -265,7 +277,10 @@ pub fn remove_picture_slot(
     path: &Path,
     slot: PictureSlot,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let mut tagged_file = lofty::read_from_path(path)?;
+    let mut tagged_file = lofty::read_from_path(path).map_err(|e| {
+        tracing::warn!("Failed to read {} for cover removal: {e}", path.display());
+        format!("failed to read {}: {e}", path.display())
+    })?;
     let types = slot.matching_types();
     let tag_types: Vec<_> = tagged_file
         .tags()
@@ -283,7 +298,12 @@ pub fn remove_picture_slot(
             }
         }
     }
-    tagged_file.save_to_path(path, WriteOptions::default())?;
+    tagged_file
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|e| {
+            tracing::warn!("Failed to save {} after cover removal: {e}", path.display());
+            format!("failed to save {}: {e}", path.display())
+        })?;
     Ok(true)
 }
 
@@ -299,7 +319,14 @@ pub fn remove_companion_front_cover(path: &Path) -> std::io::Result<bool> {
     for candidate in COMPANION_COVER_CANDIDATES {
         let p = dir.join(candidate);
         if p.is_file() {
-            std::fs::remove_file(&p)?;
+            std::fs::remove_file(&p).map_err(|e| {
+                tracing::warn!("Failed to remove companion cover '{}': {e}", p.display());
+                std::io::Error::new(
+                    e.kind(),
+                    format!("failed to remove companion cover '{}': {e}", p.display()),
+                )
+            })?;
+            tracing::debug!("Removed companion cover {}", p.display());
             removed = true;
         }
     }
@@ -320,8 +347,25 @@ pub fn export_picture_slot(
     slot: PictureSlot,
     dest: &Path,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let bytes = extract_picture_slot(src_audio, slot)
-        .ok_or("no embedded or companion artwork found for this slot")?;
+    let types = slot.matching_types();
+    let bytes = match extract_embedded_picture_result(src_audio, |p| types.contains(&p.pic_type())) {
+        Ok(Some(b)) => b,
+        Ok(None) if slot == PictureSlot::FrontCover => extract_album_art(src_audio)
+            .ok_or_else(|| format!("no embedded or companion artwork found in {}", src_audio.display()))?,
+        Ok(None) => {
+            return Err(format!("no embedded artwork found for {slot:?} in {}", src_audio.display()).into());
+        }
+        Err(e) => {
+            if slot == PictureSlot::FrontCover
+                && let Some(companion) = extract_companion_or_poster_front(src_audio)
+            {
+                companion
+            } else {
+                tracing::warn!("Failed to probe artwork for export: {e}");
+                return Err(e.into());
+            }
+        }
+    };
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -68,8 +68,10 @@ impl ExternalServices {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        if let Some(ref tx) = self.scrobble_tx {
-            let _ = tx.send(ScrobbleCmd::Shutdown);
+        if let Some(ref tx) = self.scrobble_tx
+            && let Err(e) = tx.send(ScrobbleCmd::Shutdown)
+        {
+            warn!("Failed sending Shutdown to scrobble worker (already exited): {e}");
         }
         self.scrobble_tx.take();
         if let Some(j) = self.scrobble_join.take()
@@ -77,8 +79,10 @@ impl ExternalServices {
         {
             error!("Last.fm scrobble worker thread panicked during shutdown");
         }
-        if let Some(ref tx) = self.discord_tx {
-            let _ = tx.send(DiscordCmd::Shutdown);
+        if let Some(ref tx) = self.discord_tx
+            && let Err(e) = tx.send(DiscordCmd::Shutdown)
+        {
+            warn!("Failed sending Shutdown to Discord RPC worker (already exited): {e}");
         }
         self.discord_tx.take();
         if let Some(j) = self.discord_join.take()

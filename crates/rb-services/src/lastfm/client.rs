@@ -57,6 +57,10 @@ fn call_lastfm(
     secret: &str,
     post: bool,
 ) -> Result<String, LastfmError> {
+    let method = params
+        .get("method")
+        .map(String::as_str)
+        .unwrap_or("<unknown>");
     let sig = sign_params(&params, secret);
     let agent = build_http_agent_raw(Duration::from_secs(10), LASTFM_USER_AGENT);
 
@@ -83,11 +87,20 @@ fn call_lastfm(
             let body = ok
                 .body_mut()
                 .read_to_string()
-                .map_err(|e| LastfmError::Transient(format!("Failed reading Last.fm response: {e}")))?;
+                .map_err(|e| {
+                    tracing::warn!("Failed reading Last.fm {method} response: {e}");
+                    LastfmError::Transient(format!("Failed reading Last.fm {method} response: {e}"))
+                })?;
             interpret_lastfm_http_response(status, body)
         }
-        Err(ureq::Error::StatusCode(code)) => map_http_status_error(code, None),
-        Err(e) => Err(LastfmError::Transient(format!("Last.fm request failed: {e}"))),
+        Err(ureq::Error::StatusCode(code)) => {
+            tracing::warn!("Last.fm {method} returned HTTP {code}");
+            map_http_status_error(code, None)
+        }
+        Err(e) => {
+            tracing::warn!("Last.fm {method} request failed: {e}");
+            Err(LastfmError::Transient(format!("Last.fm {method} request failed: {e}")))
+        }
     }
 }
 
@@ -237,8 +250,24 @@ pub fn update_now_playing(
 
     let body = call_lastfm(params, &creds.api_secret, true)?;
     if let Err((code, msg)) = check_lastfm_api_error(&body) {
+        tracing::warn!("Last.fm updateNowPlaying API error {code}: {msg}");
         return Err(map_api_error(code, msg));
     }
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+        tracing::warn!("Last.fm updateNowPlaying returned non-JSON response: {e}");
+        LastfmError::Transient(format!("Invalid track.updateNowPlaying JSON: {e}"))
+    })?;
+    if v.get("nowplaying").is_none() {
+        tracing::warn!("Last.fm updateNowPlaying response missing 'nowplaying' payload");
+        return Err(LastfmError::Transient(
+            "Last.fm updateNowPlaying response missing 'nowplaying' object".into(),
+        ));
+    }
+    tracing::debug!(
+        "Last.fm updateNowPlaying accepted: {} - {}",
+        payload.artist,
+        payload.track
+    );
     Ok(())
 }
 

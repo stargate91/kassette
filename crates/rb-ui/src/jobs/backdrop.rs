@@ -21,9 +21,22 @@ pub(crate) fn spawn_load_backdrop(
     blur_px: f32,
     tx: Sender<BgJobMsg>,
 ) {
-    if let Err(e) = std::thread::Builder::new()
-        .name("rb-backdrop".into())
-        .spawn(move || {
+    super::runtime::spawn_worker(
+        "rb-backdrop",
+        tx,
+        move |err| {
+            warn!("Backdrop loader terminated with error: {err}");
+            ArtworkJobMsg::BackdropLoaded {
+                generation,
+                image: None,
+                ambient_image: None,
+                accent_rgb: None,
+                focus: DEFAULT_ARTIST_FOCUS,
+                error: Some(err),
+            }
+            .into()
+        },
+        move |tx| {
             let (raw_bytes, warn_on_err) = match source {
                 BackdropSource::File(ref p) => match std::fs::read(p) {
                     Ok(bytes) => (Some(bytes), None),
@@ -45,7 +58,7 @@ pub(crate) fn spawn_load_backdrop(
 
             let Some(bytes) = raw_bytes else {
                 send_bg(
-                    &tx,
+                    tx,
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: None,
@@ -60,7 +73,7 @@ pub(crate) fn spawn_load_backdrop(
 
             match decode_backdrop_bytes(&bytes, blur_px, 2560) {
                 Ok((color_img, ambient_img, accent_rgb, focus)) => send_bg(
-                    &tx,
+                    tx,
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: Some(color_img),
@@ -71,7 +84,7 @@ pub(crate) fn spawn_load_backdrop(
                     },
                 ),
                 Err(msg) => send_bg(
-                    &tx,
+                    tx,
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: None,
@@ -82,10 +95,8 @@ pub(crate) fn spawn_load_backdrop(
                     },
                 ),
             }
-        })
-    {
-        warn!("Failed to spawn backdrop loader thread: {e}");
-    }
+        },
+    );
 }
 
 fn decode_backdrop_bytes(

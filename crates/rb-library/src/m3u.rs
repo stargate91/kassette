@@ -16,7 +16,20 @@ pub fn is_playlist_file(path: &Path) -> bool {
 }
 
 pub fn load_playlist_file(path: &Path) -> Result<Vec<PlaylistEntry>, LibraryError> {
-    let raw = std::fs::read_to_string(path)?;
+    let bytes = std::fs::read(path).map_err(|e| {
+        tracing::warn!("Failed to read playlist '{}': {e}", path.display());
+        std::io::Error::new(e.kind(), format!("failed to read '{}': {e}", path.display()))
+    })?;
+    let raw = match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(
+                "Playlist '{}' contains non-UTF-8 bytes; decoding lossily",
+                path.display()
+            );
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        }
+    };
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -42,11 +55,34 @@ pub fn parse_m3u(content: &str, base_dir: &Path) -> Vec<PlaylistEntry> {
         if let Some(rest) = line.strip_prefix("#EXTINF:") {
             let (dur, title) = match rest.split_once(',') {
                 Some((d, t)) => {
-                    let secs = d.trim().parse::<i64>().ok().filter(|&s| s >= 0);
+                    let trimmed_d = d.trim();
+                    let secs = match trimmed_d.parse::<i64>() {
+                        Ok(s) if s >= 0 => Some(s),
+                        Ok(_) => None,
+                        Err(e) => {
+                            if !trimmed_d.is_empty() {
+                                tracing::debug!("Ignoring malformed M3U #EXTINF duration {trimmed_d:?}: {e}");
+                            }
+                            None
+                        }
+                    };
                     let title = t.trim();
                     (secs, (!title.is_empty()).then(|| title.to_string()))
                 }
-                None => (rest.trim().parse::<i64>().ok().filter(|&s| s >= 0), None),
+                None => {
+                    let trimmed = rest.trim();
+                    let secs = match trimmed.parse::<i64>() {
+                        Ok(s) if s >= 0 => Some(s),
+                        Ok(_) => None,
+                        Err(e) => {
+                            if !trimmed.is_empty() {
+                                tracing::debug!("Ignoring malformed M3U #EXTINF duration {trimmed:?}: {e}");
+                            }
+                            None
+                        }
+                    };
+                    (secs, None)
+                }
             };
             pending_extinf = Some((dur, title));
             continue;
@@ -89,11 +125,16 @@ pub fn parse_pls(content: &str, base_dir: &Path) -> Vec<PlaylistEntry> {
             && !val.is_empty()
         {
             titles.insert(num, val.to_string());
-        } else if let Some(num) = key_lower.strip_prefix("length").and_then(|s| s.parse::<usize>().ok())
-            && let Ok(secs) = val.parse::<i64>()
-            && secs >= 0
-        {
-            lengths.insert(num, secs);
+        } else if let Some(num) = key_lower.strip_prefix("length").and_then(|s| s.parse::<usize>().ok()) {
+            match val.parse::<i64>() {
+                Ok(secs) if secs >= 0 => {
+                    lengths.insert(num, secs);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::debug!("Ignoring malformed PLS Length{num}={val:?}: {e}");
+                }
+            }
         }
     }
 
@@ -128,7 +169,10 @@ pub fn export_m3u8(path: &Path, tracks: &[Track]) -> Result<(), LibraryError> {
         let _ = writeln!(out, "#EXTINF:{secs},{display}");
         let _ = writeln!(out, "{}", t.path.display());
     }
-    std::fs::write(path, out)?;
+    std::fs::write(path, out).map_err(|e| {
+        tracing::warn!("Failed to export M3U8 playlist to '{}': {e}", path.display());
+        std::io::Error::new(e.kind(), format!("failed to write '{}': {e}", path.display()))
+    })?;
     Ok(())
 }
 
@@ -150,7 +194,10 @@ pub fn export_pls(path: &Path, tracks: &[Track]) -> Result<(), LibraryError> {
     }
     let _ = writeln!(out, "NumberOfEntries={}", tracks.len());
     let _ = writeln!(out, "Version=2");
-    std::fs::write(path, out)?;
+    std::fs::write(path, out).map_err(|e| {
+        tracing::warn!("Failed to export PLS playlist to '{}': {e}", path.display());
+        std::io::Error::new(e.kind(), format!("failed to write '{}': {e}", path.display()))
+    })?;
     Ok(())
 }
 

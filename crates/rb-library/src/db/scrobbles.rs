@@ -85,13 +85,22 @@ impl LibraryDb {
         }
         let sql = format!("DELETE FROM {table} WHERE id = ?1");
         let tx = self.conn.transaction()?;
+        let mut missing = 0_usize;
         {
             let mut stmt = tx.prepare(&sql)?;
             for &id in ids {
-                stmt.execute(params![id])?;
+                if stmt.execute(params![id])? == 0 {
+                    missing += 1;
+                }
             }
         }
         tx.commit()?;
+        if missing > 0 {
+            tracing::warn!(
+                "delete_scrobbles_in({table}) matched 0 rows for {missing}/{} id(s)",
+                ids.len()
+            );
+        }
         Ok(())
     }
 
@@ -111,13 +120,22 @@ impl LibraryDb {
              WHERE id = ?1"
         );
         let tx = self.conn.transaction()?;
+        let mut missing = 0_usize;
         {
             let mut stmt = tx.prepare(&sql)?;
             for &id in ids {
-                stmt.execute(params![id, err, now_unix])?;
+                if stmt.execute(params![id, err, now_unix])? == 0 {
+                    missing += 1;
+                }
             }
         }
         tx.commit()?;
+        if missing > 0 {
+            tracing::warn!(
+                "mark_scrobbles_failed_in({table}) matched 0 rows for {missing}/{} id(s)",
+                ids.len()
+            );
+        }
         Ok(())
     }
 

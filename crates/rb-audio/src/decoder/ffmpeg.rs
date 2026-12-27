@@ -109,19 +109,49 @@ impl FfmpegDecoder {
         loop {
             let n = self.stdout.read(&mut self.read_chunk)?;
             if n == 0 {
+                let err_detail = self
+                    .stderr_tail
+                    .lock()
+                    .map(|v| v.join(" | "))
+                    .unwrap_or_default();
+                let trimmed = err_detail.trim();
+                let child_status = self.proc.child.try_wait();
+
                 if !self.produced_any {
-                    let err_detail = self
-                        .stderr_tail
-                        .lock()
-                        .map(|v| v.join(" | "))
-                        .unwrap_or_default();
-                    let trimmed = err_detail.trim();
                     let msg = if trimmed.is_empty() {
                         format!("FFmpeg failed to decode {}", self.path.display())
                     } else {
                         format!("FFmpeg failed on {}: {trimmed}", self.path.display())
                     };
                     return Err(AudioError::Decode(msg));
+                }
+
+                match child_status {
+                    Ok(Some(status)) if !status.success() => {
+                        let msg = if trimmed.is_empty() {
+                            format!(
+                                "FFmpeg terminated mid-stream with {status} for {}",
+                                self.path.display()
+                            )
+                        } else {
+                            format!(
+                                "FFmpeg terminated mid-stream with {status} for {}: {trimmed}",
+                                self.path.display()
+                            )
+                        };
+                        warn!("{msg}");
+                        return Err(AudioError::Decode(msg));
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Failed to inspect FFmpeg exit status at EOF for {}: {e} (stderr: {trimmed})",
+                            self.path.display()
+                        );
+                    }
+                    _ if !trimmed.is_empty() => {
+                        debug!("FFmpeg exited at EOF for {} with stderr: {trimmed}", self.path.display());
+                    }
+                    _ => {}
                 }
                 return Ok(None);
             }

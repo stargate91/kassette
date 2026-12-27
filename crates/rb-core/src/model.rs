@@ -116,7 +116,22 @@ impl Track {
     pub fn effective_duration_ms(&self) -> u64 {
         match (self.start_ms, self.end_ms) {
             (Some(s), Some(e)) if e >= s => e - s,
+            (Some(s), Some(e)) => {
+                tracing::warn!(
+                    "Invalid CUE bounds (end_ms {e} < start_ms {s}) for {}; falling back to audio duration",
+                    self.path.display()
+                );
+                self.audio.duration_ms
+            }
             (Some(s), None) if self.audio.duration_ms >= s => self.audio.duration_ms - s,
+            (Some(s), None) => {
+                tracing::warn!(
+                    "CUE start_ms {s} exceeds audio duration {} ms for {}; falling back to audio duration",
+                    self.audio.duration_ms,
+                    self.path.display()
+                );
+                self.audio.duration_ms
+            }
             _ => self.audio.duration_ms,
         }
     }
@@ -242,6 +257,7 @@ pub fn popm_byte_to_stars(byte: u8) -> Option<u8> {
 /// Maps 1..=5 stars to canonical Windows/foobar2000/Mp3tag ID3v2 `POPM` byte values.
 pub fn stars_to_popm_byte(stars: u8) -> u8 {
     match stars {
+        0 => 0,
         1 => 1,
         2 => 64,
         3 => 128,
@@ -261,19 +277,29 @@ pub fn parse_rating_tag(raw: &str) -> Option<u8> {
     if stars_count > 0 {
         return Some((stars_count as u8).clamp(1, 5));
     }
-    if let Some((num_s, den_s)) = trimmed.split_once('/')
-        && let (Ok(num), Ok(den)) = (num_s.trim().parse::<f32>(), den_s.trim().parse::<f32>())
-        && num.is_finite()
-        && den.is_finite()
-        && den > 0.0
-    {
-        if num <= 0.0 {
-            return None;
+    if let Some((num_s, den_s)) = trimmed.split_once('/') {
+        if let (Ok(num), Ok(den)) = (num_s.trim().parse::<f32>(), den_s.trim().parse::<f32>())
+            && num.is_finite()
+            && den.is_finite()
+            && den > 0.0
+        {
+            if num <= 0.0 {
+                return None;
+            }
+            return Some(((num / den) * 5.0).round().clamp(1.0, 5.0) as u8);
         }
-        return Some(((num / den) * 5.0).round().clamp(1.0, 5.0) as u8);
+        tracing::debug!("Ignoring unparseable fractional RATING tag: {trimmed:?}");
+        return None;
     }
-    let v = trimmed.parse::<f32>().ok()?;
-    if !v.is_finite() || v <= 0.0 {
+    let Ok(v) = trimmed.parse::<f32>() else {
+        tracing::debug!("Ignoring non-numeric RATING tag: {trimmed:?}");
+        return None;
+    };
+    if !v.is_finite() || v < 0.0 {
+        tracing::debug!("Ignoring invalid negative/non-finite RATING tag: {trimmed:?}");
+        return None;
+    }
+    if v == 0.0 {
         return None;
     }
     if v <= 5.0 {
@@ -285,6 +311,7 @@ pub fn parse_rating_tag(raw: &str) -> Option<u8> {
     } else if v <= 255.0 {
         popm_byte_to_stars(v.round() as u8)
     } else {
+        tracing::debug!("Ignoring out-of-range RATING tag value: {trimmed:?}");
         None
     }
 }

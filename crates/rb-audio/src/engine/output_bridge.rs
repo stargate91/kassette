@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 pub(super) struct PendingTransition {
     pub(super) finished_id: Option<rb_core::TrackId>,
@@ -290,19 +290,31 @@ impl OutputBridge {
         dsp.set_sample_rate(self.out_rate);
         if let Some(cur) = current {
             self.metrics.reset_clock(cur_pos);
-            if let Err(e) = cur.reconfigure_output_rate(self.out_rate) {
-                warn!("Failed to reconfigure current resampler to {new_rate} Hz: {e}");
+            match cur.reconfigure_output_rate(self.out_rate) {
+                Ok(()) => {
+                    self.metrics
+                        .resampler_active
+                        .store(cur.src_rate != self.out_rate, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    error!("Failed to reconfigure current resampler to {new_rate} Hz: {e}");
+                    emit_event(
+                        &self.evt_tx,
+                        AudioEvent::Error(format!("Audio resampler failed after output swap: {e}")),
+                    );
+                }
             }
-            self.metrics
-                .resampler_active
-                .store(cur.src_rate != self.out_rate, Ordering::Relaxed);
         }
         if let Some(nxt) = preloaded_next
             && let Err(e) = nxt.reconfigure_output_rate(self.out_rate)
         {
             warn!("Failed to reconfigure preloaded resampler to {new_rate} Hz: {e}");
+            emit_event(
+                &self.evt_tx,
+                AudioEvent::Error(format!("Preloaded track resampler failed: {e}")),
+            );
         }
-        crossfade.reconfigure_output_rate(self.out_rate);
+        crossfade.reconfigure_output_rate(self.out_rate, &self.evt_tx);
         let now_due = self.due_played_frame_now();
         for tr in &mut self.pending_transitions {
             tr.due_played_frames = tr.due_played_frames.min(now_due);

@@ -283,7 +283,9 @@ impl MpvGlRenderer {
                 );
                 let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
                 if status != glow::FRAMEBUFFER_COMPLETE {
-                    warn!("libmpv FBO incomplete: 0x{status:x}");
+                    warn!("libmpv FBO incomplete (0x{status:x}); skipping video render frame");
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    return;
                 }
             }
             self.fbo_size = [w, h];

@@ -114,8 +114,12 @@ impl LibraryDb {
     }
 
     pub fn delete_playlist(&self, id: PlaylistId) -> Result<(), LibraryError> {
-        self.conn
+        let changed = self
+            .conn
             .execute("DELETE FROM playlists WHERE id = ?1", params![id.0])?;
+        if changed == 0 {
+            tracing::warn!("delete_playlist matched 0 rows for playlist_id={}", id.0);
+        }
         Ok(())
     }
 
@@ -128,8 +132,12 @@ impl LibraryDb {
             let mut stmt =
                 tx.prepare_cached("UPDATE playlists SET tab_order = ?2 WHERE id = ?1")?;
             for (pos, pid) in ordered_ids.iter().enumerate() {
-                if pid.0 > 0 {
-                    stmt.execute(params![pid.0, pos as i64])?;
+                if pid.0 <= 0 {
+                    tracing::warn!("reorder_playlists skipping invalid playlist_id={}", pid.0);
+                    continue;
+                }
+                if stmt.execute(params![pid.0, pos as i64])? == 0 {
+                    tracing::warn!("reorder_playlists matched 0 rows for playlist_id={}", pid.0);
                 }
             }
         }

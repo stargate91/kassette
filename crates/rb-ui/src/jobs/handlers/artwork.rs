@@ -252,12 +252,15 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 }
             }
             app.modals.properties_artwork.invalidate();
+            let total_err = errors.len();
             app.log(format!(
-                "Embedded {slot:?} artwork into {count} file(s) ({} error(s)).",
-                errors.len()
+                "Embedded {slot:?} artwork into {count} file(s) ({total_err} error(s)).",
             ));
             for e in errors.into_iter().take(5) {
                 app.log(format!("  [Artwork] {e}"));
+            }
+            if total_err > 5 {
+                app.log(format!("  [Artwork] ...and {} more error(s) (see log file)", total_err - 5));
             }
         }
         ArtworkJobMsg::PictureSlotRemoved {
@@ -275,12 +278,15 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 }
             }
             app.modals.properties_artwork.invalidate();
+            let total_err = errors.len();
             app.log(format!(
-                "Removed {slot:?} artwork from {removed_count} file(s) ({} error(s)).",
-                errors.len()
+                "Removed {slot:?} artwork from {removed_count} file(s) ({total_err} error(s)).",
             ));
             for e in errors.into_iter().take(5) {
                 app.log(format!("  [Artwork] {e}"));
+            }
+            if total_err > 5 {
+                app.log(format!("  [Artwork] ...and {} more error(s) (see log file)", total_err - 5));
             }
         }
         ArtworkJobMsg::PropertiesArtworkLoaded { gen_id, slots } => {

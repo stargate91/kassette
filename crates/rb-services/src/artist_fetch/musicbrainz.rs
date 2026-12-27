@@ -21,8 +21,10 @@ fn unix_now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn mb_in_cooldown() -> bool {
-    unix_now_secs() < MB_COOLDOWN_UNTIL_UNIX.load(Ordering::Relaxed)
+fn mb_cooldown_remaining_secs() -> u64 {
+    MB_COOLDOWN_UNTIL_UNIX
+        .load(Ordering::Relaxed)
+        .saturating_sub(unix_now_secs())
 }
 
 fn trip_mb_cooldown() {
@@ -31,13 +33,17 @@ fn trip_mb_cooldown() {
 }
 
 fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
-    if mb_in_cooldown() {
-        return Err(format!("{err_prefix}: MusicBrainz cooldown active"));
+    let rem = mb_cooldown_remaining_secs();
+    if rem > 0 {
+        tracing::debug!("MusicBrainz cooldown active ({rem}s remaining); skipping {url}");
+        return Err(format!("{err_prefix}: MusicBrainz cooldown active ({rem}s left)"));
     }
     for attempt in 0..MB_MAX_ATTEMPTS {
         MB_RATE_LIMITER.wait();
-        if mb_in_cooldown() {
-            return Err(format!("{err_prefix}: MusicBrainz cooldown active"));
+        let rem = mb_cooldown_remaining_secs();
+        if rem > 0 {
+            tracing::debug!("MusicBrainz cooldown active ({rem}s remaining); skipping {url}");
+            return Err(format!("{err_prefix}: MusicBrainz cooldown active ({rem}s left)"));
         }
         match agent.get(url).call() {
             Ok(mut resp) => {
@@ -56,11 +62,21 @@ fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<Str
             Err(ureq::Error::StatusCode(code))
                 if matches!(code, 500 | 502 | 504) && attempt + 1 < MB_MAX_ATTEMPTS =>
             {
+                tracing::debug!(
+                    "MusicBrainz transient HTTP {code} (attempt {}/{}), retrying after 800ms: {url}",
+                    attempt + 1,
+                    MB_MAX_ATTEMPTS
+                );
                 std::thread::sleep(Duration::from_millis(800));
             }
-            Err(ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed)
+            Err(err @ (ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed))
                 if attempt + 1 < MB_MAX_ATTEMPTS =>
             {
+                tracing::debug!(
+                    "MusicBrainz transient transport error ({err}, attempt {}/{}), retrying after 800ms",
+                    attempt + 1,
+                    MB_MAX_ATTEMPTS
+                );
                 std::thread::sleep(Duration::from_millis(800));
             }
             Err(err) => return Err(format!("{err_prefix}: {err}")),
@@ -194,6 +210,7 @@ pub(super) fn try_mb_wikidata_artist_photos(artist: &str) -> Result<Vec<Vec<u8>>
     );
     let search_body = fetch_mb_json(&agent, &search_url, "MusicBrainz artist search failed")?;
     let Some(mbid) = extract_mb_artist_id(&search_body, artist) else {
+        tracing::debug!("MusicBrainz search found no exact artist match for '{artist}'");
         return Ok(Vec::new());
     };
     let rels_url = format!(
@@ -202,6 +219,7 @@ pub(super) fn try_mb_wikidata_artist_photos(artist: &str) -> Result<Vec<Vec<u8>>
     );
     let rels_body = fetch_mb_json(&agent, &rels_url, "MusicBrainz artist lookup failed")?;
     let Some(qid) = extract_wikidata_qid_from_mb(&rels_body) else {
+        tracing::debug!("MusicBrainz artist {mbid} ('{artist}') has no Wikidata QID link");
         return Ok(Vec::new());
     };
 
@@ -219,6 +237,7 @@ pub(super) fn try_mb_wikidata_artist_photos(artist: &str) -> Result<Vec<Vec<u8>>
         .map_err(|e| format!("Failed reading Wikidata response: {e}"))?;
     let filenames = extract_p18_filenames_from_wikidata(&wd_body, &qid);
     if filenames.is_empty() {
+        tracing::debug!("Wikidata entity {qid} ('{artist}') has no P18 image claims");
         return Ok(Vec::new());
     }
 

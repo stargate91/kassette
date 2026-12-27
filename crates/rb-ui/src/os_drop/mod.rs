@@ -185,8 +185,21 @@ fn split_paths_and_shortcut_urls(
 }
 
 pub(crate) fn parse_internet_shortcut_file(path: &Path) -> Option<String> {
-    let body = std::fs::read_to_string(path).ok()?;
-    parse_internet_shortcut_str(&body)
+    let body = match std::fs::read_to_string(path) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("Failed to read dropped .url shortcut '{}': {e}", path.display());
+            return None;
+        }
+    };
+    let url = parse_internet_shortcut_str(&body);
+    if url.is_none() {
+        tracing::debug!(
+            "Dropped .url shortcut '{}' did not contain a valid HTTP(S) URL= entry",
+            path.display()
+        );
+    }
+    url
 }
 
 fn parse_internet_shortcut_str(body: &str) -> Option<String> {

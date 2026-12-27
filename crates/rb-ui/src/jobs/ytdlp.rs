@@ -152,12 +152,30 @@ pub(crate) fn spawn_save_youtube_clips(
                     },
                 ) {
                     Ok(saved_path) => {
-                        if let Ok(meta) = std::fs::metadata(&saved_path) {
-                            track.file_size = meta.len();
-                            if let Ok(modified) = meta.modified()
-                                && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
-                            {
-                                track.modified_unix_secs = dur.as_secs() as i64;
+                        match std::fs::metadata(&saved_path) {
+                            Ok(meta) => {
+                                track.file_size = meta.len();
+                                match meta.modified() {
+                                    Ok(modified) => {
+                                        if let Ok(dur) =
+                                            modified.duration_since(std::time::UNIX_EPOCH)
+                                        {
+                                            track.modified_unix_secs = dur.as_secs() as i64;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "Failed reading modified timestamp for saved clip {}: {e}",
+                                            saved_path.display()
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Failed reading file metadata for saved clip {}: {e}",
+                                    saved_path.display()
+                                );
                             }
                         }
                         if track.audio.codec.eq_ignore_ascii_case("YOUTUBE")
@@ -171,15 +189,21 @@ pub(crate) fn spawn_save_youtube_clips(
                         if let Err(e) =
                             db_writer.exec_sync(move |db| db.promote_saved_clip(&trk_clone))
                         {
-                            errors.push(format!(
+                            let msg = format!(
                                 "DB update failed for {}: {e}",
                                 track.path.display()
-                            ));
+                            );
+                            tracing::error!("{msg}");
+                            errors.push(msg);
                             continue;
                         }
                         saved_tracks.push(track);
                     }
-                    Err(e) => errors.push(format!("{title}: {e}")),
+                    Err(e) => {
+                        let msg = format!("{title}: {e}");
+                        tracing::warn!("Failed saving YouTube clip {msg}");
+                        errors.push(msg);
+                    }
                 }
             }
             send_bg(

@@ -215,14 +215,28 @@ impl KassetteApp {
         let neg_now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let neg_artist_art = db
-            .conn
-            .load_negative_lookup_keys("artist_art", 30 * 86_400, neg_now_unix)
-            .unwrap_or_default();
-        let neg_lrclib = db
-            .conn
-            .load_negative_lookup_keys("lrclib", 30 * 86_400, neg_now_unix)
-            .unwrap_or_default();
+        let neg_artist_art = match db.conn.load_negative_lookup_keys(
+            "artist_art",
+            30 * 86_400,
+            neg_now_unix,
+        ) {
+            Ok(set) => set,
+            Err(e) => {
+                warn!("Failed loading negative artist_art cache keys: {e}");
+                Default::default()
+            }
+        };
+        let neg_lrclib = match db.conn.load_negative_lookup_keys(
+            "lrclib",
+            30 * 86_400,
+            neg_now_unix,
+        ) {
+            Ok(set) => set,
+            Err(e) => {
+                warn!("Failed loading negative lrclib cache keys: {e}");
+                Default::default()
+            }
+        };
         let active_playlist_id = p.active_playlist_id;
         let saved_sort_col = p.playlist_sort_col;
         let resume_track_id = p.resume_track_id;

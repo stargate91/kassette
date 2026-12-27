@@ -182,10 +182,24 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
         entries.push(t);
     }
 
+    if entries.is_empty() && !text.trim().is_empty() {
+        warn!("CUE sheet '{}' yielded 0 audio tracks", cue_path.display());
+    }
+
     let mut out = Vec::with_capacity(entries.len());
     for i in 0..entries.len() {
         let entry = &entries[i];
-        let start_ms = entry.index01_ms.unwrap_or(0);
+        let start_ms = match entry.index01_ms {
+            Some(ms) => ms,
+            None => {
+                warn!(
+                    "CUE '{}' track {} missing INDEX 01; defaulting start position to 0 ms",
+                    cue_path.display(),
+                    entry.num
+                );
+                0
+            }
+        };
         let raw_next_ms = entries
             .get(i + 1)
             .filter(|next| next.file == entry.file)

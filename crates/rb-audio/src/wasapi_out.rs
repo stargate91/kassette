@@ -18,8 +18,10 @@ pub struct WasapiExclusiveHandle {
 impl Drop for WasapiExclusiveHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+        if let Some(j) = self.join.take()
+            && let Err(e) = j.join()
+        {
+            error!("WASAPI Exclusive thread panicked during shutdown: {e:?}");
         }
     }
 }
@@ -42,6 +44,16 @@ pub fn start_wasapi_exclusive(
     consumer: rtrb::Consumer<f32>,
     metrics: Arc<SharedPlaybackMetrics>,
 ) -> Result<WasapiExclusiveOutput, Box<(AudioError, rtrb::Consumer<f32>)>> {
+    start_wasapi_exclusive_notified(device_name, preferred_rate, consumer, metrics, None)
+}
+
+pub(crate) fn start_wasapi_exclusive_notified(
+    device_name: Option<&str>,
+    preferred_rate: Option<u32>,
+    consumer: rtrb::Consumer<f32>,
+    metrics: Arc<SharedPlaybackMetrics>,
+    err_notify: Option<(crossbeam_channel::Sender<(u64, String)>, u64)>,
+) -> Result<WasapiExclusiveOutput, Box<(AudioError, rtrb::Consumer<f32>)>> {
     let target_name = device_name.map(str::to_string);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
@@ -59,6 +71,7 @@ pub fn start_wasapi_exclusive(
                 metrics,
                 stop_flag,
                 init_tx,
+                err_notify,
             );
         }) {
         Ok(j) => j,
@@ -88,7 +101,9 @@ pub fn start_wasapi_exclusive(
             label,
         }),
         Ok(Err(err)) => {
-            let _ = join.join();
+            if let Err(je) = join.join() {
+                error!("WASAPI Exclusive thread panicked after init error: {je:?}");
+            }
             let returned = consumer_slot
                 .lock()
                 .ok()
@@ -98,7 +113,9 @@ pub fn start_wasapi_exclusive(
         }
         Err(_) => {
             error!("WASAPI Exclusive init thread aborted unexpectedly");
-            let _ = join.join();
+            if let Err(je) = join.join() {
+                error!("WASAPI Exclusive thread panicked during init: {je:?}");
+            }
             let returned = consumer_slot
                 .lock()
                 .ok()
@@ -160,6 +177,7 @@ fn run_wasapi_thread(
     metrics: Arc<SharedPlaybackMetrics>,
     stop_flag: Arc<AtomicBool>,
     init_tx: crossbeam_channel::Sender<WasapiInitResult>,
+    err_notify: Option<(crossbeam_channel::Sender<(u64, String)>, u64)>,
 ) {
     let hr = initialize_mta();
     if hr.is_err() {
@@ -220,16 +238,36 @@ fn run_wasapi_thread(
 
     let mut chosen: Option<(WaveFormat, SampleType, u16)> = None;
     for cand in &candidates {
-        if let Ok(supported) = audio_client.is_supported_exclusive_with_quirks(cand)
-            && let Ok(st) = supported.get_subformat()
-        {
-            let bps = supported.get_bitspersample();
-            if matches!(
-                (st, bps),
-                (SampleType::Float, 32) | (SampleType::Int, 32) | (SampleType::Int, 16)
-            ) {
-                chosen = Some((supported, st, bps));
-                break;
+        match audio_client.is_supported_exclusive_with_quirks(cand) {
+            Ok(supported) => match supported.get_subformat() {
+                Ok(st) => {
+                    let bps = supported.get_bitspersample();
+                    if matches!(
+                        (st, bps),
+                        (SampleType::Float, 32) | (SampleType::Int, 32) | (SampleType::Int, 16)
+                    ) {
+                        chosen = Some((supported, st, bps));
+                        break;
+                    }
+                    debug!(
+                        "WASAPI Exclusive rejected unsupported subformat {} Hz {bps}-bit {st:?}",
+                        supported.get_samplespersec()
+                    );
+                }
+                Err(e) => {
+                    debug!(
+                        "WASAPI Exclusive get_subformat failed for {} Hz {}-bit: {e}",
+                        supported.get_samplespersec(),
+                        supported.get_bitspersample()
+                    );
+                }
+            },
+            Err(e) => {
+                debug!(
+                    "WASAPI Exclusive candidate rejected ({} Hz {}-bit): {e}",
+                    cand.get_samplespersec(),
+                    cand.get_bitspersample()
+                );
             }
         }
     }
@@ -241,6 +279,14 @@ fn run_wasapi_thread(
     };
 
     let out_rate = format.get_samplespersec();
+    if let Some(pref) = preferred_rate
+        && pref >= 8_000
+        && out_rate != pref
+    {
+        warn!(
+            "WASAPI Exclusive falling back from preferred {pref} Hz to {out_rate} Hz ({bits_per_sample}-bit {sample_type:?})"
+        );
+    }
     let out_channels = format.get_nchannels() as usize;
     let blockalign = format.get_blockalign() as usize;
 
@@ -361,9 +407,15 @@ fn run_wasapi_thread(
     let mut ditherer = crate::dither::Pcm16Ditherer::new();
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
     let mut byte_buf = vec![0_u8; buffer_frames * blockalign];
+    let mut logged_wait_err = false;
 
     while !stop_flag.load(Ordering::Relaxed) {
-        if h_event.wait_for_event(250).is_err() {
+        if let Err(e) = h_event.wait_for_event(250) {
+            let msg = e.to_string();
+            if !msg.to_ascii_lowercase().contains("timeout") && !logged_wait_err {
+                warn!("WASAPI Exclusive event wait error: {msg}");
+                logged_wait_err = true;
+            }
             if !metrics.paused_gate.load(Ordering::Relaxed) {
                 metrics.record_wasapi_timeout();
             }
@@ -399,6 +451,12 @@ fn run_wasapi_thread(
         let write_t0 = Instant::now();
         if let Err(e) = render_client.write_to_device(&byte_buf, None) {
             warn!("WASAPI exclusive write error: {e}");
+            if !stop_flag.load(Ordering::Relaxed)
+                && let Some((ref tx, gen_id)) = err_notify
+                && let Err(send_err) = tx.send((gen_id, format!("WASAPI exclusive write failed: {e}")))
+            {
+                debug!("Failed to notify output manager of WASAPI failure: {send_err}");
+            }
             break;
         }
         metrics.record_wasapi_write(write_t0.elapsed().as_micros() as u64);

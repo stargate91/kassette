@@ -52,19 +52,25 @@ impl<'a> Parser<'a> {
                     return Ok(nodes);
                 }
                 b'\'' => {
+                    let quote_start = self.pos;
                     self.pos += 1;
                     if self.peek() == Some(b'\'') {
                         // '' escapes a literal single quote
                         self.pos += 1;
                         lit.push('\'');
                     } else {
+                        let mut closed = false;
                         while let Some(c) = self.peek_char() {
                             if c == '\'' {
                                 self.pos += 1;
+                                closed = true;
                                 break;
                             }
                             lit.push(c);
                             self.pos += c.len_utf8();
+                        }
+                        if !closed {
+                            return Err(TitleFmtError::UnterminatedQuote(quote_start));
                         }
                     }
                 }
@@ -132,7 +138,14 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                     } else {
                         loop {
-                            let arg = self.parse_sequence(StopAt::FuncArg)?;
+                            let arg = self.parse_sequence(StopAt::FuncArg).map_err(|e| match e {
+                                TitleFmtError::UnterminatedFunction(ref inner, _)
+                                    if inner.is_empty() =>
+                                {
+                                    TitleFmtError::UnterminatedFunction(name.clone(), start)
+                                }
+                                other => other,
+                            })?;
                             args.push(arg);
                             match self.peek() {
                                 Some(b',') => {

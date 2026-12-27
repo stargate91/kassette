@@ -64,11 +64,27 @@ pub(crate) fn discover_scan_inputs(
     for cue_path in &cue_files {
         match cue::parse_cue_file(cue_path) {
             Ok(cue_tracks) => {
+                if cue_tracks.is_empty() {
+                    warn!("CUE sheet '{}' yielded 0 audio tracks", cue_path.display());
+                    cue_errors += 1;
+                    continue;
+                }
+                let mut had_missing = false;
                 for ct in cue_tracks {
                     if ct.path.is_file() {
                         cue_backed_paths.insert(ct.path.clone());
                         all_cue_tracks.push(ct);
+                    } else {
+                        warn!(
+                            "CUE sheet '{}' references missing audio file '{}'",
+                            cue_path.display(),
+                            ct.path.display()
+                        );
+                        had_missing = true;
                     }
+                }
+                if had_missing {
+                    cue_errors += 1;
                 }
             }
             Err(e) => {

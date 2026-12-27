@@ -58,28 +58,31 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                             } else {
                                 None
                             };
-                            if !tracks.is_empty()
-                                && let Some(writer) = app.db.clone_writer()
-                            {
-                                let in_library = true;
-                                app.active_bg_jobs += 1;
-                                app.log(format!(
-                                    "Downloading {} YouTube clip(s) to {}...",
-                                    tracks.len(),
-                                    dest_dir.display()
-                                ));
-                                crate::jobs::spawn_save_youtube_clips(
-                                    app.ytdlp.clone(),
-                                    app.mpv.is_available(),
-                                    writer,
-                                    tracks,
-                                    dest_dir,
-                                    in_library,
-                                    play_req,
-                                    std::sync::Arc::clone(&app.shutdown_flag),
-                                    std::sync::Arc::clone(&app.job_progress),
-                                    app.bg_tx.clone(),
-                                );
+                            if !tracks.is_empty() {
+                                if let Some(writer) = app.db.clone_writer() {
+                                    let in_library = true;
+                                    app.active_bg_jobs += 1;
+                                    app.log(format!(
+                                        "Downloading {} YouTube clip(s) to {}...",
+                                        tracks.len(),
+                                        dest_dir.display()
+                                    ));
+                                    crate::jobs::spawn_save_youtube_clips(
+                                        app.ytdlp.clone(),
+                                        app.mpv.is_available(),
+                                        writer,
+                                        tracks,
+                                        dest_dir,
+                                        in_library,
+                                        play_req,
+                                        std::sync::Arc::clone(&app.shutdown_flag),
+                                        std::sync::Arc::clone(&app.job_progress),
+                                        app.bg_tx.clone(),
+                                    );
+                                } else {
+                                    warn!("Skipping YouTube clip download: DB writer unavailable");
+                                    app.log("Download skipped: DB writer unavailable.");
+                                }
                             }
                         } else {
                             app.log("Download skipped: no Download Folder configured.");
@@ -157,16 +160,20 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                 app.refresh_autoplaylists();
                 app.rebuild_visible_rows();
             }
+            let total_err = errors.len();
             app.log(format!(
                 "Saved {saved_n} YouTube clip(s) to disk{}.",
-                if errors.is_empty() {
+                if total_err == 0 {
                     String::new()
                 } else {
-                    format!(" ({} error(s))", errors.len())
+                    format!(" ({total_err} error(s))")
                 }
             ));
             for e in errors.into_iter().take(5) {
                 app.log(format!("  [Save Clip] {e}"));
+            }
+            if total_err > 5 {
+                app.log(format!("  [Save Clip] ...and {} more error(s) (see log file)", total_err - 5));
             }
             if let Some(play_req) = play_track_id
                 && app.yt_session.take_pending_download_if(play_req)

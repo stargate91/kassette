@@ -7,7 +7,7 @@ use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
-use tracing::{debug, error, warn};
+use tracing::{error, warn};
 
 impl KassetteApp {
     pub(crate) fn merge_loaded_tracks(&mut self, tracks: Vec<Track>) {
@@ -39,7 +39,14 @@ impl KassetteApp {
         let watcher = if self.catalog.roots.is_empty() {
             None
         } else {
-            LibraryWatcher::watch(&self.catalog.roots).ok()
+            match LibraryWatcher::watch(&self.catalog.roots) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    warn!("Failed to restart library watcher after root removal: {e}");
+                    self.log(format!("Filesystem watcher unavailable: {e}"));
+                    None
+                }
+            }
         };
         self.watcher_state
             .set_watcher(watcher, self.catalog.roots.clone());
@@ -106,23 +113,28 @@ impl KassetteApp {
             return;
         }
         if self.scanning {
-            debug!(
-                "Deferring/dropping watcher sync batch while library scan is in progress"
+            warn!(
+                "Dropping watcher sync batch ({} upsert, {} removed, {} reconcile dirs) while scan is already active",
+                batch.upsert_paths.len(),
+                batch.removed_paths.len(),
+                batch.reconcile_dirs.len()
             );
             return;
         }
-        if let Some(writer) = self.db.clone_writer() {
-            self.scanning = true;
-            spawn_incremental_library_scan(
-                self.db.path.clone(),
-                writer,
-                batch.upsert_paths,
-                batch.removed_paths,
-                batch.reconcile_dirs,
-                std::sync::Arc::clone(&self.job_progress),
-                self.bg_tx.clone(),
-            );
-        }
+        let Some(writer) = self.db.clone_writer() else {
+            warn!("Dropping watcher sync batch: DB writer unavailable");
+            return;
+        };
+        self.scanning = true;
+        spawn_incremental_library_scan(
+            self.db.path.clone(),
+            writer,
+            batch.upsert_paths,
+            batch.removed_paths,
+            batch.reconcile_dirs,
+            std::sync::Arc::clone(&self.job_progress),
+            self.bg_tx.clone(),
+        );
     }
 
     #[cfg(test)]

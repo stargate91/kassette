@@ -169,19 +169,25 @@ impl LibraryDb {
         track_id: TrackId,
         played_at_unix: i64,
     ) -> Result<(), LibraryError> {
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE tracks SET play_count = play_count + 1, last_played_unix = ?2 WHERE id = ?1",
             params![track_id.0, played_at_unix],
         )?;
+        if changed == 0 {
+            tracing::warn!("increment_play_count_at matched 0 rows for track_id={}", track_id.0);
+        }
         Ok(())
     }
 
     pub fn set_track_rating(&self, track_id: TrackId, rating: Option<u8>) -> Result<(), LibraryError> {
         let now = now_unix_secs();
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE tracks SET rating = ?2, rating_updated_unix = ?3 WHERE id = ?1",
             params![track_id.0, rating.map(|r| r as i64), now],
         )?;
+        if changed == 0 {
+            tracing::warn!("set_track_rating matched 0 rows for track_id={}", track_id.0);
+        }
         Ok(())
     }
 
@@ -238,12 +244,21 @@ impl LibraryDb {
             )?;
             let val = rating.map(|r| r as i64);
             let tag_str = rating.map(|r| r.to_string());
+            let mut missing = 0_usize;
             for &tid in ids {
-                stmt.execute(params![tid.0, val, now])?;
+                if stmt.execute(params![tid.0, val, now])? == 0 {
+                    missing += 1;
+                }
                 del_tag.execute(params![tid.0])?;
                 if let Some(ref s) = tag_str {
                     ins_tag.execute(params![tid.0, s])?;
                 }
+            }
+            if missing > 0 {
+                tracing::warn!(
+                    "set_tracks_rating_batch could not find {missing}/{} track row(s)",
+                    ids.len()
+                );
             }
         }
         tx.commit()?;
@@ -290,19 +305,29 @@ impl LibraryDb {
         fingerprint: Option<&str>,
     ) -> Result<(), LibraryError> {
         let cleaned = fingerprint.map(str::trim).filter(|s| !s.is_empty());
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE tracks SET fingerprint = ?2 WHERE id = ?1",
             params![track_id.0, cleaned],
         )?;
+        if changed == 0 {
+            tracing::warn!("save_track_fingerprint matched 0 rows for track_id={}", track_id.0);
+        }
         Ok(())
     }
 
     pub fn update_track_path(&self, track_id: TrackId, new_path: &Path) -> Result<(), LibraryError> {
         let stored = encode_db_path(self.portable_root.as_deref(), new_path);
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE tracks SET path = ?1 WHERE id = ?2",
             params![stored, track_id.0],
         )?;
+        if changed == 0 {
+            tracing::warn!(
+                "update_track_path matched 0 rows for track_id={} (new_path={})",
+                track_id.0,
+                new_path.display()
+            );
+        }
         Ok(())
     }
 
@@ -310,7 +335,7 @@ impl LibraryDb {
     /// user tags, rating, play_count, and playlists.
     pub fn promote_saved_clip(&self, track: &Track) -> Result<(), LibraryError> {
         let stored = encode_db_path(self.portable_root.as_deref(), &track.path);
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE tracks SET
                 path = ?2,
                 file_size = ?3,
@@ -329,6 +354,13 @@ impl LibraryDb {
                 i32::from(track.in_library),
             ],
         )?;
+        if changed == 0 {
+            tracing::warn!(
+                "promote_saved_clip matched 0 rows for track_id={} ({})",
+                track.id.0,
+                track.path.display()
+            );
+        }
         Ok(())
     }
 
@@ -360,6 +392,9 @@ impl LibraryDb {
             }
         }
         tx.commit()?;
+        if !to_demote.is_empty() {
+            tracing::info!("Demoted {} track(s) outside configured library roots", to_demote.len());
+        }
         Ok(to_demote.len())
     }
 

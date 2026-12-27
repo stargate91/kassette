@@ -1,112 +1,15 @@
-pub use crate::md5::md5_hex;
+use super::config::LastfmCredentials;
 use crate::http::build_http_agent_raw;
-use crate::scrobble::{ScrobblePayload, glob_match};
+use crate::md5::md5_hex;
+use crate::scrobble::ScrobblePayload;
 use rb_library::PendingScrobble;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 const LASTFM_ENDPOINT: &str = "https://ws.audioscrobbler.com/2.0/";
-const LASTFM_USER_AGENT: &str = "Kassette/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
-
-const COMPILE_TIME_API_KEY: Option<&str> = option_env!("KASSETTE_LASTFM_API_KEY");
-const COMPILE_TIME_API_SECRET: Option<&str> = option_env!("KASSETTE_LASTFM_API_SECRET");
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct LastfmConfig {
-    pub enabled: bool,
-    pub send_now_playing: bool,
-    pub scrobble_radio: bool,
-    pub threshold_pct: u8,
-    pub ignored_path_patterns: String,
-    pub username: Option<String>,
-    pub session_key: Option<String>,
-    pub custom_api_key: String,
-    pub custom_api_secret: String,
-}
-
-impl Default for LastfmConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            send_now_playing: true,
-            scrobble_radio: true,
-            threshold_pct: 50,
-            ignored_path_patterns: String::new(),
-            username: None,
-            session_key: None,
-            custom_api_key: String::new(),
-            custom_api_secret: String::new(),
-        }
-    }
-}
-
-impl LastfmConfig {
-    pub fn has_compile_time_keys() -> bool {
-        COMPILE_TIME_API_KEY.is_some_and(|s| !s.trim().is_empty())
-            && COMPILE_TIME_API_SECRET.is_some_and(|s| !s.trim().is_empty())
-    }
-
-    pub fn resolve_api_pair(&self) -> Option<(String, String)> {
-        let k = self.custom_api_key.trim();
-        let s = self.custom_api_secret.trim();
-        if !k.is_empty() && !s.is_empty() {
-            return Some((k.to_string(), s.to_string()));
-        }
-        let ck = COMPILE_TIME_API_KEY?.trim();
-        let cs = COMPILE_TIME_API_SECRET?.trim();
-        if !ck.is_empty() && !cs.is_empty() {
-            Some((ck.to_string(), cs.to_string()))
-        } else {
-            None
-        }
-    }
-
-    pub fn resolve_session(&self) -> Option<LastfmCredentials> {
-        let (api_key, api_secret) = self.resolve_api_pair()?;
-        let session_key = self
-            .session_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?
-            .to_string();
-        Some(LastfmCredentials {
-            api_key,
-            api_secret,
-            session_key,
-        })
-    }
-
-    pub fn is_connected(&self) -> bool {
-        self.resolve_session().is_some()
-    }
-
-    pub fn is_path_ignored(&self, path: &std::path::Path) -> bool {
-        if self.ignored_path_patterns.trim().is_empty() {
-            return false;
-        }
-        let norm_path = path.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
-        self.ignored_path_patterns
-            .split([',', ';', '\n'])
-            .map(|p| p.trim().to_ascii_lowercase().replace('\\', "/"))
-            .filter(|p| !p.is_empty())
-            .any(|pat| {
-                if pat.contains('*') || pat.contains('?') {
-                    glob_match(&pat, &norm_path)
-                } else {
-                    norm_path.contains(&pat)
-                }
-            })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastfmCredentials {
-    pub api_key: String,
-    pub api_secret: String,
-    pub session_key: String,
-}
+const LASTFM_USER_AGENT: &str =
+    "Kassette/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LastfmError {
@@ -205,9 +108,13 @@ fn map_http_status_error(code: u16, detail: Option<&str>) -> Result<String, Last
         .map(|d| format!(": {}", d.chars().take(160).collect::<String>()))
         .unwrap_or_default();
     if code == 403 || code == 401 {
-        Err(LastfmError::AuthInvalid(format!("Last.fm auth HTTP {code}{suffix}")))
+        Err(LastfmError::AuthInvalid(format!(
+            "Last.fm auth HTTP {code}{suffix}"
+        )))
     } else if code >= 500 || code == 429 {
-        Err(LastfmError::Transient(format!("Last.fm temporary HTTP {code}{suffix}")))
+        Err(LastfmError::Transient(format!(
+            "Last.fm temporary HTTP {code}{suffix}"
+        )))
     } else {
         Err(LastfmError::Rejected(format!("Last.fm HTTP {code}{suffix}")))
     }
@@ -223,7 +130,10 @@ fn check_lastfm_api_error(body: &str) -> Result<(), (u32, String)> {
     if let Ok(err) = serde_json::from_str::<LastfmErrPayload>(body)
         && let Some(code) = err.error
     {
-        return Err((code, err.message.unwrap_or_else(|| format!("Last.fm error {code}"))));
+        return Err((
+            code,
+            err.message.unwrap_or_else(|| format!("Last.fm error {code}")),
+        ));
     }
     Ok(())
 }
@@ -348,10 +258,7 @@ pub fn scrobble_batch(
     for (idx, item) in slice.iter().enumerate() {
         params.insert(format!("artist[{idx}]"), item.artist.clone());
         params.insert(format!("track[{idx}]"), item.track.clone());
-        params.insert(
-            format!("timestamp[{idx}]"),
-            item.timestamp_unix.to_string(),
-        );
+        params.insert(format!("timestamp[{idx}]"), item.timestamp_unix.to_string());
         if let Some(ref album) = item.album {
             params.insert(format!("album[{idx}]"), album.clone());
         }

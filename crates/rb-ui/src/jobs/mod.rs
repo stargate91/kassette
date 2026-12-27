@@ -1,10 +1,12 @@
 mod album_art;
 mod artist_art;
+mod artist_fetch;
 mod audio;
 mod backdrop;
 mod db_writer;
 mod handlers;
 mod library;
+mod lifo_pool;
 mod lyrics;
 mod messages;
 mod presence;
@@ -20,6 +22,8 @@ mod ytdlp;
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
 pub(crate) use artist_art::{
     ArtistImageRequest, ArtistImageSender, spawn_artist_image_workers,
+};
+pub(crate) use artist_fetch::{
     spawn_batch_fetch_artist_art, spawn_fetch_artist_art, spawn_save_artist_images,
     spawn_scan_artist_art_folder,
 };

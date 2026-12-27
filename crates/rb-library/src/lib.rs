@@ -7,6 +7,7 @@ pub mod m3u;
 pub mod metadata;
 pub mod scanner;
 mod scanner_probe;
+pub mod video_poster;
 pub mod watcher;
 
 pub use db::{

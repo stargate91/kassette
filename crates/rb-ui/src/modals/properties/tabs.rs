@@ -1,7 +1,7 @@
 use super::PropertiesSummaryCache;
-use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button};
+use crate::library_catalog::LibraryCatalog;
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
@@ -478,7 +478,7 @@ pub(super) fn draw_details_tab(
 
 pub(super) fn draw_replaygain_tab(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    catalog: &LibraryCatalog,
     target_ids: &[TrackId],
     any_stream: bool,
     tokens: &ThemeTokens,
@@ -497,7 +497,7 @@ pub(super) fn draw_replaygain_tab(
     let rg_row = |extract: fn(&Track) -> Option<String>| -> (String, bool) {
         let mut first: Option<Option<String>> = None;
         for &tid in target_ids {
-            let Some(trk) = app.get_track(tid) else {
+            let Some(trk) = catalog.get(tid) else {
                 continue;
             };
             let v = extract(trk);
@@ -550,7 +550,7 @@ pub(super) fn draw_replaygain_tab(
                     if ui.button(t("modals.properties.scan_rg")).clicked() {
                         let tracks: Vec<Track> = target_ids
                             .iter()
-                            .filter_map(|&tid| app.get_track(tid).cloned())
+                            .filter_map(|&tid| catalog.get(tid).cloned())
                             .collect();
                         if tracks.len() >= 2 {
                             action.tools.scan_album_rg_tracks = Some(tracks);

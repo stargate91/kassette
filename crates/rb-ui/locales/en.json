@@ -183,9 +183,7 @@
     "album_tooltip": "{artist} - {album}\n{count} tracks · {duration} · {codec}",
     "artist_tooltip": "{artist}\n{albums} albums · {tracks} tracks · {duration} · {plays} plays",
     "scan_rg_album": "Scan ReplayGain (as Album)",
-    "set_artist_image": "Set Artist Image",
-    "fetching_artist_photo": "Fetching Artist Photo...",
-    "fetch_artist_photo": "Fetch Artist Photo Online"
+    "set_artist_image": "Set Artist Image"
   },
   "ctx_menu": {
     "play": "Play",
@@ -245,9 +243,6 @@
     "artist_badge": "ARTIST",
     "set_image": "Set Image",
     "set_image_tip": "Pick or drop an image file onto this banner",
-    "fetching": "Fetching...",
-    "fetch_photo": "Fetch Photo",
-    "fetch_photo_tip": "Fetch artist portrait online and save locally",
     "artist_stats": "{albums} · {tracks} tracks · {duration} · {plays}"
   },
   "artwork": {
@@ -289,9 +284,6 @@
   },
   "lyrics": {
     "title": "Lyrics",
-    "fetching": "Fetching...",
-    "fetch_lyrics": "Fetch Lyrics",
-    "fetch_tip": "Fetch synced (.lrc) or plain lyrics from LRCLIB.net",
     "synced": "Synced",
     "no_track_selected": "No track selected.",
     "fetching_status": "Fetching lyrics from LRCLIB...",
@@ -678,8 +670,7 @@
       "fetching_batch": "Fetching photos: {done} / {total} ({saved} saved)...",
       "fetch_missing_now": "Fetch Missing Photos Now",
       "fetch_missing_tip": "Look up and save missing artist photos in background",
-      "auto_fetch_playing": "Auto-fetch missing artist photos when playing tracks",
-      "auto_fetch_scan": "Auto-fetch missing artist photos after library scan",
+      "auto_fetch_artist_art": "Automatically fetch missing artist photos online",
       "drop_tip": "Tip: You can also drop JPG/PNG/WebP images directly onto any Artist card or Artist banner."
     },
     "shortcuts": {
@@ -766,6 +757,11 @@
       "discord_client_id": "App Client ID:",
       "discord_youtube": "Show YouTube clips & attach video thumbnail",
       "discord_timestamps": "Show elapsed / remaining playback timestamps"
+    },
+    "services": {
+      "lyrics_heading": "Lyrics (LRCLIB)",
+      "lyrics_desc": "Automatically look up synchronized or plain lyrics online when no local .lrc file, embedded tag, or cached lyrics exist.",
+      "auto_fetch_lyrics": "Automatically fetch missing lyrics from LRCLIB"
     }
   },
   "shortcuts": {

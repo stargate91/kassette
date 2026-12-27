@@ -5,8 +5,9 @@ use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
 use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Vec2};
-use rb_core::TrackId;
+use rb_core::{Track, TrackId};
 use rb_services::lyrics::LyricLine;
+use std::collections::HashSet;
 
 #[derive(Clone)]
 pub(crate) enum LyricsFetchStatus {
@@ -20,13 +21,19 @@ pub(crate) struct LyricsState {
     pub(crate) lines: Vec<LyricLine>,
     pub(crate) is_synced: bool,
     pub(crate) follow_selection: bool,
+    pub(crate) local_checked_tid: Option<TrackId>,
     pub(crate) loading: Option<TrackId>,
     pub(crate) fetching: Option<TrackId>,
     pub(crate) fetch_status: Option<(TrackId, LyricsFetchStatus)>,
     pub(crate) last_scrolled: Option<usize>,
+    pub(crate) auto_attempted: HashSet<String>,
 }
 
 impl LyricsState {
+    pub(crate) fn seed_auto_attempted(&mut self, keys: HashSet<String>) {
+        self.auto_attempted.extend(keys);
+    }
+
     pub(crate) fn on_local_loaded(
         &mut self,
         track_id: TrackId,
@@ -37,6 +44,7 @@ impl LyricsState {
             self.loading = None;
         }
         if self.track_id == Some(track_id) {
+            self.local_checked_tid = Some(track_id);
             self.lines = lines;
             self.is_synced = is_synced;
             self.last_scrolled = None;
@@ -74,11 +82,45 @@ impl LyricsState {
     }
 }
 
+pub(crate) fn resolve_lyrics_metadata(track: &Track) -> (String, String, String) {
+    let artist_val = rb_titlefmt::resolve_field("artist", track);
+    let title_val = rb_titlefmt::resolve_field("title", track);
+    let album_val = rb_titlefmt::resolve_field("album", track);
+
+    let artist = if artist_val.present {
+        artist_val.text.trim().to_string()
+    } else {
+        String::new()
+    };
+    let title = if title_val.present || !track.is_stream() {
+        title_val.text.trim().to_string()
+    } else {
+        String::new()
+    };
+    let album = if album_val.present {
+        album_val.text.trim().to_string()
+    } else {
+        String::new()
+    };
+    (artist, title, album)
+}
+
+pub(crate) fn lyrics_lookup_key(track: &Track) -> Option<String> {
+    let (artist, title, _) = resolve_lyrics_metadata(track);
+    let t = title.to_lowercase();
+    let a = artist.to_lowercase();
+    if t.is_empty() || (track.is_stream() && a.is_empty()) {
+        return None;
+    }
+    Some(format!("{a}|{t}"))
+}
+
 pub(crate) fn ensure_lyrics_loaded(app: &mut KassetteApp, tid: TrackId) {
     if app.lyrics.track_id == Some(tid) {
         return;
     }
     app.lyrics.track_id = Some(tid);
+    app.lyrics.local_checked_tid = None;
     app.lyrics.lines.clear();
     app.lyrics.is_synced = false;
     app.lyrics.last_scrolled = None;
@@ -95,24 +137,42 @@ pub(crate) fn ensure_lyrics_loaded(app: &mut KassetteApp, tid: TrackId) {
         crate::jobs::spawn_load_local_lyrics(app.db.path.clone(), t, app.bg_tx.clone());
     } else {
         app.lyrics.loading = None;
+        app.lyrics.local_checked_tid = Some(tid);
     }
 }
 
-pub(crate) fn start_lyrics_fetch(app: &mut KassetteApp, tid: TrackId) {
-    if app.lyrics.fetching == Some(tid) {
+pub(crate) fn maybe_auto_fetch_lyrics(app: &mut KassetteApp, tid: TrackId) {
+    if !app.appearance.theme.auto_fetch_lyrics
+        || app.lyrics.track_id != Some(tid)
+        || app.lyrics.local_checked_tid != Some(tid)
+        || !app.lyrics.lines.is_empty()
+        || app.lyrics.loading.is_some()
+        || app.lyrics.fetching.is_some()
+        || app
+            .lyrics
+            .fetch_status
+            .as_ref()
+            .is_some_and(|(id, _)| *id == tid)
+    {
         return;
     }
-    if let Some(t) = app.get_track(tid).cloned()
-        && let Some(writer) = app.db.clone_writer()
-    {
-        app.lyrics.fetching = Some(tid);
-        app.lyrics.fetch_status = None;
-        app.active_bg_jobs += 1;
-        let artist = rb_titlefmt::resolve_field("artist", &t).text;
-        let title = rb_titlefmt::resolve_field("title", &t).text;
-        app.log(format!("Looking up lyrics on LRCLIB for {artist} - {title}..."));
-        crate::jobs::spawn_lyrics_fetch(writer, tid, t, app.bg_tx.clone());
+    let Some(t) = app.get_track(tid).cloned() else {
+        return;
+    };
+    let Some(key) = lyrics_lookup_key(&t) else {
+        return;
+    };
+    if app.lyrics.auto_attempted.contains(&key) {
+        return;
     }
+    let Some(writer) = app.db.clone_writer() else {
+        return;
+    };
+    app.lyrics.auto_attempted.insert(key);
+    app.lyrics.fetching = Some(tid);
+    app.lyrics.fetch_status = None;
+    app.active_bg_jobs += 1;
+    crate::jobs::spawn_lyrics_fetch(writer, tid, t, app.bg_tx.clone());
 }
 
 pub(crate) fn show_lyrics_pane(
@@ -132,7 +192,7 @@ pub(crate) fn show_lyrics_pane(
     };
 
     let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Lyrics);
-    pane_header_bar(ui, action, tokens, close_kind, |ui, action| {
+    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
         ui.strong(t("lyrics.title"));
         let follow_lbl = if app.lyrics.follow_selection {
             t("artwork.follow_selection")
@@ -141,22 +201,6 @@ pub(crate) fn show_lyrics_pane(
         };
         if pane_pill_button(ui, follow_lbl, app.lyrics.follow_selection, tokens).clicked() {
             app.lyrics.follow_selection = !app.lyrics.follow_selection;
-        }
-        if let Some(tid) = target_tid {
-            let fetching = app.lyrics.fetching == Some(tid);
-            let btn_lbl = if fetching {
-                t("lyrics.fetching")
-            } else {
-                t("lyrics.fetch_lyrics")
-            };
-            if ui
-                .add_enabled_ui(!fetching, |ui| pane_pill_button(ui, btn_lbl, fetching, tokens))
-                .inner
-                .on_hover_text(t("lyrics.fetch_tip"))
-                .clicked()
-            {
-                action.tools.fetch_lyrics = Some(tid);
-            }
         }
         if app.lyrics.is_synced {
             ui.label(RichText::new(t("lyrics.synced")).small().color(tokens.accent));
@@ -170,9 +214,8 @@ pub(crate) fn show_lyrics_pane(
         return;
     };
 
-    if app.lyrics.track_id != Some(tid) {
-        ensure_lyrics_loaded(app, tid);
-    }
+    ensure_lyrics_loaded(app, tid);
+    maybe_auto_fetch_lyrics(app, tid);
 
     if app.lyrics.lines.is_empty() {
         let status_msg = app
@@ -273,5 +316,44 @@ pub(crate) fn show_lyrics_pane(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn lyrics_lookup_key_normalizes_and_skips_empty_or_artistless_streams() {
+        let mut local = Track::new_stream(PathBuf::from("https://example.com/live"), Some("Stream"));
+        assert_eq!(lyrics_lookup_key(&local), None);
+
+        local.tags.set_single("ARTIST", "  Daft Punk ");
+        local.tags.set_single("TITLE", " Veridis Quo ");
+        assert_eq!(
+            lyrics_lookup_key(&local).as_deref(),
+            Some("daft punk|veridis quo")
+        );
+
+        let mut file_track = Track::new_stream(PathBuf::from("song.flac"), None);
+        file_track.path = PathBuf::from("song.flac");
+        file_track.tags.set_single("TITLE", "Untitled");
+        assert_eq!(lyrics_lookup_key(&file_track).as_deref(), Some("|untitled"));
+    }
+
+    #[test]
+    fn lyrics_state_tracks_local_checked_and_negative_cache() {
+        let mut st = LyricsState::default();
+        st.track_id = Some(TrackId(42));
+        st.loading = Some(TrackId(42));
+        st.on_local_loaded(TrackId(42), Vec::new(), false);
+        assert_eq!(st.loading, None);
+        assert_eq!(st.local_checked_tid, Some(TrackId(42)));
+
+        let mut seeded = HashSet::new();
+        seeded.insert("daft punk|veridis quo".to_string());
+        st.seed_auto_attempted(seeded);
+        assert!(st.auto_attempted.contains("daft punk|veridis quo"));
+    }
 }
 

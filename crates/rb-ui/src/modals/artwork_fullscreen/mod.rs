@@ -412,10 +412,20 @@ pub(crate) fn show_artwork_fullscreen(
             app.artwork_fullscreen.lyrics_last_scrolled = None;
         }
         crate::panes::lyrics::ensure_lyrics_loaded(app, tid);
+        crate::panes::lyrics::maybe_auto_fetch_lyrics(app, tid);
     }
 
     let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
     let is_video_active = is_showing_playing && app.mpv.has_video();
+    if !is_video_active
+        && app.artwork_fullscreen.layout_mode == TheaterLayoutMode::Cinema
+        && app.appearance.theme.auto_fetch_artist_art
+        && let Some(ref track) = target_track
+        && !app.artist_art.resolve_any_for_track(track)
+        && let Some(artist) = rb_library::artist_art::primary_artist_for_art(track)
+    {
+        app.trigger_fetch_artist_art(artist, true);
+    }
     if is_video_active
         && !app.artwork_fullscreen.os_fullscreen
         && !app.artwork_fullscreen.os_fullscreen_user_toggled
@@ -548,7 +558,6 @@ pub(crate) fn show_artwork_fullscreen(
 
     let mut request_close = false;
     let mut seek_from_lyrics: Option<u64> = None;
-    let mut fetch_lyrics_tid: Option<TrackId> = None;
     let mut advance_slide = false;
 
     let is_playing = app.active_playback_state() == PlaybackState::Playing;
@@ -722,7 +731,6 @@ pub(crate) fn show_artwork_fullscreen(
                             STAGE_BOTTOM_RESERVE,
                         );
                         seek_from_lyrics = out.seek_ms;
-                        fetch_lyrics_tid = out.fetch_tid;
                         out.double_clicked
                     }
                 };
@@ -780,9 +788,6 @@ pub(crate) fn show_artwork_fullscreen(
     }
     if let Some(ms) = seek_from_lyrics {
         app.seek_to_ms(ms);
-    }
-    if let Some(tid) = fetch_lyrics_tid {
-        crate::panes::lyrics::start_lyrics_fetch(app, tid);
     }
     if request_close {
         app.artwork_fullscreen.close(ctx);

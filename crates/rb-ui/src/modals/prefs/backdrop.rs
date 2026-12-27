@@ -243,11 +243,7 @@ pub(super) fn show_backdrop_art_tab(
         });
         ui.checkbox(
             &mut theme.auto_fetch_artist_art,
-            t("prefs.appearance.auto_fetch_playing"),
-        );
-        ui.checkbox(
-            &mut theme.auto_fetch_artist_art_on_scan,
-            t("prefs.appearance.auto_fetch_scan"),
+            t("prefs.appearance.auto_fetch_artist_art"),
         );
         ui.label(
             egui::RichText::new(t("prefs.appearance.drop_tip"))

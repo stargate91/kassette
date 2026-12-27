@@ -353,7 +353,6 @@ fn draw_artist_card(
         ));
     });
 
-    let fetching_photo = app.artist_art.is_fetching(&card.artist);
     resp.context_menu(|ui| {
         draw_library_playlist_menu(
             ui,
@@ -367,18 +366,6 @@ fn draw_artist_card(
         ui.separator();
         if ui.button(t("library.set_artist_image")).clicked() {
             action.tools.pick_artist_image = Some(card.artist.clone());
-            ui.close();
-        }
-        let fetch_lbl = if fetching_photo {
-            t("library.fetching_artist_photo")
-        } else {
-            t("library.fetch_artist_photo")
-        };
-        if ui
-            .add_enabled(!fetching_photo, egui::Button::new(fetch_lbl))
-            .clicked()
-        {
-            action.tools.fetch_artist_art = Some(card.artist.clone());
             ui.close();
         }
     });

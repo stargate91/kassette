@@ -216,6 +216,10 @@ impl KassetteApp {
             .conn
             .load_negative_lookup_keys("artist_art", 30 * 86_400, neg_now_unix)
             .unwrap_or_default();
+        let neg_lrclib = db
+            .conn
+            .load_negative_lookup_keys("lrclib", 30 * 86_400, neg_now_unix)
+            .unwrap_or_default();
         let active_playlist_id = p.active_playlist_id;
         let saved_sort_col = p.playlist_sort_col;
         let resume_track_id = p.resume_track_id;
@@ -303,6 +307,7 @@ impl KassetteApp {
             corrupt_ui_state_backup,
         };
         app.artist_art.catalog.seed_auto_attempted(neg_artist_art);
+        app.lyrics.seed_auto_attempted(neg_lrclib);
         if let Some(pid) = active_playlist_id
             && let Some(idx) = app.playlist.playlists.iter().position(|pl| pl.id.0 == pid)
         {

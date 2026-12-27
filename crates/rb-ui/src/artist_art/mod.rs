@@ -88,10 +88,6 @@ impl ArtistArtState {
         self.catalog.batch_status()
     }
 
-    pub(crate) fn is_fetching(&self, artist: &str) -> bool {
-        self.catalog.is_fetching(artist)
-    }
-
     pub(crate) fn resolve_portrait_cached(
         &mut self,
         artist: &str,

@@ -14,9 +14,7 @@ pub(crate) fn spawn_lyrics_fetch(
     track: Track,
     tx: Sender<BgJobMsg>,
 ) {
-    let artist = rb_titlefmt::resolve_field("artist", &track).text;
-    let title = rb_titlefmt::resolve_field("title", &track).text;
-    let album = rb_titlefmt::resolve_field("album", &track).text;
+    let (artist, title, album) = crate::panes::lyrics::resolve_lyrics_metadata(&track);
     let dur_secs = track.effective_duration_ms() / 1000;
     spawn_worker(
         "rb-lyrics-fetch",

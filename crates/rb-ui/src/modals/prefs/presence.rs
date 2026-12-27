@@ -65,3 +65,21 @@ pub(super) fn show_presence_tab(
     });
 }
 
+pub(super) fn show_lyrics_service_section(
+    ui: &mut egui::Ui,
+    auto_fetch_lyrics: &mut bool,
+    tokens: &ThemeTokens,
+) {
+    pref_section(ui, tokens, t("prefs.services.lyrics_heading"), |ui| {
+        ui.label(
+            RichText::new(t("prefs.services.lyrics_desc"))
+                .small()
+                .color(tokens.text_muted),
+        );
+        ui.checkbox(
+            auto_fetch_lyrics,
+            t("prefs.services.auto_fetch_lyrics"),
+        );
+    });
+}
+

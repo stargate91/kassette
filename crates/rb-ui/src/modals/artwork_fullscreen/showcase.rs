@@ -6,7 +6,6 @@ use crate::panes::lyrics::{LyricsFetchStatus, LyricsState};
 use crate::player_bar::DockTrackMeta;
 use crate::slideshow::compute_cover_uv_with_focus;
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
-use crate::widgets::pane_pill_button;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, TextureId, Vec2};
 use rb_core::{Track, TrackId};
 
@@ -388,7 +387,6 @@ pub(super) fn draw_focus_stage(
 pub(super) struct LyricsStageOutcome {
     pub(super) double_clicked: bool,
     pub(super) seek_ms: Option<u64>,
-    pub(super) fetch_tid: Option<TrackId>,
 }
 
 /// Renders full-stage Lyrics mode: companion cover + metadata on the left (or top on narrow windows)
@@ -412,7 +410,6 @@ pub(super) fn draw_lyrics_stage(
     let mut outcome = LyricsStageOutcome {
         double_clicked: false,
         seek_ms: None,
-        fetch_tid: None,
     };
 
     let side_pad = (bg_rect.width() * 0.055).clamp(24.0, 72.0);
@@ -593,19 +590,7 @@ pub(super) fn draw_lyrics_stage(
             (t("lyrics.not_found").to_string(), tokens.text_muted)
         };
         lyr_ui.centered_and_justified(|ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((lyrics_rect.height() * 0.35).max(16.0));
-                ui.label(RichText::new(msg).size(16.0).color(col));
-                if !fetching && !loading {
-                    ui.add_space(12.0);
-                    if pane_pill_button(ui, t("lyrics.fetch_lyrics"), false, *tokens)
-                        .on_hover_text(t("lyrics.fetch_tip"))
-                        .clicked()
-                    {
-                        outcome.fetch_tid = Some(tid);
-                    }
-                }
-            });
+            ui.label(RichText::new(msg).size(16.0).color(col));
         });
         return outcome;
     }

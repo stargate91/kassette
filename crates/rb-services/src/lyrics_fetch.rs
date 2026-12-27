@@ -47,13 +47,167 @@ fn pick_entry_lyrics(entry: LrclibEntry) -> Option<String> {
         .or_else(|| entry.plain_lyrics.filter(|s| !s.trim().is_empty()))
 }
 
+const NOISE_KEYWORDS: &[&str] = &[
+    "feat.",
+    "feat ",
+    "ft.",
+    "ft ",
+    "featuring",
+    "remaster",
+    "deluxe",
+    "bonus",
+    "radio edit",
+    "single version",
+    "album version",
+    "explicit",
+    "clean",
+    "mono",
+    "stereo",
+    "live",
+    "version",
+    "mix",
+    "edit",
+    "acoustic",
+    "demo",
+];
+
+fn contains_noise_keyword(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    NOISE_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// Extracts the primary artist by stripping `feat.` / `ft.` / `featuring` and `,` / `;` collaborators.
+pub fn clean_artist_name(artist: &str) -> String {
+    let trimmed = artist.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut cut = trimmed.len();
+    for sep in [" feat. ", " ft. ", " featuring ", " feat ", " ft ", ",", ";"] {
+        if let Some(idx) = lower.find(sep) {
+            cut = cut.min(idx);
+        }
+    }
+    let out = trimmed[..cut].trim();
+    if out.is_empty() {
+        trimmed.to_string()
+    } else {
+        out.to_string()
+    }
+}
+
+/// Strips trailing edition/remaster/feature noise tags from a track title while keeping genuine titles intact.
+pub fn clean_track_title(title: &str) -> String {
+    let original = title.trim();
+    if original.is_empty() {
+        return String::new();
+    }
+    let mut cur = original.to_string();
+    loop {
+        let mut next_cur: Option<String> = None;
+        {
+            let s = cur.trim();
+            for (open, close) in [('(', ')'), ('[', ']')] {
+                if s.ends_with(close)
+                    && let Some(start) = s.rfind(open)
+                {
+                    let inner = &s[start + 1..s.len() - 1];
+                    if contains_noise_keyword(inner) {
+                        let prefix = s[..start].trim();
+                        if !prefix.is_empty() {
+                            next_cur = Some(prefix.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+            if next_cur.is_none()
+                && let Some(dash_idx) = s.rfind(" - ")
+            {
+                let suffix = &s[dash_idx + 3..];
+                if contains_noise_keyword(suffix) {
+                    let prefix = s[..dash_idx].trim();
+                    if !prefix.is_empty() {
+                        next_cur = Some(prefix.to_string());
+                    }
+                }
+            }
+        }
+        let Some(updated) = next_cur else {
+            break;
+        };
+        cur = updated;
+    }
+    if cur.trim().is_empty() {
+        original.to_string()
+    } else {
+        cur.trim().to_string()
+    }
+}
+
+fn lrclib_get(
+    agent: &ureq::Agent,
+    artist: &str,
+    title: &str,
+    album: &str,
+    duration_secs: u64,
+) -> Result<Option<String>, String> {
+    let mut req = agent
+        .get("https://lrclib.net/api/get")
+        .query("track_name", title);
+    if !artist.is_empty() {
+        req = req.query("artist_name", artist);
+    }
+    if !album.is_empty() {
+        req = req.query("album_name", album);
+    }
+    if duration_secs > 0 {
+        req = req.query("duration", duration_secs.to_string());
+    }
+    match req.call() {
+        Ok(mut resp) => {
+            let body = resp
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| format!("Failed to read LRCLIB response: {e}"))?;
+            extract_best_lyrics_from_get(&body)
+        }
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(e) => Err(format!("LRCLIB request failed: {e}")),
+    }
+}
+
+fn lrclib_search(agent: &ureq::Agent, artist: &str, title: &str) -> Result<Option<String>, String> {
+    let mut req = agent
+        .get("https://lrclib.net/api/search")
+        .query("track_name", title);
+    if !artist.is_empty() {
+        req = req.query("artist_name", artist);
+    }
+    match req.call() {
+        Ok(mut resp) => {
+            let body = resp
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| format!("Failed to read LRCLIB search response: {e}"))?;
+            extract_best_lyrics_from_search(&body)
+        }
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(e) => Err(format!("LRCLIB search failed: {e}")),
+    }
+}
+
 pub fn fetch_lyrics_lrclib(
     artist: &str,
     title: &str,
     album: &str,
     duration_secs: u64,
 ) -> Result<Option<String>, String> {
-    if title.trim().is_empty() {
+    let raw_title = title.trim();
+    let raw_artist = artist.trim();
+    let raw_album = album.trim();
+    if raw_title.is_empty() {
         return Err("Track has no title metadata for LRCLIB lookup".into());
     }
     let agent = build_http_agent(
@@ -61,58 +215,27 @@ pub fn fetch_lyrics_lrclib(
         "Kassette/0.1.0 (https://github.com/stargate91/kassette)",
     );
 
-    let mut req = agent
-        .get("https://lrclib.net/api/get")
-        .query("track_name", title.trim());
-    if !artist.trim().is_empty() {
-        req = req.query("artist_name", artist.trim());
+    if let Some(found) = lrclib_get(&agent, raw_artist, raw_title, raw_album, duration_secs)? {
+        return Ok(Some(found));
     }
-    if !album.trim().is_empty() {
-        req = req.query("album_name", album.trim());
-    }
-    if duration_secs > 0 {
-        req = req.query("duration", duration_secs.to_string());
+    if let Some(found) = lrclib_search(&agent, raw_artist, raw_title)? {
+        return Ok(Some(found));
     }
 
-    match req.call() {
-        Ok(mut resp) => {
-            let body = resp
-                .body_mut()
-                .read_to_string()
-                .map_err(|e| format!("Failed to read LRCLIB response: {e}"))?;
-            if let Some(found) = extract_best_lyrics_from_get(&body)? {
-                return Ok(Some(found));
-            }
+    let cleaned_title = clean_track_title(raw_title);
+    let cleaned_artist = clean_artist_name(raw_artist);
+    if cleaned_title != raw_title || cleaned_artist != raw_artist {
+        if let Some(found) = lrclib_get(&agent, &cleaned_artist, &cleaned_title, "", duration_secs)?
+        {
+            return Ok(Some(found));
         }
-        Err(ureq::Error::StatusCode(404)) => {}
-        Err(e) => return Err(format!("LRCLIB request failed: {e}")),
-    }
-
-    // Fallback to /api/search when exact duration/album match returns 404.
-    let mut sreq = agent
-        .get("https://lrclib.net/api/search")
-        .query("track_name", title.trim());
-    if !artist.trim().is_empty() {
-        sreq = sreq.query("artist_name", artist.trim());
-    }
-    match sreq.call() {
-        Ok(mut resp) => {
-            let body = resp
-                .body_mut()
-                .read_to_string()
-                .map_err(|e| format!("Failed to read LRCLIB search response: {e}"))?;
-            if let Some(found) = extract_best_lyrics_from_search(&body)? {
-                return Ok(Some(found));
-            }
+        if let Some(found) = lrclib_search(&agent, &cleaned_artist, &cleaned_title)? {
+            return Ok(Some(found));
         }
-        Err(ureq::Error::StatusCode(404)) => {}
-        Err(e) => return Err(format!("LRCLIB search failed: {e}")),
     }
 
-    // Broad fallback query using primary artist + title if structured fields missed.
-    let primary_artist = artist.split(',').next().unwrap_or("").trim();
-    if !primary_artist.is_empty() {
-        let q = format!("{primary_artist} {}", title.trim());
+    if !cleaned_artist.is_empty() {
+        let q = format!("{cleaned_artist} {cleaned_title}");
         match agent
             .get("https://lrclib.net/api/search")
             .query("q", q)
@@ -155,5 +278,17 @@ mod tests {
             Some("[00:05.00]Synced hit")
         );
     }
-}
 
+    #[test]
+    fn cleans_feature_and_remaster_noise_without_mangling_real_titles() {
+        assert_eq!(clean_artist_name("Daft Punk feat. Pharrell Williams"), "Daft Punk");
+        assert_eq!(clean_artist_name("Artist A, Artist B; Artist C"), "Artist A");
+        assert_eq!(clean_artist_name("Simon & Garfunkel"), "Simon & Garfunkel");
+
+        assert_eq!(clean_track_title("Starboy (feat. Daft Punk)"), "Starboy");
+        assert_eq!(clean_track_title("Midnight City (2013 Remaster)"), "Midnight City");
+        assert_eq!(clean_track_title("Money [Deluxe Edition] - 2011 Remastered"), "Money");
+        assert_eq!(clean_track_title("(Nice Dream)"), "(Nice Dream)");
+        assert_eq!(clean_track_title("Song (Part 2)"), "Song (Part 2)");
+    }
+}

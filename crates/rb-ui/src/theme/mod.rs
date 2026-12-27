@@ -126,7 +126,7 @@ pub struct ThemeConfig {
     pub background_image_path: Option<PathBuf>,
     pub artist_art_folder: Option<PathBuf>,
     pub auto_fetch_artist_art: bool,
-    pub auto_fetch_artist_art_on_scan: bool,
+    pub auto_fetch_lyrics: bool,
     pub artist_slideshow_secs: u64,
     pub artist_fallback_to_album: bool,
     pub background_dim: f32,
@@ -150,8 +150,8 @@ impl Default for ThemeConfig {
             background_mode: WorkspaceBackdropMode::None,
             background_image_path: None,
             artist_art_folder: None,
-            auto_fetch_artist_art: false,
-            auto_fetch_artist_art_on_scan: false,
+            auto_fetch_artist_art: true,
+            auto_fetch_lyrics: true,
             artist_slideshow_secs: default_artist_slideshow_secs(),
             artist_fallback_to_album: true,
             background_dim: default_background_dim(),
@@ -183,7 +183,6 @@ impl ThemeConfig {
         self.background_image_path = def.background_image_path;
         self.artist_art_folder = def.artist_art_folder;
         self.auto_fetch_artist_art = def.auto_fetch_artist_art;
-        self.auto_fetch_artist_art_on_scan = def.auto_fetch_artist_art_on_scan;
         self.artist_slideshow_secs = def.artist_slideshow_secs;
         self.artist_fallback_to_album = def.artist_fallback_to_album;
         self.background_dim = def.background_dim;

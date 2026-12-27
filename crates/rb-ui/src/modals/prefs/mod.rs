@@ -556,6 +556,11 @@ fn draw_active_page(
                 tokens,
                 &mut actions.presence,
             );
+            presence::show_lyrics_service_section(
+                ui,
+                &mut theme.auto_fetch_lyrics,
+                tokens,
+            );
         }
         PrefTab::ExternalTools => {
             library::show_external_tools_tab(

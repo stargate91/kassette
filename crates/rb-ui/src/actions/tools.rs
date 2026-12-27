@@ -25,12 +25,10 @@ pub(crate) struct ToolActions {
     pub(crate) export_cover: Option<(std::path::PathBuf, PictureSlot)>,
     pub(crate) embed_cover: Option<(Vec<Track>, PictureSlot, Vec<u8>)>,
     pub(crate) remove_artwork_slot: Option<(Vec<Track>, PictureSlot)>,
-    pub(crate) fetch_lyrics: Option<TrackId>,
     pub(crate) search_radio: Option<(String, String, String)>,
     pub(crate) close_pane: Option<PaneKind>,
     pub(crate) pick_artist_image: Option<String>,
     pub(crate) drop_artist_image: Option<(String, Vec<std::path::PathBuf>)>,
-    pub(crate) fetch_artist_art: Option<String>,
     pub(crate) save_youtube_clips: Option<Vec<TrackId>>,
 }
 
@@ -143,9 +141,6 @@ impl ToolActions {
             ));
             spawn_remove_picture_slot(tracks, slot, app.bg_tx.clone());
         }
-        if let Some(tid) = self.fetch_lyrics {
-            crate::panes::lyrics::start_lyrics_fetch(app, tid);
-        }
         if let Some((query, tag, countrycode)) = self.search_radio
             && !app.radio.searching
         {
@@ -168,9 +163,6 @@ impl ToolActions {
         if let Some((artist, files)) = self.drop_artist_image {
             app.os_drop_consumed = true;
             app.save_artist_image_files(artist, files);
-        }
-        if let Some(artist) = self.fetch_artist_art {
-            app.trigger_fetch_artist_art(artist, false);
         }
         if let Some(tids) = self.save_youtube_clips {
             let tracks: Vec<rb_core::Track> = tids

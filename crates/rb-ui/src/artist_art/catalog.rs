@@ -161,11 +161,6 @@ impl ArtistArtCatalog {
         self.companion_cache.insert(album_dir, bundle);
     }
 
-    pub(crate) fn is_fetching(&self, artist: &str) -> bool {
-        let key = normalize_artist_key(artist);
-        !key.is_empty() && self.pending_fetches.contains(&key)
-    }
-
     pub(crate) fn begin_fetch(&mut self, artist: &str, auto: bool) -> bool {
         let key = normalize_artist_key(artist);
         if key.is_empty() || self.pending_fetches.contains(&key) {

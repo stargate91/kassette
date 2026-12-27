@@ -32,6 +32,13 @@ pub(super) fn draw_artist_hero_banner(
         .cloned()
         .filter(|bp| Some(bp) != portrait_path.as_ref());
 
+    if app.appearance.theme.auto_fetch_artist_art
+        && portrait_path.is_none()
+        && backdrop_path.is_none()
+    {
+        app.trigger_fetch_artist_art(artist.to_string(), true);
+    }
+
     let portrait_tex = portrait_path.as_deref().and_then(|p| {
         app.artist_art
             .get_or_request_image(p, 256)
@@ -80,7 +87,6 @@ pub(super) fn draw_artist_hero_banner(
         ],
     );
 
-    let fetching_photo = app.artist_art.is_fetching(artist);
     let (frame_rect, _) = draw_hero_card_frame(
         ui,
         tokens.bg_surface,
@@ -172,21 +178,6 @@ pub(super) fn draw_artist_hero_banner(
                             .clicked()
                         {
                             action.tools.pick_artist_image = Some(artist.to_string());
-                        }
-                        let fetch_lbl = if fetching_photo {
-                            t("playlist.fetching")
-                        } else {
-                            t("playlist.fetch_photo")
-                        };
-                        if ui
-                            .add_enabled(
-                                !fetching_photo,
-                                egui::Button::new(RichText::new(fetch_lbl).small()),
-                            )
-                            .on_hover_text(t("playlist.fetch_photo_tip"))
-                            .clicked()
-                        {
-                            action.tools.fetch_artist_art = Some(artist.to_string());
                         }
                         if ui.small_button(t("library.show_all")).clicked() {
                             if clear_is_facet {

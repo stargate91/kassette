@@ -15,6 +15,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: MediaJobMs
             is_synced,
         } => {
             app.lyrics.on_local_loaded(track_id, lines, is_synced);
+            crate::panes::lyrics::maybe_auto_fetch_lyrics(app, track_id);
         }
         MediaJobMsg::RadioSearchDone(res) => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
@@ -71,10 +72,9 @@ fn handle_lyrics_fetched(
     app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
     match app.lyrics.on_fetched(track_id, result) {
         Ok(true) => app.log("Fetched lyrics from LRCLIB."),
-        Ok(false) => app.log("No matching lyrics found on LRCLIB."),
+        Ok(false) => {}
         Err(e) => {
             warn!("LRCLIB lookup failed: {e}");
-            app.log(format!("Lyrics fetch failed: {e}"));
         }
     }
 }

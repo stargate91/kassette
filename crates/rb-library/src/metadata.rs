@@ -553,6 +553,8 @@ pub fn write_track_tags(
     set_or_remove(tag, ItemKey::ReplayGainAlbumGain, "REPLAYGAIN_ALBUM_GAIN");
     set_or_remove(tag, ItemKey::ReplayGainAlbumPeak, "REPLAYGAIN_ALBUM_PEAK");
     set_or_remove(tag, ItemKey::Bpm, "BPM");
+    set_or_remove(tag, ItemKey::AcoustId, "ACOUSTID_ID");
+    set_or_remove(tag, ItemKey::AcoustIdFingerprint, "ACOUSTID_FINGERPRINT");
 
     const HANDLED_KEYS: &[&str] = &[
         "TITLE",
@@ -569,6 +571,8 @@ pub fn write_track_tags(
         "CONDUCTOR",
         "LYRICS",
         "BPM",
+        "ACOUSTID_ID",
+        "ACOUSTID_FINGERPRINT",
         "REPLAYGAIN_TRACK_GAIN",
         "REPLAYGAIN_TRACK_PEAK",
         "REPLAYGAIN_ALBUM_GAIN",

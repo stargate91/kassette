@@ -41,34 +41,27 @@ impl KassetteApp {
         self.rebuild_visible_rows();
     }
 
-    pub(crate) fn identify_unlinked_library_tracks(&mut self) {
-        let linked = match self.db.conn.load_linked_track_ids() {
-            Ok(ids) => ids,
-            Err(e) => {
-                error!("Failed loading linked track IDs before AcoustID run: {e}");
-                self.log(format!("AcoustID failed reading DB links: {e}"));
-                return;
-            }
-        };
+    pub(crate) fn identify_library_tracks_missing_acoustid(&mut self) {
         let targets: Vec<Track> = self
             .catalog
             .tracks
             .iter()
             .filter(|t| {
                 t.in_library
-                    && t.id.0 > 0
                     && t.subsong_index.is_none()
                     && !t.is_stream()
-                    && !linked.contains(&t.id)
+                    && t.tags
+                        .get_first("ACOUSTID_ID")
+                        .is_none_or(|v| v.trim().is_empty())
             })
             .map(|t| (**t).clone())
             .collect();
         if targets.is_empty() {
-            self.log("All library tracks are already entity-linked.");
+            self.log("All library tracks already have AcoustID tags.");
         } else if let Some(writer) = self.db.clone_writer() {
             self.active_bg_jobs += 1;
             self.log(format!(
-                "Identifying {} unlinked library track(s) via Chromaprint / AcoustID...",
+                "Identifying {} library track(s) missing AcoustID tags...",
                 targets.len()
             ));
             jobs::spawn_acoustid_identify(

@@ -136,6 +136,15 @@ pub fn search_releases(
     parse_search_response(&body)
 }
 
+fn clean_catno(catno: Option<String>) -> String {
+    let trimmed = catno.unwrap_or_default().trim().to_string();
+    if trimmed.eq_ignore_ascii_case("none") {
+        String::new()
+    } else {
+        trimmed
+    }
+}
+
 pub fn parse_search_response(json_text: &str) -> Result<Vec<DiscogsReleaseSummary>, String> {
     #[derive(Deserialize)]
     struct SearchPayload {
@@ -174,7 +183,7 @@ pub fn parse_search_response(json_text: &str) -> Result<Vec<DiscogsReleaseSummar
             year: item.year.unwrap_or_default(),
             country: item.country.unwrap_or_default(),
             label: item.label.into_iter().next().unwrap_or_default(),
-            catno: item.catno.unwrap_or_default(),
+            catno: clean_catno(item.catno),
             format: item.format.join(", "),
         });
     }
@@ -318,7 +327,7 @@ pub fn parse_release_detail(json_text: &str) -> Result<DiscogsReleaseDetail, Str
         .labels
         .into_iter()
         .next()
-        .map(|l| (clean_discogs_artist(&l.name), l.catno.unwrap_or_default()))
+        .map(|l| (clean_discogs_artist(&l.name), clean_catno(l.catno)))
         .unwrap_or_default();
 
     let format = raw
@@ -423,5 +432,23 @@ mod tests {
         assert_eq!(detail.tracks.len(), 2);
         assert_eq!(detail.tracks[0].position, "A");
         assert_eq!(detail.tracks[0].duration_ms, Some(232_000));
+    }
+
+    #[test]
+    fn filters_none_placeholder_catno() {
+        let search_json = r#"{
+            "results": [
+                {
+                    "id": 123,
+                    "title": "Otyken - Belief",
+                    "year": "2023",
+                    "label": ["Aboriginal"],
+                    "catno": "none",
+                    "format": ["File", "AIFF", "Single"]
+                }
+            ]
+        }"#;
+        let items = parse_search_response(search_json).unwrap();
+        assert_eq!(items[0].catno, "");
     }
 }

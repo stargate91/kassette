@@ -83,8 +83,8 @@ pub(super) fn show_acoustid_tab(
                 ui.end_row();
             });
         ui.add_space(4.0);
-        if ui.button(t("prefs.library.identify_unlinked")).clicked() {
-            actions.identify_unlinked_library = true;
+        if ui.button(t("prefs.library.identify_missing_acoustid")).clicked() {
+            actions.identify_missing_acoustid = true;
         }
     });
 }

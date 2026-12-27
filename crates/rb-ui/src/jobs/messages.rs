@@ -171,12 +171,12 @@ pub(crate) enum TaggingJobMsg {
     MbApply {
         updated_tracks: Vec<Track>,
         linked_count: usize,
-        link_only: bool,
         errors: Vec<String>,
     },
     AcoustId {
+        updated_tracks: Vec<Track>,
         fingerprinted: usize,
-        linked: usize,
+        tagged: usize,
         skipped: usize,
         errors: Vec<String>,
     },

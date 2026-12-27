@@ -170,8 +170,8 @@ fn apply_library_pref_actions(
     if actions.pick_fpcalc_binary {
         spawn_pick_executable(FileDialogTarget::PickFpcalcBinary, app);
     }
-    if actions.identify_unlinked_library {
-        app.identify_unlinked_library_tracks();
+    if actions.identify_missing_acoustid {
+        app.identify_library_tracks_missing_acoustid();
     }
 }
 

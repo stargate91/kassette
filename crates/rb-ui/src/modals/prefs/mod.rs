@@ -139,7 +139,7 @@ pub(crate) struct LibraryPrefActions {
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
     pub(crate) pick_fpcalc_binary: bool,
-    pub(crate) identify_unlinked_library: bool,
+    pub(crate) identify_missing_acoustid: bool,
 }
 
 #[derive(Default)]

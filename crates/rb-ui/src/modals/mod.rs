@@ -14,6 +14,7 @@ pub mod open_location;
 pub mod playlist_dialogs;
 pub mod prefs;
 pub mod properties;
+mod release_lookup;
 pub mod scheduler;
 pub mod signal_path;
 pub mod spectrogram;

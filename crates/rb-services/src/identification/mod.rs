@@ -3,8 +3,8 @@ pub mod discogs;
 pub mod musicbrainz;
 
 pub use acoustid::{
-    AcoustIdBatchOutcome, AcoustIdStore, identify_tracks_acoustid, identify_tracks_acoustid_with,
-    identify_tracks_acoustid_with_store,
+    AcoustIdBatchOutcome, AcoustIdStore, apply_acoustid_match_to_track, identify_tracks_acoustid,
+    identify_tracks_acoustid_with, identify_tracks_acoustid_with_store,
 };
 pub use discogs::{
     DiscogsApplyOutcome, DiscogsIdentificationStore, apply_discogs_release,

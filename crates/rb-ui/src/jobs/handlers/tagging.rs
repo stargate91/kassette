@@ -53,21 +53,32 @@ pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
         TaggingJobMsg::MbApply {
             updated_tracks,
             linked_count,
-            link_only,
             errors,
-        } => handle_mb_apply_done(app, updated_tracks, linked_count, link_only, errors),
+        } => handle_mb_apply_done(app, updated_tracks, linked_count, errors),
         TaggingJobMsg::AcoustId {
+            updated_tracks,
             fingerprinted,
-            linked,
+            tagged,
             skipped,
             errors,
         } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            if linked > 0 {
+            if !updated_tracks.is_empty() {
+                for t in updated_tracks {
+                    if app.catalog.contains(t.id) {
+                        app.catalog.upsert_track(t, false);
+                    }
+                }
+                app.catalog.rebuild_track_index();
+                app.invalidate_all_library_views();
                 app.views.insights.invalidate();
+                app.trigger_facets_rebuild();
+                app.refresh_autoplaylists();
+                app.rebuild_visible_rows();
+                app.tag_draft = None;
             }
             app.log(format!(
-                "AcoustID identification done: {fingerprinted} fingerprinted, {linked} linked in DB, {skipped} skipped ({} error(s)).",
+                "AcoustID tagging done: {fingerprinted} fingerprinted, {tagged} file(s) tagged, {skipped} skipped ({} error(s)).",
                 errors.len()
             ));
             for e in errors.into_iter().take(5) {
@@ -181,7 +192,6 @@ fn handle_mb_apply_done(
     app: &mut KassetteApp,
     updated_tracks: Vec<Track>,
     linked_count: usize,
-    link_only: bool,
     errors: Vec<String>,
 ) {
     app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
@@ -199,17 +209,10 @@ fn handle_mb_apply_done(
     } else if linked_count > 0 {
         app.views.insights.invalidate();
     }
-    if link_only {
-        app.log(format!(
-            "MusicBrainz linked {linked_count} track(s) in DB without modifying files ({} error(s)).",
-            errors.len()
-        ));
-    } else {
-        app.log(format!(
-            "MusicBrainz tagged {count} file(s), linked {linked_count} in DB ({} error(s)).",
-            errors.len()
-        ));
-    }
+    app.log(format!(
+        "MusicBrainz tagged {count} file(s), linked {linked_count} in library ({} error(s)).",
+        errors.len()
+    ));
     for e in errors.into_iter().take(5) {
         app.log(format!("  [MusicBrainz] {e}"));
     }

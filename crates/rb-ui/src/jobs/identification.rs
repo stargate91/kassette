@@ -11,12 +11,11 @@ use rb_services::identification::{
     identify_tracks_acoustid_with_store,
 };
 use rb_services::musicbrainz::{self, MbReleaseCandidate};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use tracing::error;
 
 struct FifoIdentStore {
-    read_db: LibraryDb,
+    read_db: Option<LibraryDb>,
     writer: DbWriter,
 }
 
@@ -44,12 +43,11 @@ impl MbIdentificationStore for FifoIdentStore {
 }
 
 impl AcoustIdStore for FifoIdentStore {
-    fn load_linked_track_ids(&self) -> Result<HashSet<TrackId>, LibraryError> {
-        self.read_db.load_linked_track_ids()
-    }
-
     fn load_track_fingerprint(&self, track_id: TrackId) -> Result<Option<String>, LibraryError> {
-        self.read_db.load_track_fingerprint(track_id)
+        match self.read_db {
+            Some(ref db) => db.load_track_fingerprint(track_id),
+            None => Ok(None),
+        }
     }
 
     fn save_track_fingerprint(
@@ -60,6 +58,11 @@ impl AcoustIdStore for FifoIdentStore {
         let fp = fingerprint.map(str::to_string);
         self.writer
             .exec_sync(move |db| db.save_track_fingerprint(track_id, fp.as_deref()))
+    }
+
+    fn upsert_single_track(&mut self, track: &Track) -> Result<TrackId, LibraryError> {
+        let cloned = track.clone();
+        self.writer.exec_sync(move |db| db.upsert_single_track(&cloned))
     }
 
     fn upsert_track_entity_link(&self, link: &TrackEntityLink) -> Result<(), LibraryError> {
@@ -94,43 +97,29 @@ pub(crate) fn spawn_mb_detail(mbid: String, fetch_cover: bool, tx: Sender<BgJobM
 }
 
 pub(crate) fn spawn_mb_apply(
-    db_path: PathBuf,
+    _db_path: PathBuf,
     db_writer: DbWriter,
     mut tracks: Vec<Track>,
     release: MbReleaseCandidate,
     cover_bytes: Option<Vec<u8>>,
-    link_only: bool,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-mb-apply", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let mut open_err = None;
-        let mut store_opt = match LibraryDb::open(&db_path) {
-            Ok(read_db) => Some(FifoIdentStore {
-                read_db,
-                writer: db_writer,
-            }),
-            Err(e) => {
-                error!("MusicBrainz apply failed to open library DB: {e}");
-                open_err = Some(format!("DB open error: {e}"));
-                None
-            }
+        let mut store = FifoIdentStore {
+            read_db: None,
+            writer: db_writer,
         };
-        let mut outcome = apply_musicbrainz_release_with_store(
-            store_opt.as_mut(),
+        let outcome = apply_musicbrainz_release_with_store(
+            Some(&mut store),
             &mut tracks,
             &release,
             cover_bytes.as_deref(),
-            link_only,
         );
-        if let Some(err) = open_err {
-            outcome.errors.insert(0, err);
-        }
         send_bg(
             tx,
             TaggingJobMsg::MbApply {
                 updated_tracks: outcome.updated_tracks,
                 linked_count: outcome.linked_count,
-                link_only,
                 errors: outcome.errors,
             },
         );
@@ -146,26 +135,18 @@ pub(crate) fn spawn_acoustid_identify(
 ) {
     spawn_worker("rb-acoustid", tx, BgJobMsg::TrackedJobError, move |tx| {
         let read_db = match LibraryDb::open(&db_path) {
-            Ok(db) => db,
+            Ok(db) => Some(db),
             Err(e) => {
-                send_bg(
-                    tx,
-                    TaggingJobMsg::AcoustId {
-                        fingerprinted: 0,
-                        linked: 0,
-                        skipped: tracks.len(),
-                        errors: vec![format!("DB open error: {e}")],
-                    },
-                );
-                return;
+                error!("AcoustID failed opening read DB: {e}");
+                None
             }
         };
-        let store = FifoIdentStore {
+        let mut store = FifoIdentStore {
             read_db,
             writer: db_writer,
         };
         let outcome = identify_tracks_acoustid_with_store(
-            &store,
+            &mut store,
             &cfg,
             tracks,
             acoustid::run_fpcalc,
@@ -174,8 +155,9 @@ pub(crate) fn spawn_acoustid_identify(
         send_bg(
             tx,
             TaggingJobMsg::AcoustId {
+                updated_tracks: outcome.updated_tracks,
                 fingerprinted: outcome.fingerprinted,
-                linked: outcome.linked,
+                tagged: outcome.tagged,
                 skipped: outcome.skipped,
                 errors: outcome.errors,
             },
@@ -218,7 +200,7 @@ pub(crate) fn spawn_discogs_detail(
 }
 
 pub(crate) fn spawn_discogs_apply(
-    db_path: PathBuf,
+    _db_path: PathBuf,
     db_writer: DbWriter,
     mut tracks: Vec<Track>,
     release: DiscogsReleaseDetail,
@@ -227,28 +209,17 @@ pub(crate) fn spawn_discogs_apply(
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-discogs-apply", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let mut open_err = None;
-        let mut store_opt = match LibraryDb::open(&db_path) {
-            Ok(read_db) => Some(FifoIdentStore {
-                read_db,
-                writer: db_writer,
-            }),
-            Err(e) => {
-                error!("Discogs apply failed to open library DB: {e}");
-                open_err = Some(format!("DB open error: {e}"));
-                None
-            }
+        let mut store = FifoIdentStore {
+            read_db: None,
+            writer: db_writer,
         };
-        let mut outcome = apply_discogs_release_with_store(
-            store_opt.as_mut(),
+        let outcome = apply_discogs_release_with_store(
+            Some(&mut store),
             &mut tracks,
             &release,
             cover_bytes.as_deref(),
             normalize_vinyl_pos,
         );
-        if let Some(err) = open_err {
-            outcome.errors.insert(0, err);
-        }
         send_bg(
             tx,
             TaggingJobMsg::DiscogsApply {

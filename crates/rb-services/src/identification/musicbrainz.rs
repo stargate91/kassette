@@ -90,16 +90,15 @@ pub fn apply_release_to_track(
     }
 }
 
-/// Applies a MusicBrainz release to local tracks (optionally tagging files and embedding cover art)
+/// Applies a MusicBrainz release to local tracks (tagging files and embedding cover art)
 /// and records canonical entity links in `db`.
 pub fn apply_musicbrainz_release(
     db_opt: Option<&mut LibraryDb>,
     tracks: &mut [Track],
     release: &MbReleaseCandidate,
     cover_bytes: Option<&[u8]>,
-    link_only: bool,
 ) -> MbApplyOutcome {
-    apply_musicbrainz_release_with_store(db_opt, tracks, release, cover_bytes, link_only)
+    apply_musicbrainz_release_with_store(db_opt, tracks, release, cover_bytes)
 }
 
 pub fn apply_musicbrainz_release_with_store<S: MbIdentificationStore>(
@@ -107,7 +106,6 @@ pub fn apply_musicbrainz_release_with_store<S: MbIdentificationStore>(
     tracks: &mut [Track],
     release: &MbReleaseCandidate,
     cover_bytes: Option<&[u8]>,
-    link_only: bool,
 ) -> MbApplyOutcome {
     let mut updated_tracks = Vec::new();
     let mut links_to_save: Vec<TrackEntityLink> = Vec::new();
@@ -128,25 +126,23 @@ pub fn apply_musicbrainz_release_with_store<S: MbIdentificationStore>(
             .map(|mt| mt.artist_mbids.join(";"))
             .or_else(|| release_artist_ids.clone());
 
-        if !link_only {
-            apply_release_to_track(t, release, idx);
-            if let Err(e) = write_track_tags(&t.path, &t.tags) {
-                errors.push(format!("{}: {e}", t.path.display()));
-                continue;
-            }
-            if let Some(cov) = cover_bytes
-                && let Err(e) = embed_album_art(&t.path, cov)
-            {
-                errors.push(format!("cover {}: {e}", t.path.display()));
-            }
-            if let Some(db) = db_opt.as_deref_mut() {
-                match db.upsert_single_track(t) {
-                    Ok(db_id) => t.id = db_id,
-                    Err(e) => errors.push(format!("DB {}: {e}", t.path.display())),
-                }
-            }
-            updated_tracks.push(t.clone());
+        apply_release_to_track(t, release, idx);
+        if let Err(e) = write_track_tags(&t.path, &t.tags) {
+            errors.push(format!("{}: {e}", t.path.display()));
+            continue;
         }
+        if let Some(cov) = cover_bytes
+            && let Err(e) = embed_album_art(&t.path, cov)
+        {
+            errors.push(format!("cover {}: {e}", t.path.display()));
+        }
+        if let Some(db) = db_opt.as_deref_mut() {
+            match db.upsert_single_track(t) {
+                Ok(db_id) => t.id = db_id,
+                Err(e) => errors.push(format!("DB {}: {e}", t.path.display())),
+            }
+        }
+        updated_tracks.push(t.clone());
 
         if t.id.0 > 0 && (rec_id.is_some() || release_id.is_some() || art_ids.is_some()) {
             links_to_save.push(TrackEntityLink {
@@ -154,11 +150,7 @@ pub fn apply_musicbrainz_release_with_store<S: MbIdentificationStore>(
                 canonical_recording_id: rec_id,
                 canonical_artist_ids: art_ids,
                 canonical_release_id: release_id.clone(),
-                matched_by: if link_only {
-                    rb_library::ENTITY_MATCH_MANUAL.into()
-                } else {
-                    rb_library::ENTITY_MATCH_TAG_MBID.into()
-                },
+                matched_by: rb_library::ENTITY_MATCH_TAG_MBID.into(),
                 verified_at_unix: now_unix,
             });
         }
@@ -190,7 +182,6 @@ pub fn apply_musicbrainz_release_at_db_path(
     tracks: &mut [Track],
     release: &MbReleaseCandidate,
     cover_bytes: Option<&[u8]>,
-    link_only: bool,
 ) -> MbApplyOutcome {
     let mut open_err = None;
     let mut db_opt = match LibraryDb::open(db_path) {
@@ -202,7 +193,7 @@ pub fn apply_musicbrainz_release_at_db_path(
         }
     };
     let mut outcome =
-        apply_musicbrainz_release(db_opt.as_mut(), tracks, release, cover_bytes, link_only);
+        apply_musicbrainz_release(db_opt.as_mut(), tracks, release, cover_bytes);
     if let Some(err) = open_err {
         outcome.errors.insert(0, err);
     }
@@ -217,11 +208,11 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn apply_musicbrainz_link_only_links_db_and_skips_streams() {
+    fn apply_musicbrainz_skips_streams_and_surfaces_write_errors() {
         let mut db = LibraryDb::open_in_memory().unwrap();
-        let mut local = Track {
+        let local = Track {
             id: TrackId(0),
-            path: PathBuf::from("/music/01.flac"),
+            path: PathBuf::from("/nonexistent_music_dir/01.flac"),
             subsong_index: None,
             start_ms: None,
             end_ms: None,
@@ -239,9 +230,8 @@ mod tests {
             play_count: 0,
             in_library: true,
         };
-        local.id = db.upsert_single_track(&local).unwrap();
         let stream = Track::new_stream(PathBuf::from("https://radio.example.com"), Some("Live"));
-        let mut tracks = vec![local.clone(), stream];
+        let mut tracks = vec![local, stream];
 
         let release = MbReleaseCandidate {
             mbid: "rel-1".into(),
@@ -263,11 +253,10 @@ mod tests {
             }],
         };
 
-        let out = apply_musicbrainz_release(Some(&mut db), &mut tracks, &release, None, true);
-        assert!(out.errors.is_empty());
+        let out = apply_musicbrainz_release(Some(&mut db), &mut tracks, &release, None);
         assert!(out.updated_tracks.is_empty());
-        assert_eq!(out.linked_count, 1);
-        assert!(db.load_linked_track_ids().unwrap().contains(&local.id));
+        assert_eq!(out.linked_count, 0);
+        assert_eq!(out.errors.len(), 1);
     }
 
     #[test]

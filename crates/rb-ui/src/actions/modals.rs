@@ -63,30 +63,20 @@ pub(crate) fn apply_mb_dialog_action(app: &mut KassetteApp, mb_act: MbDialogActi
             tracks,
             release,
             cover_bytes,
-            link_only,
         } => {
             if let Some(writer) = app.db.clone_writer() {
                 app.active_bg_jobs += 1;
-                if link_only {
-                    app.log(format!(
-                        "Linking MusicBrainz release '{}' in DB to {} track(s) (files untouched)...",
-                        release.title,
-                        tracks.len()
-                    ));
-                } else {
-                    app.log(format!(
-                        "Applying MusicBrainz release '{}' to {} track(s)...",
-                        release.title,
-                        tracks.len()
-                    ));
-                }
+                app.log(format!(
+                    "Applying MusicBrainz release '{}' to {} track(s)...",
+                    release.title,
+                    tracks.len()
+                ));
                 spawn_mb_apply(
                     app.db.path.clone(),
                     writer,
                     tracks,
                     *release,
                     cover_bytes,
-                    link_only,
                     app.bg_tx.clone(),
                 );
             }

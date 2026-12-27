@@ -40,9 +40,13 @@ impl AcoustIdConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcoustIdMatch {
+    pub acoustid_id: String,
     pub recording_id: String,
     pub release_id: Option<String>,
     pub artist_ids: Vec<String>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
     pub score: f64,
 }
 
@@ -122,6 +126,8 @@ struct AcoustIdErrObj {
 #[derive(Deserialize)]
 struct AcoustIdResultRaw {
     #[serde(default)]
+    id: String,
+    #[serde(default)]
     score: f64,
     #[serde(default)]
     recordings: Vec<AcoustIdRecordingRaw>,
@@ -132,6 +138,8 @@ struct AcoustIdRecordingRaw {
     #[serde(default)]
     id: String,
     #[serde(default)]
+    title: String,
+    #[serde(default)]
     artists: Vec<AcoustIdIdRef>,
     #[serde(default)]
     releasegroups: Vec<AcoustIdReleaseGroupRaw>,
@@ -140,13 +148,25 @@ struct AcoustIdRecordingRaw {
 #[derive(Deserialize)]
 struct AcoustIdReleaseGroupRaw {
     #[serde(default)]
-    releases: Vec<AcoustIdIdRef>,
+    title: String,
+    #[serde(default)]
+    releases: Vec<AcoustIdReleaseRaw>,
+}
+
+#[derive(Deserialize)]
+struct AcoustIdReleaseRaw {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Deserialize)]
 struct AcoustIdIdRef {
     #[serde(default)]
     id: String,
+    #[serde(default)]
+    name: String,
 }
 
 pub fn parse_acoustid_response(raw: &str) -> Result<Option<AcoustIdMatch>, String> {
@@ -167,23 +187,52 @@ pub fn parse_acoustid_response(raw: &str) -> Result<Option<AcoustIdMatch>, Strin
         let Some(rec) = r.recordings.into_iter().find(|rc| !rc.id.trim().is_empty()) else {
             continue;
         };
-        let release_id = rec.releasegroups.into_iter().find_map(|rg| {
-            rg.releases
-                .into_iter()
-                .map(|rel| rel.id.trim().to_string())
-                .find(|s| !s.is_empty())
-        });
+        let mut release_id = None;
+        let mut album = None;
+        for rg in rec.releasegroups {
+            let rg_title = rg.title.trim().to_string();
+            for rel in rg.releases {
+                let rid = rel.id.trim();
+                if !rid.is_empty() && release_id.is_none() {
+                    release_id = Some(rid.to_string());
+                    let rt = rel.title.trim();
+                    if !rt.is_empty() {
+                        album = Some(rt.to_string());
+                    } else if !rg_title.is_empty() {
+                        album = Some(rg_title.clone());
+                    }
+                    break;
+                }
+            }
+            if album.is_none() && !rg_title.is_empty() {
+                album = Some(rg_title);
+            }
+            if release_id.is_some() {
+                break;
+            }
+        }
         let mut artist_ids: Vec<String> = Vec::new();
+        let mut artist_names: Vec<String> = Vec::new();
         for a in rec.artists {
             let id = a.id.trim();
             if !id.is_empty() && !artist_ids.iter().any(|x| x == id) {
                 artist_ids.push(id.to_string());
             }
+            let name = a.name.trim();
+            if !name.is_empty() && !artist_names.iter().any(|x| x == name) {
+                artist_names.push(name.to_string());
+            }
         }
+        let title = (!rec.title.trim().is_empty()).then(|| rec.title.trim().to_string());
+        let artist = (!artist_names.is_empty()).then(|| artist_names.join(", "));
         let cand = AcoustIdMatch {
+            acoustid_id: r.id.trim().to_string(),
             recording_id: rec.id.trim().to_string(),
             release_id,
             artist_ids,
+            title,
+            artist,
+            album,
             score: r.score,
         };
         if best.as_ref().is_none_or(|b| cand.score > b.score) {
@@ -270,11 +319,20 @@ mod tests {
                     "recordings": [{"id": "rec-low"}]
                 },
                 {
+                    "id": "aid-best-123",
                     "score": 0.94,
                     "recordings": [{
                         "id": "rec-best",
-                        "artists": [{"id": "art-1"}, {"id": "art-2"}, {"id": "art-1"}],
-                        "releasegroups": [{"releases": [{"id": "rel-best"}]}]
+                        "title": "Foil",
+                        "artists": [
+                            {"id": "art-1", "name": "Autechre"},
+                            {"id": "art-2", "name": "Guest"},
+                            {"id": "art-1", "name": "Autechre"}
+                        ],
+                        "releasegroups": [{
+                            "title": "Amber",
+                            "releases": [{"id": "rel-best", "title": "Amber"}]
+                        }]
                     }]
                 }
             ]
@@ -282,9 +340,13 @@ mod tests {
         let m = parse_acoustid_response(json)
             .expect("valid acoustid json")
             .expect("match >= 0.80");
+        assert_eq!(m.acoustid_id, "aid-best-123");
         assert_eq!(m.recording_id, "rec-best");
         assert_eq!(m.release_id.as_deref(), Some("rel-best"));
         assert_eq!(m.artist_ids, vec!["art-1", "art-2"]);
+        assert_eq!(m.title.as_deref(), Some("Foil"));
+        assert_eq!(m.artist.as_deref(), Some("Autechre, Guest"));
+        assert_eq!(m.album.as_deref(), Some("Amber"));
         assert!((m.score - 0.94).abs() < 1e-6);
 
         let low_only = r#"{"status": "ok", "results": [{"score": 0.4, "recordings": [{"id": "r"}]}]}"#;

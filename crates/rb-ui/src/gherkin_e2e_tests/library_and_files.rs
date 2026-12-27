@@ -674,63 +674,7 @@ fn gherkin_26_file_ops_move_updates_catalog_and_invalidates_artwork_cache() {
 }
 
 /// Feature: MusicBrainz, Cover Art & AcoustID
-/// Rule: Online metadata lookups must respect link-only mode, track mismatches, and missing CLI tools
-/// Scenario: Applying a MusicBrainz release in Link Only mode updates DB links without touching files
-#[test]
-fn gherkin_27_musicbrainz_link_only_preserves_local_files() {
-    let tmp = TempDir::new("g27");
-    let flac = tmp.path().join("archive.flac");
-    write_flac_via_ffmpeg(&flac, 44_100, 400, 440.0, "Original Title", "Orig Artist", "Orig Alb", 1);
-    let before_bytes = std::fs::read(&flac).unwrap();
-
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
-    let mut track = read_track_metadata(&flac).unwrap();
-    track.in_library = true;
-    let ids = seed_tracks_into_app(&mut app, vec![track]);
-    let track = app.get_track(ids[0]).unwrap().clone();
-
-    let release = MbReleaseCandidate {
-        mbid: "rel-mbid-123".into(),
-        title: "Canonical Album".into(),
-        artist: "Canonical Artist".into(),
-        artist_mbids: vec!["art-mbid-789".into()],
-        date: "2020".into(),
-        country: "GB".into(),
-        label: "Warp".into(),
-        track_count: 1,
-        tracks: vec![MbTrackInfo {
-            number: "1".into(),
-            disc: 1,
-            title: "Canonical Track".into(),
-            length_ms: Some(400),
-            recording_mbid: Some("rec-mbid-001".into()),
-            isrc: Some("GBAYE0000001".into()),
-            artist_mbids: vec!["art-mbid-789".into()],
-        }],
-    };
-
-    app.active_bg_jobs += 1;
-    spawn_mb_apply(
-        app.db.path.clone(),
-        app.db.clone_writer().unwrap(),
-        vec![track],
-        release,
-        None,
-        true,
-        app.bg_tx.clone(),
-    );
-
-    assert!(wait_until(&mut app, &ctx, Duration::from_secs(6), |a| {
-        a.active_bg_jobs == 0
-    }));
-    let after_bytes = std::fs::read(&flac).unwrap();
-    assert_eq!(before_bytes, after_bytes, "Link Only modified file bytes on disk");
-    let linked = app.db.conn.load_linked_track_ids().unwrap();
-    assert!(linked.contains(&ids[0]));
-}
-
-/// Feature: MusicBrainz, Cover Art & AcoustID
-/// Rule: Online metadata lookups must respect link-only mode, track mismatches, and missing CLI tools
+/// Rule: Online metadata lookups must handle track mismatches and missing CLI tools safely
 /// Scenario: Running AcoustID identification without fpcalc installed fails gracefully
 #[test]
 fn gherkin_28_acoustid_without_fpcalc_fails_cleanly_and_clears_busy() {
@@ -766,7 +710,7 @@ fn gherkin_28_acoustid_without_fpcalc_fails_cleanly_and_clears_busy() {
 }
 
 /// Feature: MusicBrainz, Cover Art & AcoustID
-/// Rule: Online metadata lookups must respect link-only mode, track mismatches, and missing CLI tools
+/// Rule: Online metadata lookups must handle track mismatches and missing CLI tools safely
 /// Scenario: Applying a 4-track MusicBrainz release to a 2-track local folder handles mismatch safely
 #[test]
 fn gherkin_29_musicbrainz_apply_more_release_tracks_than_local_tracks() {
@@ -815,7 +759,6 @@ fn gherkin_29_musicbrainz_apply_more_release_tracks_than_local_tracks() {
         local_tracks,
         release,
         None,
-        false,
         app.bg_tx.clone(),
     );
 

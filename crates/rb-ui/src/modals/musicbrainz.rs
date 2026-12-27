@@ -1,5 +1,9 @@
+use super::release_lookup::{
+    CoverPreviewCache, LookupCandidate, LookupDetailHeader, LookupTrackRow, draw_error_banner,
+    draw_lookup_split_panes, draw_search_bar,
+};
 use crate::i18n::{t, tf};
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::Track;
 use rb_services::musicbrainz::MbReleaseCandidate;
@@ -12,11 +16,11 @@ pub(crate) struct MusicBrainzDialog {
     pub(crate) searching: bool,
     pub(crate) fetching_detail: bool,
     pub(crate) fetch_cover: bool,
-    pub(crate) link_only: bool,
     pub(crate) candidates: Vec<MbReleaseCandidate>,
     pub(crate) selected_mbid: Option<String>,
     pub(crate) detail: Option<(MbReleaseCandidate, Option<Vec<u8>>)>,
     pub(crate) error: Option<String>,
+    cover_cache: CoverPreviewCache,
 }
 
 impl Default for MusicBrainzDialog {
@@ -29,11 +33,11 @@ impl Default for MusicBrainzDialog {
             searching: false,
             fetching_detail: false,
             fetch_cover: true,
-            link_only: false,
             candidates: Vec::new(),
             selected_mbid: None,
             detail: None,
             error: None,
+            cover_cache: CoverPreviewCache::default(),
         }
     }
 }
@@ -56,17 +60,20 @@ impl MusicBrainzDialog {
         self.selected_mbid = None;
         self.detail = None;
         self.error = None;
+        self.cover_cache.reset();
         self.open = true;
     }
 
     pub(crate) fn begin_search(&mut self) {
         self.searching = true;
         self.error = None;
+        self.cover_cache.reset();
     }
 
     pub(crate) fn begin_detail(&mut self) {
         self.fetching_detail = true;
         self.error = None;
+        self.cover_cache.reset();
     }
 
     pub(crate) fn on_search_done(&mut self, res: Result<Vec<MbReleaseCandidate>, String>) {
@@ -85,6 +92,7 @@ impl MusicBrainzDialog {
         res: Result<(MbReleaseCandidate, Option<Vec<u8>>), String>,
     ) {
         self.fetching_detail = false;
+        self.cover_cache.reset();
         match res {
             Ok(pair) => {
                 self.error = None;
@@ -102,7 +110,6 @@ pub(crate) enum MbDialogAction {
         tracks: Vec<Track>,
         release: Box<MbReleaseCandidate>,
         cover_bytes: Option<Vec<u8>>,
-        link_only: bool,
     },
 }
 
@@ -116,157 +123,182 @@ pub(crate) fn show_musicbrainz_dialog(
     }
     let mut action = None;
     let mut open = dlg.open;
+    let mut request_close = false;
 
     super::show_themed_window(
         ctx,
         t("modals.musicbrainz.title"),
         &mut open,
         tokens,
-        [660.0, 440.0],
+        [820.0, 560.0],
         true,
-        None,
+        Some("kassette_musicbrainz_lookup"),
         |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let avail = ui.available_width();
-                let artist_w = (avail * 0.30).clamp(110.0, 190.0);
-                let album_w = (avail * 0.34).clamp(120.0, 220.0);
-                ui.label(t("modals.musicbrainz.artist"));
-                ui.add_sized([artist_w, 20.0], egui::TextEdit::singleline(&mut dlg.artist_query));
-                ui.label(t("modals.musicbrainz.album"));
-                ui.add_sized([album_w, 20.0], egui::TextEdit::singleline(&mut dlg.album_query));
-                if ui
-                    .add_enabled(!dlg.searching, egui::Button::new(t("common.search")))
-                    .clicked()
-                {
-                    action = Some(MbDialogAction::Search {
-                        artist: dlg.artist_query.clone(),
-                        album: dlg.album_query.clone(),
-                    });
-                }
-                if dlg.searching || dlg.fetching_detail {
-                    ui.spinner();
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut dlg.link_only, t("modals.musicbrainz.link_only"));
-                ui.add_enabled(
-                    !dlg.link_only,
-                    egui::Checkbox::new(&mut dlg.fetch_cover, t("modals.musicbrainz.fetch_cover")),
-                );
-                let count_s = dlg.tracks.len().to_string();
-                ui.label(
-                    egui::RichText::new(tf(
-                        "modals.musicbrainz.local_tracks",
-                        &[("count", &count_s)],
-                    ))
-                    .small()
-                    .weak(),
-                );
-            });
+            let busy = dlg.searching || dlg.fetching_detail;
+            if draw_search_bar(
+                ui,
+                tokens,
+                t("modals.musicbrainz.artist"),
+                &mut dlg.artist_query,
+                t("modals.musicbrainz.album"),
+                &mut dlg.album_query,
+                !busy,
+                busy,
+            ) {
+                action = Some(MbDialogAction::Search {
+                    artist: dlg.artist_query.clone(),
+                    album: dlg.album_query.clone(),
+                });
+            }
+
+            ui.add_space(4.0);
+            ui.checkbox(&mut dlg.fetch_cover, t("modals.musicbrainz.fetch_cover"));
 
             if let Some(ref err) = dlg.error {
-                ui.colored_label(tokens.danger, err);
+                ui.add_space(4.0);
+                draw_error_banner(ui, tokens, err);
             }
-            ui.separator();
+            ui.add_space(6.0);
 
-            let list_max_h = (ui.available_height() - 62.0).clamp(120.0, 340.0);
-            ui.columns(2, |cols| {
-                cols[0].strong(t("modals.musicbrainz.candidates"));
-                egui::ScrollArea::vertical()
-                    .id_salt("mb_candidates_scroll")
-                    .max_height(list_max_h)
-                    .show_kassette(&mut cols[0], |ui| {
-                        for c in &dlg.candidates {
-                            let selected = dlg.selected_mbid.as_deref() == Some(c.mbid.as_str());
-                            let lbl = format!(
-                                "{} - {} [{} · {} · {} trk]",
-                                c.artist, c.title, c.date, c.country, c.track_count
-                            );
-                            if ui.selectable_label(selected, lbl).clicked() {
-                                dlg.selected_mbid = Some(c.mbid.clone());
-                                action = Some(MbDialogAction::FetchDetail {
-                                    mbid: c.mbid.clone(),
-                                    fetch_cover: dlg.fetch_cover && !dlg.link_only,
-                                });
-                            }
-                        }
-                    });
+            let candidates_ui: Vec<LookupCandidate<'_>> = dlg
+                .candidates
+                .iter()
+                .map(|c| {
+                    let mut meta = Vec::new();
+                    if !c.country.is_empty() {
+                        meta.push(c.country.clone());
+                    }
+                    if c.track_count > 0 {
+                        meta.push(format!("{} trk", c.track_count));
+                    }
+                    let title_line = if c.artist.is_empty() {
+                        c.title.clone()
+                    } else {
+                        format!("{} - {}", c.artist, c.title)
+                    };
+                    let year = c.date.split('-').next().unwrap_or("");
+                    LookupCandidate {
+                        selected: dlg.selected_mbid.as_deref() == Some(c.mbid.as_str()),
+                        title_line,
+                        year_badge: (!year.is_empty()).then_some(year),
+                        meta_line: meta.join(" · "),
+                    }
+                })
+                .collect();
 
-                cols[1].strong(t("modals.musicbrainz.preview"));
-                egui::ScrollArea::vertical()
-                    .id_salt("mb_detail_scroll")
-                    .max_height(list_max_h)
-                    .show_kassette(&mut cols[1], |ui| {
-                        if let Some((ref rel, ref cov)) = dlg.detail {
-                            let cov_note = cov
-                                .as_ref()
-                                .map(|b| {
-                                    let kb_s = format!("{:.0}", b.len() as f32 / 1024.0);
-                                    tf("modals.musicbrainz.cover_kb", &[("kb", &kb_s)])
-                                })
-                                .unwrap_or_else(|| t("modals.musicbrainz.no_cover").into());
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {} · {}",
-                                    rel.label, rel.date, cov_note
-                                ))
-                                .small()
-                                .weak(),
-                            );
-                            ui.separator();
-                            for (idx, t) in rel.tracks.iter().enumerate() {
-                                let local_title = dlg
-                                    .tracks
-                                    .get(idx)
-                                    .and_then(|lt| lt.tags.get_first("TITLE"))
-                                    .unwrap_or("-");
-                                let len_str = t
-                                    .length_ms
-                                    .map(|ms| format!(" ({})", rb_core::format_duration_ms(ms)))
-                                    .unwrap_or_default();
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{}. {}{}  <-  {}",
-                                        t.number, t.title, len_str, local_title
-                                    ))
-                                    .small(),
-                                );
-                            }
-                        } else {
-                            ui.colored_label(
-                                tokens.text_muted,
-                                t("modals.musicbrainz.select_prompt"),
-                            );
-                        }
-                    });
-            });
-
-            ui.separator();
-            let can_apply = dlg.detail.is_some() && !dlg.tracks.is_empty() && !dlg.fetching_detail;
-            let apply_label = if dlg.link_only {
-                t("modals.musicbrainz.link_release")
+            let cov_tex = if let Some((ref rel, ref cov)) = dlg.detail {
+                let tex_id = format!("mb_cov_{}", rel.mbid);
+                dlg.cover_cache.ensure_loaded(ctx, &tex_id, cov.as_deref())
             } else {
-                t("modals.musicbrainz.apply_tags_cover")
+                None
             };
-            if ui
-                .add_enabled(can_apply, egui::Button::new(apply_label))
-                .clicked()
+
+            let detail_pos_strings: Vec<String>;
+            let detail_rows: Vec<LookupTrackRow<'_>>;
+            let detail_ui = if let Some((ref rel, ref cov)) = dlg.detail {
+                let cov_note = cov
+                    .as_ref()
+                    .map(|b| {
+                        let kb_s = format!("{:.0}", b.len() as f32 / 1024.0);
+                        tf("modals.musicbrainz.cover_kb", &[("kb", &kb_s)])
+                    })
+                    .unwrap_or_else(|| t("modals.musicbrainz.no_cover").into());
+
+                let mut line1 = Vec::new();
+                if !rel.label.is_empty() {
+                    line1.push(rel.label.as_str());
+                }
+                if !rel.country.is_empty() {
+                    line1.push(rel.country.as_str());
+                }
+                if !rel.date.is_empty() {
+                    line1.push(rel.date.as_str());
+                }
+
+                let header_title = if rel.artist.is_empty() {
+                    rel.title.clone()
+                } else {
+                    format!("{} - {}", rel.artist, rel.title)
+                };
+
+                detail_pos_strings = rel
+                    .tracks
+                    .iter()
+                    .map(|t| t.number.to_string())
+                    .collect();
+
+                detail_rows = rel
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, trk)| LookupTrackRow {
+                        pos: &detail_pos_strings[idx],
+                        remote_title: &trk.title,
+                        duration_ms: trk.length_ms,
+                        local_title: dlg
+                            .tracks
+                            .get(idx)
+                            .and_then(|lt| lt.tags.get_first("TITLE")),
+                    })
+                    .collect();
+
+                Some((
+                    LookupDetailHeader {
+                        title: header_title,
+                        meta_lines: vec![line1.join(" · "), cov_note],
+                        cover_tex: cov_tex,
+                    },
+                    detail_rows.as_slice(),
+                ))
+            } else {
+                None
+            };
+
+            let can_apply = dlg.detail.is_some() && !dlg.tracks.is_empty() && !dlg.fetching_detail;
+            let split_res = draw_lookup_split_panes(
+                ui,
+                tokens,
+                t("modals.musicbrainz.candidates"),
+                &candidates_ui,
+                "mb_candidates_scroll",
+                t("modals.musicbrainz.preview"),
+                detail_ui,
+                "mb_detail_scroll",
+                t("modals.musicbrainz.select_prompt"),
+                dlg.tracks.len(),
+                can_apply,
+                t("modals.musicbrainz.apply_tags_cover"),
+                busy,
+            );
+
+            if let Some(idx) = split_res.clicked_candidate
+                && let Some(cand) = dlg.candidates.get(idx)
+            {
+                dlg.selected_mbid = Some(cand.mbid.clone());
+                action = Some(MbDialogAction::FetchDetail {
+                    mbid: cand.mbid.clone(),
+                    fetch_cover: dlg.fetch_cover,
+                });
+            }
+            if split_res.apply_clicked
                 && let Some((ref release, ref cover_bytes)) = dlg.detail
             {
                 action = Some(MbDialogAction::Apply {
                     tracks: dlg.tracks.clone(),
                     release: Box::new(release.clone()),
-                    cover_bytes: (!dlg.link_only).then(|| cover_bytes.clone()).flatten(),
-                    link_only: dlg.link_only,
+                    cover_bytes: cover_bytes.clone(),
                 });
+                request_close = true;
             }
-        });
+            if split_res.close_clicked {
+                request_close = true;
+            }
+        },
+    );
 
-    if matches!(action, Some(MbDialogAction::Apply { .. })) {
-        dlg.open = false;
-    } else {
-        dlg.open = open;
+    if request_close {
+        open = false;
     }
+    dlg.open = open;
     action
 }
-

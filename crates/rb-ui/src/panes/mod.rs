@@ -1,16 +1,13 @@
-pub mod album_grid;
-pub mod album_list;
 pub mod artwork;
 pub mod console;
-pub mod facets;
 pub mod insights;
 pub mod layout;
+pub mod library;
 pub mod lyrics;
 pub mod playlist;
 pub mod radio;
 mod shared;
-pub mod spectrum;
-pub mod vumeter;
+pub mod visualizer;
 
 pub(crate) use crate::actions::{AlbumContextAction, PendingAction};
 use crate::KassetteApp;
@@ -18,11 +15,11 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::WidgetText;
 use egui_tiles::{Behavior, Tile, TileId, Tiles, UiResponse};
-use facets::show_facets_pane;
 use insights::show_insights_pane;
 pub(crate) use layout::{
-    LayoutPresetKind, active_visualizer_panes, default_layout_tree, pane_count_in_tree,
+    LayoutPresetKind, default_layout_tree, has_active_visualizer_pane, pane_count_in_tree,
 };
+use library::show_library_pane;
 use lyrics::show_lyrics_pane;
 use radio::show_radio_browser_pane;
 use serde::{Deserialize, Serialize};
@@ -30,49 +27,40 @@ pub(crate) use shared::{
     DragTracksPayload, block_library_os_drop, draw_library_playlist_menu, os_image_drop_state,
     pane_header_bar, rect_contains_os_pointer,
 };
-use vumeter::show_vumeter_pane;
+use visualizer::show_visualizer_pane;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneKind {
-    AlbumList,
-    AlbumGrid,
+    Library,
     PlaylistView,
     Artwork,
-    Spectrum,
+    Visualizer,
     Console,
-    Facets,
     Lyrics,
-    VuMeter,
     RadioBrowser,
     Insights,
 }
 
 impl PaneKind {
-    pub(crate) const ALL: [Self; 11] = [
-        Self::AlbumList,
-        Self::AlbumGrid,
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Library,
         Self::PlaylistView,
         Self::Artwork,
-        Self::Spectrum,
+        Self::Visualizer,
         Self::Console,
-        Self::Facets,
         Self::Lyrics,
-        Self::VuMeter,
         Self::RadioBrowser,
         Self::Insights,
     ];
 
-    pub(crate) const PRIMARY: [Self; 5] = [
+    pub(crate) const PRIMARY: [Self; 3] = [
         Self::PlaylistView,
-        Self::AlbumList,
-        Self::AlbumGrid,
-        Self::Facets,
+        Self::Library,
         Self::Artwork,
     ];
 
-    pub(crate) const AUXILIARY: [Self; 6] = [
-        Self::Spectrum,
-        Self::VuMeter,
+    pub(crate) const AUXILIARY: [Self; 5] = [
+        Self::Visualizer,
         Self::Lyrics,
         Self::RadioBrowser,
         Self::Insights,
@@ -81,15 +69,12 @@ impl PaneKind {
 
     pub(crate) fn label(&self) -> &'static str {
         match self {
-            Self::AlbumList => crate::i18n::t("panes.album_list"),
-            Self::AlbumGrid => crate::i18n::t("panes.album_grid"),
+            Self::Library => crate::i18n::t("panes.library"),
             Self::PlaylistView => crate::i18n::t("panes.playlist"),
             Self::Artwork => crate::i18n::t("panes.artwork"),
-            Self::Spectrum => crate::i18n::t("panes.spectrum"),
+            Self::Visualizer => crate::i18n::t("panes.visualizer"),
             Self::Console => crate::i18n::t("panes.console"),
-            Self::Facets => crate::i18n::t("panes.facets"),
             Self::Lyrics => crate::i18n::t("panes.lyrics"),
-            Self::VuMeter => crate::i18n::t("panes.vumeter"),
             Self::RadioBrowser => crate::i18n::t("panes.radio"),
             Self::Insights => crate::i18n::t("panes.insights"),
         }
@@ -99,10 +84,9 @@ impl PaneKind {
     pub(crate) fn is_auxiliary(&self) -> bool {
         matches!(
             self,
-            Self::Spectrum
+            Self::Visualizer
                 | Self::Console
                 | Self::Lyrics
-                | Self::VuMeter
                 | Self::RadioBrowser
                 | Self::Insights
         )
@@ -110,7 +94,7 @@ impl PaneKind {
 
     /// Visualizers and Console dock below the playlist view and group together as tabs.
     pub(super) fn is_bottom_docked(&self) -> bool {
-        matches!(self, Self::Spectrum | Self::Console | Self::VuMeter)
+        matches!(self, Self::Visualizer | Self::Console)
     }
 
     /// Utility tool panes (Lyrics, Radio, Insights) dock on the right edge and tab together.
@@ -179,21 +163,14 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
             frame = frame.fill(self.tokens.bg_glass_surface);
         }
         frame.show(ui, |ui| match pane {
-            PaneKind::AlbumList => {
-                album_list::show_album_list(self.app, self.action, self.tokens, ui)
-            }
-            PaneKind::AlbumGrid => {
-                album_grid::show_album_grid(self.app, self.action, self.tokens, ui)
-            }
+            PaneKind::Library => show_library_pane(self.app, self.action, self.tokens, ui),
             PaneKind::PlaylistView => {
                 playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
             }
             PaneKind::Artwork => artwork::show_artwork(self.app, self.action, self.tokens, ui),
-            PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.action, self.tokens, ui),
+            PaneKind::Visualizer => show_visualizer_pane(self.app, self.action, self.tokens, ui),
             PaneKind::Console => console::show_console(self.app, self.action, self.tokens, ui),
-            PaneKind::Facets => show_facets_pane(self.app, self.action, self.tokens, ui),
             PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),
-            PaneKind::VuMeter => show_vumeter_pane(self.app, self.action, self.tokens, ui),
             PaneKind::RadioBrowser => {
                 show_radio_browser_pane(self.app, self.action, self.tokens, ui)
             }

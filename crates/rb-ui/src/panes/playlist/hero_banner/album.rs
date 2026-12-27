@@ -15,6 +15,7 @@ pub(super) fn draw_album_hero_banner(
     ui: &mut egui::Ui,
     filter_artist: &str,
     filter_album: Option<&str>,
+    clear_is_facet: bool,
 ) {
     let Some(cached) = ensure_hero_banner_cache(app, filter_artist, filter_album).cloned() else {
         return;
@@ -103,7 +104,11 @@ pub(super) fn draw_album_hero_banner(
                             action.tools.analyze_dr_tracks = Some((title.to_string(), tracks));
                         }
                         if ui.small_button(t("library.show_all")).clicked() {
-                            action.library.album_filter = Some(None);
+                            if clear_is_facet {
+                                action.library.facet_reset = true;
+                            } else {
+                                action.library.album_filter = Some(None);
+                            }
                         }
                     });
                 });

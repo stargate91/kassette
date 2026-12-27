@@ -1,5 +1,5 @@
 use crate::KassetteApp;
-use crate::panes::{self, active_visualizer_panes};
+use crate::panes::{self, has_active_visualizer_pane};
 use crate::theme::{ThemeTokens, WorkspaceBackdropMode};
 use crate::window_chrome::compute_restored_window_rect;
 use eframe::egui;
@@ -39,21 +39,17 @@ impl KassetteApp {
         &mut self,
         is_playing: bool,
         effective_accent: [u8; 3],
-    ) -> (bool, bool, bool, f32, egui::Color32) {
+    ) -> (bool, bool, f32, egui::Color32) {
         let reactive_active = self.appearance.theme.audio_reactive_glow
             || (self.appearance.theme.audio_reactive_backdrop
                 && self.appearance.theme.background_mode != WorkspaceBackdropMode::None);
-        let (has_spec, has_vu) = if !self.window_hidden && !self.mini_deck.active {
-            active_visualizer_panes(&self.tree)
-        } else {
-            (false, false)
-        };
-        let needs_spectrum =
-            !self.window_hidden && (has_spec || (!self.mini_deck.active && reactive_active));
-        let needs_scope = !self.window_hidden
+        let has_viz = !self.window_hidden
             && !self.mini_deck.active
-            && has_vu
-            && self.visualizers.vu_meter_style == crate::visualizers::VuMeterStyle::DigitalAndScope;
+            && has_active_visualizer_pane(&self.tree);
+        let needs_spectrum = !self.window_hidden
+            && ((has_viz && self.visualizers.mode.is_spectrum())
+                || (!self.mini_deck.active && reactive_active));
+        let needs_scope = has_viz && self.visualizers.mode.needs_scope();
         self.audio.metrics.set_spectrum_active(needs_spectrum);
         self.audio.metrics.set_scope_active(needs_scope);
 
@@ -89,7 +85,7 @@ impl KassetteApp {
             alpha,
         );
 
-        (has_spec, has_vu, reactive_active, bass_backdrop, border_col)
+        (has_viz, reactive_active, bass_backdrop, border_col)
     }
 
     pub(crate) fn draw_dnd_tooltip_overlay(&self, ctx: &egui::Context, tokens: &ThemeTokens) {
@@ -141,15 +137,13 @@ impl KassetteApp {
         &self,
         ctx: &egui::Context,
         is_playing: bool,
-        has_spec: bool,
-        has_vu: bool,
+        has_viz: bool,
         reactive_active: bool,
     ) {
         if self.window_hidden {
             return;
         }
-        let high_fps_active = has_spec
-            || has_vu
+        let high_fps_active = has_viz
             || reactive_active
             || self.seeking_ms.is_some()
             || self.visualizers.spectrum_visual.bass_energy > 0.002;

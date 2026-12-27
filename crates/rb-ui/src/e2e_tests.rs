@@ -680,12 +680,13 @@ fn e2e_41_layout_last_pane_guard_and_preset_persistence() {
         assert_eq!(pane_count_in_tree(&app.tree), 1, "sole remaining pane must never close");
 
         // Switch preset and save
-        app.tree = LayoutPresetKind::ModernCoverGrid.build_tree();
+        LayoutPresetKind::ModernCoverGrid.apply(&mut app);
         app.save_persisted_state(&mut storage);
     }
 
     let (app2, _) = new_app(&tmp, Some(&storage));
-    assert!(app2.has_pane(PaneKind::AlbumGrid));
+    assert!(app2.has_pane(PaneKind::Library));
+    assert_eq!(app2.browser.pane_mode, crate::library_views::LibraryBrowserPaneMode::Grid);
 }
 
 /// E2E-42: Theater fullscreen HUD auto-hide, Escape precedence, and Mini-Deck window geometry restore.

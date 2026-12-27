@@ -1,5 +1,6 @@
 use super::PaneKind;
 use crate::KassetteApp;
+use crate::library_views::LibraryBrowserPaneMode;
 use eframe::egui;
 use egui_tiles::{Container, LinearDir, Tile, TileId, Tiles, Tree};
 
@@ -34,6 +35,22 @@ impl LayoutPresetKind {
             Self::ModernCoverGrid => preset_cover_grid_tree(),
             Self::FacetsLyrics => preset_facets_lyrics_tree(),
             Self::Compact => preset_compact_tree(),
+        }
+    }
+
+    pub(crate) fn initial_library_mode(self) -> Option<LibraryBrowserPaneMode> {
+        match self {
+            Self::DefaultSplit => Some(LibraryBrowserPaneMode::Tree),
+            Self::ModernCoverGrid => Some(LibraryBrowserPaneMode::Grid),
+            Self::FacetsLyrics => Some(LibraryBrowserPaneMode::Facets),
+            Self::Compact => None,
+        }
+    }
+
+    pub(crate) fn apply(self, app: &mut KassetteApp) {
+        app.tree = self.build_tree();
+        if let Some(mode) = self.initial_library_mode() {
+            app.browser.pane_mode = mode;
         }
     }
 }
@@ -179,7 +196,7 @@ fn dock_right_edge(tree: &mut Tree<PaneKind>, kind: PaneKind) {
 
 pub(crate) fn add_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) {
     if kind.is_bottom_docked() {
-        // Tab alongside an existing bottom-docked pane (Spectrum / Console / VuMeter) if present.
+        // Tab alongside an existing bottom-docked pane (Visualizer / Console) if present.
         if let Some(existing_id) = find_pane_id(tree, |k| k.is_bottom_docked()) {
             tab_alongside_tile(tree, existing_id, kind);
             return;
@@ -241,28 +258,18 @@ pub(crate) fn close_pane_in_tree(tree: &mut Tree<PaneKind>, kind: PaneKind) -> b
     removed
 }
 
-/// Returns `(has_spectrum, has_vu_meter)` among currently active (visible) tiles.
-pub(crate) fn active_visualizer_panes(tree: &Tree<PaneKind>) -> (bool, bool) {
-    let mut has_spec = false;
-    let mut has_vu = false;
-    for tid in tree.active_tiles() {
-        match tree.tiles.get(tid) {
-            Some(Tile::Pane(PaneKind::Spectrum)) => has_spec = true,
-            Some(Tile::Pane(PaneKind::VuMeter)) => has_vu = true,
-            _ => {}
-        }
-        if has_spec && has_vu {
-            break;
-        }
-    }
-    (has_spec, has_vu)
+/// Returns whether a `Visualizer` tile is currently active (visible) in the dock tree.
+pub(crate) fn has_active_visualizer_pane(tree: &Tree<PaneKind>) -> bool {
+    tree.active_tiles()
+        .into_iter()
+        .any(|tid| matches!(tree.tiles.get(tid), Some(Tile::Pane(PaneKind::Visualizer))))
 }
 
 pub(crate) fn default_layout_tree() -> Tree<PaneKind> {
     let mut tiles = Tiles::default();
-    let album_list = tiles.insert_pane(PaneKind::AlbumList);
+    let library = tiles.insert_pane(PaneKind::Library);
     let artwork = tiles.insert_pane(PaneKind::Artwork);
-    let left_col = tiles.insert_vertical_tile(vec![album_list, artwork]);
+    let left_col = tiles.insert_vertical_tile(vec![library, artwork]);
 
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
 
@@ -272,14 +279,14 @@ pub(crate) fn default_layout_tree() -> Tree<PaneKind> {
 
 fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
     let mut tiles = Tiles::default();
-    let facets = tiles.insert_pane(PaneKind::Facets);
+    let library = tiles.insert_pane(PaneKind::Library);
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
-    let left = tiles.insert_vertical_tile(vec![facets, playlist]);
+    let left = tiles.insert_vertical_tile(vec![library, playlist]);
 
     let artwork = tiles.insert_pane(PaneKind::Artwork);
     let lyrics = tiles.insert_pane(PaneKind::Lyrics);
-    let vu = tiles.insert_pane(PaneKind::VuMeter);
-    let right = tiles.insert_tab_tile(vec![lyrics, artwork, vu]);
+    let visualizer = tiles.insert_pane(PaneKind::Visualizer);
+    let right = tiles.insert_tab_tile(vec![lyrics, artwork, visualizer]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
@@ -293,9 +300,9 @@ fn preset_compact_tree() -> Tree<PaneKind> {
 
 fn preset_cover_grid_tree() -> Tree<PaneKind> {
     let mut tiles = Tiles::default();
-    let grid = tiles.insert_pane(PaneKind::AlbumGrid);
+    let library = tiles.insert_pane(PaneKind::Library);
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
-    let left = tiles.insert_vertical_tile(vec![grid, playlist]);
+    let left = tiles.insert_vertical_tile(vec![library, playlist]);
 
     let artwork = tiles.insert_pane(PaneKind::Artwork);
     let lyrics = tiles.insert_pane(PaneKind::Lyrics);
@@ -340,34 +347,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_and_compact_presets_make_spectrum_and_console_opt_in() {
+    fn default_and_compact_presets_make_visualizer_and_console_opt_in() {
         let def = default_layout_tree();
-        assert!(find_pane_id(&def, |k| *k == PaneKind::Spectrum).is_none());
+        assert!(find_pane_id(&def, |k| *k == PaneKind::Visualizer).is_none());
         assert!(find_pane_id(&def, |k| *k == PaneKind::Console).is_none());
         assert!(find_pane_id(&def, |k| *k == PaneKind::PlaylistView).is_some());
 
         let compact = preset_compact_tree();
         assert_eq!(pane_count_in_tree(&compact), 1);
         assert!(find_pane_id(&compact, |k| *k == PaneKind::PlaylistView).is_some());
-        assert!(find_pane_id(&compact, |k| *k == PaneKind::Spectrum).is_none());
+        assert!(find_pane_id(&compact, |k| *k == PaneKind::Visualizer).is_none());
         assert!(find_pane_id(&compact, |k| *k == PaneKind::Console).is_none());
     }
 
     #[test]
     fn toggle_bottom_panes_docks_below_playlist_and_tabs_siblings() {
         let mut tree = default_layout_tree();
-        toggle_pane_in_tree(&mut tree, PaneKind::Spectrum);
-        let spec_id = find_pane_id(&tree, |k| *k == PaneKind::Spectrum).expect("spectrum added");
-        let spec_parent = tree.tiles.parent_of(spec_id).expect("parent linear");
+        toggle_pane_in_tree(&mut tree, PaneKind::Visualizer);
+        let viz_id = find_pane_id(&tree, |k| *k == PaneKind::Visualizer).expect("visualizer added");
+        let viz_parent = tree.tiles.parent_of(viz_id).expect("parent linear");
         assert!(matches!(
-            tree.tiles.get(spec_parent),
+            tree.tiles.get(viz_parent),
             Some(Tile::Container(Container::Linear(l))) if l.dir == LinearDir::Vertical
         ));
 
         toggle_pane_in_tree(&mut tree, PaneKind::Console);
         let con_id = find_pane_id(&tree, |k| *k == PaneKind::Console).expect("console added");
         let tabs_id = tree.tiles.parent_of(con_id).expect("tab container");
-        assert_eq!(tree.tiles.parent_of(spec_id), Some(tabs_id));
+        assert_eq!(tree.tiles.parent_of(viz_id), Some(tabs_id));
         assert!(matches!(
             tree.tiles.get(tabs_id),
             Some(Tile::Container(Container::Tabs(_)))
@@ -375,10 +382,10 @@ mod tests {
 
         toggle_pane_in_tree(&mut tree, PaneKind::Console);
         assert!(find_pane_id(&tree, |k| *k == PaneKind::Console).is_none());
-        assert!(find_pane_id(&tree, |k| *k == PaneKind::Spectrum).is_some());
+        assert!(find_pane_id(&tree, |k| *k == PaneKind::Visualizer).is_some());
 
-        toggle_pane_in_tree(&mut tree, PaneKind::Spectrum);
-        assert!(find_pane_id(&tree, |k| *k == PaneKind::Spectrum).is_none());
+        toggle_pane_in_tree(&mut tree, PaneKind::Visualizer);
+        assert!(find_pane_id(&tree, |k| *k == PaneKind::Visualizer).is_none());
     }
 
     #[test]

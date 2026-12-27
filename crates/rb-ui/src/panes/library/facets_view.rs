@@ -1,14 +1,10 @@
 use crate::KassetteApp;
 use crate::i18n::{t, tf};
-use crate::panes::{
-    DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
-    pane_header_bar,
-};
+use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::facets_state::eval_facet_values_into;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
-use crate::widgets::pane_pill_button;
+use crate::theme::KassetteScrollAreaExt;
 use eframe::egui;
-use egui::{RichText, Sense};
+use egui::Sense;
 use rb_core::TrackId;
 use std::sync::Arc;
 
@@ -80,29 +76,11 @@ fn facet_matching_ids(app: &KassetteApp, col_idx: usize, val: &str) -> Vec<Track
         .collect()
 }
 
-pub(crate) fn show_facets_pane(
+pub(super) fn render_facets_view(
     app: &mut KassetteApp,
     action: &mut PendingAction,
-    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    app.ensure_facets();
-    let pane_rect = ui.available_rect_before_wrap();
-    block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
-    pane_header_bar(ui, action, tokens, None, |ui, action| {
-        ui.strong(t("facets.title"));
-        if app.facets.has_active_filter()
-            && pane_pill_button(ui, t("facets.reset_all"), true, tokens).clicked()
-        {
-            action.library.facet_reset = true;
-        }
-        ui.label(
-            RichText::new(t("facets.help_tip"))
-                .small()
-                .weak(),
-        );
-    });
-
     let col_count = app.facets.patterns.len().max(1);
     ui.columns(col_count, |cols| {
         for (col_idx, col_ui) in cols.iter_mut().enumerate() {

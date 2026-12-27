@@ -2,12 +2,9 @@ use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::library_tree::{FlatLibraryRow, format_library_track_tooltip, resolve_tree_node};
-use crate::panes::{
-    DragTracksPayload, PendingAction, block_library_os_drop, draw_library_playlist_menu,
-};
-use crate::library_tree::{LibraryTreeNode, LibraryViewMode};
+use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
+use crate::library_tree::LibraryTreeNode;
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
-use crate::widgets::search_filter_input;
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
@@ -209,57 +206,12 @@ fn draw_flat_library_row(
     node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
 }
 
-pub(crate) fn show_album_list(
+pub(super) fn render_tree_view(
     app: &mut KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let pane_rect = ui.available_rect_before_wrap();
-    block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
-    ui.horizontal(|ui| {
-        ui.label(t("library.view_label"));
-        let mut selected_mode = app.browser.view_mode;
-        egui::ComboBox::from_id_salt("library_view_mode")
-            .selected_text(selected_mode.label())
-            .width((ui.available_width() - 8.0).clamp(40.0, 200.0))
-            .show_ui(ui, |ui| {
-                for mode in LibraryViewMode::ALL {
-                    if ui
-                        .selectable_value(&mut selected_mode, mode, mode.label())
-                        .changed()
-                    {
-                        action.library.library_view_mode = Some(mode);
-                    }
-                }
-            });
-    });
-
-    let filter_sr = search_filter_input(
-        ui,
-        "library_tree_filter",
-        &mut app.browser.search_query,
-        t("library.filter_hint"),
-        ui.available_width().max(80.0),
-        false,
-        t("library.clear_filter_tip"),
-        &tokens,
-    );
-    filter_sr.response.on_hover_text(t("library.filter_tip"));
-    if filter_sr.cleared {
-        app.browser.applied_search_query.clear();
-        app.browser.pending_filter_at = None;
-    } else if filter_sr.changed {
-        if app.catalog.tracks.len() > 1500 {
-            app.browser.pending_filter_at =
-                Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
-        } else {
-            app.browser.applied_search_query = app.browser.search_query.clone();
-            app.browser.pending_filter_at = None;
-        }
-    }
-    ui.separator();
-
     app.ensure_album_tree();
     let tree = Arc::clone(&app.views.album_tree.data);
     let q_trim = app.browser.applied_search_query.trim();

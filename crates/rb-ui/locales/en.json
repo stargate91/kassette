@@ -84,7 +84,6 @@
     "replay_gain": "ReplayGain:",
     "view": "View",
     "always_on_top": "Always on Top",
-    "visualizations": "Visualizations",
     "console": "Console",
     "internet_radio": "Internet Radio",
     "layout": "Layout",
@@ -170,15 +169,12 @@
     "clear_rating_tip": "Clear rating"
   },
   "panes": {
-    "album_list": "Album List",
-    "album_grid": "Cover Grid (Albums / Artists)",
+    "library": "Library",
     "playlist": "Playlist",
     "artwork": "Artwork",
-    "spectrum": "Spectrum",
+    "visualizer": "Visualizer",
     "console": "Console",
-    "facets": "Facets Browser",
     "lyrics": "Lyrics",
-    "vumeter": "Meters & Scope",
     "radio": "Radio Browser",
     "insights": "Listening Insights",
     "close_pane_tip": "Close {pane}"
@@ -190,7 +186,9 @@
     "compact": "Compact Player"
   },
   "library": {
-    "view_label": "View:",
+    "browser_tree": "Tree",
+    "browser_grid": "Grid",
+    "browser_facets": "Facets",
     "filter_hint": "Filter library...",
     "clear_filter_tip": "Clear Library Filter",
     "filter_tip": "Filter by text or titleformat query (e.g. %artist% HAS ...)",
@@ -407,7 +405,16 @@
     "recording_mbid": "Recording MBID: {id}",
     "isrc": "ISRC: {id}"
   },
-  "vumeter": {
+  "visualizer": {
+    "cat_spectrum": "Spectrum",
+    "cat_meters": "Meters",
+    "cat_phase": "Phase",
+    "spectrum_segmented": "Segmented Bars",
+    "spectrum_smooth": "Smooth Curve",
+    "spectrum_mirrored": "Mirrored Bars",
+    "spectrum_glow": "Glow Bars",
+    "spectrum_radial": "Radial Ring",
+    "spectrum_waterfall": "Waterfall",
     "digital_scope": "Digital + Scope",
     "analog_vu": "Analog VU",
     "phase_scope": "Phase Scope",
@@ -1048,12 +1055,6 @@
     "lib_view_genre": "Genre",
     "lib_view_year": "Year",
     "lib_view_folder": "Folder Structure",
-    "spectrum_segmented": "Segmented Bars",
-    "spectrum_smooth": "Smooth Curve",
-    "spectrum_mirrored": "Mirrored Bars",
-    "spectrum_glow": "Glow Bars",
-    "spectrum_radial": "Radial Ring",
-    "spectrum_waterfall": "Waterfall",
     "playback_order_default": "Default",
     "playback_order_repeat_playlist": "Repeat (playlist)",
     "playback_order_repeat_track": "Repeat (track)",

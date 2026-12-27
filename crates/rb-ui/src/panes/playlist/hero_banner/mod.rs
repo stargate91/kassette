@@ -13,7 +13,7 @@ use album::draw_album_hero_banner;
 use artist::draw_artist_hero_banner;
 use eframe::egui;
 use egui::{Align, Color32, Pos2, Rect, RichText, Stroke};
-use model::single_selected_artist_facet;
+use model::resolve_facet_hero_target;
 
 pub(super) fn draw_active_filter_banner(
     app: &mut KassetteApp,
@@ -34,9 +34,10 @@ pub(super) fn draw_active_filter_banner(
                 ui,
                 &filter_artist,
                 Some(album_name.as_str()),
+                false,
             );
         } else if !draw_artist_hero_banner(app, action, tokens, ui, &filter_artist, false) {
-            draw_album_hero_banner(app, action, tokens, ui, &filter_artist, None);
+            draw_album_hero_banner(app, action, tokens, ui, &filter_artist, None, false);
         }
         ui.add_space(4.0);
     } else if let Some((ref node_label, _)) = app.playlist.library_node_filter {
@@ -49,12 +50,41 @@ pub(super) fn draw_active_filter_banner(
             action.library.library_node_filter = Some(None);
         }
     } else if app.facets.has_active_filter() {
-        if let Some(facet_artist) = single_selected_artist_facet(&app.facets)
+        if let Some((facet_artist, facet_album_opt)) = resolve_facet_hero_target(&app.facets)
             && !app.playlist.visible_track_ids.is_empty()
-            && draw_artist_hero_banner(app, action, tokens, ui, &facet_artist, true)
         {
-            ui.add_space(4.0);
-            return;
+            if let Some(ref album_name) = facet_album_opt {
+                let effective_artist = if facet_artist.is_empty() {
+                    app.playlist
+                        .visible_track_ids
+                        .first()
+                        .and_then(|id| app.get_track(*id))
+                        .and_then(|t| {
+                            t.tags
+                                .get_first("ALBUM ARTIST")
+                                .or_else(|| t.tags.get_first("ARTIST"))
+                        })
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    facet_artist
+                };
+                draw_album_hero_banner(
+                    app,
+                    action,
+                    tokens,
+                    ui,
+                    &effective_artist,
+                    Some(album_name.as_str()),
+                    true,
+                );
+                ui.add_space(4.0);
+                return;
+            }
+            if draw_artist_hero_banner(app, action, tokens, ui, &facet_artist, true) {
+                ui.add_space(4.0);
+                return;
+            }
         }
         let active_parts: Vec<&str> = app
             .facets

@@ -195,7 +195,7 @@ fn execute_palette_action(app: &mut KassetteApp, act: PaletteAction) {
             app.audio_cfg.toggle_skip_silence(&app.audio);
         }
         PaletteAction::ApplyLayoutPreset(kind) => {
-            app.tree = kind.build_tree();
+            kind.apply(app);
         }
         PaletteAction::FocusPane(kind) => app.focus_or_open_pane(kind),
         PaletteAction::OpenPrefs(tab) => {

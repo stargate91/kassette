@@ -7,8 +7,35 @@ use std::time::Instant;
 
 pub(crate) const WATERFALL_COLS: usize = 180;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualizerCategory {
+    Spectrum,
+    Meters,
+    Phase,
+}
+
+impl VisualizerCategory {
+    pub const ALL: [Self; 3] = [Self::Spectrum, Self::Meters, Self::Phase];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spectrum => crate::i18n::t("visualizer.cat_spectrum"),
+            Self::Meters => crate::i18n::t("visualizer.cat_meters"),
+            Self::Phase => crate::i18n::t("visualizer.cat_phase"),
+        }
+    }
+
+    pub fn modes(self) -> &'static [VisualizerMode] {
+        match self {
+            Self::Spectrum => &VisualizerMode::SPECTRUM_MODES,
+            Self::Meters => &VisualizerMode::METER_MODES,
+            Self::Phase => &VisualizerMode::PHASE_MODES,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SpectrumStyle {
+pub enum VisualizerMode {
     #[default]
     SegmentedBars,
     SmoothCurve,
@@ -16,10 +43,13 @@ pub enum SpectrumStyle {
     GlowBars,
     RadialRing,
     Waterfall,
+    DigitalAndScope,
+    AnalogNeedles,
+    PhaseScope,
 }
 
-impl SpectrumStyle {
-    pub const ALL: [Self; 6] = [
+impl VisualizerMode {
+    pub const SPECTRUM_MODES: [Self; 6] = [
         Self::SegmentedBars,
         Self::SmoothCurve,
         Self::MirroredBars,
@@ -28,15 +58,43 @@ impl SpectrumStyle {
         Self::Waterfall,
     ];
 
+    pub const METER_MODES: [Self; 2] = [Self::AnalogNeedles, Self::DigitalAndScope];
+
+    pub const PHASE_MODES: [Self; 1] = [Self::PhaseScope];
+
+    pub fn category(self) -> VisualizerCategory {
+        match self {
+            Self::SegmentedBars
+            | Self::SmoothCurve
+            | Self::MirroredBars
+            | Self::GlowBars
+            | Self::RadialRing
+            | Self::Waterfall => VisualizerCategory::Spectrum,
+            Self::DigitalAndScope | Self::AnalogNeedles => VisualizerCategory::Meters,
+            Self::PhaseScope => VisualizerCategory::Phase,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::SegmentedBars => crate::i18n::t("enums.spectrum_segmented"),
-            Self::SmoothCurve => crate::i18n::t("enums.spectrum_smooth"),
-            Self::MirroredBars => crate::i18n::t("enums.spectrum_mirrored"),
-            Self::GlowBars => crate::i18n::t("enums.spectrum_glow"),
-            Self::RadialRing => crate::i18n::t("enums.spectrum_radial"),
-            Self::Waterfall => crate::i18n::t("enums.spectrum_waterfall"),
+            Self::SegmentedBars => crate::i18n::t("visualizer.spectrum_segmented"),
+            Self::SmoothCurve => crate::i18n::t("visualizer.spectrum_smooth"),
+            Self::MirroredBars => crate::i18n::t("visualizer.spectrum_mirrored"),
+            Self::GlowBars => crate::i18n::t("visualizer.spectrum_glow"),
+            Self::RadialRing => crate::i18n::t("visualizer.spectrum_radial"),
+            Self::Waterfall => crate::i18n::t("visualizer.spectrum_waterfall"),
+            Self::DigitalAndScope => crate::i18n::t("visualizer.digital_scope"),
+            Self::AnalogNeedles => crate::i18n::t("visualizer.analog_vu"),
+            Self::PhaseScope => crate::i18n::t("visualizer.phase_scope"),
         }
+    }
+
+    pub(crate) fn is_spectrum(self) -> bool {
+        self.category() == VisualizerCategory::Spectrum
+    }
+
+    pub(crate) fn needs_scope(self) -> bool {
+        matches!(self, Self::DigitalAndScope | Self::PhaseScope)
     }
 
     pub(crate) fn is_radial(self) -> bool {
@@ -122,30 +180,7 @@ impl SpectrumVisualState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum VuMeterStyle {
-    #[default]
-    DigitalAndScope,
-    AnalogNeedles,
-    PhaseScope,
-}
-
-impl VuMeterStyle {
-    pub const ALL: [Self; 3] = [
-        Self::DigitalAndScope,
-        Self::AnalogNeedles,
-        Self::PhaseScope,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::DigitalAndScope => crate::i18n::t("vumeter.digital_scope"),
-            Self::AnalogNeedles => crate::i18n::t("vumeter.analog_vu"),
-            Self::PhaseScope => crate::i18n::t("vumeter.phase_scope"),
-        }
-    }
-}
-
+/// Owns unified visualizer settings, DSP analysis buffers, and animation ballistics.
 pub(crate) struct WaterfallState {
     columns: VecDeque<[f32; WATERFALL_BINS]>,
     pub(crate) sample_rate: u32,
@@ -275,29 +310,27 @@ impl VuBallistics {
     }
 }
 
-/// Owns spectrum/VU visualization settings, DSP analysis buffers, and animation ballistics.
+/// Owns unified visualizer settings, DSP analysis buffers, and animation ballistics.
 pub(crate) struct VisualizerState {
-    pub(crate) spectrum_style: SpectrumStyle,
+    pub(crate) mode: VisualizerMode,
     pub(crate) spectrum_visual: SpectrumVisualState,
     pub(crate) spectrum_analyzer: SpectrumAnalyzer,
     pub(crate) spectrum_cursor: u64,
     pub(crate) spectrum_scratch: Vec<f32>,
     pub(crate) waterfall: WaterfallState,
-    pub(crate) vu_meter_style: VuMeterStyle,
     pub(crate) vu_ballistics: VuBallistics,
     pub(crate) phase_scope: PhaseScopeState,
 }
 
 impl VisualizerState {
-    pub(crate) fn new(spectrum_style: SpectrumStyle, vu_meter_style: VuMeterStyle) -> Self {
+    pub(crate) fn new(mode: VisualizerMode) -> Self {
         Self {
-            spectrum_style,
+            mode,
             spectrum_visual: SpectrumVisualState::default(),
             spectrum_analyzer: SpectrumAnalyzer::new(),
             spectrum_cursor: 0,
             spectrum_scratch: Vec::with_capacity(2048),
             waterfall: WaterfallState::default(),
-            vu_meter_style,
             vu_ballistics: VuBallistics::default(),
             phase_scope: PhaseScopeState::default(),
         }

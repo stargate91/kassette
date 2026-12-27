@@ -341,10 +341,7 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
         }
     };
 
-    ui.menu_button(t("menu.visualizations"), |ui| {
-        toggle_pane(ui, app, PaneKind::Spectrum, PaneKind::Spectrum.label());
-        toggle_pane(ui, app, PaneKind::VuMeter, PaneKind::VuMeter.label());
-    });
+    toggle_pane(ui, app, PaneKind::Visualizer, PaneKind::Visualizer.label());
     ui.menu_button(t("menu.panels"), |ui| {
         for kind in PaneKind::AUXILIARY {
             toggle_pane(ui, app, kind, kind.label());
@@ -365,13 +362,13 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
         ui.separator();
         for preset in LayoutPresetKind::ALL {
             if ui.button(preset.label()).clicked() {
-                app.tree = preset.build_tree();
+                preset.apply(app);
                 ui.close();
             }
         }
         ui.separator();
         if ui.button(t("menu.reset_default_layout")).clicked() {
-            app.tree = LayoutPresetKind::DefaultSplit.build_tree();
+            LayoutPresetKind::DefaultSplit.apply(app);
             ui.close();
         }
     });
@@ -542,12 +539,7 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
 
 fn draw_library_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
     ui.set_min_width(200.0);
-    for kind in [
-        PaneKind::AlbumList,
-        PaneKind::AlbumGrid,
-        PaneKind::Facets,
-        PaneKind::Insights,
-    ] {
+    for kind in [PaneKind::Library, PaneKind::Insights] {
         if ui.button(kind.label()).clicked() {
             app.focus_or_open_pane(kind);
             ui.close();

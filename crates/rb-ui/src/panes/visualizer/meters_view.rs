@@ -1,18 +1,12 @@
+use super::draw_mode_context_menu;
 use crate::KassetteApp;
-use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
-use crate::visualizers::VuMeterStyle;
-use crate::widgets::pane_pill_button;
+use crate::visualizers::VisualizerMode;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::Instant;
 
-pub(crate) fn show_vumeter_pane(
-    app: &mut KassetteApp,
-    action: &mut PendingAction,
-    tokens: ThemeTokens,
-    ui: &mut egui::Ui,
-) {
+pub(super) fn draw_meters_view(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();
@@ -28,70 +22,77 @@ pub(crate) fn show_vumeter_pane(
     app.visualizers.vu_ballistics.step(rms_l, rms_r, dt);
 
     let (scope_l, scope_r) = app.audio.metrics.stereo_scope_samples();
-    if app.visualizers.vu_meter_style == VuMeterStyle::PhaseScope {
+    if app.visualizers.mode == VisualizerMode::PhaseScope {
         app.visualizers.phase_scope.push_frame(&scope_l, &scope_r);
     }
 
-    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::VuMeter);
-    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
-        for mode in VuMeterStyle::ALL {
-            if pane_pill_button(ui, mode.label(), app.visualizers.vu_meter_style == mode, tokens)
-                .clicked()
-            {
-                app.visualizers.vu_meter_style = mode;
-            }
+    match app.visualizers.mode {
+        VisualizerMode::PhaseScope => {
+            draw_phase_scope_view(ui, app, tokens);
         }
-    });
-
-    if app.visualizers.vu_meter_style == VuMeterStyle::PhaseScope {
-        draw_phase_scope_view(ui, app, tokens);
-        return;
-    }
-
-    if app.visualizers.vu_meter_style == VuMeterStyle::AnalogNeedles {
-        let avail = ui.available_size().max(Vec2::new(140.0, 90.0));
-        if avail.x >= 260.0 {
-            ui.columns(2, |cols| {
-                draw_analog_vu_gauge(
-                    &mut cols[0],
-                    "L",
-                    app.visualizers.vu_ballistics.needle_l,
-                    None,
-                    tokens,
-                );
-                draw_analog_vu_gauge(
-                    &mut cols[1],
-                    "R",
-                    app.visualizers.vu_ballistics.needle_r,
-                    None,
-                    tokens,
-                );
-            });
-        } else {
-            let each_h = ((avail.y - 6.0) * 0.5).max(70.0);
-            egui::ScrollArea::vertical()
-                .id_salt("vu_stacked_scroll")
-                .show_kassette(ui, |ui| {
-                    draw_analog_vu_gauge(
-                        ui,
+        VisualizerMode::AnalogNeedles => {
+            let avail = ui.available_size().max(Vec2::new(140.0, 90.0));
+            if avail.x >= 260.0 {
+                ui.columns(2, |cols| {
+                    let r0 = draw_analog_vu_gauge(
+                        &mut cols[0],
                         "L",
                         app.visualizers.vu_ballistics.needle_l,
-                        Some(each_h),
+                        None,
                         tokens,
                     );
-                    ui.add_space(4.0);
-                    draw_analog_vu_gauge(
-                        ui,
+                    let r1 = draw_analog_vu_gauge(
+                        &mut cols[1],
                         "R",
                         app.visualizers.vu_ballistics.needle_r,
-                        Some(each_h),
+                        None,
                         tokens,
                     );
+                    r0.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
+                    r1.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
                 });
+            } else {
+                let each_h = ((avail.y - 6.0) * 0.5).max(70.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("vu_stacked_scroll")
+                    .show_kassette(ui, |ui| {
+                        let r0 = draw_analog_vu_gauge(
+                            ui,
+                            "L",
+                            app.visualizers.vu_ballistics.needle_l,
+                            Some(each_h),
+                            tokens,
+                        );
+                        ui.add_space(4.0);
+                        let r1 = draw_analog_vu_gauge(
+                            ui,
+                            "R",
+                            app.visualizers.vu_ballistics.needle_r,
+                            Some(each_h),
+                            tokens,
+                        );
+                        r0.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
+                        r1.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
+                    });
+            }
         }
-        return;
+        _ => {
+            draw_digital_and_scope(ui, app, pk_l, pk_r, rms_l, rms_r, &scope, tokens);
+        }
     }
+}
 
+#[allow(clippy::too_many_arguments)]
+fn draw_digital_and_scope(
+    ui: &mut egui::Ui,
+    app: &mut KassetteApp,
+    pk_l: f32,
+    pk_r: f32,
+    rms_l: f32,
+    rms_r: f32,
+    scope: &[f32],
+    tokens: ThemeTokens,
+) {
     let to_dbfs = |amp: f32| -> f32 {
         if amp <= 1e-5 { -90.0 } else { (20.0 * amp.log10()).clamp(-90.0, 0.0) }
     };
@@ -107,12 +108,13 @@ pub(crate) fn show_vumeter_pane(
         let rms_s = format!("{rms_db:5.1}");
         ui.horizontal(|ui| {
             ui.monospace(crate::i18n::tf(
-                "vumeter.peak_rms",
+                "visualizer.peak_rms",
                 &[("ch", ch), ("peak", &pk_s), ("rms", &rms_s)],
             ));
         });
         let w = ui.available_width().max(60.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 12.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 12.0), Sense::click());
+        resp.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 2.0, bg);
         let pk_norm = norm_db(pk_db);
@@ -149,7 +151,8 @@ pub(crate) fn show_vumeter_pane(
 
     ui.add_space(6.0);
     let avail = ui.available_size().max(Vec2::new(80.0, 50.0));
-    let (rect, _) = ui.allocate_exact_size(avail, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
+    resp.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, bg);
     let mid_y = rect.center().y;
@@ -197,12 +200,12 @@ fn draw_analog_vu_gauge(
     level_norm: f32,
     max_h: Option<f32>,
     tokens: ThemeTokens,
-) {
+) -> egui::Response {
     let avail = ui.available_size();
     let w = avail.x.max(84.0);
     let cap_h = max_h.unwrap_or(avail.y);
     let h = cap_h.min(w * 0.68).clamp(64.0, 170.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter_at(rect);
 
     let dial_bg = if tokens.is_dark {
@@ -270,13 +273,15 @@ fn draw_analog_vu_gauge(
         Stroke::new(2.0, needle_col),
     );
     p.circle_filled(pivot, 4.5, tokens.text_primary);
+    resp
 }
 
-fn draw_phase_scope_view(ui: &mut egui::Ui, app: &KassetteApp, tokens: ThemeTokens) {
+fn draw_phase_scope_view(ui: &mut egui::Ui, app: &mut KassetteApp, tokens: ThemeTokens) {
     let avail = ui.available_size().max(Vec2::new(110.0, 110.0));
     let corr_h = 26.0;
     let scope_size = Vec2::new(avail.x, (avail.y - corr_h - 6.0).max(76.0));
-    let (rect, _) = ui.allocate_exact_size(scope_size, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(scope_size, Sense::click());
+    resp.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, tokens.bg_canvas);
     p.rect_stroke(
@@ -369,7 +374,7 @@ fn draw_phase_scope_view(ui: &mut egui::Ui, app: &KassetteApp, tokens: ThemeToke
     cp.text(
         c_rect.center(),
         egui::Align2::CENTER_CENTER,
-        crate::i18n::tf("vumeter.correlation", &[("val", &val_s)]),
+        crate::i18n::tf("visualizer.correlation", &[("val", &val_s)]),
         egui::FontId::monospace(9.5),
         tokens.text_primary,
     );

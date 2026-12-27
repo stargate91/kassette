@@ -3,6 +3,7 @@ use crate::audio_config::AudioChainConfig;
 use crate::facets_state::default_facet_patterns;
 use crate::i18n::Locale;
 use crate::library_tree::LibraryViewMode;
+use crate::library_views::LibraryBrowserPaneMode;
 use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
 use crate::column_spec::ColumnSpec;
 use crate::panes::{PaneKind, default_layout_tree};
@@ -10,7 +11,7 @@ use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use crate::run_services::{RunServiceEntry, default_run_services};
 use crate::text_tools::{TextToolPreset, default_text_tool_presets};
 use crate::theme::ThemeConfig;
-use crate::visualizers::{SpectrumStyle, VuMeterStyle};
+use crate::visualizers::VisualizerMode;
 use egui_tiles::Tree;
 use rb_core::{PlaybackOrder, ReplayGainMode};
 use serde::{Deserialize, Serialize};
@@ -46,12 +47,12 @@ pub(crate) struct PersistedUiState {
     pub(crate) run_services: Vec<RunServiceEntry>,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
+    pub(crate) library_pane_mode: LibraryBrowserPaneMode,
     pub(crate) grid_mode: GridEntityMode,
     pub(crate) album_grid_sort: AlbumSortMode,
     pub(crate) artist_grid_sort: ArtistSortMode,
     pub(crate) library_view_mode: LibraryViewMode,
-    pub(crate) spectrum_style: SpectrumStyle,
-    pub(crate) vu_meter_style: VuMeterStyle,
+    pub(crate) visualizer_mode: VisualizerMode,
     pub(crate) lyrics_backdrop: bool,
     pub(crate) theater_layout_mode: TheaterLayoutMode,
     pub(crate) theater_fit_mode: TheaterFitMode,
@@ -85,12 +86,12 @@ impl Default for PersistedUiState {
             run_services: default_run_services(),
             group_by_album: false,
             collapsed_album_groups: BTreeSet::new(),
+            library_pane_mode: LibraryBrowserPaneMode::default(),
             grid_mode: GridEntityMode::Albums,
             album_grid_sort: AlbumSortMode::Artist,
             artist_grid_sort: ArtistSortMode::Name,
             library_view_mode: LibraryViewMode::default(),
-            spectrum_style: SpectrumStyle::default(),
-            vu_meter_style: VuMeterStyle::default(),
+            visualizer_mode: VisualizerMode::default(),
             lyrics_backdrop: true,
             theater_layout_mode: TheaterLayoutMode::default(),
             theater_fit_mode: TheaterFitMode::default(),

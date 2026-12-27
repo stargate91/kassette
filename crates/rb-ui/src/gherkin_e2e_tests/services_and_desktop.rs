@@ -1,7 +1,8 @@
 use super::*;
 use crate::actions::PendingAction;
 use crate::jobs::{BgJobMsg, DbWriteMsg, MediaJobMsg, ScrobbleCmd};
-use crate::panes::facets::show_facets_pane;
+use crate::library_views::LibraryBrowserPaneMode;
+use crate::panes::library::show_library_pane;
 use crate::panes::lyrics::show_lyrics_pane;
 use crate::panes::playlist::show_playlist_view;
 use rb_core::{PlaybackState, Track};
@@ -408,7 +409,8 @@ fn gherkin_45_portable_mode_and_os_drop_library_reject_vs_playlist_import() {
     assert!(app.portable_mode);
     assert_eq!(app.db.path, tmp.path().join("library.db"));
 
-    // 1. Drop onto Facets pane via real RawInput (with pointer inside pane) -> must be rejected.
+    // 1. Drop onto Library (Facets) pane via real RawInput (with pointer inside pane) -> must be rejected.
+    app.browser.pane_mode = LibraryBrowserPaneMode::Facets;
     let mut raw_drop = egui::RawInput::default();
     raw_drop
         .events
@@ -421,7 +423,7 @@ fn gherkin_45_portable_mode_and_os_drop_library_reject_vs_playlist_import() {
         app.os_drop_frame = app.os_drop.poll(&ui_ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             let mut act = PendingAction::default();
-            show_facets_pane(&mut app, &mut act, tokens, ui);
+            show_library_pane(&mut app, &mut act, tokens, ui);
             act.apply(&mut app, &ui_ctx);
         });
     });

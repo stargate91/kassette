@@ -1,40 +1,19 @@
+use super::draw_mode_context_menu;
 use crate::KassetteApp;
-use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
-use crate::visualizers::SpectrumStyle;
-use crate::widgets::pane_pill_button;
+use crate::visualizers::VisualizerMode;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
-pub(crate) fn show_spectrum(
+pub(super) fn draw_spectrum_view(
     app: &mut KassetteApp,
-    action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let close_kind = (pane_count_in_tree(&app.tree) > 1).then_some(PaneKind::Spectrum);
-    pane_header_bar(ui, action, tokens, close_kind, |ui, _action| {
-        for mode in SpectrumStyle::ALL {
-            if pane_pill_button(ui, mode.label(), app.visualizers.spectrum_style == mode, tokens)
-                .clicked()
-            {
-                app.visualizers.spectrum_style = mode;
-            }
-        }
-    });
-
+    let mode = app.visualizers.mode;
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail.max(Vec2::new(80.0, 60.0)), Sense::click());
-    resp.context_menu(|ui| {
-        for mode in SpectrumStyle::ALL {
-            if ui
-                .radio_value(&mut app.visualizers.spectrum_style, mode, mode.label())
-                .clicked()
-            {
-                ui.close();
-            }
-        }
-    });
+    resp.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
 
     let painter = ui.painter_at(rect);
     let bg_col = if app.appearance.backdrop_rendered {
@@ -49,7 +28,7 @@ pub(crate) fn show_spectrum(
     };
     painter.rect_filled(rect, 4.0, bg_col);
 
-    let plot_rect = if app.visualizers.spectrum_style.is_waterfall() {
+    let plot_rect = if mode.is_waterfall() {
         Rect::from_min_max(
             Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
             Pos2::new(rect.right() - 34.0, rect.bottom() - 4.0),
@@ -61,7 +40,7 @@ pub(crate) fn show_spectrum(
         )
     };
 
-    if !app.visualizers.spectrum_style.is_radial() && !app.visualizers.spectrum_style.is_waterfall() {
+    if !mode.is_radial() && !mode.is_waterfall() {
         for frac in [0.25_f32, 0.5, 0.75] {
             let y = plot_rect.bottom() - plot_rect.height() * frac;
             painter.hline(
@@ -106,8 +85,8 @@ pub(crate) fn show_spectrum(
     let gap = 2.0;
     let bar_w = ((plot_rect.width() - gap * (n as f32 + 1.0)) / n as f32).max(2.0);
 
-    match app.visualizers.spectrum_style {
-        SpectrumStyle::SegmentedBars => {
+    match mode {
+        VisualizerMode::SegmentedBars => {
             let seg_h = 3.0_f32;
             let seg_gap = 1.5_f32;
             let step_h = seg_h + seg_gap;
@@ -136,7 +115,7 @@ pub(crate) fn show_spectrum(
             }
             painter.add(egui::Shape::mesh(mesh));
         }
-        SpectrumStyle::SmoothCurve => {
+        VisualizerMode::SmoothCurve => {
             let mut pts = Vec::with_capacity(n);
             let mut pk_pts = Vec::with_capacity(n);
             for i in 0..n {
@@ -168,7 +147,7 @@ pub(crate) fn show_spectrum(
                 ));
             }
         }
-        SpectrumStyle::MirroredBars => {
+        VisualizerMode::MirroredBars => {
             let mid_y = plot_rect.center().y;
             let half_max = plot_rect.height() * 0.48;
             let cap_col = tokens.text_primary.gamma_multiply(0.85);
@@ -204,7 +183,7 @@ pub(crate) fn show_spectrum(
             }
             painter.add(egui::Shape::mesh(mesh));
         }
-        SpectrumStyle::GlowBars => {
+        VisualizerMode::GlowBars => {
             let mut glow_mesh = egui::Mesh::default();
             let mut core_mesh = egui::Mesh::default();
             for i in 0..n {
@@ -240,7 +219,7 @@ pub(crate) fn show_spectrum(
             painter.add(egui::Shape::mesh(glow_mesh));
             painter.add(egui::Shape::mesh(core_mesh));
         }
-        SpectrumStyle::RadialRing => {
+        VisualizerMode::RadialRing => {
             let ring_rect = rect.shrink(8.0);
             let center = ring_rect.center();
             let max_r = (ring_rect.width().min(ring_rect.height()) * 0.46).max(20.0);
@@ -303,7 +282,7 @@ pub(crate) fn show_spectrum(
             painter.add(egui::Shape::mesh(glow_mesh));
             painter.add(egui::Shape::mesh(core_mesh));
         }
-        SpectrumStyle::Waterfall => {
+        VisualizerMode::Waterfall => {
             if let Some(tex) = app.visualizers.waterfall.ensure_texture(ui.ctx(), tokens.accent) {
                 painter.image(
                     tex.id(),
@@ -345,6 +324,9 @@ pub(crate) fn show_spectrum(
                 );
             }
         }
+        VisualizerMode::DigitalAndScope
+        | VisualizerMode::AnalogNeedles
+        | VisualizerMode::PhaseScope => {}
     }
 }
 

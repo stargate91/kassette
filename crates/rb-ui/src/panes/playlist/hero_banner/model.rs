@@ -18,22 +18,36 @@ pub(crate) struct HeroBannerCache {
     pub(crate) meta_summary: String,
 }
 
-pub(super) fn single_selected_artist_facet(facets: &FacetState) -> Option<String> {
-    let mut selected_col: Option<(usize, &str)> = None;
+pub(super) fn resolve_facet_hero_target(facets: &FacetState) -> Option<(String, Option<String>)> {
+    let mut artist_val: Option<String> = None;
+    let mut album_val: Option<String> = None;
     for (idx, val_opt) in facets.selected.iter().enumerate() {
-        if let Some(val) = val_opt.as_deref() {
-            if selected_col.is_some() {
+        let Some(val) = val_opt.as_deref() else {
+            continue;
+        };
+        if val.starts_with('[') {
+            return None;
+        }
+        let pat = facets.patterns.get(idx)?.trim().to_ascii_lowercase();
+        if pat == "%artist%" || pat == "%album artist%" {
+            if artist_val.is_some() {
                 return None;
             }
-            selected_col = Some((idx, val));
+            artist_val = Some(val.to_string());
+        } else if pat == "%album%" {
+            if album_val.is_some() {
+                return None;
+            }
+            album_val = Some(val.to_string());
+        } else {
+            return None;
         }
     }
-    let (idx, val) = selected_col?;
-    let pat = facets.patterns.get(idx)?.trim().to_ascii_lowercase();
-    if (pat == "%artist%" || pat == "%album artist%") && !val.starts_with('[') {
-        Some(val.to_string())
-    } else {
-        None
+    match (artist_val, album_val) {
+        (Some(art), Some(alb)) => Some((art, Some(alb))),
+        (None, Some(alb)) => Some((String::new(), Some(alb))),
+        (Some(art), None) => Some((art, None)),
+        (None, None) => None,
     }
 }
 
@@ -171,13 +185,22 @@ mod tests {
     }
 
     #[test]
-    fn single_selected_artist_facet_detects_exclusive_artist_selection() {
+    fn resolve_facet_hero_target_detects_artist_and_album_selections() {
         let mut facets = FacetState::new(default_facet_patterns());
         facets.selected[1] = Some("Autechre".into());
-        assert_eq!(single_selected_artist_facet(&facets).as_deref(), Some("Autechre"));
+        assert_eq!(
+            resolve_facet_hero_target(&facets),
+            Some(("Autechre".into(), None))
+        );
+
+        facets.selected[2] = Some("Confield".into());
+        assert_eq!(
+            resolve_facet_hero_target(&facets),
+            Some(("Autechre".into(), Some("Confield".into())))
+        );
 
         facets.selected[0] = Some("Electronic".into());
-        assert_eq!(single_selected_artist_facet(&facets), None);
+        assert_eq!(resolve_facet_hero_target(&facets), None);
     }
 }
 

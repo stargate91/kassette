@@ -405,7 +405,7 @@ impl eframe::App for KassetteApp {
         );
 
         let is_playing = self.active_playback_state() == PlaybackState::Playing;
-        let (has_spec, has_vu, reactive_active, bass_backdrop, border_col) =
+        let (has_viz, reactive_active, bass_backdrop, border_col) =
             self.sync_spectrum_and_reactive_glow(is_playing, effective_accent);
         handle_window_resize_edges(&ctx, border_col);
 
@@ -468,6 +468,6 @@ impl eframe::App for KassetteApp {
         self.draw_dnd_tooltip_overlay(&ctx, &tokens);
         actions::process_preferences_window(self, &ctx, &tokens);
         handle_modals_and_dialogs(self, &ctx, &tokens);
-        self.schedule_frame_repaint(&ctx, is_playing, has_spec, has_vu, reactive_active);
+        self.schedule_frame_repaint(&ctx, is_playing, has_viz, reactive_active);
     }
 }

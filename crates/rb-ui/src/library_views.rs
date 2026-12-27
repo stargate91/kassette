@@ -9,20 +9,42 @@ use crate::library_catalog::LibraryCatalog;
 use crate::library_tree::{
     LibraryTreeCache, LibraryTreeNode, LibraryViewMode, build_library_tree,
 };
-use crate::panes::album_grid::{AlbumGridCache, ArtistGridCache};
+use crate::panes::library::{AlbumGridCache, ArtistGridCache};
 use crossbeam_channel::Sender;
 use rb_core::TrackId;
 use rb_library::LibraryDb;
 use rb_services::insights::{
     InsightRange, ListeningInsights, compute_listening_insights_from_db,
 };
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LibraryBrowserPaneMode {
+    #[default]
+    Tree,
+    Grid,
+    Facets,
+}
+
+impl LibraryBrowserPaneMode {
+    pub const ALL: [Self; 3] = [Self::Tree, Self::Grid, Self::Facets];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tree => crate::i18n::t("library.browser_tree"),
+            Self::Grid => crate::i18n::t("library.browser_grid"),
+            Self::Facets => crate::i18n::t("library.browser_facets"),
+        }
+    }
+}
+
 /// Owns library browser search/filter state, selection, view mode, and derived tree/grid caches.
 #[derive(Default)]
 pub(crate) struct LibraryBrowserState {
+    pub(crate) pane_mode: LibraryBrowserPaneMode,
     pub(crate) focus_search_requested: bool,
     pub(crate) search_query: String,
     pub(crate) applied_search_query: String,
@@ -40,12 +62,14 @@ pub(crate) struct LibraryBrowserState {
 
 impl LibraryBrowserState {
     pub(crate) fn new(
+        pane_mode: LibraryBrowserPaneMode,
         grid_mode: GridEntityMode,
         album_grid_sort: AlbumSortMode,
         artist_grid_sort: ArtistSortMode,
         view_mode: LibraryViewMode,
     ) -> Self {
         Self {
+            pane_mode,
             grid_mode,
             album_grid_sort,
             artist_grid_sort,

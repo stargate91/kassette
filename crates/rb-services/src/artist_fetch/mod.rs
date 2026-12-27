@@ -6,12 +6,12 @@ pub use musicbrainz::{
     extract_mb_artist_id, extract_p18_filename_from_wikidata, extract_p18_filenames_from_wikidata,
     extract_wikidata_qid_from_mb,
 };
-pub use rb_library::cover_art::parse_image_dimensions;
+pub use rb_library::image_header::parse_image_dimensions;
 
 use crate::http::build_http_agent;
 use deezer::{DeezerFetchResult, try_deezer_artist_photo};
 use musicbrainz::try_mb_wikidata_artist_photos;
-use rb_library::cover_art::detect_image_mime;
+use rb_library::image_header::detect_image_mime;
 use std::io::Read;
 use std::sync::mpsc;
 use std::time::Duration;

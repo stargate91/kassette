@@ -1,7 +1,7 @@
 use super::download_image_bytes;
 use crate::http::{ApiRateLimiter, build_http_agent, url_encode_component};
 use rb_library::artist_art::normalize_artist_key;
-use rb_library::cover_art::parse_image_dimensions;
+use rb_library::image_header::parse_image_dimensions;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

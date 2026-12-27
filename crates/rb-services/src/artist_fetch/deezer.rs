@@ -1,7 +1,7 @@
 use super::download_image_bytes;
 use crate::http::url_encode_component;
 use rb_library::artist_art::normalize_artist_key;
-use rb_library::cover_art::parse_image_dimensions;
+use rb_library::image_header::parse_image_dimensions;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

@@ -1,4 +1,4 @@
-use crate::cover_art::detect_image_mime;
+use crate::image_header::detect_image_mime;
 use std::path::Path;
 
 /// Extracts a poster JPEG frame from a video file using `ffmpeg`.

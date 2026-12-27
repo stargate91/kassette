@@ -3,6 +3,7 @@ pub mod cover_art;
 pub mod cue;
 pub mod db;
 pub mod file_ops;
+pub mod image_header;
 pub mod m3u;
 pub mod metadata;
 pub mod scanner;

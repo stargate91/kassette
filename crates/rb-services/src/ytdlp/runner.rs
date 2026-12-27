@@ -461,7 +461,7 @@ pub fn fetch_thumbnail_bytes(url: &str) -> Option<Vec<u8>> {
         warn!("Failed reading YouTube thumbnail body '{url}': {e}");
         return None;
     }
-    if rb_library::cover_art::detect_image_mime(&bytes).is_some() {
+    if rb_library::image_header::detect_image_mime(&bytes).is_some() {
         Some(bytes)
     } else {
         warn!("Downloaded YouTube thumbnail '{url}' has unrecognized image format");

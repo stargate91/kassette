@@ -1,4 +1,4 @@
-use crate::cover_art::detect_image_mime;
+use crate::image_header::detect_image_mime;
 use lofty::picture::MimeType;
 use rb_core::Track;
 use std::collections::{HashMap, HashSet};

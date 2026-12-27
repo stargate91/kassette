@@ -804,14 +804,6 @@ impl PlaylistWorkspace {
             .collect()
     }
 
-    pub(crate) fn selected_playlist_tracks(&self, catalog: &LibraryCatalog) -> Vec<Track> {
-        self.selected_rows
-            .iter()
-            .filter_map(|&r| self.visible_track_ids.get(r).copied())
-            .filter_map(|tid| catalog.get(tid).cloned())
-            .collect()
-    }
-
     /// Returns the lowest unused `"Playlist N"` (`N >= 1`) across existing playlists.
     pub(crate) fn next_default_playlist_name(&self) -> String {
         for n in 1.. {

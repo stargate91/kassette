@@ -1,5 +1,4 @@
 use crate::KassetteApp;
-use crate::abx::AbxAction;
 use crate::jobs::spawn_spectrogram;
 use crate::modals::SleepTimerDialogAction;
 use crate::scheduler::{SleepTrigger, track_album_key};
@@ -41,28 +40,6 @@ pub(crate) fn apply_autoplaylist_submit(
     app.clear_library_browse_filters();
     app.refresh_autoplaylists();
     app.rebuild_visible_rows();
-}
-
-pub(crate) fn apply_abx_action(app: &mut KassetteApp, abx_act: AbxAction) {
-    match abx_act {
-        AbxAction::PlaySlot { track, seek_ms } => {
-            app.mpv.stop();
-            app.playback.abx_playback_active = true;
-            let rg = app.playback.linear_gain_for(&track);
-            app.audio.send(AudioCommand::QueueNext(None));
-            app.audio.send(AudioCommand::PlayTrack {
-                track: *track,
-                replay_gain_linear: rg,
-            });
-            if seek_ms > 0 {
-                app.audio.send(AudioCommand::SeekMs(seek_ms));
-            }
-        }
-        AbxAction::Stop => {
-            app.playback.abx_playback_active = false;
-            app.audio.send(AudioCommand::Stop);
-        }
-    }
 }
 
 pub(crate) fn apply_sleep_timer_action(app: &mut KassetteApp, st_act: SleepTimerDialogAction) {

@@ -1,4 +1,4 @@
-use super::backend::{DecoderBackend, prefers_ffmpeg_container};
+use super::backend::DecoderBackend;
 use super::ffmpeg::FfmpegDecoder;
 use crate::AudioError;
 use std::path::{Path, PathBuf};
@@ -53,17 +53,6 @@ impl TrackPcmStream {
             channels,
             total_frames,
         })
-    }
-
-    pub(crate) fn open_for_bit_compare(
-        path: &Path,
-        start_ms: Option<u64>,
-    ) -> Result<Self, AudioError> {
-        if prefers_ffmpeg_container(path) {
-            Self::open(path, start_ms)
-        } else {
-            Self::open_strict_native(path, start_ms)
-        }
     }
 
     pub(crate) fn next_native_i32_block(

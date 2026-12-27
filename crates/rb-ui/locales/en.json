@@ -93,7 +93,6 @@
     "jump_to_playing": "Jump to Playing Track",
     "hide_to_tray": "Hide to System Tray",
     "reset_default_layout": "Reset Default Layout",
-    "abx_comparator": "ABX Blind Comparator",
     "library": "Library",
     "configure": "Configure",
     "help": "Help",
@@ -218,8 +217,6 @@
     "spectrogram": "Spectrogram",
     "verify_integrity": "Verify Integrity",
     "verify_transcodes": "Verify + Check Transcodes",
-    "bit_compare": "Bit-Compare Tracks",
-    "abx_comparator": "ABX Comparator",
     "open_containing_folder": "Open Containing Folder",
     "keep_clips": "Keep / Save Clip(s) to Folder",
     "keep_clips_tip": "Save YouTube clip(s) permanently to disk and promote into Library & Stats",
@@ -368,22 +365,6 @@
       "tagline": "Fast desktop audio player built in Rust with foobar2000-inspired ergonomics.",
       "stack": "Symphonia · FFmpeg · WASAPI · Libmpv · SQLite · egui"
     },
-    "abx": {
-      "title": "ABX Blind Comparator",
-      "none_selected": "(None selected - select 2 tracks in playlist)",
-      "swap": "Swap A/B",
-      "track_a": "Track A: {label}",
-      "track_b": "Track B: {label}",
-      "play_a": "Play A (A)",
-      "play_b": "Play B (B)",
-      "play_x": "Play X (X)",
-      "identify_x": "Identify X:",
-      "x_is_a": "X is A",
-      "x_is_b": "X is B",
-      "reset_trials": "Reset Trials",
-      "score_line": "Score: {correct} / {total}   |   p-value = {p}",
-      "significant": "Statistically significant difference detected (p < 0.05)."
-    },
     "dr": {
       "title": "Dynamic Range Analysis",
       "title_named": "Dynamic Range - {title}",
@@ -421,18 +402,6 @@
       "tc_suspected": "Suspected Transcode",
       "tc_inconclusive": "Inconclusive",
       "tc_lossy": "Native Lossy"
-    },
-    "bit_compare": {
-      "title": "Bit-Compare Tracks",
-      "identical_heading": "No differences found in audio samples",
-      "identical_detail": "All {frames} decoded frames are bit-identical.",
-      "format_mismatch_heading": "Sample format / rate mismatch",
-      "length_mismatch_heading": "Track lengths differ",
-      "length_prefix_ok": "Lengths differ ({a} vs {b} frames), but all {common} shared frames are bit-identical.",
-      "length_prefix_diff": "Lengths differ ({a} vs {b} frames) and samples differ within the {common} shared frames.",
-      "differ_heading": "Audio samples differ",
-      "failed_heading": "Bit-compare failed",
-      "diff_stats_line": "{count} differing frame(s) · First difference at {time} (frame {frame}) · Max diff: {db} dBFS"
     },
     "spectrogram": {
       "title_named": "Spectrogram - {title}",

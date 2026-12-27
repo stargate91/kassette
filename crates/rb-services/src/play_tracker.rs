@@ -223,7 +223,7 @@ impl PlayCountTracker {
         prev
     }
 
-    pub fn tick(&mut self, state: PlaybackState, abx_active: bool) -> Option<CompletedPlay> {
+    pub fn tick(&mut self, state: PlaybackState) -> Option<CompletedPlay> {
         let now = Instant::now();
         let dt_ms = self
             .last_tick
@@ -231,16 +231,11 @@ impl PlayCountTracker {
             .map(|prev| now.saturating_duration_since(prev).as_millis() as u64)
             .unwrap_or(0)
             .min(1000);
-        self.advance_ms(state, abx_active, dt_ms)
+        self.advance_ms(state, dt_ms)
     }
 
-    pub fn advance_ms(
-        &mut self,
-        state: PlaybackState,
-        abx_active: bool,
-        dt_ms: u64,
-    ) -> Option<CompletedPlay> {
-        if state != PlaybackState::Playing || abx_active {
+    pub fn advance_ms(&mut self, state: PlaybackState, dt_ms: u64) -> Option<CompletedPlay> {
+        if state != PlaybackState::Playing {
             return None;
         }
         let sess = self.active.as_mut()?;
@@ -332,12 +327,11 @@ mod tests {
         let t2 = make_local(2);
         let t3 = make_local(3);
         assert!(tracker.on_track_started(&t1).is_none()); // 5s threshold
-        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 1_000), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, 1_000), None);
         // Very brief (< 2s) skip is ignored:
         assert!(tracker.on_track_started(&t3).is_none());
-        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 3_000), None);
-        assert_eq!(tracker.advance_ms(PlaybackState::Paused, false, 10_000), None);
-        assert_eq!(tracker.advance_ms(PlaybackState::Playing, true, 10_000), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, 3_000), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Paused, 10_000), None);
         // Skipping intentionally (2s..threshold) logs a 'skipped' event without play_count bump:
         let skipped = tracker
             .on_track_started(&t2)
@@ -348,9 +342,9 @@ mod tests {
         assert_eq!(skipped.track_duration_ms, 10_000);
         assert!(!skipped.increment_track);
 
-        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 4_000), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, 4_000), None);
         let done = tracker
-            .advance_ms(PlaybackState::Playing, false, 1_500)
+            .advance_ms(PlaybackState::Playing, 1_500)
             .expect("t2 completes threshold at 5.5s");
         assert_eq!(done.track_id, Some(TrackId(2)));
         assert!(done.increment_track);
@@ -366,7 +360,7 @@ mod tests {
         assert_eq!(done.artist_mbids.as_deref(), Some("art-1;art-2"));
         assert_eq!(done.isrc.as_deref(), Some("USRC17607839"));
         // Only increments once per session:
-        assert_eq!(tracker.advance_ms(PlaybackState::Playing, false, 4_500), None);
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, 4_500), None);
         // Repeating/switching after >= 90% upgrades the same event_uid to 'completed':
         let finalized = tracker
             .on_track_started(&t2)
@@ -377,7 +371,7 @@ mod tests {
         assert!(!finalized.increment_track);
 
         let rep = tracker
-            .advance_ms(PlaybackState::Playing, false, 5_000)
+            .advance_ms(PlaybackState::Playing, 5_000)
             .expect("repeat counts again");
         assert_eq!(rep.track_id, Some(TrackId(2)));
         assert_ne!(rep.event_uid, done.event_uid);
@@ -393,10 +387,7 @@ mod tests {
         radio.tags.set_single("TITLE", "First");
         // Switching away immediately (< 2s) discards placeholder:
         assert!(tracker.on_stream_metadata(&radio).is_none());
-        assert_eq!(
-            tracker.advance_ms(PlaybackState::Playing, false, 35_000),
-            None
-        );
+        assert_eq!(tracker.advance_ms(PlaybackState::Playing, 35_000), None);
         radio.tags.set_single("ARTIST", "Beta");
         radio.tags.set_single("TITLE", "Second");
         let seg = tracker
@@ -422,7 +413,7 @@ mod tests {
         yt.audio.codec = "YOUTUBE".into();
         let _ = tracker.on_track_started(&yt);
         let yt_done = tracker
-            .advance_ms(PlaybackState::Playing, false, 5_500)
+            .advance_ms(PlaybackState::Playing, 5_500)
             .expect("finite YouTube clip increments play_count");
         assert!(yt_done.increment_track);
         assert_eq!(yt_done.codec.as_deref(), Some("YOUTUBE"));
@@ -452,7 +443,7 @@ mod tests {
         };
         let _ = tracker.on_track_started(&multi_trk);
         let multi_done = tracker
-            .advance_ms(PlaybackState::Playing, false, 5_500)
+            .advance_ms(PlaybackState::Playing, 5_500)
             .expect("multi-artist track reaches threshold");
         assert_eq!(multi_done.artist, "Ay Yola; Alsou");
         assert_eq!(multi_done.album_artist.as_deref(), Some("Ay Yola"));
@@ -461,7 +452,7 @@ mod tests {
         multi_trk.tags.set_single("ALBUM ARTIST", "Tyler, The Creator");
         let _ = tracker.on_track_started(&multi_trk);
         let comma_done = tracker
-            .advance_ms(PlaybackState::Playing, false, 5_500)
+            .advance_ms(PlaybackState::Playing, 5_500)
             .expect("comma artist name reaches threshold");
         assert_eq!(comma_done.artist, "Tyler, The Creator");
         assert_eq!(comma_done.album_artist, None);

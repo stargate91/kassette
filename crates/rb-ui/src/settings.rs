@@ -12,6 +12,7 @@ use crate::theme::ThemeConfig;
 use crate::visualizers::VisualizerMode;
 use egui_tiles::Tree;
 use rb_core::{PlaybackOrder, ReplayGainMode};
+use rb_library::{LibraryDb, LibraryError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::error;
@@ -53,6 +54,10 @@ pub(crate) struct PersistedUiState {
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
     pub(crate) discord_rpc: rb_services::discord_rpc::DiscordRpcConfig,
     pub(crate) ytdlp: rb_services::ytdlp::YtdlpConfig,
+    pub(crate) active_playlist_id: Option<i64>,
+    pub(crate) playlist_sort_col: Option<(String, String, bool)>,
+    pub(crate) resume_track_id: Option<i64>,
+    pub(crate) resume_position_ms: u64,
 }
 
 impl Default for PersistedUiState {
@@ -87,44 +92,63 @@ impl Default for PersistedUiState {
             lastfm: rb_services::lastfm::LastfmConfig::default(),
             discord_rpc: rb_services::discord_rpc::DiscordRpcConfig::default(),
             ytdlp: rb_services::ytdlp::YtdlpConfig::default(),
+            active_playlist_id: None,
+            playlist_sort_col: None,
+            resume_track_id: None,
+            resume_position_ms: 0,
         }
     }
 }
 
 impl PersistedUiState {
-    /// Loads persisted UI state from `storage`, preserving any corrupt payload as a backup
-    /// and backfilling newly added default shortcuts.
-    pub(crate) fn load_from_storage(
-        storage: Option<&dyn eframe::Storage>,
+    /// Loads persisted UI state from SQLite `app_settings`.
+    pub(crate) fn load_from_db(
+        db: &LibraryDb,
         startup_logs: &mut Vec<String>,
     ) -> (Self, Option<String>) {
         let mut corrupt_backup = None;
         let mut parsed_primary = false;
-        let mut state: Self = storage
-            .and_then(|s| {
-                let loaded = eframe::get_value::<Self>(s, UI_STATE_STORAGE_KEY);
-                if loaded.is_some() {
+
+        let db_raw = match db.load_setting(UI_STATE_STORAGE_KEY) {
+            Ok(v) => v,
+            Err(e) => {
+                error!("Failed reading '{UI_STATE_STORAGE_KEY}' from SQLite: {e}");
+                None
+            }
+        };
+
+        let mut state: Self = if let Some(raw) = db_raw {
+            match serde_json::from_str::<Self>(&raw) {
+                Ok(s) => {
                     parsed_primary = true;
-                } else if let Some(raw) = s.get_string(UI_STATE_STORAGE_KEY) {
+                    s
+                }
+                Err(e) => {
                     error!(
-                        "Failed to deserialize persisted UI state ('{UI_STATE_STORAGE_KEY}'); backing up payload and resetting to defaults"
+                        "Failed to deserialize SQLite UI state ('{UI_STATE_STORAGE_KEY}'): {e}; backing up payload and resetting to defaults"
                     );
                     startup_logs.push(
                         "Warning: persisted UI state could not be parsed; saved backup and reset UI layout/settings to defaults.".to_string(),
                     );
                     corrupt_backup = Some(raw);
+                    Self::default()
                 }
-                loaded
-            })
-            .unwrap_or_default();
+            }
+        } else {
+            Self::default()
+        };
 
-        // Recover custom playlist columns independently if the full UI blob was reset or empty.
-        if (!parsed_primary || state.columns.is_empty())
-            && let Some(s) = storage
-            && let Some(cols) = eframe::get_value::<Vec<ColumnSpec>>(s, COLUMNS_STORAGE_KEY)
-            && !cols.is_empty()
-        {
-            state.columns = cols;
+        // Recover custom playlist columns independently if the primary UI payload was reset or empty.
+        if !parsed_primary || state.columns.is_empty() {
+            let db_cols = db
+                .load_setting(COLUMNS_STORAGE_KEY)
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<Vec<ColumnSpec>>(&raw).ok())
+                .filter(|c| !c.is_empty());
+            if let Some(cols) = db_cols {
+                state.columns = cols;
+            }
         }
 
         for (act, combo) in default_shortcuts() {
@@ -133,86 +157,89 @@ impl PersistedUiState {
         (state, corrupt_backup)
     }
 
-    pub(crate) fn save_to_storage(
+    pub(crate) fn save_to_db(
         &self,
-        storage: &mut dyn eframe::Storage,
+        db: &mut LibraryDb,
         corrupt_backup: &mut Option<String>,
-    ) {
-        if let Some(bak) = corrupt_backup.take() {
-            storage.set_string(CORRUPT_BACKUP_STORAGE_KEY, bak);
+    ) -> Result<(), LibraryError> {
+        let state_json = serde_json::to_string(self).map_err(|e| {
+            LibraryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
+        let cols_json = serde_json::to_string(&self.columns).map_err(|e| {
+            LibraryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
+        let backup_owned = corrupt_backup.take();
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(3);
+        if let Some(ref bak) = backup_owned {
+            entries.push((CORRUPT_BACKUP_STORAGE_KEY, bak.as_str()));
         }
-        eframe::set_value(storage, COLUMNS_STORAGE_KEY, &self.columns);
-        eframe::set_value(storage, UI_STATE_STORAGE_KEY, self);
+        entries.push((COLUMNS_STORAGE_KEY, cols_json.as_str()));
+        entries.push((UI_STATE_STORAGE_KEY, state_json.as_str()));
+        db.save_settings_batch(&entries)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
-
-    #[derive(Default)]
-    struct MemoryStorage(HashMap<String, String>);
-
-    impl eframe::Storage for MemoryStorage {
-        fn get_string(&self, key: &str) -> Option<String> {
-            self.0.get(key).cloned()
-        }
-
-        fn set_string(&mut self, key: &str, value: String) {
-            self.0.insert(key.to_string(), value);
-        }
-
-        fn remove_string(&mut self, key: &str) {
-            self.0.remove(key);
-        }
-
-        fn flush(&mut self) {}
-    }
 
     #[test]
-    fn roundtrips_persisted_state_and_backfills_missing_shortcuts() {
-        let mut storage = MemoryStorage::default();
+    fn roundtrips_persisted_state_in_db_and_backfills_missing_shortcuts() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
         let mut state = PersistedUiState {
             volume: 0.42,
+            active_playlist_id: Some(7),
+            playlist_sort_col: Some(("Title".into(), "%title%".into(), true)),
+            resume_track_id: Some(42),
+            resume_position_ms: 12_345,
             ..Default::default()
         };
         state.audio_cfg.limiter_enabled = true;
         state.shortcuts.remove(&ShortcutAction::EditTags);
 
         let mut backup = None;
-        state.save_to_storage(&mut storage, &mut backup);
+        state.save_to_db(&mut db, &mut backup).unwrap();
 
         let mut logs = Vec::new();
-        let (loaded, corrupt) = PersistedUiState::load_from_storage(Some(&storage), &mut logs);
+        let (loaded, corrupt) = PersistedUiState::load_from_db(&db, &mut logs);
         assert!(corrupt.is_none());
         assert!(logs.is_empty());
         assert!((loaded.volume - 0.42).abs() < 1e-6);
         assert!(loaded.audio_cfg.limiter_enabled);
         assert!(loaded.shortcuts.contains_key(&ShortcutAction::EditTags));
+        assert_eq!(loaded.active_playlist_id, Some(7));
+        assert_eq!(
+            loaded.playlist_sort_col,
+            Some(("Title".into(), "%title%".into(), true))
+        );
+        assert_eq!(loaded.resume_track_id, Some(42));
+        assert_eq!(loaded.resume_position_ms, 12_345);
     }
 
     #[test]
-    fn corrupt_ui_state_is_backed_up_and_reset_to_defaults() {
-        let mut storage = MemoryStorage::default();
-        storage.0.insert(UI_STATE_STORAGE_KEY.into(), "{not valid json".into());
+    fn corrupt_ui_state_in_db_is_backed_up_and_reset_to_defaults() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.save_settings_batch(&[(UI_STATE_STORAGE_KEY, "{not valid json")])
+            .unwrap();
 
         let mut logs = Vec::new();
-        let (loaded, mut corrupt) = PersistedUiState::load_from_storage(Some(&storage), &mut logs);
+        let (loaded, mut corrupt) = PersistedUiState::load_from_db(&db, &mut logs);
         assert_eq!(corrupt.as_deref(), Some("{not valid json"));
         assert_eq!(logs.len(), 1);
 
-        loaded.save_to_storage(&mut storage, &mut corrupt);
+        loaded.save_to_db(&mut db, &mut corrupt).unwrap();
         assert!(corrupt.is_none());
         assert_eq!(
-            storage.0.get(CORRUPT_BACKUP_STORAGE_KEY).map(String::as_str),
+            db.load_setting(CORRUPT_BACKUP_STORAGE_KEY)
+                .unwrap()
+                .as_deref(),
             Some("{not valid json")
         );
     }
 
     #[test]
     fn restores_playlist_columns_even_if_primary_ui_state_fails_to_parse() {
-        let mut storage = MemoryStorage::default();
+        let mut db = LibraryDb::open_in_memory().unwrap();
         let custom_cols = vec![
             ColumnSpec {
                 title: "Playing".into(),
@@ -226,16 +253,17 @@ mod tests {
             },
         ];
         let state = PersistedUiState {
-            columns: custom_cols.clone(),
+            columns: custom_cols,
             ..Default::default()
         };
         let mut backup = None;
-        state.save_to_storage(&mut storage, &mut backup);
+        state.save_to_db(&mut db, &mut backup).unwrap();
 
         // Simulate corrupt primary payload while keeping the dedicated columns key intact.
-        storage.0.insert(UI_STATE_STORAGE_KEY.into(), "{corrupt".into());
+        db.save_settings_batch(&[(UI_STATE_STORAGE_KEY, "{corrupt")])
+            .unwrap();
         let mut logs = Vec::new();
-        let (loaded, _) = PersistedUiState::load_from_storage(Some(&storage), &mut logs);
+        let (loaded, _) = PersistedUiState::load_from_db(&db, &mut logs);
         assert_eq!(loaded.columns.len(), 2);
         assert_eq!(loaded.columns[1].title, "CustomTitle");
         assert!((loaded.columns[1].width - 333.0).abs() < 1e-3);

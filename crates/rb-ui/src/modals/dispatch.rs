@@ -1,12 +1,12 @@
 use crate::KassetteApp;
 use crate::actions::modals::{
-    apply_abx_action, apply_autoplaylist_submit, apply_sleep_timer_action, spawn_verify_spectrogram,
+    apply_autoplaylist_submit, apply_sleep_timer_action, spawn_verify_spectrogram,
 };
 use crate::modals::{
     OpenLocationOutcome, PrefTab, SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover,
-    show_about_window, show_abx_window, show_autoplaylist_dialog, show_bit_compare_dialog,
-    show_dr_report_dialog, show_open_location_dialog, show_rename_playlist_dialog,
-    show_sleep_timer_dialog, show_spectrogram_dialog, show_verify_report_dialog,
+    show_about_window, show_autoplaylist_dialog, show_dr_report_dialog, show_open_location_dialog,
+    show_rename_playlist_dialog, show_sleep_timer_dialog, show_spectrogram_dialog,
+    show_verify_report_dialog,
 };
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -37,8 +37,6 @@ pub(crate) fn handle_modals_and_dialogs(
     {
         spawn_verify_spectrogram(app, tid);
     }
-
-    show_bit_compare_dialog(ctx, &mut app.modals.bit_compare, tokens);
 
     if let Some(SpectrogramAction::SeekMs(ms)) = show_spectrogram_dialog(
         ctx,
@@ -84,16 +82,6 @@ pub(crate) fn handle_modals_and_dialogs(
             app.modals.prefs.open = true;
         }
         None => {}
-    }
-
-    if let Some(abx_act) = show_abx_window(
-        ctx,
-        &mut app.modals.abx,
-        app.audio.metrics.state(),
-        app.audio.metrics.position_ms(),
-        tokens,
-    ) {
-        apply_abx_action(app, abx_act);
     }
 
     crate::modals::properties::show_properties_window(app, ctx, tokens);

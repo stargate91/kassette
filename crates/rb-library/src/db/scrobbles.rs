@@ -151,33 +151,5 @@ impl LibraryDb {
     pub fn pending_scrobble_count(&self) -> Result<usize, LibraryError> {
         self.pending_scrobble_count_in("pending_scrobbles")
     }
-
-    pub fn enqueue_lb_scrobble(&self, item: &PendingScrobble) -> Result<i64, LibraryError> {
-        self.enqueue_scrobble_in("pending_lb_scrobbles", item)
-    }
-
-    pub fn load_pending_lb_scrobbles(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<PendingScrobble>, LibraryError> {
-        self.load_pending_scrobbles_in("pending_lb_scrobbles", limit)
-    }
-
-    pub fn delete_lb_scrobbles(&mut self, ids: &[i64]) -> Result<(), LibraryError> {
-        self.delete_scrobbles_in("pending_lb_scrobbles", ids)
-    }
-
-    pub fn mark_lb_scrobbles_failed(
-        &mut self,
-        ids: &[i64],
-        err: &str,
-        now_unix: i64,
-    ) -> Result<(), LibraryError> {
-        self.mark_scrobbles_failed_in("pending_lb_scrobbles", ids, err, now_unix)
-    }
-
-    pub fn pending_lb_scrobble_count(&self) -> Result<usize, LibraryError> {
-        self.pending_scrobble_count_in("pending_lb_scrobbles")
-    }
 }
 

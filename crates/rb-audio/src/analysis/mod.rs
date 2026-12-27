@@ -1,4 +1,3 @@
-mod bit_compare;
 mod dynamic_range;
 mod replay_gain;
 mod spectrogram;
@@ -6,7 +5,6 @@ mod transcode;
 mod verify;
 mod waveform;
 
-pub use bit_compare::{BitCompareResult, BitCompareStatus, SampleDiffStats, bit_compare_tracks};
 pub use dynamic_range::{
     AlbumDrSummary, TrackDrResult, analyze_album_dr, compute_dr_from_samples,
     compute_track_dr_range,

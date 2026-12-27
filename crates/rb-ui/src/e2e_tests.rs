@@ -7,7 +7,7 @@ use crate::column_spec::{ColumnSpec, compile_columns};
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
 use crate::tag_draft::TagEditDraft;
 use crate::theme::{ThemePreset, apply_theme};
-use crate::{KassetteApp, events};
+use crate::KassetteApp;
 use eframe::egui;
 use rb_core::{
     AudioProperties, PlaybackOrder, Playlist, PlaylistId, ReplayGainInfo, TagMap,
@@ -16,7 +16,6 @@ use rb_core::{
 use rb_library::LibraryDb;
 use rb_services::play_tracker::CompletedPlay;
 use rb_services::tools_install::detect_external_tools;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -48,24 +47,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
-}
-
-#[derive(Default)]
-struct MemoryStorage {
-    map: HashMap<String, String>,
-}
-
-impl eframe::Storage for MemoryStorage {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.map.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.map.insert(key.to_string(), value);
-    }
-    fn remove_string(&mut self, key: &str) {
-        self.map.remove(key);
-    }
-    fn flush(&mut self) {}
 }
 
 fn write_wav_file(path: &Path, duration_ms: u64, freq_hz: f32) {
@@ -167,10 +148,10 @@ fn seed_tracks_into_app(app: &mut KassetteApp, tracks: Vec<Track>) -> Vec<TrackI
     ids
 }
 
-fn new_app(tmp: &TempDir, storage: Option<&dyn eframe::Storage>) -> (KassetteApp, egui::Context) {
+fn new_app(tmp: &TempDir) -> (KassetteApp, egui::Context) {
     let ctx = egui::Context::default();
     let db_path = tmp.path().join("library.db");
-    let app = KassetteApp::new_for_test(&ctx, storage, db_path, Vec::new(), false, None);
+    let app = KassetteApp::new_for_test(&ctx, db_path, Vec::new(), false, None);
     (app, ctx)
 }
 
@@ -178,7 +159,7 @@ fn new_app(tmp: &TempDir, storage: Option<&dyn eframe::Storage>) -> (KassetteApp
 #[test]
 fn e2e_03_managed_tools_discovery_recovers_without_restart() {
     let tmp = TempDir::new("e2e03");
-    let (app, _) = new_app(&tmp, None);
+    let (app, _) = new_app(&tmp);
     let tools_dir = app.db.path.parent().unwrap().join("tools");
     std::fs::create_dir_all(&tools_dir).unwrap();
 
@@ -199,7 +180,7 @@ fn e2e_03_managed_tools_discovery_recovers_without_restart() {
 #[test]
 fn e2e_07_multivalue_artist_grid_modes_and_filter_sync() {
     let tmp = TempDir::new("e2e07");
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![
@@ -251,7 +232,7 @@ fn e2e_07_multivalue_artist_grid_modes_and_filter_sync() {
 #[test]
 fn e2e_16_ole_url_drop_library_reject_vs_playlist_import() {
     let tmp = TempDir::new("e2e16");
-    let (mut app, ctx) = new_app(&tmp, None);
+    let (mut app, ctx) = new_app(&tmp);
 
     // 1. Reject drop on Library pane
     app.os_drop_frame.dropped_urls.push(OsDroppedUrl {
@@ -293,7 +274,7 @@ fn e2e_18_hybrid_audio_mpv_handoff_and_volume_sync() {
     write_wav_file(&wav1, 1500, 440.0);
     write_wav_file(&wav2, 1500, 550.0);
 
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![
@@ -328,7 +309,7 @@ fn e2e_18_hybrid_audio_mpv_handoff_and_volume_sync() {
 #[test]
 fn e2e_22_autoplaylist_live_refresh_preserves_playing_state() {
     let tmp = TempDir::new("e2e22");
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![
@@ -394,7 +375,7 @@ fn e2e_22_autoplaylist_live_refresh_preserves_playing_state() {
 #[test]
 fn e2e_23_follows_cursor_stop_after_current_priority() {
     let tmp = TempDir::new("e2e23");
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         (0..6)
@@ -445,7 +426,7 @@ fn e2e_23_follows_cursor_stop_after_current_priority() {
 #[test]
 fn e2e_24_playlist_undo_redo_across_tabs_and_playing_row() {
     let tmp = TempDir::new("e2e24");
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         (0..4)
@@ -485,7 +466,7 @@ fn e2e_24_playlist_undo_redo_across_tabs_and_playing_row() {
 #[test]
 fn e2e_27_facets_filter_and_library_play_tracks_persistence() {
     let tmp = TempDir::new("e2e27");
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![
@@ -529,7 +510,7 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
     let wav = tmp.path().join("playing_tag.wav");
     write_wav_file(&wav, 2000, 440.0);
 
-    let (mut app, ctx) = new_app(&tmp, None);
+    let (mut app, ctx) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![make_track(wav.clone(), "Old Artist", "Old Artist", "Old Album", "Old Title", "Pop", 2000, 0)],
@@ -572,10 +553,9 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
 #[test]
 fn e2e_31_custom_columns_persist_across_restart() {
     let tmp = TempDir::new("e2e31");
-    let mut storage = MemoryStorage::default();
 
     {
-        let (mut app, _) = new_app(&tmp, Some(&storage));
+        let (mut app, _) = new_app(&tmp);
         app.columns.push(ColumnSpec {
             title: "Codec Info".into(),
             pattern: "%codec% %samplerate%".into(),
@@ -583,10 +563,10 @@ fn e2e_31_custom_columns_persist_across_restart() {
         });
         app.columns[0].width = 188.0;
         app.compiled_cols = compile_columns(&app.columns);
-        app.save_persisted_state(&mut storage);
+        app.save_persisted_state();
     }
 
-    let (app2, _) = new_app(&tmp, Some(&storage));
+    let (app2, _) = new_app(&tmp);
     assert_eq!(LibraryDb::open(&app2.db.path).unwrap().load_all_tracks().unwrap().len(), 0);
     assert_eq!(app2.columns[0].width, 188.0);
     let custom = app2.columns.iter().find(|c| c.title == "Codec Info").expect("custom column restored");
@@ -598,7 +578,7 @@ fn e2e_31_custom_columns_persist_across_restart() {
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let ctx = egui::Context::default();
-        let raw_app = KassetteApp::new_for_test(&ctx, None, shutdown_db_path, Vec::new(), false, None);
+        let raw_app = KassetteApp::new_for_test(&ctx, shutdown_db_path, Vec::new(), false, None);
         drop(raw_app);
         let _ = done_tx.send(());
     });
@@ -612,7 +592,7 @@ fn e2e_31_custom_columns_persist_across_restart() {
 #[test]
 fn e2e_32_batch_artist_art_cancel_and_rescan_safety() {
     let tmp = TempDir::new("e2e32");
-    let (mut app, _) = new_app(&tmp, None);
+    let (mut app, _) = new_app(&tmp);
     let root = tmp.path().join("lib");
     write_wav_file(&root.join("s.wav"), 500, 440.0);
     seed_tracks_into_app(
@@ -626,44 +606,13 @@ fn e2e_32_batch_artist_art_cancel_and_rescan_safety() {
     app.trigger_rescan(vec![root]);
 }
 
-/// E2E-35: ABX Blind Comparator blocks Last.fm scrobbling & PlayTracker, computes p-value, and restores cleanly.
-#[test]
-fn e2e_35_abx_blocks_scrobble_and_computes_p_value() {
-    let tmp = TempDir::new("e2e35");
-    let (mut app, ctx) = new_app(&tmp, None);
-    let ta = make_track(tmp.path().join("a.wav"), "A", "A", "Alb", "A", "Rock", 180_000, 0);
-    let tb = make_track(tmp.path().join("b.wav"), "A", "A", "Alb", "B", "Rock", 180_000, 0);
-
-    app.modals.abx.open_with_tracks(ta, tb);
-    app.playback.abx_playback_active = true;
-    for _ in 0..10 {
-        let x_is_b = app.modals.abx.current_x_is_b;
-        app.modals.abx.trials.push(crate::abx::AbxTrial {
-            x_is_b,
-            guessed_b: x_is_b,
-        });
-    }
-    assert_eq!(app.modals.abx.correct_count(), 10);
-    assert!((app.modals.abx.p_value() - (1.0 / 1024.0)).abs() < 1e-6);
-
-    // Poll external events during ABX: must NOT record play_history or scrobble
-    events::poll_external_events(&mut app, &ctx);
-    assert_eq!(app.db.conn.load_active_play_history(None).unwrap().len(), 0);
-    assert_eq!(app.db.conn.pending_scrobble_count().unwrap(), 0);
-
-    app.modals.abx.open = false;
-    app.stop_playback();
-    app.playback.abx_playback_active = false;
-}
-
 /// E2E-41: Layout Editing Mode protects last remaining pane, switches preset, and persists tree across restart.
 #[test]
 fn e2e_41_layout_last_pane_guard_and_preset_persistence() {
     let tmp = TempDir::new("e2e41");
-    let mut storage = MemoryStorage::default();
 
     {
-        let (mut app, _) = new_app(&tmp, Some(&storage));
+        let (mut app, _) = new_app(&tmp);
         app.layout_editing_mode = true;
         // Close panes until only 1 remains
         for kind in PaneKind::ALL {
@@ -680,19 +629,59 @@ fn e2e_41_layout_last_pane_guard_and_preset_persistence() {
 
         // Switch preset and save
         LayoutPresetKind::ModernCoverGrid.apply(&mut app);
-        app.save_persisted_state(&mut storage);
+        app.save_persisted_state();
     }
 
-    let (app2, _) = new_app(&tmp, Some(&storage));
+    let (app2, _) = new_app(&tmp);
     assert!(app2.has_pane(PaneKind::Library));
     assert_eq!(app2.browser.pane_mode, crate::library_views::LibraryBrowserPaneMode::Grid);
+}
+
+#[test]
+fn e2e_45_playlist_tab_order_active_tab_sort_and_resume_persist_in_db() {
+    let tmp = TempDir::new("e2e45");
+    let first_tid;
+    {
+        let (mut app, _) = new_app(&tmp);
+        let root = tmp.path().join("lib");
+        write_wav_file(&root.join("a.wav"), 2000, 440.0);
+        write_wav_file(&root.join("b.wav"), 2000, 660.0);
+        let ta = make_track(root.join("a.wav"), "Artist", "Artist", "Alb", "Zeta", "Rock", 2000, 0);
+        let tb = make_track(root.join("b.wav"), "Artist", "Artist", "Alb", "Alpha", "Rock", 2000, 0);
+        let ids = seed_tracks_into_app(&mut app, vec![ta, tb]);
+        first_tid = ids[0];
+
+        app.create_manual_playlist();
+        app.add_tracks_to_playlist_idx(1, ids, false);
+        app.reorder_playlist_tab(1, 0);
+        assert_eq!(app.playlist.active_idx, 0);
+
+        let title_col = app
+            .columns
+            .iter()
+            .position(|c| c.pattern.contains("%title%"))
+            .expect("title col");
+        app.playlist.sort_col = Some((title_col, true));
+        app.apply_sort(title_col, true);
+        app.playback.playing_track_id = Some(first_tid);
+        app.playback.pending_resume = Some((first_tid, 1234));
+    }
+
+    let (app2, _) = new_app(&tmp);
+    assert_eq!(app2.playlist.playlists.len(), 2);
+    assert_eq!(app2.playlist.playlists[0].name, "Playlist 2");
+    assert_eq!(app2.playlist.active_idx, 0);
+    assert!(app2.playlist.sort_col.is_some());
+    assert_eq!(app2.playback.playing_track_id, Some(first_tid));
+    assert_eq!(app2.playback.pending_resume, Some((first_tid, 1234)));
+    assert_eq!(app2.active_position_ms(), 1234);
 }
 
 /// E2E-42: Theater fullscreen HUD auto-hide and Escape closes cleanly.
 #[test]
 fn e2e_42_theater_hud_autohide_and_escape() {
     let tmp = TempDir::new("e2e42");
-    let (mut app, ctx) = new_app(&tmp, None);
+    let (mut app, ctx) = new_app(&tmp);
 
     let mut fs = ArtworkFullscreenState::default();
     let t0 = Instant::now();
@@ -713,7 +702,7 @@ fn e2e_42_theater_hud_autohide_and_escape() {
 #[test]
 fn e2e_43_theme_contrast_adaptive_accent_and_debounce() {
     let tmp = TempDir::new("e2e43");
-    let (mut app, ctx) = new_app(&tmp, None);
+    let (mut app, ctx) = new_app(&tmp);
 
     app.appearance.theme.preset = ThemePreset::PaperLight;
     app.appearance.theme.adaptive_accent = true;
@@ -755,7 +744,7 @@ fn e2e_44_shortcuts_respect_text_edit_keyboard_focus() {
     let wav = tmp.path().join("short.wav");
     write_wav_file(&wav, 2000, 440.0);
 
-    let (mut app, ctx) = new_app(&tmp, None);
+    let (mut app, ctx) = new_app(&tmp);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![make_track(wav, "A", "A", "Alb", "Track 1", "Rock", 2000, 0)],
@@ -831,7 +820,7 @@ fn e2e_44_shortcuts_respect_text_edit_keyboard_focus() {
 #[test]
 fn e2e_45_escape_closes_floating_modals_without_clearing_search() {
     let tmp = TempDir::new("e2e45");
-    let (mut app, ctx) = new_app(&tmp, None);
+    let (mut app, ctx) = new_app(&tmp);
     let tokens = crate::theme::ThemeTokens::from_config(&app.appearance.theme, None);
 
     app.playlist.search_query = "floyd".to_string();

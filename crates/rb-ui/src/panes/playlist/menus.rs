@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::actions::{
     draw_open_containing_folder_button, draw_selection_rg_and_verify,
-    draw_selection_spectrogram_and_compare,
+    draw_selection_spectrogram,
 };
 use crate::i18n::{t, tf};
 use crate::modals::PrefTab;
@@ -150,7 +150,7 @@ pub(super) fn draw_track_context_menu(
         action.tools.open_properties = Some(rows_override);
         ui.close();
     }
-    draw_selection_spectrogram_and_compare(ui, app, &mut action.tools, &sel_ids, true);
+    draw_selection_spectrogram(ui, app, &mut action.tools, &sel_ids);
     draw_open_containing_folder_button(ui, app, &mut action.tools, &sel_ids);
     let has_youtube = sel_ids.iter().any(|id| {
         app.get_track(*id)

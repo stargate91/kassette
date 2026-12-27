@@ -145,6 +145,10 @@ impl ArtistArtState {
         &self.auto_attempted_fetches
     }
 
+    pub(crate) fn seed_auto_attempted(&mut self, keys: HashSet<String>) {
+        self.auto_attempted_fetches.extend(keys);
+    }
+
     pub(crate) fn start_batch_fetch(
         &mut self,
         targets: &[(String, Option<PathBuf>)],

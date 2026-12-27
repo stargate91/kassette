@@ -33,6 +33,7 @@ use tracing::{error, warn};
 
 impl Drop for KassetteApp {
     fn drop(&mut self) {
+        self.save_persisted_state();
         self.finalize_active_play_session();
         self.services.shutdown();
 
@@ -62,7 +63,6 @@ impl KassetteApp {
         let tray = SystemTray::new();
         Self::init_with_platform(
             &cc.egui_ctx,
-            cc.storage,
             cc.get_proc_address.clone(),
             os_media,
             os_drop,
@@ -77,7 +77,6 @@ impl KassetteApp {
     #[cfg(test)]
     pub(crate) fn new_for_test(
         egui_ctx: &egui::Context,
-        storage: Option<&dyn eframe::Storage>,
         db_path: PathBuf,
         startup_paths: Vec<PathBuf>,
         portable_mode: bool,
@@ -85,7 +84,6 @@ impl KassetteApp {
     ) -> Self {
         Self::init_with_platform(
             egui_ctx,
-            storage,
             None,
             OsMediaControls::new_headless(),
             crate::os_drop::OsDropController::default(),
@@ -100,7 +98,6 @@ impl KassetteApp {
     #[allow(clippy::too_many_arguments)]
     fn init_with_platform(
         egui_ctx: &egui::Context,
-        storage: Option<&dyn eframe::Storage>,
         gl_get_proc_address: Option<crate::mpv::gl_renderer::GlGetProcAddress>,
         os_media: OsMediaControls,
         os_drop: crate::os_drop::OsDropController,
@@ -134,7 +131,7 @@ impl KassetteApp {
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
         let (p, corrupt_ui_state_backup) =
-            PersistedUiState::load_from_storage(storage, &mut startup_logs);
+            PersistedUiState::load_from_db(&db.conn, &mut startup_logs);
 
         crate::i18n::set_active_locale(p.locale);
         install_fonts(egui_ctx);
@@ -209,6 +206,18 @@ impl KassetteApp {
             p.lastfm,
             p.discord_rpc,
         );
+        let neg_now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let neg_artist_art = db
+            .conn
+            .load_negative_lookup_keys("artist_art", 30 * 86_400, neg_now_unix)
+            .unwrap_or_default();
+        let active_playlist_id = p.active_playlist_id;
+        let saved_sort_col = p.playlist_sort_col;
+        let resume_track_id = p.resume_track_id;
+        let resume_position_ms = p.resume_position_ms;
+
         let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
 
@@ -291,8 +300,39 @@ impl KassetteApp {
             ipc_rx,
             corrupt_ui_state_backup,
         };
+        app.artist_art.seed_auto_attempted(neg_artist_art);
+        if let Some(pid) = active_playlist_id
+            && let Some(idx) = app.playlist.playlists.iter().position(|pl| pl.id.0 == pid)
+        {
+            app.playlist.active_idx = idx;
+        }
         app.refresh_autoplaylists();
         app.rebuild_visible_rows();
+        if let Some((ref title, ref pattern, asc)) = saved_sort_col
+            && let Some(col_idx) = app
+                .columns
+                .iter()
+                .position(|c| &c.title == title && &c.pattern == pattern)
+        {
+            app.playlist.sort_col = Some((col_idx, asc));
+            app.apply_sort(col_idx, asc);
+        }
+        if startup_paths.is_empty()
+            && let Some(tid) = resume_track_id.map(rb_core::TrackId)
+            && app.catalog.contains(tid)
+        {
+            app.playback.playing_track_id = Some(tid);
+            app.playback.playing_row_idx = app
+                .playlist
+                .visible_track_ids
+                .iter()
+                .position(|&id| id == tid);
+            if let Some(row) = app.playback.playing_row_idx {
+                app.select_single_row(row);
+                app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
+            }
+            app.playback.pending_resume = Some((tid, resume_position_ms));
+        }
         if portable_mode {
             app.log("Running in Portable Mode.");
         }
@@ -302,7 +342,12 @@ impl KassetteApp {
         app
     }
 
-    pub(crate) fn save_persisted_state(&mut self, storage: &mut dyn eframe::Storage) {
+    pub(crate) fn save_persisted_state(&mut self) {
+        let playlist_sort_col = self.playlist.sort_col.and_then(|(idx, asc)| {
+            self.columns
+                .get(idx)
+                .map(|c| (c.title.clone(), c.pattern.clone(), asc))
+        });
         let state = PersistedUiState {
             tree: self.tree.clone(),
             columns: self.columns.clone(),
@@ -333,7 +378,14 @@ impl KassetteApp {
             lastfm: self.services.lastfm.clone(),
             discord_rpc: self.services.discord_rpc.clone(),
             ytdlp: self.ytdlp.clone(),
+            active_playlist_id: self.playlist.active_playlist().map(|p| p.id.0),
+            playlist_sort_col,
+            resume_track_id: self.playback.playing_track_id.map(|t| t.0),
+            resume_position_ms: self.active_position_ms(),
         };
-        state.save_to_storage(storage, &mut self.corrupt_ui_state_backup);
+        let mut backup = self.corrupt_ui_state_backup.take();
+        if let Err(e) = self.write_db_sync(move |db| state.save_to_db(db, &mut backup)) {
+            warn!("Failed to persist UI state to SQLite: {e}");
+        }
     }
 }

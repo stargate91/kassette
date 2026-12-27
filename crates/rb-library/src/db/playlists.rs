@@ -11,7 +11,7 @@ impl LibraryDb {
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, name, auto_query FROM playlists ORDER BY id")?;
+                .prepare("SELECT id, name, auto_query FROM playlists ORDER BY tab_order ASC, id ASC")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -58,7 +58,8 @@ impl LibraryDb {
             playlist.id.0
         } else {
             tx.execute(
-                "INSERT INTO playlists (name, auto_query) VALUES (?1, ?2)",
+                "INSERT INTO playlists (name, auto_query, tab_order)
+                 VALUES (?1, ?2, COALESCE((SELECT MAX(tab_order) + 1 FROM playlists), 0))",
                 params![playlist.name, playlist.auto_query],
             )?;
             tx.last_insert_rowid()
@@ -115,6 +116,24 @@ impl LibraryDb {
     pub fn delete_playlist(&self, id: PlaylistId) -> Result<(), LibraryError> {
         self.conn
             .execute("DELETE FROM playlists WHERE id = ?1", params![id.0])?;
+        Ok(())
+    }
+
+    pub fn reorder_playlists(&mut self, ordered_ids: &[PlaylistId]) -> Result<(), LibraryError> {
+        if ordered_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare_cached("UPDATE playlists SET tab_order = ?2 WHERE id = ?1")?;
+            for (pos, pid) in ordered_ids.iter().enumerate() {
+                if pid.0 > 0 {
+                    stmt.execute(params![pid.0, pos as i64])?;
+                }
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 }

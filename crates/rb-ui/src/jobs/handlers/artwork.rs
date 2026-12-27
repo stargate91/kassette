@@ -68,6 +68,13 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             let n = saved_paths.len();
             if n > 0 {
                 app.artist_art.on_saved_images(&artist, saved_paths);
+                let neg_key = rb_library::artist_art::normalize_artist_key(&artist);
+                if !neg_key.is_empty() {
+                    app.db.enqueue(crate::jobs::DbWriteMsg::ClearNegativeLookup {
+                        kind: "artist_art".into(),
+                        cache_key: neg_key,
+                    });
+                }
                 app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
                 app.log(format!("Saved {n} artist image(s) for '{artist}'."));
@@ -85,7 +92,14 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
         } => {
             let got_one = saved_path.is_some();
             app.artist_art.finish_fetch(&artist, saved_path);
+            let neg_key = rb_library::artist_art::normalize_artist_key(&artist);
             if got_one {
+                if !neg_key.is_empty() {
+                    app.db.enqueue(crate::jobs::DbWriteMsg::ClearNegativeLookup {
+                        kind: "artist_art".into(),
+                        cache_key: neg_key,
+                    });
+                }
                 app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
                 app.log(format!("Fetched and saved artist image for '{artist}'."));
@@ -94,8 +108,20 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 if !auto {
                     app.log(format!("Artist photo lookup failed for '{artist}': {err}"));
                 }
-            } else if !auto {
-                app.log(format!("No online artist photo found for '{artist}'."));
+            } else {
+                if !neg_key.is_empty() {
+                    let now_unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    app.db.enqueue(crate::jobs::DbWriteMsg::RecordNegativeLookup {
+                        kind: "artist_art".into(),
+                        cache_key: neg_key,
+                        now_unix,
+                    });
+                }
+                if !auto {
+                    app.log(format!("No online artist photo found for '{artist}'."));
+                }
             }
         }
         ArtworkJobMsg::ArtistArtBatchProgress {

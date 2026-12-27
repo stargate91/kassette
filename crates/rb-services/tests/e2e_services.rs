@@ -192,7 +192,7 @@ fn e2e_38_radio_icy_segment_transitions_and_short_skip_filter() {
     // and test track start + stop behavior cleanly.
     let mut play_tracker = PlayCountTracker::default();
     assert!(play_tracker.on_track_started(&stream).is_none());
-    let _ = play_tracker.tick(PlaybackState::Playing, false);
+    let _ = play_tracker.tick(PlaybackState::Playing);
     let stopped = play_tracker.on_stop_or_clear();
     assert!(stopped.is_none(), "<2s radio play should not record completed play");
 }

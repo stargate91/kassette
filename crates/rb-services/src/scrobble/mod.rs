@@ -308,19 +308,13 @@ impl ScrobbleTracker {
         }
     }
 
-    pub fn tick(
-        &mut self,
-        state: PlaybackState,
-        abx_active: bool,
-        cfg: &LastfmConfig,
-    ) -> Option<PendingScrobble> {
-        self.tick_enabled(state, abx_active, cfg.enabled)
+    pub fn tick(&mut self, state: PlaybackState, cfg: &LastfmConfig) -> Option<PendingScrobble> {
+        self.tick_enabled(state, cfg.enabled)
     }
 
     pub fn tick_enabled(
         &mut self,
         state: PlaybackState,
-        abx_active: bool,
         enabled: bool,
     ) -> Option<PendingScrobble> {
         let now = Instant::now();
@@ -331,7 +325,7 @@ impl ScrobbleTracker {
             .unwrap_or(0)
             .min(1000);
 
-        if state != PlaybackState::Playing || abx_active || !enabled {
+        if state != PlaybackState::Playing || !enabled {
             return None;
         }
         let sess = self.active.as_mut()?;
@@ -454,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn tracker_ignores_paused_and_abx_and_only_scrobbles_once() {
+    fn tracker_ignores_paused_and_only_scrobbles_once() {
         let mut tracker = ScrobbleTracker::default();
         let cfg = LastfmConfig::default();
 
@@ -466,15 +460,14 @@ mod tests {
         assert!(tr.finalized.is_none());
 
         tracker.active.as_mut().unwrap().listened_ms = 99_500;
-        assert!(tracker.tick(PlaybackState::Paused, false, &cfg).is_none());
-        assert!(tracker.tick(PlaybackState::Playing, true, &cfg).is_none());
+        assert!(tracker.tick(PlaybackState::Paused, &cfg).is_none());
 
         tracker.active.as_mut().unwrap().listened_ms = 100_000;
-        let scrobbled = tracker.tick(PlaybackState::Playing, false, &cfg).expect("scrobbled");
+        let scrobbled = tracker.tick(PlaybackState::Playing, &cfg).expect("scrobbled");
         assert_eq!(scrobbled.artist, "Burial");
         assert_eq!(scrobbled.track, "Moth");
 
-        assert!(tracker.tick(PlaybackState::Playing, false, &cfg).is_none());
+        assert!(tracker.tick(PlaybackState::Playing, &cfg).is_none());
     }
 
     #[test]

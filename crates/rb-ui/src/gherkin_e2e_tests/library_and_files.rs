@@ -19,7 +19,7 @@ fn gherkin_10_remove_and_readd_root_preserves_history_and_rating() {
     write_wav_file(&w1, 44_100, 400, 440.0);
     write_wav_file(&w2, 44_100, 400, 554.37);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.trigger_rescan(vec![music_root.clone()]);
     assert!(wait_until(&mut app, &ctx, Duration::from_secs(6), |a| {
         !a.scanning && a.catalog.tracks.iter().filter(|t| t.in_library).count() == 2
@@ -65,7 +65,7 @@ fn gherkin_10_remove_and_readd_root_preserves_history_and_rating() {
     drop(app);
 
     // Restart app on same DB and re-add the root folder.
-    let (mut app2, ctx2) = new_app(&tmp, None, false, None);
+    let (mut app2, ctx2) = new_app(&tmp, false, None);
     app2.trigger_rescan(vec![music_root]);
     assert!(wait_until(&mut app2, &ctx2, Duration::from_secs(6), |a| {
         !a.scanning && a.catalog.tracks.iter().filter(|t| t.in_library).count() == 2
@@ -89,7 +89,7 @@ fn gherkin_11_new_files_copied_during_active_full_rescan_are_indexed() {
         write_wav_file(&music_root.join(format!("seed_{i:02}.wav")), 44_100, 120, 440.0);
     }
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.trigger_rescan(vec![music_root.clone()]);
     assert!(app.scanning, "expected full rescan to be active");
 
@@ -127,7 +127,7 @@ fn gherkin_12_corrupt_zero_byte_flac_does_not_abort_valid_neighbors() {
     write_wav_file(&root.join("02.wav"), 44_100, 300, 550.0);
     std::fs::write(root.join("03_corrupt.flac"), b"").unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.trigger_rescan(vec![root]);
 
     let done = wait_until(&mut app, &ctx, Duration::from_secs(6), |a| !a.scanning);
@@ -153,7 +153,7 @@ fn gherkin_13_cue_sheet_wav_ref_resolves_companion_flac() {
     )
     .unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.trigger_rescan(vec![root]);
     let done = wait_until(&mut app, &ctx, Duration::from_secs(6), |a| {
         !a.scanning && a.catalog.tracks.iter().filter(|t| t.subsong_index.is_some()).count() == 2
@@ -185,7 +185,7 @@ fn gherkin_14_legacy_non_utf8_cue_sheet_imports_without_crashing() {
     raw.extend_from_slice(b"PERFORMER \"Ren\xe9\"\r\nTITLE \"Caf\xe9 Mix\"\r\nFILE \"Disc.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"Entr\xe9e\"\r\n    INDEX 01 00:00:00\r\n");
     std::fs::write(root.join("Disc.cue"), raw).unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.trigger_rescan(vec![root]);
     let done = wait_until(&mut app, &ctx, Duration::from_secs(6), |a| !a.scanning);
     assert!(done);
@@ -213,7 +213,7 @@ fn gherkin_15_cue_pointing_to_deleted_audio_file_fails_cleanly() {
     )
     .unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.trigger_rescan(vec![root]);
     assert!(wait_until(&mut app, &ctx, Duration::from_secs(6), |a| {
         !a.scanning && !a.catalog.tracks.is_empty()
@@ -237,7 +237,7 @@ fn gherkin_15_cue_pointing_to_deleted_audio_file_fails_cleanly() {
 #[test]
 fn gherkin_16_dropping_tracks_into_autoplaylist_is_rejected() {
     let tmp = TempDir::new("g16");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let mut t = make_track(tmp.path().join("a.wav"), "A", "A", "Alb", "Low", "Rock", 500, 44_100);
     t.rating = Some(1);
     let ids = seed_tracks_into_app(&mut app, vec![t]);
@@ -278,7 +278,7 @@ fn gherkin_16_dropping_tracks_into_autoplaylist_is_rejected() {
 #[test]
 fn gherkin_17_invalid_titlefmt_query_disables_autoplaylist_create() {
     let tmp = TempDir::new("g17");
-    let (app, ctx) = new_app(&tmp, None, false, None);
+    let (app, ctx) = new_app(&tmp, false, None);
     let tokens = default_tokens(&ctx, &app);
 
     let mut dlg = AutoplaylistDialog {
@@ -300,7 +300,7 @@ fn gherkin_17_invalid_titlefmt_query_disables_autoplaylist_create() {
 #[test]
 fn gherkin_18_active_facets_or_search_blocks_reorder_and_removal() {
     let tmp = TempDir::new("g18");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let tracks = vec![
         make_track(tmp.path().join("1.wav"), "A", "A", "Alb", "R1", "Rock", 500, 44_100),
         make_track(tmp.path().join("2.wav"), "A", "A", "Alb", "R2", "Rock", 500, 44_100),
@@ -337,7 +337,7 @@ fn gherkin_18_active_facets_or_search_blocks_reorder_and_removal() {
 #[test]
 fn gherkin_19_deleting_currently_playing_playlist_keeps_playback_safe() {
     let tmp = TempDir::new("g19");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let w1 = tmp.path().join("1.wav");
     let w2 = tmp.path().join("2.wav");
     write_wav_file(&w1, 44_100, 1500, 440.0);
@@ -377,7 +377,7 @@ fn gherkin_19_deleting_currently_playing_playlist_keeps_playback_safe() {
 #[test]
 fn gherkin_20_undo_multi_track_deletion_persists_to_sqlite() {
     let tmp = TempDir::new("g20");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let tracks: Vec<_> = (0..5)
         .map(|i| {
             make_track(
@@ -433,7 +433,7 @@ fn gherkin_21_batch_tag_edit_preserves_mixed_title_and_tracknumber() {
         paths.push(p);
     }
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let tracks: Vec<_> = paths.iter().map(|p| read_track_metadata(p).unwrap()).collect();
     let ids = seed_tracks_into_app(&mut app, tracks);
 
@@ -480,7 +480,7 @@ fn gherkin_22_editing_tags_on_currently_playing_track() {
     let flac = tmp.path().join("playing.flac");
     write_flac_via_ffmpeg(&flac, 44_100, 3000, 440.0, "Playing", "Artist", "Alb", 1);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let mut track = read_track_metadata(&flac).unwrap();
     track.in_library = true;
     let ids = seed_tracks_into_app(&mut app, vec![track]);
@@ -525,7 +525,7 @@ fn gherkin_23_multivalue_genre_roundtrips_into_facets() {
     let flac = tmp.path().join("multi.flac");
     write_flac_via_ffmpeg(&flac, 44_100, 500, 440.0, "Synth", "Artist", "Alb", 1);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let mut track = read_track_metadata(&flac).unwrap();
     track.in_library = true;
     let ids = seed_tracks_into_app(&mut app, vec![track]);

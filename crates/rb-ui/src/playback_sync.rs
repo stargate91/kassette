@@ -18,13 +18,8 @@ impl KassetteApp {
             .playback
             .playing_track_id
             .and_then(|tid| self.catalog.get(tid).map(|t| (tid, t)));
-        self.services.sync_discord_presence(
-            track,
-            state,
-            pos_ms,
-            self.playback.abx_playback_active,
-            force,
-        );
+        self.services
+            .sync_discord_presence(track, state, pos_ms, force);
     }
 
     pub(crate) fn finalize_active_play_session(&mut self) {
@@ -60,7 +55,6 @@ impl KassetteApp {
         mode: TrackServiceSyncMode,
         ctx: Option<&eframe::egui::Context>,
     ) {
-        let abx_active = self.playback.abx_playback_active;
         match mode {
             TrackServiceSyncMode::TrackStarted => {
                 if let Some(done) = self.playback.play_tracker.on_track_started(track) {
@@ -69,18 +63,16 @@ impl KassetteApp {
                 self.services.on_track_started(track);
             }
             TrackServiceSyncMode::StreamMetadata => {
-                if !abx_active {
-                    if let Some(done) = self.playback.play_tracker.on_stream_metadata(track) {
-                        self.record_completed_play(done);
-                    }
-                    self.services.on_stream_metadata(track);
+                if let Some(done) = self.playback.play_tracker.on_stream_metadata(track) {
+                    self.record_completed_play(done);
                 }
+                self.services.on_stream_metadata(track);
             }
         }
 
         let (discord_state, allow_art_fetch) = match mode {
             TrackServiceSyncMode::TrackStarted => (PlaybackState::Playing, true),
-            TrackServiceSyncMode::StreamMetadata => (self.active_playback_state(), !abx_active),
+            TrackServiceSyncMode::StreamMetadata => (self.active_playback_state(), true),
         };
         self.sync_discord_presence(discord_state, 0, true);
         self.sync_artist_art_and_window_title(track, ctx, allow_art_fetch);

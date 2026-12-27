@@ -4,7 +4,6 @@ use eframe::egui;
 use rb_core::{
     AudioProperties, PlaybackState, ReplayGainInfo, TagMap, Track, TrackId,
 };
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,34 +43,14 @@ impl Drop for TempDir {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Default)]
-pub(super) struct MemoryStorage {
-    pub(super) map: HashMap<String, String>,
-}
-
-impl eframe::Storage for MemoryStorage {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.map.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.map.insert(key.to_string(), value);
-    }
-    fn remove_string(&mut self, key: &str) {
-        self.map.remove(key);
-    }
-    fn flush(&mut self) {}
-}
-
 pub(super) fn new_app(
     tmp: &TempDir,
-    storage: Option<&dyn eframe::Storage>,
     portable_mode: bool,
     ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
 ) -> (KassetteApp, egui::Context) {
     let ctx = egui::Context::default();
     let db_path = tmp.path().join("library.db");
-    let app = KassetteApp::new_for_test(&ctx, storage, db_path, Vec::new(), portable_mode, ipc_rx);
+    let app = KassetteApp::new_for_test(&ctx, db_path, Vec::new(), portable_mode, ipc_rx);
     (app, ctx)
 }
 

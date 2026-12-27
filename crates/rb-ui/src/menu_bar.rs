@@ -228,12 +228,11 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                 &sel_ids,
                 false,
             );
-            crate::actions::draw_selection_spectrogram_and_compare(
+            crate::actions::draw_selection_spectrogram(
                 ui,
                 app,
                 &mut pending.tools,
                 &sel_ids,
-                false,
             );
             crate::actions::draw_open_containing_folder_button(
                 ui,
@@ -371,18 +370,6 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
     if ui.button(t("menu.hide_to_tray")).clicked() {
         app.window_hidden = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        ui.close();
-    }
-    ui.separator();
-    if ui.button(t("menu.abx_comparator")).clicked() {
-        let sel = app.selected_tracks();
-        if sel.len() >= 2 {
-            app.modals
-                .abx
-                .open_with_tracks(sel[0].clone(), sel[1].clone());
-        } else {
-            app.modals.abx.open = true;
-        }
         ui.close();
     }
 }

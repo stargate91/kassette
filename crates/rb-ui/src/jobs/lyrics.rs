@@ -29,20 +29,42 @@ pub(crate) fn spawn_lyrics_fetch(
             .into()
         },
         move |tx| {
+            let neg_key = format!(
+                "{}|{}",
+                artist.trim().to_lowercase(),
+                title.trim().to_lowercase()
+            );
             let result = lyrics_fetch::fetch_lyrics_lrclib(&artist, &title, &album, dur_secs);
-            if let Ok(Some(ref raw)) = result {
-                db_writer.send(DbWriteMsg::SaveLyricsCache {
-                    track_id: tid,
-                    raw_lyrics: raw.clone(),
-                });
-                if !track.is_stream() {
-                    let lrc_path = track.path.with_extension("lrc");
-                    if !lrc_path.exists()
-                        && let Err(e) = std::fs::write(&lrc_path, raw)
-                    {
-                        warn!("Failed to write {}: {e}", lrc_path.display());
+            match &result {
+                Ok(Some(raw)) => {
+                    db_writer.send(DbWriteMsg::ClearNegativeLookup {
+                        kind: "lrclib".into(),
+                        cache_key: neg_key,
+                    });
+                    db_writer.send(DbWriteMsg::SaveLyricsCache {
+                        track_id: tid,
+                        raw_lyrics: raw.clone(),
+                    });
+                    if !track.is_stream() {
+                        let lrc_path = track.path.with_extension("lrc");
+                        if !lrc_path.exists()
+                            && let Err(e) = std::fs::write(&lrc_path, raw)
+                        {
+                            warn!("Failed to write {}: {e}", lrc_path.display());
+                        }
                     }
                 }
+                Ok(None) => {
+                    let now_unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    db_writer.send(DbWriteMsg::RecordNegativeLookup {
+                        kind: "lrclib".into(),
+                        cache_key: neg_key,
+                        now_unix,
+                    });
+                }
+                Err(_) => {}
             }
             send_bg(
                 tx,

@@ -425,159 +425,6 @@ fn schema_version_initializes_and_rejects_future_versions() {
 }
 
 #[test]
-fn legacy_unversioned_db_migrates_cleanly_without_data_loss() {
-    let tmp = TempDbFile::new("legacy_unversioned");
-    let db_path = &tmp.0;
-
-    {
-        let conn = rusqlite::Connection::open(db_path).unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE library_roots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                path TEXT NOT NULL UNIQUE,
-                added_at INTEGER NOT NULL
-            );
-            CREATE TABLE tracks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                root_id INTEGER,
-                path TEXT NOT NULL UNIQUE,
-                file_size INTEGER NOT NULL,
-                modified_unix INTEGER NOT NULL,
-                title TEXT,
-                artist TEXT,
-                album TEXT,
-                album_artist TEXT,
-                track_number INTEGER,
-                disc_number INTEGER,
-                date TEXT,
-                genre TEXT,
-                comment TEXT,
-                duration_ms INTEGER,
-                sample_rate INTEGER,
-                channels INTEGER,
-                bitrate INTEGER,
-                codec TEXT,
-                rg_track_gain REAL,
-                rg_track_peak REAL,
-                rg_album_gain REAL,
-                rg_album_peak REAL,
-                play_count INTEGER NOT NULL DEFAULT 0,
-                last_played_unix INTEGER,
-                rating INTEGER NOT NULL DEFAULT 0,
-                first_seen_unix INTEGER NOT NULL
-            );
-            INSERT INTO tracks (path, file_size, modified_unix, title, artist, first_seen_unix)
-            VALUES ('/music/legacy.flac', 1234, 1700000000, 'Legacy Track', 'Old Artist', 1700000000);
-            ",
-        )
-        .unwrap();
-    }
-
-    let db = LibraryDb::open(db_path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-
-    let title: String = db
-        .conn
-        .query_row(
-            "SELECT title FROM tracks WHERE path = '/music/legacy.flac'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(title, "Legacy Track");
-
-    let play_history_exists: i64 = db
-        .conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'play_history'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(play_history_exists, 1);
-}
-
-#[test]
-fn add_column_if_missing_is_idempotent() {
-    let db = LibraryDb::open_in_memory().unwrap();
-    assert!(add_column_if_missing(&db.conn, "tracks", "custom_sync_id", "TEXT").unwrap());
-    assert!(!add_column_if_missing(&db.conn, "tracks", "CUSTOM_SYNC_ID", "TEXT").unwrap());
-    assert_eq!(db.load_track_fingerprint(TrackId(999)).unwrap(), None);
-}
-
-#[test]
-fn v1_db_migrates_to_v2_with_identifier_columns_preserving_history() {
-    let tmp = TempDbFile::new("v1_to_v2");
-    let db_path = &tmp.0;
-
-    {
-        let conn = rusqlite::Connection::open(db_path).unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE tracks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                path TEXT NOT NULL,
-                subsong_index INTEGER NOT NULL DEFAULT 0,
-                start_ms INTEGER,
-                end_ms INTEGER,
-                file_size INTEGER NOT NULL,
-                modified_unix INTEGER NOT NULL,
-                sample_rate INTEGER NOT NULL,
-                channels INTEGER NOT NULL,
-                bit_depth INTEGER,
-                bitrate_kbps INTEGER,
-                duration_ms INTEGER NOT NULL,
-                codec TEXT NOT NULL,
-                rg_track_gain REAL,
-                rg_track_peak REAL,
-                rg_album_gain REAL,
-                rg_album_peak REAL,
-                rating INTEGER,
-                play_count INTEGER NOT NULL DEFAULT 0,
-                added_unix INTEGER NOT NULL DEFAULT 0,
-                last_played_unix INTEGER,
-                in_library INTEGER NOT NULL DEFAULT 1,
-                UNIQUE(path, subsong_index)
-            );
-            CREATE TABLE play_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
-                artist TEXT NOT NULL,
-                album_artist TEXT,
-                title TEXT NOT NULL,
-                album TEXT,
-                genre TEXT,
-                duration_ms INTEGER NOT NULL DEFAULT 0,
-                played_at_unix INTEGER NOT NULL,
-                source TEXT NOT NULL DEFAULT 'local',
-                UNIQUE(played_at_unix, artist, title)
-            );
-            INSERT INTO play_history (artist, title, duration_ms, played_at_unix, source)
-            VALUES ('Legacy Artist', 'Legacy Song', 180000, 1700000000, 'local');
-            PRAGMA user_version = 1;
-            ",
-        )
-        .unwrap();
-    }
-
-    let db = LibraryDb::open(db_path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let rows = db.load_active_play_history(None).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].artist, "Legacy Artist");
-    assert_eq!(rows[0].recording_mbid, None);
-    assert_eq!(rows[0].isrc, None);
-    assert_eq!(rows[0].event_uid.len(), 36);
-    assert_eq!(rows[0].sync_state, PLAY_SYNC_PENDING);
-    assert_eq!(rows[0].updated_at_unix, Some(1_700_000_000));
-    assert_eq!(rows[0].deleted_at_unix, None);
-    assert_eq!(rows[0].outcome, PLAY_OUTCOME_COMPLETED);
-    assert_eq!(rows[0].listened_ms, 180_000);
-    assert_eq!(rows[0].track_duration_ms, 180_000);
-}
-
-#[test]
 fn play_history_sync_tombstones_and_rating_lww_behave_cleanly() {
     let mut db = LibraryDb::open_in_memory().unwrap();
     let mut tags = TagMap::new();
@@ -848,55 +695,54 @@ fn track_entity_links_resolve_untagged_plays_and_cascade_cleanly() {
 }
 
 #[test]
-fn pre_play_history_db_with_legacy_user_version_fails_fast() {
-    let tmp = TempDbFile::new("inconsistent_v2_no_play_history");
-    let db_path = &tmp.0;
-
-    {
-        let conn = rusqlite::Connection::open(db_path).unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE library_roots (path TEXT PRIMARY KEY);
-            CREATE TABLE tracks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                path TEXT NOT NULL,
-                subsong_index INTEGER NOT NULL DEFAULT 0,
-                start_ms INTEGER,
-                end_ms INTEGER,
-                file_size INTEGER NOT NULL,
-                modified_unix INTEGER NOT NULL,
-                sample_rate INTEGER NOT NULL,
-                channels INTEGER NOT NULL,
-                bit_depth INTEGER,
-                bitrate_kbps INTEGER,
-                duration_ms INTEGER NOT NULL,
-                codec TEXT NOT NULL,
-                rg_track_gain REAL,
-                rg_track_peak REAL,
-                rg_album_gain REAL,
-                rg_album_peak REAL,
-                rating INTEGER,
-                play_count INTEGER NOT NULL DEFAULT 0,
-                added_unix INTEGER NOT NULL DEFAULT 0,
-                last_played_unix INTEGER,
-                in_library INTEGER NOT NULL DEFAULT 1,
-                UNIQUE(path, subsong_index)
-            );
-            CREATE TABLE track_tags (
-                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-                key TEXT NOT NULL,
-                value TEXT NOT NULL
-            );
-            PRAGMA user_version = 2;
-            ",
+fn settings_playlist_tab_order_and_negative_cache_persist() {
+    let mut db = LibraryDb::open_in_memory().unwrap();
+    let lb_exists: i64 = db
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pending_lb_scrobbles'",
+            [],
+            |r| r.get(0),
         )
         .unwrap();
-    }
+    assert_eq!(lb_exists, 0);
 
-    let err = LibraryDb::open(db_path).err().expect("inconsistent schema must fail fast");
-    assert!(
-        matches!(err, LibraryError::InconsistentSchema(_)),
-        "expected InconsistentSchema, got {err:?}"
+    db.save_settings_batch(&[("ui_state", "{\"volume\":0.5}"), ("playlist_columns", "[]")])
+        .unwrap();
+    assert_eq!(
+        db.load_setting("ui_state").unwrap().as_deref(),
+        Some("{\"volume\":0.5}")
     );
+
+    let p1 = db
+        .save_playlist(&Playlist {
+            id: PlaylistId(0),
+            name: "First".into(),
+            tracks: Vec::new(),
+            active_index: None,
+            auto_query: None,
+        })
+        .unwrap();
+    let p2 = db
+        .save_playlist(&Playlist {
+            id: PlaylistId(0),
+            name: "Second".into(),
+            tracks: Vec::new(),
+            active_index: None,
+            auto_query: None,
+        })
+        .unwrap();
+    db.reorder_playlists(&[p2, p1]).unwrap();
+    let loaded_pls = db.load_playlists().unwrap();
+    assert_eq!(loaded_pls[0].id, p2);
+    assert_eq!(loaded_pls[1].id, p1);
+
+    db.record_negative_lookup("artist_art", "burial", 1000).unwrap();
+    assert!(db.is_negative_lookup_cached("artist_art", "burial", 100, 1050).unwrap());
+    assert!(!db.is_negative_lookup_cached("artist_art", "burial", 100, 1200).unwrap());
+    let keys = db.load_negative_lookup_keys("artist_art", 100, 1050).unwrap();
+    assert!(keys.contains("burial"));
+    db.clear_negative_lookup("artist_art", "burial").unwrap();
+    assert!(!db.is_negative_lookup_cached("artist_art", "burial", 100, 1050).unwrap());
 }
 

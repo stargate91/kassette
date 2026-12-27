@@ -24,15 +24,10 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
             app.record_completed_play(done);
         }
         app.refresh_active_autoplaylist_if_stale();
-    } else if let Some(done) = app
-        .playback
-        .play_tracker
-        .tick(st, app.playback.abx_playback_active)
-    {
+    } else if let Some(done) = app.playback.play_tracker.tick(st) {
         app.record_completed_play(done);
     }
-    app.services
-        .tick_scrobblers(st, app.playback.abx_playback_active);
+    app.services.tick_scrobblers(st);
     let pos_ms = app.active_position_ms();
     app.os_media.sync_playback(st, pos_ms);
     app.sync_discord_presence(st, pos_ms, false);
@@ -229,9 +224,6 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
     while let Ok(evt) = app.audio.events.try_recv() {
         match evt {
             AudioEvent::TrackStarted(tid) => {
-                if app.playback.abx_playback_active {
-                    continue;
-                }
                 app.playback.record_history(tid);
                 app.ensure_waveform(tid);
                 let track_opt = app.get_track(tid).cloned();

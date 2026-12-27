@@ -13,7 +13,7 @@ pub(crate) use playlist::PlaylistActions;
 pub(crate) use prefs::process_preferences_window;
 pub(crate) use selection_menu::{
     draw_open_containing_folder_button, draw_selection_rg_and_verify,
-    draw_selection_spectrogram_and_compare,
+    draw_selection_spectrogram,
 };
 pub(crate) use shortcuts::handle_shortcuts;
 pub(crate) use tools::ToolActions;

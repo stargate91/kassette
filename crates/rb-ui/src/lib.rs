@@ -1,4 +1,3 @@
-mod abx;
 mod actions;
 mod album_cards;
 mod app_lifecycle;
@@ -324,7 +323,15 @@ impl KassetteApp {
         if self.mpv.is_active() {
             self.mpv.position_ms()
         } else {
-            self.audio.metrics.position_ms()
+            let live = self.audio.metrics.position_ms();
+            if live == 0
+                && self.audio.metrics.state() == PlaybackState::Stopped
+                && let Some((tid, resume_ms)) = self.playback.pending_resume
+                && self.playback.playing_track_id == Some(tid)
+            {
+                return resume_ms;
+            }
+            live
         }
     }
 
@@ -349,8 +356,8 @@ impl eframe::App for KassetteApp {
         Duration::from_secs(10)
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.save_persisted_state(storage);
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.save_persisted_state();
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {

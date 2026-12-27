@@ -138,13 +138,6 @@ pub(crate) fn spawn_verify_tracks(
     });
 }
 
-pub(crate) fn spawn_bit_compare(track_a: Track, track_b: Track, tx: Sender<BgJobMsg>) {
-    spawn_worker("rb-bitcmp", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let result = rb_audio::bit_compare_tracks(&track_a, &track_b);
-        send_bg(tx, AudioToolsJobMsg::BitCompareDone(result));
-    });
-}
-
 pub(crate) fn spawn_spectrogram(track: Track, tx: Sender<BgJobMsg>) {
     spawn_worker("rb-spectrogram", tx, BgJobMsg::TrackedJobError, move |tx| {
         match rb_audio::compute_spectrogram(&track, 1024, 512) {

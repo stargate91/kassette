@@ -31,7 +31,7 @@ impl egui::DroppedFile for TestDroppedFile {
 #[test]
 fn gherkin_38_short_track_and_paused_time_do_not_scrobble() {
     let tmp = TempDir::new("g38");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.services.lastfm = LastfmConfig {
         enabled: true,
         custom_api_key: "k".into(),
@@ -58,7 +58,7 @@ fn gherkin_38_short_track_and_paused_time_do_not_scrobble() {
     long_t.id = rb_core::TrackId(2);
     let _ = app.services.scrobble_tracker.on_track_started(&long_t, &app.services.lastfm);
     std::thread::sleep(Duration::from_millis(60));
-    let item = app.services.scrobble_tracker.tick(PlaybackState::Paused, false, &app.services.lastfm);
+    let item = app.services.scrobble_tracker.tick(PlaybackState::Paused, &app.services.lastfm);
     assert!(item.is_none());
     let (_, listened, _, scrobbled) = app.services.scrobble_tracker.active_summary().unwrap();
     assert_eq!(listened, 0);
@@ -76,7 +76,7 @@ fn gherkin_39_offline_scrobbles_persist_prune_14_days_and_flush_via_http() {
     let db_path = tmp.path().join("library.db");
     let now = now_unix_secs();
     {
-        let (app, _ctx) = new_app(&tmp, None, false, None);
+        let (app, _ctx) = new_app(&tmp, false, None);
         let fresh = rb_library::PendingScrobble {
             id: 0,
             artist: "Fresh Band".into(),
@@ -144,7 +144,7 @@ fn gherkin_39_offline_scrobbles_persist_prune_14_days_and_flush_via_http() {
 #[test]
 fn gherkin_40_ignored_path_suppresses_now_playing_and_scrobble() {
     let tmp = TempDir::new("g40");
-    let (mut app, _ctx) = new_app(&tmp, None, false, None);
+    let (mut app, _ctx) = new_app(&tmp, false, None);
     app.services.lastfm = LastfmConfig {
         enabled: true,
         custom_api_key: "k".into(),
@@ -192,7 +192,7 @@ fn gherkin_40_ignored_path_suppresses_now_playing_and_scrobble() {
 #[test]
 fn gherkin_41_stale_lrclib_response_ignored_after_track_switch() {
     let tmp = TempDir::new("g41");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![
@@ -237,7 +237,7 @@ fn gherkin_42_clicking_synced_lrc_line_seeks_playback() {
     )
     .unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![make_track(wav, "Artist", "Artist", "Alb", "Synced", "Pop", 8000, 44_100)],
@@ -309,7 +309,7 @@ fn gherkin_42_clicking_synced_lrc_line_seeks_playback() {
 #[test]
 fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
     let tmp = TempDir::new("g43");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.services.lastfm = LastfmConfig {
         enabled: true,
         custom_api_key: "k".into(),
@@ -341,7 +341,7 @@ fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
     let _ = app
         .services
         .scrobble_tracker
-        .tick(PlaybackState::Playing, false, &app.services.lastfm);
+        .tick(PlaybackState::Playing, &app.services.lastfm);
     let seg2 = app
         .catalog
         .apply_stream_metadata(ids[0], "Artist B - Song B")
@@ -370,7 +370,7 @@ fn gherkin_44_single_instance_ipc_forwards_file_and_wakes_running_app() {
     write_wav_file(&wav, 44_100, 1200, 440.0);
 
     let (tx, rx) = std::sync::mpsc::channel();
-    let (mut app, ctx) = new_app(&tmp, None, false, Some(rx));
+    let (mut app, ctx) = new_app(&tmp, false, Some(rx));
     app.window_hidden = true;
 
     tx.send(vec![wav.clone()]).unwrap();
@@ -405,7 +405,7 @@ fn gherkin_45_portable_mode_and_os_drop_library_reject_vs_playlist_import() {
     )
     .unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, true, None);
+    let (mut app, ctx) = new_app(&tmp, true, None);
     assert!(app.portable_mode);
     assert_eq!(app.db.path, tmp.path().join("library.db"));
 
@@ -463,7 +463,7 @@ fn gherkin_46_shutdown_during_active_scrobble_and_db_write_joins_cleanly() {
 
     let db_path = tmp.path().join("library.db");
     {
-        let (mut app, _ctx) = new_app(&tmp, None, false, None);
+        let (mut app, _ctx) = new_app(&tmp, false, None);
         let ids = seed_tracks_into_app(
             &mut app,
             vec![make_track(wav, "Band", "Band", "Alb", "Finale", "Rock", 60_000, 44_100)],

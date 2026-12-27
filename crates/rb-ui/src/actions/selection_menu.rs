@@ -61,12 +61,11 @@ pub(crate) fn draw_selection_rg_and_verify(
     }
 }
 
-pub(crate) fn draw_selection_spectrogram_and_compare(
+pub(crate) fn draw_selection_spectrogram(
     ui: &mut egui::Ui,
     app: &KassetteApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
-    include_abx: bool,
 ) {
     if sel_ids.len() == 1
         && let Some(single) = materialize_selection_tracks(app, sel_ids)
@@ -76,23 +75,6 @@ pub(crate) fn draw_selection_spectrogram_and_compare(
         && ui.button(t("ctx_menu.spectrogram")).clicked()
     {
         tools.open_spectrogram = Some(single);
-        ui.close();
-    }
-    if include_abx
-        && sel_ids.len() == 2
-        && ui.button(t("ctx_menu.abx_comparator")).clicked()
-    {
-        let tracks = materialize_selection_tracks(app, sel_ids);
-        if tracks.len() == 2 {
-            tools.open_abx = Some((tracks[0].clone(), tracks[1].clone()));
-        }
-        ui.close();
-    }
-    if sel_ids.len() == 2 && ui.button(t("ctx_menu.bit_compare")).clicked() {
-        let tracks = materialize_selection_tracks(app, sel_ids);
-        if tracks.len() == 2 {
-            tools.bit_compare_tracks = Some((tracks[0].clone(), tracks[1].clone()));
-        }
         ui.close();
     }
 }

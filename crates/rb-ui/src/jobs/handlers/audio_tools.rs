@@ -41,15 +41,6 @@ pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
             app.modals.verify_report.summary = Some(summary);
             app.modals.verify_report.open = true;
         }
-        AudioToolsJobMsg::BitCompareDone(result) => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.log(format!(
-                "Bit-compare finished ({} vs {}): {:?}.",
-                result.label_a, result.label_b, result.status
-            ));
-            app.modals.bit_compare.result = Some(result);
-            app.modals.bit_compare.open = true;
-        }
         AudioToolsJobMsg::SpectrogramDone(data) => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.log(format!(

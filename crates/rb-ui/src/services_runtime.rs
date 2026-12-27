@@ -88,8 +88,8 @@ impl ExternalServices {
         }
     }
 
-    pub(crate) fn tick_scrobblers(&mut self, state: PlaybackState, abx_active: bool) {
-        if let Some(item) = self.scrobble_tracker.tick(state, abx_active, &self.lastfm) {
+    pub(crate) fn tick_scrobblers(&mut self, state: PlaybackState) {
+        if let Some(item) = self.scrobble_tracker.tick(state, &self.lastfm) {
             send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
         }
     }
@@ -115,10 +115,9 @@ impl ExternalServices {
         track: Option<(TrackId, &Track)>,
         state: PlaybackState,
         pos_ms: u64,
-        abx_active: bool,
         force: bool,
     ) {
-        if !self.discord_rpc.enabled || abx_active || state == PlaybackState::Stopped {
+        if !self.discord_rpc.enabled || state == PlaybackState::Stopped {
             if self.last_discord_sig.take().is_some() {
                 send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(None));
             }

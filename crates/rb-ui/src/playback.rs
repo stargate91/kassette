@@ -8,7 +8,7 @@ use std::collections::HashMap;
 pub(crate) struct PlaybackController {
     pub(crate) playing_track_id: Option<TrackId>,
     pub(crate) playing_row_idx: Option<usize>,
-    pub(crate) abx_playback_active: bool,
+    pub(crate) pending_resume: Option<(TrackId, u64)>,
     pub(crate) play_tracker: PlayCountTracker,
     pub(crate) play_history: Vec<TrackId>,
     pub(crate) queued_next_unresolved_youtube: bool,
@@ -43,7 +43,7 @@ impl PlaybackController {
         Self {
             playing_track_id: None,
             playing_row_idx: None,
-            abx_playback_active: false,
+            pending_resume: None,
             play_tracker: PlayCountTracker::default(),
             play_history: Vec::new(),
             queued_next_unresolved_youtube: false,
@@ -104,6 +104,7 @@ impl PlaybackController {
         self.stop_after_current = false;
         self.playing_track_id = None;
         self.playing_row_idx = None;
+        self.pending_resume = None;
         self.play_tracker.on_stop_or_clear();
     }
 
@@ -297,6 +298,7 @@ impl PlaybackController {
 
     pub(crate) fn on_track_started(&mut self, tid: TrackId, visible_track_ids: &[TrackId]) {
         self.random_seed = mix_seed(self.random_seed ^ (tid.0 as u64));
+        self.pending_resume = None;
         self.playing_track_id = Some(tid);
         self.playing_row_idx = visible_track_ids.iter().position(|&id| id == tid);
         self.sync_shuffle_cursor();

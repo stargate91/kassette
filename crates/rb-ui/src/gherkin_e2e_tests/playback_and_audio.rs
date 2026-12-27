@@ -1,5 +1,4 @@
 use super::*;
-use crate::abx::AbxTrial;
 use crate::actions::ToolActions;
 use crate::jobs::{AudioToolsJobMsg, BgJobMsg};
 use rb_audio::dsp::{CrossfeedConfig, ParametricBand, ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig};
@@ -27,7 +26,7 @@ fn gherkin_01_wasapi_exclusive_blocked_by_other_app() {
     });
     std::thread::sleep(Duration::from_millis(120));
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let t = make_track(wav, "Artist", "Artist", "Album", "Tone", "Test", 1500, 44_100);
     seed_tracks_into_app(&mut app, vec![t]);
     app.play_visible_row(0);
@@ -58,7 +57,7 @@ fn gherkin_02_sample_rate_switch_in_exclusive_mode() {
     write_wav_file(&wav44, 44_100, 250, 440.0);
     write_wav_file(&wav96, 96_000, 350, 880.0);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let t1 = make_track(wav44, "Artist", "Artist", "Album A", "44k", "Test", 250, 44_100);
     let t2 = make_track(wav96, "Artist", "Artist", "Album B", "96k", "Test", 350, 96_000);
     let ids = seed_tracks_into_app(&mut app, vec![t1, t2]);
@@ -90,7 +89,7 @@ fn gherkin_03_crossfade_skips_same_album() {
     write_wav_file(&w1, 44_100, 900, 440.0);
     write_wav_file(&w2, 44_100, 900, 554.37);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.audio_cfg.track_crossfade = TrackCrossfadeConfig {
         enabled: true,
         duration_ms: 4000,
@@ -122,7 +121,7 @@ fn gherkin_03_crossfade_skips_same_album() {
 #[test]
 fn gherkin_05_stop_after_current_halts_before_next_track() {
     let tmp = TempDir::new("g05");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let tracks: Vec<_> = (0..3)
         .map(|i| {
             let p = tmp.path().join(format!("s{i}.wav"));
@@ -150,7 +149,7 @@ fn gherkin_05_stop_after_current_halts_before_next_track() {
 #[test]
 fn gherkin_06_shuffle_albums_keeps_album_contiguous_after_clearing_filter() {
     let tmp = TempDir::new("g06");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let mut tracks = Vec::new();
     for (alb, count) in [("Alpha", 3), ("Beta", 3)] {
         for idx in 1..=count {
@@ -203,7 +202,7 @@ fn gherkin_07_rapid_seekbar_scrubbing_ffmpeg_stream_stays_responsive() {
     let mkv = tmp.path().join("long_mix.mkv");
     write_mkv_via_ffmpeg(&mkv, 5000, 440.0);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let t = make_track(mkv, "DJ", "DJ", "Mix", "Opus Mix", "Electronic", 5000, 48_000);
     seed_tracks_into_app(&mut app, vec![t]);
     app.play_visible_row(0);
@@ -236,7 +235,7 @@ fn gherkin_07_rapid_seekbar_scrubbing_ffmpeg_stream_stays_responsive() {
 #[test]
 fn gherkin_08_youtube_audio_only_streams_without_disk_cache() {
     let tmp = TempDir::new("g08");
-    let (mut app, _ctx) = new_app(&tmp, None, false, None);
+    let (mut app, _ctx) = new_app(&tmp, false, None);
     app.ytdlp.media_mode = YtdlpMediaMode::AudioOnly;
 
     let yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
@@ -270,7 +269,7 @@ fn gherkin_08_youtube_audio_only_streams_without_disk_cache() {
 #[test]
 fn gherkin_09_missing_mpv_forces_audio_only_mode_without_caching() {
     let tmp = TempDir::new("g09");
-    let (mut app, _ctx) = new_app(&tmp, None, false, None);
+    let (mut app, _ctx) = new_app(&tmp, false, None);
 
     assert_eq!(
         app.ytdlp.effective_media_mode(false),
@@ -299,7 +298,7 @@ fn gherkin_09_missing_mpv_forces_audio_only_mode_without_caching() {
 #[test]
 fn gherkin_30_malformed_autoeq_import_preserves_active_peq() {
     let tmp = TempDir::new("g30");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
 
     let active_peq = ParametricEqConfig {
         enabled: true,
@@ -344,7 +343,7 @@ fn gherkin_31_dsp_toggle_and_16bit_dither_updates_signal_path() {
     let wav = tmp.path().join("16bit.wav");
     write_wav_file(&wav, 44_100, 1500, 440.0);
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let t = make_track(wav, "Artist", "Artist", "Album", "16bit", "Jazz", 1500, 44_100);
     seed_tracks_into_app(&mut app, vec![t]);
     app.play_visible_row(0);
@@ -396,7 +395,7 @@ fn gherkin_32_silence_skipper_jumps_digital_silence_without_premature_eof() {
         }
     });
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     app.audio_cfg.skip_silence = SkipSilenceConfig {
         enabled: true,
         threshold_db: -50.0,
@@ -436,7 +435,7 @@ fn gherkin_33_dr_analysis_reports_valid_tracks_and_skips_corrupt() {
     write_wav_file(&w2, 44_100, 600, 880.0);
     std::fs::write(&bad, b"NOT_A_FLAC_FILE").unwrap();
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let tracks = vec![
         make_track(w1, "Artist", "Artist", "Mixed", "One", "Rock", 600, 44_100),
         make_track(w2, "Artist", "Artist", "Mixed", "Two", "Rock", 600, 44_100),
@@ -476,7 +475,7 @@ fn gherkin_34_album_replaygain_clipping_prevention_clamps_hot_master() {
         (s, s)
     });
 
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
+    let (mut app, ctx) = new_app(&tmp, false, None);
     let ids = seed_tracks_into_app(
         &mut app,
         vec![
@@ -511,65 +510,5 @@ fn gherkin_34_album_replaygain_clipping_prevention_clamps_hot_master() {
         lin * peak <= 1.0001,
         "clipping protection failed: linear_gain={lin}, album_peak={peak}"
     );
-}
-
-/// Feature: Audio Analysis, ReplayGain & ABX
-/// Rule: Analysis workflows must tolerate partial failures and preserve ABX statistical integrity
-/// Scenario: Switching between A, B, and X mid-playback preserves seek position and computes valid p-value
-#[test]
-fn gherkin_35_abx_switching_tracks_position_and_computes_p_value() {
-    let tmp = TempDir::new("g35");
-    let wa = tmp.path().join("a.wav");
-    let wb = tmp.path().join("b.wav");
-    write_wav_file(&wa, 44_100, 3000, 440.0);
-    write_wav_file(&wb, 44_100, 3000, 440.0);
-
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
-    let ta = make_track(wa, "A", "A", "ABX", "Lossless", "Test", 3000, 44_100);
-    let tb = make_track(wb, "B", "B", "ABX", "Lossy", "Test", 3000, 44_100);
-    seed_tracks_into_app(&mut app, vec![ta.clone(), tb.clone()]);
-
-    ToolActions {
-        open_abx: Some((ta.clone(), tb.clone())),
-        ..Default::default()
-    }
-    .apply(&mut app);
-    assert!(app.modals.abx.open);
-
-    // Start slot A, seek to ~1200ms, then switch to B preserving position.
-    app.playback.abx_playback_active = true;
-    let rg_a = app.playback.linear_gain_for(&ta);
-    app.audio.send(AudioCommand::QueueNext(None));
-    app.audio.send(AudioCommand::PlayTrack {
-        track: ta,
-        replay_gain_linear: rg_a,
-    });
-    app.audio.send(AudioCommand::SeekMs(1200));
-    assert!(app.playback.abx_playback_active);
-    let playing = wait_until(&mut app, &ctx, Duration::from_secs(3), |a| {
-        a.audio.metrics.position_ms() >= 1100
-    });
-    assert!(playing, "ABX slot A did not seek to 1200ms");
-
-    let pos = app.audio.metrics.position_ms();
-    let rg_b = app.playback.linear_gain_for(&tb);
-    app.audio.send(AudioCommand::PlayTrack {
-        track: tb,
-        replay_gain_linear: rg_b,
-    });
-    app.audio.send(AudioCommand::SeekMs(pos));
-    pump_once(&mut app, &ctx);
-    assert!(app.audio.metrics.position_ms() >= 1000);
-
-    for _ in 0..10 {
-        let is_b = app.modals.abx.current_x_is_b;
-        app.modals.abx.trials.push(AbxTrial {
-            x_is_b: is_b,
-            guessed_b: is_b,
-        });
-    }
-    assert_eq!(app.modals.abx.correct_count(), 10);
-    assert!(app.modals.abx.p_value() < 0.002);
-    assert!(app.services.scrobble_tracker.active_summary().is_none());
 }
 

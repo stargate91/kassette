@@ -14,8 +14,19 @@ impl KassetteApp {
             PlaybackState::Playing => self.audio.send(AudioCommand::Pause),
             PlaybackState::Paused => self.audio.send(AudioCommand::Resume),
             PlaybackState::Stopped => {
-                let row = self.playlist.primary_row.unwrap_or(0);
-                self.play_visible_row(row);
+                if let Some((tid, pos_ms)) = self.playback.pending_resume.take()
+                    && self.playback.playing_track_id == Some(tid)
+                    && self.catalog.contains(tid)
+                {
+                    let row = self.resolve_playing_row_idx(tid, self.playback.playing_row_idx);
+                    self.play_track_id(tid, row, true);
+                    if pos_ms > 0 && !self.mpv.is_active() {
+                        self.audio.send(AudioCommand::SeekMs(pos_ms));
+                    }
+                } else {
+                    let row = self.playlist.primary_row.unwrap_or(0);
+                    self.play_visible_row(row);
+                }
             }
         }
     }
@@ -177,6 +188,7 @@ impl KassetteApp {
         record_history: bool,
     ) {
         self.yt_session.clear_pending_download();
+        self.playback.pending_resume = None;
         let Some(track) = self.get_track(tid).cloned() else {
             return;
         };
@@ -185,7 +197,6 @@ impl KassetteApp {
         }
 
         self.yt_session.clear_pending_play();
-        self.playback.abx_playback_active = false;
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);

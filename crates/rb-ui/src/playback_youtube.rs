@@ -16,7 +16,6 @@ impl KassetteApp {
         streams: &YtdlpResolvedStreams,
     ) {
         self.yt_session.clear_pending_play();
-        self.playback.abx_playback_active = false;
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);
@@ -43,7 +42,6 @@ impl KassetteApp {
         external_audio: Option<&str>,
     ) {
         self.yt_session.clear_pending_play();
-        self.playback.abx_playback_active = false;
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);

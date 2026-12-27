@@ -1,6 +1,6 @@
 use super::BgJobMsg;
 use crossbeam_channel::{Sender, bounded, unbounded};
-use rb_core::{Playlist, TrackId};
+use rb_core::{Playlist, PlaylistId, TrackId};
 use rb_library::{LibraryDb, LibraryError, PlayHistoryRecord};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -10,6 +10,7 @@ type DbWriteTask = Box<dyn FnOnce(&mut LibraryDb) + Send>;
 
 pub(crate) enum DbWriteMsg {
     SavePlaylist(Playlist),
+    ReorderPlaylists(Vec<PlaylistId>),
     RecordPlay(Box<PlayHistoryRecord>),
     ResetTracksPlayCount(Vec<TrackId>),
     SetTracksRating(Vec<TrackId>, Option<u8>),
@@ -30,6 +31,15 @@ pub(crate) enum DbWriteMsg {
     SaveLyricsCache {
         track_id: TrackId,
         raw_lyrics: String,
+    },
+    RecordNegativeLookup {
+        kind: String,
+        cache_key: String,
+        now_unix: i64,
+    },
+    ClearNegativeLookup {
+        kind: String,
+        cache_key: String,
     },
     Exec(DbWriteTask),
 }
@@ -121,6 +131,11 @@ pub(crate) fn spawn_db_writer(
                                 )));
                             }
                         }
+                        DbWriteMsg::ReorderPlaylists(ids) => {
+                            if let Err(e) = db.reorder_playlists(&ids) {
+                                warn!("Failed to persist playlist tab order: {e}");
+                            }
+                        }
                         DbWriteMsg::RecordPlay(event) => {
                             if let Err(e) = db.record_play_event(&event) {
                                 warn!("Failed to persist play history event: {e}");
@@ -191,6 +206,20 @@ pub(crate) fn spawn_db_writer(
                         } => {
                             if let Err(e) = db.save_lyrics_cache(track_id, &raw_lyrics) {
                                 warn!("Failed to cache lyrics in DB: {e}");
+                            }
+                        }
+                        DbWriteMsg::RecordNegativeLookup {
+                            kind,
+                            cache_key,
+                            now_unix,
+                        } => {
+                            if let Err(e) = db.record_negative_lookup(&kind, &cache_key, now_unix) {
+                                warn!("Failed to record negative lookup cache ({kind}): {e}");
+                            }
+                        }
+                        DbWriteMsg::ClearNegativeLookup { kind, cache_key } => {
+                            if let Err(e) = db.clear_negative_lookup(&kind, &cache_key) {
+                                warn!("Failed to clear negative lookup cache ({kind}): {e}");
                             }
                         }
                         DbWriteMsg::Exec(task) => task(&mut db),

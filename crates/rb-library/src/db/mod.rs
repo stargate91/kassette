@@ -1,6 +1,5 @@
 mod cache;
 mod entity_links;
-mod migrations;
 mod play_history;
 mod playlists;
 mod scrobbles;
@@ -14,9 +13,6 @@ pub use entity_links::{
     ENTITY_MATCH_FINGERPRINT, ENTITY_MATCH_ISRC, ENTITY_MATCH_MANUAL, ENTITY_MATCH_TAG_MBID,
     TrackEntityLink,
 };
-pub use migrations::CURRENT_SCHEMA_VERSION;
-#[cfg(test)]
-pub(crate) use migrations::add_column_if_missing;
 pub use crate::new_event_uid;
 pub use play_history::{
     PLAY_OUTCOME_COMPLETED, PLAY_OUTCOME_PARTIAL, PLAY_OUTCOME_SKIPPED, PLAY_SYNC_PENDING,
@@ -28,6 +24,11 @@ pub(crate) use tracks::upsert_track_tx;
 use crate::LibraryError;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
+
+/// Current SQLite schema version (`PRAGMA user_version`).
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("../../migrations/0001_init.sql"))];
 
 const PORTABLE_PATH_PREFIX: &str = "$PORTABLE/";
 
@@ -73,6 +74,40 @@ impl LibraryDb {
         self.conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(LibraryError::from)
+    }
+
+    fn init_schema(&mut self) -> Result<(), LibraryError> {
+        self.conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 10000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16384;
+            PRAGMA foreign_keys = ON;
+            ",
+        )?;
+
+        let mut version = self.schema_version()?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(LibraryError::UnsupportedSchemaVersion {
+                found: version,
+                supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+
+        for &(target_version, sql) in MIGRATIONS {
+            if version >= target_version {
+                continue;
+            }
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", target_version)?;
+            tx.commit()?;
+            version = target_version;
+        }
+
+        Ok(())
     }
 }
 

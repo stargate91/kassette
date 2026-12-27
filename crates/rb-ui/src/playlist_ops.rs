@@ -270,6 +270,9 @@ impl KassetteApp {
 
     pub(crate) fn reorder_playlist_tab(&mut self, from: usize, to: usize) {
         self.playlist.reorder_tab(from, to);
+        let ordered_ids: Vec<PlaylistId> = self.playlist.playlists.iter().map(|p| p.id).collect();
+        self.db
+            .enqueue(crate::jobs::DbWriteMsg::ReorderPlaylists(ordered_ids));
     }
 
     pub(crate) fn sort_manual_playlist(&mut self, idx: usize, field: PlaylistSortField) {
@@ -387,23 +390,6 @@ impl KassetteApp {
         }
         out
     }
-
-    pub(crate) fn selected_tracks(&self) -> Vec<Track> {
-        let mut out = self.playlist.selected_playlist_tracks(&self.catalog);
-        if out.is_empty()
-            && let Some(tid) = self.browser.selected_track_id
-            && let Some(t) = self.get_track(tid)
-        {
-            out.push(t.clone());
-        }
-        if out.is_empty()
-            && let Some(tid) = self.playback.playing_track_id
-            && let Some(t) = self.get_track(tid)
-        {
-            out.push(t.clone());
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -494,7 +480,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = KassetteApp::new_for_test(
             &ctx,
-            None,
             tmp.0.join("library.db"),
             Vec::new(),
             false,
@@ -540,7 +525,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = KassetteApp::new_for_test(
             &ctx,
-            None,
             tmp.0.join("library.db"),
             Vec::new(),
             false,
@@ -572,7 +556,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = KassetteApp::new_for_test(
             &ctx,
-            None,
             tmp.0.join("library.db"),
             Vec::new(),
             false,
@@ -634,7 +617,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = KassetteApp::new_for_test(
             &ctx,
-            None,
             tmp.0.join("library.db"),
             Vec::new(),
             false,

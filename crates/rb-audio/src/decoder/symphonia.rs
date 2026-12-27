@@ -2,9 +2,9 @@ use crate::{AudioError, opus_codec};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::well_known::{CODEC_ID_FLAC, CODEC_ID_OPUS};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::codecs::audio::{
-    AudioCodecParameters, AudioDecoder, AudioDecoderOptions, VerificationCheck,
+    AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
 };
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
@@ -13,18 +13,6 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptio
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 use tracing::{debug, warn};
-
-pub(crate) struct SymphoniaVerifyOutcome {
-    pub(crate) codec_is_flac: bool,
-    pub(crate) has_md5: bool,
-    pub(crate) verify_ok: Option<bool>,
-    pub(crate) declared_frames: u64,
-    pub(crate) decoded_frames: u64,
-    pub(crate) decode_errors: usize,
-    pub(crate) first_decode_error: Option<String>,
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: usize,
-}
 
 fn open_reader_and_audio_params(
     mss: MediaSourceStream<'static>,
@@ -202,43 +190,6 @@ impl SymphoniaDecoder {
         }
     }
 
-    /// Decodes the next non-empty packet as interleaved native-channel i32 frames into `dst`.
-    /// Does not swallow `DecodeError`s so bit-exact comparison detects any corruption.
-    pub(super) fn read_native_i32_into(
-        &mut self,
-        dst: &mut Vec<i32>,
-    ) -> Result<Option<u64>, AudioError> {
-        loop {
-            let packet = match self.reader.next_packet() {
-                Ok(Some(pkt)) => pkt,
-                Ok(None) => return Ok(None),
-                Err(SymphoniaError::ResetRequired) => {
-                    self.decoder.reset();
-                    continue;
-                }
-                Err(e) => return Err(AudioError::Decode(e.to_string())),
-            };
-
-            if packet.track_id != self.track_idx {
-                continue;
-            }
-
-            let decoded = self
-                .decoder
-                .decode(&packet)
-                .map_err(|e| AudioError::Decode(e.to_string()))?;
-
-            let frames = decoded.frames();
-            if frames == 0 {
-                continue;
-            }
-
-            dst.clear();
-            decoded.copy_to_vec_interleaved(dst);
-            return Ok(Some(frames as u64));
-        }
-    }
-
     /// Decodes the next non-empty packet as interleaved native-channel f32 frames into `dst`.
     /// Returns `Ok(Some(frames))` when samples were decoded, or `Ok(None)` on EOF.
     pub(super) fn read_native_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
@@ -324,85 +275,5 @@ fn adapt_to_stereo(samples: &[f32], src_channels: usize, dst: &mut Vec<f32>) {
             dst.push(frame[1]);
         }
     }
-}
-
-pub(crate) fn verify_symphonia_file(path: &Path) -> Result<SymphoniaVerifyOutcome, AudioError> {
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(
-        Box::new(file) as Box<dyn MediaSource>,
-        MediaSourceStreamOptions {
-            buffer_len: 256 * 1024,
-        },
-    );
-    verify_symphonia_source(mss, path)
-}
-
-pub(crate) fn verify_symphonia_source(
-    mss: MediaSourceStream<'static>,
-    path: &Path,
-) -> Result<SymphoniaVerifyOutcome, AudioError> {
-    let (mut reader, track_idx, audio_params, declared_frames, sample_rate, channels) =
-        open_reader_and_audio_params(mss, path)?;
-    let codec_is_flac = audio_params.codec == CODEC_ID_FLAC;
-    let has_md5 = matches!(
-        audio_params.verification_check,
-        Some(VerificationCheck::Md5(_))
-    );
-
-    let opts = AudioDecoderOptions::default().verify(true);
-    let mut decoder = opus_codec::get_codecs()
-        .make_audio_decoder(&audio_params, &opts)
-        .map_err(|e| AudioError::Decode(e.to_string()))?;
-
-    let mut decoded_frames = 0_u64;
-    let mut decode_errors = 0_usize;
-    let mut first_decode_error: Option<String> = None;
-
-    loop {
-        let packet = match reader.next_packet() {
-            Ok(Some(pkt)) => pkt,
-            Ok(None) => break,
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(e) => {
-                decode_errors += 1;
-                if first_decode_error.is_none() {
-                    first_decode_error = Some(e.to_string());
-                }
-                break;
-            }
-        };
-
-        if packet.track_id != track_idx {
-            continue;
-        }
-
-        match decoder.decode(&packet) {
-            Ok(buf) => {
-                decoded_frames += buf.frames() as u64;
-            }
-            Err(e) => {
-                decode_errors += 1;
-                if first_decode_error.is_none() {
-                    first_decode_error = Some(e.to_string());
-                }
-            }
-        }
-    }
-
-    let finalized = decoder.finalize();
-    Ok(SymphoniaVerifyOutcome {
-        codec_is_flac,
-        has_md5,
-        verify_ok: finalized.verify_ok,
-        declared_frames,
-        decoded_frames,
-        decode_errors,
-        first_decode_error,
-        sample_rate,
-        channels,
-    })
 }
 

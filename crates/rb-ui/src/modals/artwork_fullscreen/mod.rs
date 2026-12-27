@@ -7,7 +7,10 @@ use crate::artist_art::ArtistArtState;
 use crate::panes::artwork::resolve_artwork_target_tid;
 use crate::slideshow::{ArtistSlideshowTrack, crossfade_alpha};
 use crate::theme::ThemeTokens;
-use backdrop::{paint_backdrop_and_atmosphere, paint_bottom_spectrum_aura};
+use backdrop::{
+    TheaterRenderPlan, classify_theater_render, paint_backdrop_and_atmosphere,
+    paint_bottom_spectrum_aura,
+};
 use eframe::egui::{self, Color32, Pos2, Sense, TextureHandle, Vec2};
 use hud::{HudTitle, TopBarMode, compute_hud_geometry, draw_synced_lyric_pill, draw_top_bar, draw_transport_hud};
 use rb_core::{PlaybackState, Track, TrackId};
@@ -17,6 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const THEATER_CROSSFADE_SECS: f32 = 0.9;
+const THEATER_IMAGE_MAX_SIDE: u32 = 2560;
 const HUD_IDLE_HIDE_SECS: f32 = 2.5;
 const HUD_FADE_OUT_SECS: f32 = 0.35;
 const HUD_FADE_IN_SECS: f32 = 0.15;
@@ -77,8 +81,10 @@ pub(crate) struct ArtworkFullscreenState {
     pub(crate) os_fullscreen_user_toggled: bool,
     pub(crate) prev_maximized: bool,
     theater_slideshow: ArtistSlideshowTrack,
+    theater_slides_cache_key: Option<(Option<String>, Vec<PathBuf>, (i32, i32))>,
+    theater_slides_sorted: Vec<PathBuf>,
     theater_shown_path: Option<PathBuf>,
-    theater_prev_tex: Option<TextureHandle>,
+    theater_prev_tex: Option<(TextureHandle, [f32; 2])>,
     theater_fade_started: Option<Instant>,
     last_activity_at: Instant,
     last_pointer_pos: Option<Pos2>,
@@ -104,6 +110,8 @@ impl ArtworkFullscreenState {
             os_fullscreen_user_toggled: false,
             prev_maximized: false,
             theater_slideshow: ArtistSlideshowTrack::default(),
+            theater_slides_cache_key: None,
+            theater_slides_sorted: Vec::new(),
             theater_shown_path: None,
             theater_prev_tex: None,
             theater_fade_started: None,
@@ -216,24 +224,39 @@ impl ArtworkFullscreenState {
         track: Option<&Track>,
         slideshow_secs: u64,
         artist_art: &mut ArtistArtState,
-    ) -> (Option<TextureHandle>, Option<TextureHandle>, f32) {
+    ) -> (Option<(TextureHandle, [f32; 2])>, Option<(TextureHandle, [f32; 2])>, f32) {
         let (artist_opt, bundle) = artist_art.resolve_for_track_cached(track);
-        let slides = bundle.backdrop_paths().to_vec();
+        let raw_slides = bundle.backdrop_paths();
+        let viewport = ctx.content_rect().size();
+        let vp_key = (viewport.x.round() as i32, viewport.y.round() as i32);
+        let cache_hit = self
+            .theater_slides_cache_key
+            .as_ref()
+            .is_some_and(|(a, p, vp)| *a == artist_opt && p.as_slice() == raw_slides && *vp == vp_key);
+        if !cache_hit {
+            self.theater_slides_sorted = prioritize_slides_for_theater(raw_slides, viewport);
+            self.theater_slides_cache_key = Some((artist_opt.clone(), raw_slides.to_vec(), vp_key));
+        }
+        let slides = self.theater_slides_sorted.clone();
         let interval_secs = slideshow_secs.max(12);
         let target_path = self
             .theater_slideshow
             .sync(ctx, artist_opt, slides, interval_secs)
             .map(std::path::Path::to_path_buf);
 
-        let cur_tex = target_path
-            .as_deref()
-            .and_then(|p| artist_art.get_or_request_image(p, 1920).cloned());
+        let cur_tex = target_path.as_deref().and_then(|p| {
+            artist_art
+                .get_or_request_image_with_focus(p, THEATER_IMAGE_MAX_SIDE)
+                .map(|(t, f)| (t.clone(), f))
+        });
 
         if let (Some(target), Some(_)) = (&target_path, &cur_tex)
             && self.theater_shown_path.as_ref() != Some(target)
         {
             if let Some(prev_p) = self.theater_shown_path.as_deref() {
-                self.theater_prev_tex = artist_art.get_cached_texture(prev_p, 1920).cloned();
+                self.theater_prev_tex = artist_art
+                    .get_cached_texture_with_focus(prev_p, THEATER_IMAGE_MAX_SIDE)
+                    .map(|(t, f)| (t.clone(), f));
                 self.theater_fade_started = self.theater_prev_tex.as_ref().map(|_| Instant::now());
             }
             self.theater_shown_path = Some(target.clone());
@@ -253,6 +276,38 @@ impl ArtworkFullscreenState {
 
         (cur_tex, self.theater_prev_tex.clone(), alpha)
     }
+}
+
+fn prioritize_slides_for_theater(paths: &[PathBuf], viewport: Vec2) -> Vec<PathBuf> {
+    if paths.len() <= 1 {
+        return paths.to_vec();
+    }
+    let mut scored: Vec<(usize, i64, PathBuf)> = paths
+        .iter()
+        .enumerate()
+        .map(|(idx, path)| {
+            let score = image::image_dimensions(path)
+                .map(|(w, h)| {
+                    let sz = Vec2::new(w as f32, h as f32);
+                    let tier_bonus = match classify_theater_render(
+                        viewport,
+                        sz,
+                        TheaterFitMode::Fill,
+                        false,
+                    ) {
+                        TheaterRenderPlan::SharpFill => 1_000_000_i64,
+                        TheaterRenderPlan::FramedFit { .. } => 100_000_i64,
+                        TheaterRenderPlan::AmbientOnly => 0_i64,
+                    };
+                    let long_side = w.max(h).min(2560) as i64;
+                    tier_bonus + long_side
+                })
+                .unwrap_or(0);
+            (idx, score, path.clone())
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scored.into_iter().map(|(_, _, p)| p).collect()
 }
 
 fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
@@ -396,6 +451,10 @@ pub(crate) fn show_artwork_fullscreen(
                     app.artwork_fullscreen.video_fill,
                 );
             } else {
+                let effective_hud_space = (geom.hud_height + 18.0) * hud_alpha;
+                let lyric_space = if lyric_line.is_some() { 38.0 } else { 0.0 };
+                let bottom_clearance = effective_hud_space + lyric_space;
+
                 let time_secs = if is_playing {
                     ctx.input(|i| i.time)
                 } else {
@@ -422,16 +481,13 @@ pub(crate) fn show_artwork_fullscreen(
                     theater_fallback.as_ref(),
                     time_secs,
                     is_showcase,
+                    bottom_clearance,
                 );
                 paint_bottom_spectrum_aura(ui.painter(), bg_rect, &spectrum_bands, glow_color);
 
                 if has_theater_bg && is_playing {
                     ctx.request_repaint();
                 }
-
-                let effective_hud_space = (geom.hud_height + 18.0) * hud_alpha;
-                let lyric_space = if lyric_line.is_some() { 38.0 } else { 0.0 };
-                let bottom_clearance = effective_hud_space + lyric_space;
 
                 let art_double_clicked = match effective_layout {
                     TheaterLayoutMode::Showcase => draw_showcase_stage(
@@ -504,6 +560,50 @@ pub(crate) fn show_artwork_fullscreen(
 mod tests {
     use super::showcase::{compute_center_art_rect, compute_showcase_layout, compute_video_stage_rect};
     use super::*;
+
+    #[test]
+    fn theater_render_plan_guards_against_pixelation_and_ratio_mismatch() {
+        let hd = Vec2::new(1920.0, 1080.0);
+        let qhd = Vec2::new(2560.0, 1440.0);
+
+        // 2K landscape and 2K 1:1 fill crisply on 1080p/2K.
+        assert_eq!(
+            classify_theater_render(hd, Vec2::new(2560.0, 1440.0), TheaterFitMode::Fill, false),
+            TheaterRenderPlan::SharpFill
+        );
+        assert_eq!(
+            classify_theater_render(hd, Vec2::new(2000.0, 2000.0), TheaterFitMode::Fill, false),
+            TheaterRenderPlan::SharpFill
+        );
+        // 1000x1000 fills crisply on 1280x720 (1.28x), but switches to FramedFit on 2K (2.56x).
+        assert_eq!(
+            classify_theater_render(
+                Vec2::new(1280.0, 720.0),
+                Vec2::new(1000.0, 1000.0),
+                TheaterFitMode::Fill,
+                false
+            ),
+            TheaterRenderPlan::SharpFill
+        );
+        assert!(matches!(
+            classify_theater_render(qhd, Vec2::new(1000.0, 1000.0), TheaterFitMode::Fill, false),
+            TheaterRenderPlan::FramedFit { .. }
+        ));
+        // Small 500x500 or tall portrait downgrades instead of stretching >3x.
+        assert_eq!(
+            classify_theater_render(hd, Vec2::new(500.0, 500.0), TheaterFitMode::Fill, false),
+            TheaterRenderPlan::FramedFit { max_scale: 1.08 }
+        );
+        assert!(matches!(
+            classify_theater_render(hd, Vec2::new(700.0, 1200.0), TheaterFitMode::Fill, false),
+            TheaterRenderPlan::FramedFit { .. }
+        ));
+        // Pre-blurred workspace fallback renders ambient-only.
+        assert_eq!(
+            classify_theater_render(hd, Vec2::new(420.0, 420.0), TheaterFitMode::Fill, true),
+            TheaterRenderPlan::AmbientOnly
+        );
+    }
 
     #[test]
     fn showcase_layout_stays_within_small_and_large_viewports() {

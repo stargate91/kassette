@@ -1,6 +1,7 @@
 use super::runtime::send_bg;
 use super::{ArtworkJobMsg, BgJobMsg};
 use crate::artist_art::ArtistImageKey;
+use crate::image_focus::{DEFAULT_ARTIST_FOCUS, detect_focal_point};
 use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_library::artist_art::{
@@ -101,18 +102,18 @@ pub(crate) fn spawn_artist_image_workers(bg_tx: Sender<BgJobMsg>) -> ArtistImage
                     let Some(req) = req else { continue };
                     match req {
                         ArtistImageRequest::LoadImage(key) => {
-                            let image = match std::fs::read(&key.path) {
+                            let (image, focus) = match std::fs::read(&key.path) {
                                 Ok(bytes) => decode_artist_image_bytes(&bytes, key.max_side),
                                 Err(e) => {
                                     tracing::warn!(
                                         "Failed reading artist image '{}': {e}",
                                         key.path.display()
                                     );
-                                    None
+                                    (None, DEFAULT_ARTIST_FOCUS)
                                 }
                             };
                             if tx
-                                .send(ArtworkJobMsg::ArtistImageLoaded { key, image }.into())
+                                .send(ArtworkJobMsg::ArtistImageLoaded { key, image, focus }.into())
                                 .is_err()
                             {
                                 break;
@@ -330,14 +331,15 @@ pub(crate) fn spawn_batch_fetch_artist_art(
     );
 }
 
-fn decode_artist_image_bytes(bytes: &[u8], max_side: u32) -> Option<ColorImage> {
+fn decode_artist_image_bytes(bytes: &[u8], max_side: u32) -> (Option<ColorImage>, [f32; 2]) {
     let decoded = match image::load_from_memory(bytes) {
         Ok(img) => img,
         Err(e) => {
             debug!("Failed to decode artist image: {e}");
-            return None;
+            return (None, DEFAULT_ARTIST_FOCUS);
         }
     };
+    let focus = detect_focal_point(&decoded);
     let cap = max_side.max(64);
     let scaled = if decoded.width() > cap || decoded.height() > cap {
         decoded.thumbnail(cap, cap)
@@ -345,9 +347,10 @@ fn decode_artist_image_bytes(bytes: &[u8], max_side: u32) -> Option<ColorImage> 
         decoded
     };
     let rgba = scaled.to_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied(
+    let img = ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
-    ))
+    );
+    (Some(img), focus)
 }
 

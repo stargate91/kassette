@@ -42,8 +42,8 @@ pub(super) fn draw_artist_hero_banner(
         .or(portrait_path.as_deref())
         .and_then(|p| {
             app.artist_art
-                .get_or_request_image(p, 1280)
-                .map(|t| (t.id(), t.resolution()))
+                .get_or_request_image_with_focus(p, 1280)
+                .map(|(t, f)| (t.id(), t.resolution(), f))
         });
 
     let album_fallback_art = if portrait_tex.is_none() {

@@ -7,7 +7,7 @@ pub(crate) use model::HeroBannerCache;
 use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::panes::PendingAction;
-use crate::slideshow::{PORTRAIT_FOCUS_Y, compute_cover_uv_with_focus};
+use crate::slideshow::compute_cover_uv_with_focus;
 use crate::theme::ThemeTokens;
 use album::draw_album_hero_banner;
 use artist::draw_artist_hero_banner;
@@ -154,7 +154,7 @@ pub(super) fn draw_hero_card_frame(
     corner_radius: f32,
     pad_x: i8,
     pad_y: i8,
-    backdrop_tex: Option<(egui::TextureId, [usize; 2])>,
+    backdrop_tex: Option<(egui::TextureId, [usize; 2], [f32; 2])>,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> (Rect, Rect) {
     let avail_w = ui.available_width().max(120.0);
@@ -179,8 +179,8 @@ pub(super) fn draw_hero_card_frame(
         .content_ui
         .min_rect()
         .expand2(egui::vec2(pad_x as f32, pad_y as f32));
-    let bg_shape = if let Some((bg_id, bg_size)) = backdrop_tex {
-        let uv = compute_cover_uv_with_focus(bg_rect.size(), bg_size, 0.5, PORTRAIT_FOCUS_Y);
+    let bg_shape = if let Some((bg_id, bg_size, focus)) = backdrop_tex {
+        let uv = compute_cover_uv_with_focus(bg_rect.size(), bg_size, focus[0], focus[1]);
         let mut img_mesh = egui::Mesh::with_texture(bg_id);
         img_mesh.add_rect_with_uv(
             bg_rect,

@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::actions::ToolActions;
-use crate::i18n::{t, tf};
+use crate::i18n::t;
 use eframe::egui;
 use rb_core::{Track, TrackId};
 
@@ -11,25 +11,11 @@ fn materialize_selection_tracks(app: &KassetteApp, sel_ids: &[TrackId]) -> Vec<T
         .collect()
 }
 
-fn format_tracks_batch_label(tracks: &[Track]) -> String {
-    if tracks.len() == 1 {
-        tracks[0]
-            .tags
-            .get_first("TITLE")
-            .unwrap_or_else(|| t("ctx_menu.dr_single_track"))
-            .to_string()
-    } else {
-        let count_s = tracks.len().to_string();
-        tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
-    }
-}
-
-pub(crate) fn draw_selection_rg_and_verify(
+pub(crate) fn draw_selection_replay_gain(
     ui: &mut egui::Ui,
     app: &KassetteApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
-    include_dr: bool,
 ) {
     if ui.button(t("ctx_menu.scan_rg_track")).clicked() {
         tools
@@ -39,24 +25,6 @@ pub(crate) fn draw_selection_rg_and_verify(
     }
     if sel_ids.len() >= 2 && ui.button(t("library.scan_rg_album")).clicked() {
         tools.scan_album_rg_tracks = Some(materialize_selection_tracks(app, sel_ids));
-        ui.close();
-    }
-    if include_dr && ui.button(t("library.analyze_dr")).clicked() {
-        let tracks = materialize_selection_tracks(app, sel_ids);
-        let label = format_tracks_batch_label(&tracks);
-        tools.analyze_dr_tracks = Some((label, tracks));
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.verify_integrity")).clicked() {
-        let tracks = materialize_selection_tracks(app, sel_ids);
-        let label = format_tracks_batch_label(&tracks);
-        tools.verify_tracks = Some((label, tracks, false));
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.verify_transcodes")).clicked() {
-        let tracks = materialize_selection_tracks(app, sel_ids);
-        let label = format_tracks_batch_label(&tracks);
-        tools.verify_tracks = Some((label, tracks, true));
         ui.close();
     }
 }

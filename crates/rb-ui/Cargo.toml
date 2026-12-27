@@ -25,6 +25,7 @@ souvlaki = { workspace = true }
 tray-icon = { workspace = true }
 raw-window-handle = { workspace = true }
 rayon = { workspace = true }
+rustface = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 crossbeam-channel = { workspace = true }

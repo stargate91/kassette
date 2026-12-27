@@ -1,8 +1,7 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_album_rg_scan, spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch,
-    spawn_radio_search, spawn_remove_picture_slot, spawn_spectrogram, spawn_tag_updates,
-    spawn_track_rg_scan, spawn_verify_tracks,
+    spawn_album_rg_scan, spawn_cover_embed, spawn_lyrics_fetch, spawn_radio_search,
+    spawn_remove_picture_slot, spawn_spectrogram, spawn_tag_updates, spawn_track_rg_scan,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -15,8 +14,6 @@ pub(crate) struct ToolActions {
     pub(crate) open_prefs_tab: Option<PrefTab>,
     pub(crate) scan_album_rg_tracks: Option<Vec<Track>>,
     pub(crate) scan_rg_tracks: Vec<Track>,
-    pub(crate) analyze_dr_tracks: Option<(String, Vec<Track>)>,
-    pub(crate) verify_tracks: Option<(String, Vec<Track>, bool)>,
     pub(crate) open_spectrogram: Option<Track>,
     pub(crate) open_containing_folder: Option<std::path::PathBuf>,
     pub(crate) discard_tags: bool,
@@ -64,25 +61,6 @@ impl ToolActions {
                 app.log(format!("Scanning ReplayGain for {}...", track.path.display()));
                 spawn_track_rg_scan(writer, track, app.bg_tx.clone());
             }
-        }
-        if let Some((dr_title, dr_tracks)) = self.analyze_dr_tracks {
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Analyzing Dynamic Range for {} track(s)...",
-                dr_tracks.len()
-            ));
-            spawn_dr_analysis(dr_title, dr_tracks, app.bg_tx.clone());
-        }
-        if let Some((verify_title, verify_tracks, check_transcodes)) = self.verify_tracks
-            && !verify_tracks.is_empty()
-        {
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Verifying integrity{} for {} track(s)...",
-                if check_transcodes { " + transcodes" } else { "" },
-                verify_tracks.len()
-            ));
-            spawn_verify_tracks(verify_title, verify_tracks, check_transcodes, app.bg_tx.clone());
         }
         if let Some(track) = self.open_spectrogram {
             app.active_bg_jobs += 1;

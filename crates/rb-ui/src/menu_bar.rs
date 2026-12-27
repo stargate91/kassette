@@ -221,12 +221,11 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                 }
             }
             ui.separator();
-            crate::actions::draw_selection_rg_and_verify(
+            crate::actions::draw_selection_replay_gain(
                 ui,
                 app,
                 &mut pending.tools,
                 &sel_ids,
-                false,
             );
             crate::actions::draw_selection_spectrogram(
                 ui,

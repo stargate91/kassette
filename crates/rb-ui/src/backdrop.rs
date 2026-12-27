@@ -1,8 +1,8 @@
 use crate::artist_art::ArtistArtState;
 use crate::jobs::{BackdropSource, BgJobMsg, spawn_load_backdrop};
+use crate::image_focus::DEFAULT_ARTIST_FOCUS;
 use crate::slideshow::{
-    ArtistSlideshowTrack, PORTRAIT_FOCUS_Y, compute_cover_uv, compute_cover_uv_with_focus,
-    crossfade_alpha,
+    ArtistSlideshowTrack, compute_cover_uv, compute_cover_uv_with_focus, crossfade_alpha,
 };
 use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode};
 use crossbeam_channel::Sender;
@@ -28,6 +28,8 @@ pub(crate) struct BackdropState {
     active_sig: Option<BackdropSignature>,
     pub(crate) texture: Option<TextureHandle>,
     prev_texture: Option<TextureHandle>,
+    focus: [f32; 2],
+    prev_focus: [f32; 2],
     crossfade_started: Option<Instant>,
     pub(crate) background_accent_rgb: Option<[u8; 3]>,
     slideshow: ArtistSlideshowTrack,
@@ -170,6 +172,7 @@ impl BackdropState {
         generation: u64,
         image: Option<ColorImage>,
         accent_rgb: Option<[u8; 3]>,
+        focus: [f32; 2],
     ) {
         if generation != self.generation {
             return;
@@ -177,15 +180,19 @@ impl BackdropState {
         self.background_accent_rgb = accent_rgb;
         if let Some(img) = image {
             self.prev_texture = self.texture.take();
+            self.prev_focus = self.focus;
             self.texture = Some(ctx.load_texture(
                 format!("kassette_workspace_backdrop_{generation}"),
                 img,
                 TextureOptions::LINEAR,
             ));
+            self.focus = focus;
             self.crossfade_started = Some(Instant::now());
         } else {
             self.prev_texture = self.texture.take();
+            self.prev_focus = self.focus;
             self.texture = None;
+            self.focus = DEFAULT_ARTIST_FOCUS;
             self.crossfade_started = None;
         }
     }
@@ -217,9 +224,9 @@ impl BackdropState {
             .active_sig
             .as_ref()
             .is_some_and(|s| s.mode == WorkspaceBackdropMode::ArtistArt);
-        let cover_uv = |size: Vec2, res: [usize; 2]| {
+        let cover_uv = |size: Vec2, res: [usize; 2], focus: [f32; 2]| {
             if is_artist_mode {
-                compute_cover_uv_with_focus(size, res, 0.5, PORTRAIT_FOCUS_Y)
+                compute_cover_uv_with_focus(size, res, focus[0], focus[1])
             } else {
                 compute_cover_uv(size, res)
             }
@@ -231,7 +238,7 @@ impl BackdropState {
             if let Some(ref prev) = self.prev_texture {
                 let prev_a = ((base_img_alpha as f32) * (1.0 - fade_t)).round() as u8;
                 if prev_a > 0 {
-                    let prev_uv = cover_uv(screen.size(), prev.resolution());
+                    let prev_uv = cover_uv(screen.size(), prev.resolution(), self.prev_focus);
                     p.image(
                         prev.id(),
                         screen,
@@ -242,7 +249,7 @@ impl BackdropState {
             }
             let cur_a = ((base_img_alpha as f32) * fade_t).round() as u8;
             if cur_a > 0 {
-                let uv = cover_uv(screen.size(), tex.resolution());
+                let uv = cover_uv(screen.size(), tex.resolution(), self.focus);
                 p.image(
                     tex.id(),
                     screen,
@@ -253,7 +260,7 @@ impl BackdropState {
         } else {
             self.prev_texture = None;
             self.crossfade_started = None;
-            let uv = cover_uv(screen.size(), tex.resolution());
+            let uv = cover_uv(screen.size(), tex.resolution(), self.focus);
             p.image(
                 tex.id(),
                 screen,

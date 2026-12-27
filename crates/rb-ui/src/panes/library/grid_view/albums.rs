@@ -256,18 +256,6 @@ fn draw_album_card(
             }
             ui.close();
         }
-        if ui.button(t("library.analyze_dr")).clicked() {
-            let tracks: Vec<_> = card
-                .track_ids
-                .iter()
-                .filter_map(|id| app.get_track(*id).cloned())
-                .collect();
-            if !tracks.is_empty() {
-                action.tools.analyze_dr_tracks =
-                    Some((format!("{} - {}", card.artist, card.album), tracks));
-            }
-            ui.close();
-        }
     });
 }
 

@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::actions::{
-    draw_open_containing_folder_button, draw_selection_rg_and_verify,
+    draw_open_containing_folder_button, draw_selection_replay_gain,
     draw_selection_spectrogram,
 };
 use crate::i18n::{t, tf};
@@ -95,18 +95,6 @@ pub(super) fn draw_group_context_menu(
         action.tools.scan_album_rg_tracks = Some(collect_album_tracks());
         ui.close();
     }
-    if track_count > 0 && ui.button(t("library.analyze_dr")).clicked() {
-        action.tools.analyze_dr_tracks = Some((group_key.to_string(), collect_album_tracks()));
-        ui.close();
-    }
-    if track_count > 0 && ui.button(t("ctx_menu.verify_integrity")).clicked() {
-        action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks(), false));
-        ui.close();
-    }
-    if track_count > 0 && ui.button(t("ctx_menu.verify_transcodes")).clicked() {
-        action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks(), true));
-        ui.close();
-    }
     if track_count > 0 && ui.button(t("ctx_menu.edit_album_tags")).clicked() {
         action.tools.open_properties = Some(Some(track_rows.clone().collect()));
         ui.close();
@@ -130,7 +118,7 @@ pub(super) fn draw_track_context_menu(
     } else {
         vec![track.id]
     };
-    draw_selection_rg_and_verify(ui, app, &mut action.tools, &sel_ids, true);
+    draw_selection_replay_gain(ui, app, &mut action.tools, &sel_ids);
     let edit_tags_lbl = if sel_ids.len() > 1 {
         let count_s = sel_ids.len().to_string();
         tf("ctx_menu.edit_tags_multi", &[("count", &count_s)])

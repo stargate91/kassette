@@ -7,11 +7,7 @@ mod resampler;
 mod symphonia;
 mod wavpack;
 
-pub(crate) use backend::prefers_ffmpeg_container;
 pub(crate) use pcm_stream::TrackPcmStream;
-pub(crate) use symphonia::verify_symphonia_file;
-#[cfg(test)]
-pub(crate) use symphonia::verify_symphonia_source;
 
 use crate::AudioError;
 use crate::dsp::DspRack;

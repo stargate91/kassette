@@ -26,6 +26,7 @@ pub(crate) struct ArtistImageKey {
 struct CachedArtistTex {
     tex: TextureHandle,
     last_used: u64,
+    focus: [f32; 2],
 }
 
 struct TexCachePool {
@@ -43,11 +44,11 @@ impl TexCachePool {
         }
     }
 
-    fn get_cached(&self, key: &ArtistImageKey) -> Option<&TextureHandle> {
-        self.map.get(key).map(|e| &e.tex)
+    fn get_cached(&self, key: &ArtistImageKey) -> Option<&CachedArtistTex> {
+        self.map.get(key)
     }
 
-    fn touch_and_get(&mut self, key: &ArtistImageKey, tick: u64) -> Option<&TextureHandle> {
+    fn touch_and_get(&mut self, key: &ArtistImageKey, tick: u64) -> Option<&CachedArtistTex> {
         if let Some(entry) = self.map.get_mut(key) {
             if entry.last_used != tick {
                 entry.last_used = tick;
@@ -58,12 +59,12 @@ impl TexCachePool {
                         .retain(|(k, t)| map.get(k).is_some_and(|e| e.last_used == *t));
                 }
             }
-            return self.map.get(key).map(|e| &e.tex);
+            return self.map.get(key);
         }
         None
     }
 
-    fn insert(&mut self, key: ArtistImageKey, tex: TextureHandle, tick: u64) {
+    fn insert(&mut self, key: ArtistImageKey, tex: TextureHandle, focus: [f32; 2], tick: u64) {
         if self.map.len() >= self.max_entries && !self.map.contains_key(&key) {
             evict_oldest_artist_tex(&mut self.map, &mut self.lru_order);
         }
@@ -73,6 +74,7 @@ impl TexCachePool {
             CachedArtistTex {
                 tex,
                 last_used: tick,
+                focus,
             },
         );
     }
@@ -384,16 +386,21 @@ impl ArtistArtState {
         self.failed.contains(&key)
     }
 
-    pub(crate) fn get_cached_texture(&self, path: &Path, max_side: u32) -> Option<&TextureHandle> {
+    pub(crate) fn get_cached_texture_with_focus(
+        &self,
+        path: &Path,
+        max_side: u32,
+    ) -> Option<(&TextureHandle, [f32; 2])> {
         let key = ArtistImageKey {
             path: path.to_path_buf(),
             max_side,
         };
-        if max_side <= ARTIST_THUMB_SIDE_LIMIT {
-            self.thumbs.get_cached(&key)
+        let pool = if max_side <= ARTIST_THUMB_SIDE_LIMIT {
+            &self.thumbs
         } else {
-            self.large.get_cached(&key)
-        }
+            &self.large
+        };
+        pool.get_cached(&key).map(|e| (&e.tex, e.focus))
     }
 
     pub(crate) fn get_or_request_image(
@@ -401,6 +408,15 @@ impl ArtistArtState {
         path: &Path,
         max_side: u32,
     ) -> Option<&TextureHandle> {
+        self.get_or_request_image_with_focus(path, max_side)
+            .map(|(tex, _)| tex)
+    }
+
+    pub(crate) fn get_or_request_image_with_focus(
+        &mut self,
+        path: &Path,
+        max_side: u32,
+    ) -> Option<(&TextureHandle, [f32; 2])> {
         let key = ArtistImageKey {
             path: path.to_path_buf(),
             max_side,
@@ -411,7 +427,7 @@ impl ArtistArtState {
             &mut self.large
         };
         if pool.touch_and_get(&key, self.tick).is_some() {
-            return pool.get_cached(&key);
+            return pool.get_cached(&key).map(|e| (&e.tex, e.focus));
         }
         let mut channel_closed = false;
         if !self.pending.contains(&key)
@@ -439,6 +455,7 @@ impl ArtistArtState {
         ctx: &egui::Context,
         key: ArtistImageKey,
         image: Option<ColorImage>,
+        focus: [f32; 2],
     ) {
         self.pending.remove(&key);
         let Some(img) = image else {
@@ -456,7 +473,7 @@ impl ArtistArtState {
         } else {
             &mut self.large
         };
-        pool.insert(key, tex, self.tick);
+        pool.insert(key, tex, focus, self.tick);
     }
 }
 
@@ -540,7 +557,7 @@ mod tests {
                 max_side: 256,
             };
             let img = ColorImage::filled([2, 2], egui::Color32::WHITE);
-            state.on_image_loaded(&ctx, key, Some(img));
+            state.on_image_loaded(&ctx, key, Some(img), [0.5, 0.18]);
         }
         // Previously MAX_ARTIST_TEXTURES = 32 would evict thumbnails >= 32; now all 40 stay cached.
         assert_eq!(state.thumbs.map.len(), 40);
@@ -551,7 +568,7 @@ mod tests {
                 max_side: 1920,
             };
             let img = ColorImage::filled([2, 2], egui::Color32::BLACK);
-            state.on_image_loaded(&ctx, key, Some(img));
+            state.on_image_loaded(&ctx, key, Some(img), [0.5, 0.18]);
         }
         assert_eq!(state.large.map.len(), MAX_ARTIST_LARGE);
         assert_eq!(state.thumbs.map.len(), 40);

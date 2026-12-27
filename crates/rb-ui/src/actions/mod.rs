@@ -12,7 +12,7 @@ pub(crate) use library::{AlbumContextAction, LibraryActions};
 pub(crate) use playlist::PlaylistActions;
 pub(crate) use prefs::process_preferences_window;
 pub(crate) use selection_menu::{
-    draw_open_containing_folder_button, draw_selection_rg_and_verify,
+    draw_open_containing_folder_button, draw_selection_replay_gain,
     draw_selection_spectrogram,
 };
 pub(crate) use shortcuts::handle_shortcuts;

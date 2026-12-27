@@ -3,7 +3,7 @@ use rb_audio::dsp::{
 };
 use rb_audio::{
     AudioCommand, AudioEngine, AudioEvent, DitherMode, OutputMode,
-    TrackCrossfadeConfig, analyze_album_dr, equal_power_gains,
+    TrackCrossfadeConfig, equal_power_gains,
     parse_autoeq_txt, scan_album_replay_gain,
 };
 use rb_core::{AudioProperties, PlaybackState, ReplayGainInfo, TagMap, Track, TrackId};
@@ -472,55 +472,5 @@ fn e2e_34_replaygain_album_mixed_sample_rates() {
         assert!(u.track_gain_db.is_finite());
     }
     assert!(updates[2].track_gain_db > updates[0].track_gain_db);
-}
-
-/// E2E-36: Dynamic Range (DR) Meter on very short (<1s), pure silence, and corrupt truncated WAV in an album.
-#[test]
-fn e2e_36_dynamic_range_meter_short_silent_and_corrupt_files() {
-    let tmp = TempDir::new("e2e36");
-    let valid_p = tmp.path().join("valid.wav");
-    let short_p = tmp.path().join("short.wav");
-    let silent_p = tmp.path().join("silent.wav");
-    let corrupt_p = tmp.path().join("corrupt.wav");
-
-    // 4s dynamic valid track
-    write_wav_with_generator(&valid_p, 44_100, 44_100 * 4, |i, sr| {
-        let env = if i < 44_100 * 2 { 0.8 } else { 0.1 };
-        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * env;
-        (s, s)
-    });
-    // 0.2s micro track
-    write_wav_with_generator(&short_p, 44_100, 8_820, |i, sr| {
-        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
-        (s, s)
-    });
-    // 4s pure digital silence
-    write_wav_with_generator(&silent_p, 44_100, 44_100 * 4, |_, _| (0.0, 0.0));
-    // Corrupt truncated WAV header
-    std::fs::write(&corrupt_p, b"RIFF\x10\x00\x00\x00WAVEfmt ").unwrap();
-
-    // Valid + short + silent together must yield finite DR without NaN/Inf/panic
-    let mixed = vec![
-        make_audio_track(1, valid_p.clone(), 44_100, 4000, "DRMix"),
-        make_audio_track(2, short_p, 44_100, 200, "DRMix"),
-        make_audio_track(3, silent_p, 44_100, 4000, "DRMix"),
-    ];
-    let summary = analyze_album_dr(&mixed).expect("DR summary with short & silent tracks");
-    assert!(summary.album_dr_exact.is_finite());
-    for tr in &summary.tracks {
-        assert!(tr.dr_exact.is_finite() && tr.rms_top20_dbfs.is_finite() && tr.peak_dbfs.is_finite());
-    }
-
-    // Including a corrupt file in the batch: must NOT abort the valid tracks in the album!
-    let with_corrupt = vec![
-        make_audio_track(1, valid_p, 44_100, 4000, "DRMix"),
-        make_audio_track(4, corrupt_p, 44_100, 1000, "DRMix"),
-    ];
-    let res_corrupt = analyze_album_dr(&with_corrupt);
-    assert!(
-        res_corrupt.is_ok(),
-        "one corrupt file in an album should not fail DR report for valid tracks: {:?}",
-        res_corrupt.err()
-    );
 }
 

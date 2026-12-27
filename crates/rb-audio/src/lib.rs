@@ -14,11 +14,9 @@ pub mod spectrum;
 pub mod wasapi_out;
 
 pub use analysis::{
-    AlbumDrSummary, SPECTROGRAM_DB_CEIL, SPECTROGRAM_DB_FLOOR, SpectrogramData, TrackDrResult,
-    TrackReplayGainUpdate, TrackVerifyResult, TranscodeAssessment, TranscodeVerdict, VerifyOptions,
-    VerifyStatus, VerifySummary, analyze_album_dr, compute_spectrogram, compute_track_dr_range,
-    compute_waveform_peaks_range, scan_album_replay_gain, scan_replay_gain, verify_tracks,
-    verify_tracks_with_options,
+    SPECTROGRAM_DB_CEIL, SPECTROGRAM_DB_FLOOR, SpectrogramData, TrackReplayGainUpdate,
+    TranscodeAssessment, TranscodeVerdict, compute_spectrogram, compute_waveform_peaks_range,
+    scan_album_replay_gain, scan_replay_gain,
 };
 pub use autoeq::parse_autoeq_txt;
 pub use dither::DitherMode;

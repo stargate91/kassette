@@ -10,37 +10,6 @@ pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
         AudioToolsJobMsg::WaveformFailed { track_id } => {
             app.caches.on_waveform_failed(track_id);
         }
-        AudioToolsJobMsg::DrAnalysisDone { title, summary } => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.log(format!(
-                "Dynamic Range analysis finished ({title}): DR{} ({:.2} dB across {} track(s)).",
-                summary.album_dr,
-                summary.album_dr_exact,
-                summary.tracks.len()
-            ));
-            app.modals.dr_report.title = title;
-            app.modals.dr_report.summary = Some(summary);
-            app.modals.dr_report.open = true;
-        }
-        AudioToolsJobMsg::VerifyDone { title, summary } => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.log(format!(
-                "Verification finished ({title}): {} OK, {} warning(s), {} error(s){}.",
-                summary.ok_count,
-                summary.warn_count,
-                summary.error_count,
-                if summary.transcode_checked {
-                    format!(", {} suspected transcode(s)", summary.suspected_transcodes)
-                } else {
-                    String::new()
-                }
-            ));
-            app.modals.verify_report.title = title;
-            app.modals.verify_report.issues_only =
-                summary.error_count > 0 || summary.suspected_transcodes > 0;
-            app.modals.verify_report.summary = Some(summary);
-            app.modals.verify_report.open = true;
-        }
         AudioToolsJobMsg::SpectrogramDone(data) => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.log(format!(

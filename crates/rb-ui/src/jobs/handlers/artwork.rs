@@ -37,17 +37,18 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             generation,
             image,
             accent_rgb,
+            focus,
             error,
         } => {
             app.appearance
-                .on_backdrop_loaded(ctx, generation, image, accent_rgb);
+                .on_backdrop_loaded(ctx, generation, image, accent_rgb, focus);
             if let Some(msg) = error {
                 warn!("{msg}");
                 app.log(msg);
             }
         }
-        ArtworkJobMsg::ArtistImageLoaded { key, image } => {
-            app.artist_art.on_image_loaded(ctx, key, image);
+        ArtworkJobMsg::ArtistImageLoaded { key, image, focus } => {
+            app.artist_art.on_image_loaded(ctx, key, image, focus);
         }
         ArtworkJobMsg::CompanionArtLoaded { album_dir, bundle } => {
             app.artist_art.on_companion_loaded(album_dir, bundle);

@@ -18,6 +18,7 @@ mod file_dialogs;
 mod frame_helpers;
 mod i18n;
 mod icons;
+mod image_focus;
 mod jobs;
 mod lastfm_ui;
 mod library_catalog;

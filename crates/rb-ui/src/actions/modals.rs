@@ -1,5 +1,4 @@
 use crate::KassetteApp;
-use crate::jobs::spawn_spectrogram;
 use crate::modals::SleepTimerDialogAction;
 use crate::scheduler::{SleepTrigger, track_album_key};
 use rb_audio::AudioCommand;
@@ -82,14 +81,6 @@ pub(crate) fn apply_sleep_timer_action(app: &mut KassetteApp, st_act: SleepTimer
             app.mpv.set_volume(app.playback.volume, app.playback.muted);
             app.log("Sleep timer cancelled.");
         }
-    }
-}
-
-pub(crate) fn spawn_verify_spectrogram(app: &mut KassetteApp, tid: rb_core::TrackId) {
-    if let Some(track) = app.get_track(tid).cloned() {
-        app.active_bg_jobs += 1;
-        app.log(format!("Computing spectrogram for {}...", track.path.display()));
-        spawn_spectrogram(track, app.bg_tx.clone());
     }
 }
 

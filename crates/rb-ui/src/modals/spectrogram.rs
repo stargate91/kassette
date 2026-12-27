@@ -119,7 +119,7 @@ pub fn show_spectrogram_dialog(
     let mut open = dlg.open;
     let mut action = None;
 
-    super::show_themed_window(
+    super::show_themed_window_maximizable(
         ctx,
         heading,
         &mut open,

@@ -70,8 +70,9 @@ impl AppearanceRuntime {
         generation: u64,
         image: Option<ColorImage>,
         accent_rgb: Option<[u8; 3]>,
+        focus: [f32; 2],
     ) {
-        self.backdrop.on_loaded(ctx, generation, image, accent_rgb);
+        self.backdrop.on_loaded(ctx, generation, image, accent_rgb, focus);
         let eff = self.resolved_effective_accent();
         self.last_effective_accent = eff;
         self.tokens = apply_theme(ctx, &self.theme, Some(eff));

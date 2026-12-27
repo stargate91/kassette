@@ -107,37 +107,6 @@ pub(crate) fn spawn_track_rg_scan(db_writer: DbWriter, mut track: Track, tx: Sen
     });
 }
 
-pub(crate) fn spawn_dr_analysis(title: String, tracks: Vec<Track>, tx: Sender<BgJobMsg>) {
-    spawn_worker("rb-dr-scan", tx, BgJobMsg::TrackedJobError, move |tx| {
-        match rb_audio::analyze_album_dr(&tracks) {
-            Ok(summary) => {
-                send_bg(tx, AudioToolsJobMsg::DrAnalysisDone { title, summary });
-            }
-            Err(e) => {
-                send_bg(
-                    tx,
-                    BgJobMsg::TrackedJobError(format!("DR analysis failed: {e}")),
-                );
-            }
-        }
-    });
-}
-
-pub(crate) fn spawn_verify_tracks(
-    title: String,
-    tracks: Vec<Track>,
-    check_transcodes: bool,
-    tx: Sender<BgJobMsg>,
-) {
-    spawn_worker("rb-verify", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let summary = rb_audio::verify_tracks_with_options(
-            &tracks,
-            rb_audio::VerifyOptions { check_transcodes },
-        );
-        send_bg(tx, AudioToolsJobMsg::VerifyDone { title, summary });
-    });
-}
-
 pub(crate) fn spawn_spectrogram(track: Track, tx: Sender<BgJobMsg>) {
     spawn_worker("rb-spectrogram", tx, BgJobMsg::TrackedJobError, move |tx| {
         match rb_audio::compute_spectrogram(&track, 1024, 512) {

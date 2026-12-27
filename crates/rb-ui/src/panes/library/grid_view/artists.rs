@@ -1,7 +1,7 @@
 use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
 use crate::KassetteApp;
 use crate::i18n::{plural_count_noun, t, tf};
-use crate::slideshow::{PORTRAIT_FOCUS_Y, compute_cover_uv_with_focus};
+use crate::slideshow::compute_cover_uv_with_focus;
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
     os_image_drop_state,
@@ -164,15 +164,15 @@ fn draw_artist_card(
     };
     let portrait_tex = portrait_path.as_deref().and_then(|p| {
         app.artist_art
-            .get_or_request_image(p, 256)
-            .map(|t| (t.id(), t.resolution()))
+            .get_or_request_image_with_focus(p, 256)
+            .map(|(t, f)| (t.id(), t.resolution(), f))
     });
     let portrait_loading = portrait_path
         .as_deref()
         .is_some_and(|p| portrait_tex.is_none() && !app.artist_art.is_image_failed(p, 256));
 
-    if let Some((tex_id, native_res)) = portrait_tex {
-        let uv = compute_cover_uv_with_focus(art_rect.size(), native_res, 0.5, PORTRAIT_FOCUS_Y);
+    if let Some((tex_id, native_res, focus)) = portrait_tex {
+        let uv = compute_cover_uv_with_focus(art_rect.size(), native_res, focus[0], focus[1]);
         egui::Image::new((tex_id, art_rect.size()))
             .uv(uv)
             .corner_radius(radius)
@@ -386,18 +386,6 @@ fn draw_artist_card(
             .clicked()
         {
             action.tools.fetch_artist_art = Some(card.artist.clone());
-            ui.close();
-        }
-        ui.separator();
-        if ui.button(t("library.analyze_dr")).clicked() {
-            let tracks: Vec<_> = card
-                .track_ids
-                .iter()
-                .filter_map(|id| app.get_track(*id).cloned())
-                .collect();
-            if !tracks.is_empty() {
-                action.tools.analyze_dr_tracks = Some((card.artist.clone(), tracks));
-            }
             ui.close();
         }
     });

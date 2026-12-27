@@ -65,25 +65,6 @@ impl DecoderBackend {
         }
     }
 
-    pub(super) fn read_native_i32_into(&mut self, dst: &mut Vec<i32>) -> Result<Option<u64>, AudioError> {
-        match self {
-            Self::Symphonia(s) => s.read_native_i32_into(dst),
-            _ => {
-                let mut fbuf = Vec::new();
-                let res = self.read_native_into(&mut fbuf)?;
-                dst.clear();
-                if res.is_some() {
-                    dst.reserve(fbuf.len());
-                    for s in fbuf {
-                        let scaled = (s as f64 * 2_147_483_648.0).round();
-                        dst.push(scaled.clamp(i32::MIN as f64, i32::MAX as f64) as i32);
-                    }
-                }
-                Ok(res)
-            }
-        }
-    }
-
     pub(super) fn read_native_into(&mut self, dst: &mut Vec<f32>) -> Result<Option<u64>, AudioError> {
         match self {
             Self::Symphonia(s) => s.read_native_into(dst),

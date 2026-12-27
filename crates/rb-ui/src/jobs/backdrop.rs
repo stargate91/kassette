@@ -1,6 +1,7 @@
 use super::runtime::send_bg;
 use super::{ArtworkJobMsg, BgJobMsg};
 use crate::color_utils::extract_dominant_accent;
+use crate::image_focus::{DEFAULT_ARTIST_FOCUS, detect_focal_point};
 use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_library::cover_art::{extract_album_art, extract_embedded_artist_art};
@@ -49,19 +50,21 @@ pub(crate) fn spawn_load_backdrop(
                         generation,
                         image: None,
                         accent_rgb: None,
+                        focus: DEFAULT_ARTIST_FOCUS,
                         error: warn_on_err,
                     },
                 );
                 return;
             };
 
-            match decode_backdrop_bytes(&bytes, blur_px, 1920) {
-                Ok((color_img, accent_rgb)) => send_bg(
+            match decode_backdrop_bytes(&bytes, blur_px, 2560) {
+                Ok((color_img, accent_rgb, focus)) => send_bg(
                     &tx,
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: Some(color_img),
                         accent_rgb,
+                        focus,
                         error: None,
                     },
                 ),
@@ -71,6 +74,7 @@ pub(crate) fn spawn_load_backdrop(
                         generation,
                         image: None,
                         accent_rgb: None,
+                        focus: DEFAULT_ARTIST_FOCUS,
                         error: Some(msg),
                     },
                 ),
@@ -85,11 +89,12 @@ fn decode_backdrop_bytes(
     bytes: &[u8],
     blur_px: f32,
     max_side: u32,
-) -> Result<(ColorImage, Option<[u8; 3]>), String> {
+) -> Result<(ColorImage, Option<[u8; 3]>, [f32; 2]), String> {
     let decoded = image::load_from_memory(bytes).map_err(|e| {
         debug!("Failed to decode backdrop image: {e}");
         format!("Invalid background image format: {e}")
     })?;
+    let focus = detect_focal_point(&decoded);
 
     let sample = decoded.thumbnail(160, 160).to_rgba8();
     let sample_color = ColorImage::from_rgba_unmultiplied(
@@ -118,6 +123,6 @@ fn decode_backdrop_bytes(
         [final_rgba.width() as usize, final_rgba.height() as usize],
         final_rgba.as_raw(),
     );
-    Ok((color_img, accent_rgb))
+    Ok((color_img, accent_rgb, focus))
 }
 

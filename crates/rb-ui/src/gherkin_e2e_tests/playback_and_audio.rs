@@ -422,45 +422,8 @@ fn gherkin_32_silence_skipper_jumps_digital_silence_without_premature_eof() {
     );
 }
 
-/// Feature: Audio Analysis, ReplayGain & ABX
-/// Rule: Analysis workflows must tolerate partial failures and preserve ABX statistical integrity
-/// Scenario: Dynamic Range report handles unreadable tracks while reporting valid ones
-#[test]
-fn gherkin_33_dr_analysis_reports_valid_tracks_and_skips_corrupt() {
-    let tmp = TempDir::new("g33");
-    let w1 = tmp.path().join("01.wav");
-    let w2 = tmp.path().join("02.wav");
-    let bad = tmp.path().join("03_corrupt.flac");
-    write_wav_file(&w1, 44_100, 600, 440.0);
-    write_wav_file(&w2, 44_100, 600, 880.0);
-    std::fs::write(&bad, b"NOT_A_FLAC_FILE").unwrap();
-
-    let (mut app, ctx) = new_app(&tmp, false, None);
-    let tracks = vec![
-        make_track(w1, "Artist", "Artist", "Mixed", "One", "Rock", 600, 44_100),
-        make_track(w2, "Artist", "Artist", "Mixed", "Two", "Rock", 600, 44_100),
-        make_track(bad, "Artist", "Artist", "Mixed", "Corrupt", "Rock", 600, 44_100),
-    ];
-    seed_tracks_into_app(&mut app, tracks.clone());
-
-    ToolActions {
-        analyze_dr_tracks: Some(("Mixed Album".into(), tracks)),
-        ..Default::default()
-    }
-    .apply(&mut app);
-
-    let done = wait_until(&mut app, &ctx, Duration::from_secs(5), |a| {
-        a.active_bg_jobs == 0 && a.modals.dr_report.open
-    });
-    assert!(done, "DR analysis modal did not open");
-    let summary = app.modals.dr_report.summary.as_ref().unwrap();
-    assert_eq!(summary.tracks.len(), 2);
-    assert_eq!(summary.errors.len(), 1);
-}
-
-/// Feature: Audio Analysis, ReplayGain & ABX
-/// Rule: Analysis workflows must tolerate partial failures and preserve ABX statistical integrity
-/// Scenario: Album ReplayGain with clipping prevention clamps positive gain on hot masters
+/// Feature: Audio Analysis & ReplayGain
+/// Rule: Album ReplayGain with clipping prevention clamps positive gain on hot masters
 #[test]
 fn gherkin_34_album_replaygain_clipping_prevention_clamps_hot_master() {
     let tmp = TempDir::new("g34");

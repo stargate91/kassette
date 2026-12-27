@@ -42,26 +42,6 @@ impl TrackPcmStream {
         }
     }
 
-    pub(crate) fn open_strict_native(path: &Path, start_ms: Option<u64>) -> Result<Self, AudioError> {
-        let start_offset_ms = start_ms.unwrap_or(0);
-        let (backend, rate, channels, total_frames) =
-            DecoderBackend::open_native(path, start_offset_ms)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            backend,
-            rate,
-            channels,
-            total_frames,
-        })
-    }
-
-    pub(crate) fn next_native_i32_block(
-        &mut self,
-        dst: &mut Vec<i32>,
-    ) -> Result<Option<u64>, AudioError> {
-        self.backend.read_native_i32_into(dst)
-    }
-
     /// Decodes all frames within `[start_ms, end_ms)`, invoking `on_pcm` with each interleaved f32 buffer.
     pub(crate) fn decode_range(
         &mut self,

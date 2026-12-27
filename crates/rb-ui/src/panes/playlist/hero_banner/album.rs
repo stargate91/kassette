@@ -90,19 +90,6 @@ pub(super) fn draw_album_hero_banner(
                             action.playlist.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), true));
                         }
-                        if ui
-                            .small_button(t("playlist.dr_short"))
-                            .on_hover_text(t("playlist.analyze_dr_tip"))
-                            .clicked()
-                        {
-                            let tracks: Vec<_> = app
-                                .playlist
-                                .visible_track_ids
-                                .iter()
-                                .filter_map(|id| app.get_track(*id).cloned())
-                                .collect();
-                            action.tools.analyze_dr_tracks = Some((title.to_string(), tracks));
-                        }
                         if ui.small_button(t("library.show_all")).clicked() {
                             if clear_is_facet {
                                 action.library.facet_reset = true;

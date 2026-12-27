@@ -14,6 +14,8 @@ pub enum IconKind {
     Equalizer,
     Search,
     Close,
+    Maximize,
+    Restore,
     ChevronUp,
     ChevronDown,
     ChevronRight,
@@ -149,6 +151,35 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             let d = s * 0.48;
             painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
             painter.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+        }
+        IconKind::Maximize => {
+            let sq = Rect::from_center_size(c, Vec2::splat(s * 0.96));
+            painter.rect_stroke(
+                sq,
+                0.5,
+                Stroke::new((s * 0.16).clamp(1.2, 1.8), color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        IconKind::Restore => {
+            let front = Rect::from_center_size(
+                c + Vec2::new(-s * 0.12, s * 0.12),
+                Vec2::splat(s * 0.80),
+            );
+            let back = Rect::from_center_size(
+                c + Vec2::new(s * 0.14, -s * 0.14),
+                Vec2::splat(s * 0.80),
+            );
+            let bstroke = Stroke::new((s * 0.15).clamp(1.1, 1.6), color);
+            painter.line_segment(
+                [Pos2::new(back.left() + s * 0.18, back.top()), back.right_top()],
+                bstroke,
+            );
+            painter.line_segment(
+                [back.right_top(), Pos2::new(back.right(), back.bottom() - s * 0.18)],
+                bstroke,
+            );
+            painter.rect_stroke(front, 0.5, bstroke, egui::StrokeKind::Inside);
         }
         IconKind::ChevronUp => {
             let dx = s * 0.45;

@@ -1,12 +1,9 @@
 use crate::KassetteApp;
-use crate::actions::modals::{
-    apply_autoplaylist_submit, apply_sleep_timer_action, spawn_verify_spectrogram,
-};
+use crate::actions::modals::{apply_autoplaylist_submit, apply_sleep_timer_action};
 use crate::modals::{
     OpenLocationOutcome, PrefTab, SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover,
-    show_about_window, show_autoplaylist_dialog, show_dr_report_dialog, show_open_location_dialog,
+    show_about_window, show_autoplaylist_dialog, show_open_location_dialog,
     show_rename_playlist_dialog, show_sleep_timer_dialog, show_spectrogram_dialog,
-    show_verify_report_dialog,
 };
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -28,14 +25,6 @@ pub(crate) fn handle_modals_and_dialogs(
     {
         pl.name = new_name;
         app.save_playlist_persist(idx);
-    }
-
-    show_dr_report_dialog(ctx, &mut app.modals.dr_report, &app.bg_tx, tokens);
-
-    if let Some(tid) =
-        show_verify_report_dialog(ctx, &mut app.modals.verify_report, &app.bg_tx, tokens)
-    {
-        spawn_verify_spectrogram(app, tid);
     }
 
     if let Some(SpectrogramAction::SeekMs(ms)) = show_spectrogram_dialog(

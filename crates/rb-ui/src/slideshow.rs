@@ -66,8 +66,6 @@ pub(crate) fn crossfade_alpha(started: Option<Instant>, duration_secs: f32) -> f
     linear * linear * (3.0 - 2.0 * linear)
 }
 
-pub(crate) const PORTRAIT_FOCUS_Y: f32 = 0.14;
-
 /// Computes normalized Cover-fit UVs in `[0, 1]` centered on the image (`focus = 0.5, 0.5`).
 pub(crate) fn compute_cover_uv(container_size: Vec2, image_size: [usize; 2]) -> Rect {
     compute_cover_uv_with_focus(container_size, image_size, 0.5, 0.5)
@@ -102,14 +100,16 @@ pub(crate) fn compute_cover_uv_with_focus(
     }
 }
 
-/// Applies a gentle continuous zoom and pan to upper-third portrait-aligned Cover UVs for Theater backdrops.
+/// Applies a gentle continuous zoom and pan anchored near the detected `[focus_x, focus_y]` subject.
 /// Always stays strictly within `[0.0, 1.0]`.
-pub(crate) fn compute_ken_burns_uv(
+pub(crate) fn compute_ken_burns_uv_with_focus(
     container_size: Vec2,
     image_size: [usize; 2],
     time_secs: f64,
+    focus_x: f32,
+    focus_y: f32,
 ) -> Rect {
-    let base = compute_cover_uv_with_focus(container_size, image_size, 0.5, PORTRAIT_FOCUS_Y);
+    let base = compute_cover_uv_with_focus(container_size, image_size, focus_x, focus_y);
     let bw = base.width().max(0.02);
     let bh = base.height().max(0.02);
     let phase = time_secs * 0.22;
@@ -138,7 +138,13 @@ mod tests {
     fn ken_burns_uv_remains_within_unit_bounds_across_cycle() {
         for step in 0..40 {
             let t = step as f64 * 0.75;
-            let uv = compute_ken_burns_uv(Vec2::new(1920.0, 1080.0), [1600, 1200], t);
+            let uv = compute_ken_burns_uv_with_focus(
+                Vec2::new(1920.0, 1080.0),
+                [1600, 1200],
+                t,
+                0.5,
+                0.14,
+            );
             assert!(uv.min.x >= 0.0 && uv.min.y >= 0.0);
             assert!(uv.max.x <= 1.0 && uv.max.y <= 1.0);
             assert!(uv.width() > 0.0 && uv.height() > 0.0);
@@ -165,11 +171,25 @@ mod tests {
         assert!((uv_tall.max.y - 0.75).abs() < 1e-4);
 
         let uv_portrait =
-            compute_cover_uv_with_focus(Vec2::new(1920.0, 1080.0), [1000, 1000], 0.5, PORTRAIT_FOCUS_Y);
+            compute_cover_uv_with_focus(Vec2::new(1920.0, 1080.0), [1000, 1000], 0.5, 0.14);
         assert!(
             uv_portrait.min.y < 0.08,
             "portrait focus should keep upper head area intact, got min.y={}",
             uv_portrait.min.y
+        );
+
+        // Off-center left-side band focus keeps the left half in frame when cropping a wide photo to square.
+        let uv_left = compute_ken_burns_uv_with_focus(
+            Vec2::new(500.0, 500.0),
+            [2000, 1000],
+            0.0,
+            0.15,
+            0.5,
+        );
+        assert!(
+            uv_left.min.x < 0.12,
+            "left subject focus should anchor crop near left edge, got min.x={}",
+            uv_left.min.x
         );
     }
 

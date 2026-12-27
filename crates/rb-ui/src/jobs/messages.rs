@@ -53,11 +53,13 @@ pub(crate) enum ArtworkJobMsg {
         generation: u64,
         image: Option<ColorImage>,
         accent_rgb: Option<[u8; 3]>,
+        focus: [f32; 2],
         error: Option<String>,
     },
     ArtistImageLoaded {
         key: ArtistImageKey,
         image: Option<ColorImage>,
+        focus: [f32; 2],
     },
     CompanionArtLoaded {
         album_dir: PathBuf,
@@ -166,14 +168,6 @@ pub(crate) enum AudioToolsJobMsg {
     },
     WaveformFailed {
         track_id: TrackId,
-    },
-    DrAnalysisDone {
-        title: String,
-        summary: rb_audio::AlbumDrSummary,
-    },
-    VerifyDone {
-        title: String,
-        summary: rb_audio::VerifySummary,
     },
     SpectrogramDone(rb_audio::SpectrogramData),
     AutoEqImported(Result<rb_audio::ParametricEqConfig, String>),

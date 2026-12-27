@@ -1,12 +1,91 @@
 use super::TheaterFitMode;
+use crate::image_focus::DEFAULT_ARTIST_FOCUS;
 use crate::panes::artwork::fit_size_preserving_aspect;
-use crate::slideshow::compute_ken_burns_uv;
+use crate::slideshow::compute_ken_burns_uv_with_focus;
 use crate::theme::ThemeTokens;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, Vec2};
 use rb_audio::SPECTRUM_BANDS;
 
-/// Paints the fullscreen canvas, optional Ken Burns artist slideshow crossfade
-/// (`Fill` or ambient `Fit`), and smooth hardware-interpolated vignette + bottom scrim.
+const MAX_FILL_UPSCALE: f32 = 1.75;
+const MAX_FILL_ASPECT_MISMATCH: f32 = 1.95;
+const MIN_SHARP_FILL_LONG_SIDE: f32 = 900.0;
+const MIN_FRAMED_CARD_LONG_SIDE: f32 = 320.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum TheaterRenderPlan {
+    /// Image has enough resolution & compatible X/Y aspect ratio to fill the viewport cleanly.
+    SharpFill,
+    /// Image renders sharp with preserved aspect ratio (capped at `max_scale` above native pixels)
+    /// over a dimmed ambient Ken Burns backdrop so low-res or mismatched-ratio art never pixelates.
+    FramedFit { max_scale: f32 },
+    /// Image is too small (or already pre-blurred fallback) for sharp presentation;
+    /// render solely as a soft atmospheric ambient background.
+    AmbientOnly,
+}
+
+pub(super) fn classify_theater_render(
+    viewport_size: Vec2,
+    tex_size: Vec2,
+    fit_mode: TheaterFitMode,
+    is_blurred_fallback: bool,
+) -> TheaterRenderPlan {
+    if is_blurred_fallback {
+        return TheaterRenderPlan::AmbientOnly;
+    }
+
+    let vw = viewport_size.x.max(1.0);
+    let vh = viewport_size.y.max(1.0);
+    let tw = tex_size.x.max(1.0);
+    let th = tex_size.y.max(1.0);
+    let tex_max = tw.max(th);
+
+    if tex_max < MIN_FRAMED_CARD_LONG_SIDE {
+        return TheaterRenderPlan::AmbientOnly;
+    }
+
+    let framed_cap = if tex_max >= 1200.0 {
+        1.35
+    } else if tex_max >= 700.0 {
+        1.22
+    } else {
+        1.08
+    };
+
+    if fit_mode == TheaterFitMode::Fit {
+        return TheaterRenderPlan::FramedFit {
+            max_scale: framed_cap,
+        };
+    }
+
+    let fill_scale = (vw / tw).max(vh / th);
+    let viewport_aspect = vw / vh;
+    let img_aspect = tw / th;
+    let aspect_mismatch = (viewport_aspect / img_aspect).max(img_aspect / viewport_aspect);
+
+    if tex_max >= MIN_SHARP_FILL_LONG_SIDE
+        && fill_scale <= MAX_FILL_UPSCALE
+        && aspect_mismatch <= MAX_FILL_ASPECT_MISMATCH
+    {
+        TheaterRenderPlan::SharpFill
+    } else {
+        TheaterRenderPlan::FramedFit {
+            max_scale: framed_cap,
+        }
+    }
+}
+
+fn fit_size_capped(bounds: Vec2, native: Vec2, max_scale: f32) -> Vec2 {
+    let bw = bounds.x.max(1.0);
+    let bh = bounds.y.max(1.0);
+    if native.x <= 0.0 || native.y <= 0.0 {
+        return fit_size_preserving_aspect(bounds, native);
+    }
+    let scale = (bw / native.x).min(bh / native.y).min(max_scale.max(0.1));
+    Vec2::new((native.x * scale).max(1.0), (native.y * scale).max(1.0))
+}
+
+/// Paints the fullscreen canvas, resolution/aspect-aware Ken Burns artist slideshow crossfade,
+/// and smooth hardware-interpolated vignette + bottom scrim.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_backdrop_and_atmosphere(
     ui: &egui::Ui,
@@ -14,12 +93,13 @@ pub(super) fn paint_backdrop_and_atmosphere(
     tokens: &ThemeTokens,
     has_theater_bg: bool,
     fit_mode: TheaterFitMode,
-    theater_cur: Option<&TextureHandle>,
-    theater_prev: Option<&TextureHandle>,
+    theater_cur: Option<&(TextureHandle, [f32; 2])>,
+    theater_prev: Option<&(TextureHandle, [f32; 2])>,
     theater_alpha: f32,
     theater_fallback: Option<&TextureHandle>,
     time_secs: f64,
     is_showcase: bool,
+    bottom_clearance: f32,
 ) {
     let painter = ui.painter();
     let solid_alpha = if has_theater_bg { 255 } else { 240 };
@@ -35,34 +115,79 @@ pub(super) fn paint_backdrop_and_atmosphere(
     );
 
     if has_theater_bg {
-        if let Some(cur) = theater_cur {
+        if let Some((cur, cur_focus)) = theater_cur {
             if theater_alpha < 1.0
-                && let Some(prev) = theater_prev
+                && let Some((prev, prev_focus)) = theater_prev
             {
                 let prev_a = ((235.0 * (1.0 - theater_alpha)).round() as u8).max(1);
-                paint_theater_texture(painter, bg_rect, prev, time_secs, fit_mode, prev_a);
+                paint_theater_texture(
+                    painter,
+                    bg_rect,
+                    prev,
+                    *prev_focus,
+                    time_secs,
+                    fit_mode,
+                    prev_a,
+                    is_showcase,
+                    bottom_clearance,
+                    false,
+                );
             }
             let cur_a = ((235.0 * theater_alpha).round() as u8).max(1);
-            paint_theater_texture(painter, bg_rect, cur, time_secs, fit_mode, cur_a);
+            paint_theater_texture(
+                painter,
+                bg_rect,
+                cur,
+                *cur_focus,
+                time_secs,
+                fit_mode,
+                cur_a,
+                is_showcase,
+                bottom_clearance,
+                false,
+            );
         } else if let Some(fb) = theater_fallback {
-            paint_theater_texture(painter, bg_rect, fb, time_secs, fit_mode, 200);
+            paint_theater_texture(
+                painter,
+                bg_rect,
+                fb,
+                DEFAULT_ARTIST_FOCUS,
+                time_secs,
+                fit_mode,
+                200,
+                is_showcase,
+                bottom_clearance,
+                true,
+            );
         }
     }
 
     paint_vignette_and_bottom_scrim(painter, bg_rect, tokens.bg_canvas, has_theater_bg, is_showcase);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_theater_texture(
     painter: &egui::Painter,
     bg_rect: Rect,
     tex: &TextureHandle,
+    focus: [f32; 2],
     time_secs: f64,
     fit_mode: TheaterFitMode,
     alpha: u8,
+    is_showcase: bool,
+    bottom_clearance: f32,
+    is_blurred_fallback: bool,
 ) {
-    let cover_uv = compute_ken_burns_uv(bg_rect.size(), tex.resolution(), time_secs);
-    match fit_mode {
-        TheaterFitMode::Fill => {
+    let cover_uv = compute_ken_burns_uv_with_focus(
+        bg_rect.size(),
+        tex.resolution(),
+        time_secs,
+        focus[0],
+        focus[1],
+    );
+    let native = tex.resolution_vec2();
+    match classify_theater_render(bg_rect.size(), native, fit_mode, is_blurred_fallback) {
+        TheaterRenderPlan::SharpFill => {
             painter.image(
                 tex.id(),
                 bg_rect,
@@ -70,8 +195,17 @@ fn paint_theater_texture(
                 Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
             );
         }
-        TheaterFitMode::Fit => {
-            // Soft ambient cover fill on the sides, then sharp uncropped photo centered slightly upward
+        TheaterRenderPlan::AmbientOnly => {
+            let ambient_a = ((alpha as f32) * 0.42).round().clamp(16.0, 120.0) as u8;
+            painter.image(
+                tex.id(),
+                bg_rect,
+                cover_uv,
+                Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
+            );
+        }
+        TheaterRenderPlan::FramedFit { max_scale } => {
+            // Soft ambient cover fill behind a crisp upscale-capped photo frame.
             let ambient_a = ((alpha as f32) * 0.28).round().clamp(8.0, 90.0) as u8;
             painter.image(
                 tex.id(),
@@ -79,23 +213,37 @@ fn paint_theater_texture(
                 cover_uv,
                 Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
             );
-            let native = tex.resolution_vec2();
-            let fitted = fit_size_preserving_aspect(bg_rect.size(), native);
-            let top_slack = (bg_rect.height() - fitted.y).max(0.0);
-            let left_slack = (bg_rect.width() - fitted.x).max(0.0);
+
+            let reserve_bottom = bottom_clearance + if is_showcase { 168.0 } else { 20.0 };
+            let usable = Rect::from_min_max(
+                Pos2::new(bg_rect.left() + 32.0, bg_rect.top() + 52.0),
+                Pos2::new(
+                    (bg_rect.right() - 32.0).max(bg_rect.left() + 120.0),
+                    (bg_rect.bottom() - reserve_bottom).max(bg_rect.top() + 180.0),
+                ),
+            );
+            let fitted = fit_size_capped(usable.size(), native, max_scale);
+            let top_slack = (usable.height() - fitted.y).max(0.0);
+            let left_slack = (usable.width() - fitted.x).max(0.0);
             let dest = Rect::from_min_size(
                 Pos2::new(
-                    bg_rect.min.x + left_slack * 0.5,
-                    bg_rect.min.y + top_slack * 0.25,
+                    usable.min.x + left_slack * 0.5,
+                    usable.min.y + top_slack * 0.32,
                 ),
                 fitted,
             );
-            painter.rect_filled(dest.expand(10.0), 8.0, Color32::from_black_alpha(64));
+            painter.rect_filled(dest.expand(10.0), 10.0, Color32::from_black_alpha(72));
             painter.image(
                 tex.id(),
                 dest,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
+            );
+            painter.rect_stroke(
+                dest,
+                2.0,
+                Stroke::new(1.0, Color32::from_white_alpha(28)),
+                egui::StrokeKind::Outside,
             );
         }
     }

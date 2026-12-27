@@ -284,13 +284,14 @@ fn draw_top_artists(
             );
             if resp.clicked() {
                 action.library.album_filter = Some(Some((art.clone(), None)));
+                action.library.album_filter_by_track_artist = true;
             }
             if resp.double_clicked() {
-                let ids = app.catalog.tracks_for_album_filter(art, None);
+                let ids = app.catalog.tracks_for_track_artist(art);
                 action.library.play_library_tracks = Some((ids, None));
             }
             if resp.drag_started() {
-                let ids = app.catalog.tracks_for_album_filter(art, None);
+                let ids = app.catalog.tracks_for_track_artist(art);
                 if !ids.is_empty() {
                     resp.dnd_set_drag_payload(DragTracksPayload {
                         source_playlist_idx: None,
@@ -300,7 +301,7 @@ fn draw_top_artists(
                 }
             }
             resp.context_menu(|ui| {
-                let ids = app.catalog.tracks_for_album_filter(art, None);
+                let ids = app.catalog.tracks_for_track_artist(art);
                 draw_library_playlist_menu(
                     ui,
                     action,
@@ -496,9 +497,19 @@ fn draw_recent_plays(
         } else {
             ""
         };
+        let display_artist = rb_core::TagMap::split_multi_value_iter(&entry.artist)
+            .collect::<Vec<_>>()
+            .join(", ");
         let lbl = format!(
             "{} - {}{}{} · {when}",
-            entry.artist, entry.title, src_badge, outcome_badge
+            if display_artist.is_empty() {
+                entry.artist.as_str()
+            } else {
+                display_artist.as_str()
+            },
+            entry.title,
+            src_badge,
+            outcome_badge
         );
         let can_play = entry
             .track_id

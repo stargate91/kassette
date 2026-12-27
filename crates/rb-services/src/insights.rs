@@ -83,6 +83,53 @@ struct SkipCountSlot {
     track_id: Option<TrackId>,
 }
 
+fn push_unique_ci(out: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || out.iter().any(|s| s.eq_ignore_ascii_case(trimmed)) {
+        return;
+    }
+    out.push(trimmed.to_string());
+}
+
+fn resolve_track_artist_names(track: &Track) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in track.tags.get_all("ARTIST") {
+        for part in TagMap::split_multi_value_iter(v) {
+            push_unique_ci(&mut out, part);
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
+        for v in track.tags.get_all(key) {
+            for part in TagMap::split_multi_value_iter(v) {
+                push_unique_ci(&mut out, part);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    out.push("Unknown Artist".to_string());
+    out
+}
+
+fn resolve_history_artists(entry: &PlayHistoryEntry) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in TagMap::split_multi_value_iter(entry.artist.trim()) {
+        push_unique_ci(&mut out, part);
+    }
+    if out.is_empty()
+        && let Some(aa) = entry.album_artist.as_deref()
+    {
+        for part in TagMap::split_multi_value_iter(aa.trim()) {
+            push_unique_ci(&mut out, part);
+        }
+    }
+    out
+}
+
 struct PlayHistoryAccumulator {
     recent_limit: usize,
     summary: PlayHistorySummary,
@@ -157,40 +204,41 @@ impl PlayHistoryAccumulator {
             q_slot.2 = q_slot.2.saturating_add(effective_ms);
         }
 
-        let primary_artist_raw = entry
+        for artist_name in resolve_history_artists(&entry) {
+            let a_key = artist_name.to_ascii_lowercase();
+            let a_slot = self
+                .artist_counts
+                .entry(a_key)
+                .or_insert_with(|| (artist_name, 0, entry.track_id));
+            a_slot.1 += 1;
+            if a_slot.2.is_none() {
+                a_slot.2 = entry.track_id;
+            }
+        }
+
+        let album_artist_raw = entry
             .album_artist
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(entry.artist.trim());
-        let primary_artist = primary_artist_raw
-            .split("; ")
+        let album_artist = TagMap::split_multi_value_iter(album_artist_raw)
             .next()
-            .unwrap_or(primary_artist_raw)
+            .unwrap_or(album_artist_raw)
             .trim();
-        if !primary_artist.is_empty() {
-            let a_key = primary_artist.to_ascii_lowercase();
-            let a_slot = self
-                .artist_counts
-                .entry(a_key)
-                .or_insert_with(|| (primary_artist.to_string(), 0, entry.track_id));
-            a_slot.1 += 1;
-            if a_slot.2.is_none() {
-                a_slot.2 = entry.track_id;
-            }
-
-            if let Some(alb) = entry.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let alb_key = (primary_artist.to_ascii_lowercase(), alb.to_ascii_lowercase());
-                let alb_slot = self.album_counts.entry(alb_key).or_insert_with(|| AlbumCountSlot {
-                    artist: primary_artist.to_string(),
-                    album: alb.to_string(),
-                    plays: 0,
-                    sample_track_id: entry.track_id,
-                });
-                alb_slot.plays += 1;
-                if alb_slot.sample_track_id.is_none() {
-                    alb_slot.sample_track_id = entry.track_id;
-                }
+        if !album_artist.is_empty()
+            && let Some(alb) = entry.album.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let alb_key = (album_artist.to_ascii_lowercase(), alb.to_ascii_lowercase());
+            let alb_slot = self.album_counts.entry(alb_key).or_insert_with(|| AlbumCountSlot {
+                artist: album_artist.to_string(),
+                album: alb.to_string(),
+                plays: 0,
+                sample_track_id: entry.track_id,
+            });
+            alb_slot.plays += 1;
+            if alb_slot.sample_track_id.is_none() {
+                alb_slot.sample_track_id = entry.track_id;
             }
         }
 
@@ -368,7 +416,7 @@ pub fn compute_listening_insights(
     };
 
     let mut album_map: HashMap<(String, String), (u64, usize, TrackId)> = HashMap::new();
-    let mut artist_map: HashMap<String, (u64, usize)> = HashMap::new();
+    let mut artist_map: HashMap<String, (String, u64, usize)> = HashMap::new();
     let mut artist_track_counts: HashMap<String, usize> = HashMap::new();
     let mut album_track_counts: HashMap<(String, String), usize> = HashMap::new();
     let mut genre_fallback: HashMap<String, (String, u64)> = HashMap::new();
@@ -392,29 +440,33 @@ pub fn compute_listening_insights(
             out.rated_tracks += 1;
         }
 
+        for track_artist in resolve_track_artist_names(t) {
+            let a_lower = track_artist.to_ascii_lowercase();
+            *artist_track_counts.entry(a_lower.clone()).or_insert(0) += 1;
+            if range == InsightRange::AllTime {
+                let a_entry = artist_map
+                    .entry(a_lower)
+                    .or_insert_with(|| (track_artist, 0, 0));
+                a_entry.1 += plays;
+                a_entry.2 += 1;
+            }
+        }
+
         artist_buf.clear();
         rb_titlefmt::resolve_field_into("album artist", t, &mut artist_buf);
-        let artist_key = if artist_buf.trim().is_empty() {
+        let album_artist_key = if artist_buf.trim().is_empty() {
             "Unknown Artist".to_string()
         } else {
             artist_buf.clone()
         };
-        *artist_track_counts
-            .entry(artist_key.to_ascii_lowercase())
-            .or_insert(0) += 1;
-        if range == InsightRange::AllTime {
-            let a_entry = artist_map.entry(artist_key.clone()).or_insert((0, 0));
-            a_entry.0 += plays;
-            a_entry.1 += 1;
-        }
 
         if let Some(alb) = t.tags.get_first("ALBUM").map(str::trim).filter(|s| !s.is_empty()) {
             *album_track_counts
-                .entry((artist_key.to_ascii_lowercase(), alb.to_ascii_lowercase()))
+                .entry((album_artist_key.to_ascii_lowercase(), alb.to_ascii_lowercase()))
                 .or_insert(0) += 1;
             if range == InsightRange::AllTime {
                 let entry = album_map
-                    .entry((artist_key, alb.to_string()))
+                    .entry((album_artist_key, alb.to_string()))
                     .or_insert((0, 0, t.id));
                 entry.0 += plays;
                 entry.1 += 1;
@@ -457,9 +509,8 @@ pub fn compute_listening_insights(
         out.top_albums = albums;
 
         let mut artists: Vec<(String, u64, usize)> = artist_map
-            .into_iter()
-            .filter(|(_, (plays, _))| *plays > 0)
-            .map(|(name, (plays, cnt))| (name, plays, cnt))
+            .into_values()
+            .filter(|(_, plays, _)| *plays > 0)
             .collect();
         artists.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         artists.truncate(10);
@@ -670,6 +721,92 @@ mod tests {
         );
         assert_eq!(summary.top_genres.len(), 2);
         assert_eq!(summary.recent.len(), 1);
+    }
+
+    #[test]
+    fn multi_artist_plays_credit_all_track_artists_without_album_artist_shadowing() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        db.record_play_event(&rb_library::PlayHistoryRecord {
+            event_uid: Some("m1".into()),
+            artist: "Ay Yola; Alsou".into(),
+            album_artist: Some("Ay Yola".into()),
+            title: "Ay, Bylbylym".into(),
+            album: Some("Ural Batyr".into()),
+            duration_ms: 200_000,
+            listened_ms: 200_000,
+            track_duration_ms: 200_000,
+            outcome: rb_library::PLAY_OUTCOME_COMPLETED.into(),
+            played_at_unix: 1_700_001_000,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.record_play_event(&rb_library::PlayHistoryRecord {
+            event_uid: Some("m2".into()),
+            artist: "Tyler, The Creator; Kali Uchis".into(),
+            album_artist: Some("Various Artists".into()),
+            title: "See You Again".into(),
+            album: Some("Compilation".into()),
+            duration_ms: 180_000,
+            listened_ms: 180_000,
+            track_duration_ms: 180_000,
+            outcome: rb_library::PLAY_OUTCOME_COMPLETED.into(),
+            played_at_unix: 1_700_002_000,
+            source: "local".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let summary = summarize_play_history(&db, None, 10).unwrap();
+        let artist_plays: HashMap<&str, u64> = summary
+            .top_artists
+            .iter()
+            .map(|(n, p, _)| (n.as_str(), *p))
+            .collect();
+        assert_eq!(artist_plays.get("Ay Yola"), Some(&1));
+        assert_eq!(artist_plays.get("Alsou"), Some(&1));
+        assert_eq!(artist_plays.get("Tyler, The Creator"), Some(&1));
+        assert_eq!(artist_plays.get("Kali Uchis"), Some(&1));
+        assert_eq!(artist_plays.get("Various Artists"), None);
+        assert_eq!(summary.top_albums.len(), 2);
+
+        let mut tags = rb_core::TagMap::new();
+        tags.add_multi("ARTIST", "Ay Yola; Alsou");
+        tags.set_single("ALBUM ARTIST", "Ay Yola");
+        tags.set_single("ALBUM", "Ural Batyr");
+        let t = Track {
+            id: TrackId(1),
+            path: std::path::PathBuf::from("1.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            tags,
+            audio: rb_core::AudioProperties {
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+            replay_gain: rb_core::ReplayGainInfo::default(),
+            file_size: 1000,
+            modified_unix_secs: 0,
+            added_unix_secs: 100,
+            last_played_unix_secs: None,
+            play_count: 4,
+            rating: None,
+            in_library: true,
+        };
+        let all = compute_listening_insights(&[t.clone()], None, None, InsightRange::AllTime);
+        let all_map: HashMap<&str, (u64, usize)> = all
+            .top_artists
+            .iter()
+            .map(|(n, p, c)| (n.as_str(), (*p, *c)))
+            .collect();
+        assert_eq!(all_map.get("Ay Yola"), Some(&(4, 1)));
+        assert_eq!(all_map.get("Alsou"), Some(&(4, 1)));
+        assert_eq!(all.top_albums[0].artist, "Ay Yola");
+
+        let win = compute_listening_insights(&[t], Some(&summary), None, InsightRange::Last7Days);
+        let alsou = win.top_artists.iter().find(|(n, _, _)| n == "Alsou").unwrap();
+        assert_eq!((alsou.1, alsou.2), (1, 1));
     }
 }
 

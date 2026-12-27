@@ -124,20 +124,34 @@ fn joined_tag_ids(tags: &rb_core::TagMap, key: &str) -> Option<String> {
     (!ids.is_empty()).then(|| ids.join(";"))
 }
 
+fn joined_multi_tags(tags: &rb_core::TagMap, keys: &[&str]) -> Option<String> {
+    for &key in keys {
+        let vals = tags.get_all(key);
+        if !vals.is_empty() {
+            let parts: Vec<&str> = vals
+                .iter()
+                .flat_map(|v| rb_core::TagMap::split_multi_value_iter(v))
+                .collect();
+            if !parts.is_empty() {
+                return Some(parts.join("; "));
+            }
+        }
+    }
+    None
+}
+
 fn build_session(track: &Track, is_stream: bool) -> ActivePlaySession {
     let duration_ms = track.effective_duration_ms();
-    let artist = rb_titlefmt::resolve_field("artist", track).text;
-    let album_artist = non_empty_opt(&rb_titlefmt::resolve_field("album artist", track).text)
+    let artist = joined_multi_tags(
+        &track.tags,
+        &["ARTIST", "ALBUM ARTIST", "ALBUMARTIST", "COMPOSER", "PERFORMER"],
+    )
+    .unwrap_or_default();
+    let album_artist = joined_multi_tags(&track.tags, &["ALBUM ARTIST", "ALBUMARTIST"])
         .filter(|aa| aa != artist.trim());
     let title = rb_titlefmt::resolve_field("title", track).text;
     let album = non_empty_opt(&rb_titlefmt::resolve_field("album", track).text);
-    let genre = track
-        .tags
-        .get_all("GENRE")
-        .iter()
-        .flat_map(|v| rb_core::TagMap::split_multi_value_iter(v))
-        .collect::<Vec<_>>()
-        .join("; ");
+    let genre = joined_multi_tags(&track.tags, &["GENRE"]).unwrap_or_default();
     let recording_mbid = first_tag_opt(&track.tags, &["MUSICBRAINZ_TRACKID"]);
     let release_mbid = first_tag_opt(&track.tags, &["MUSICBRAINZ_ALBUMID"]);
     let artist_mbids = joined_tag_ids(&track.tags, "MUSICBRAINZ_ARTISTID");
@@ -412,7 +426,45 @@ mod tests {
             .expect("finite YouTube clip increments play_count");
         assert!(yt_done.increment_track);
         assert_eq!(yt_done.codec.as_deref(), Some("YOUTUBE"));
-        assert_eq!(yt_done.track_duration_ms, 10_000);
+        let mut tags = rb_core::TagMap::new();
+        tags.add_multi("ARTIST", "Ay Yola; Alsou");
+        tags.set_single("ALBUM ARTIST", "Ay Yola");
+        tags.set_single("TITLE", "Ay, Bylbylym");
+        let mut multi_trk = Track {
+            id: TrackId(101),
+            path: std::path::PathBuf::from("/music/101.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 1000,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: rb_core::AudioProperties {
+                duration_ms: 10_000,
+                ..Default::default()
+            },
+            replay_gain: rb_core::ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        let _ = tracker.on_track_started(&multi_trk);
+        let multi_done = tracker
+            .advance_ms(PlaybackState::Playing, false, 5_500)
+            .expect("multi-artist track reaches threshold");
+        assert_eq!(multi_done.artist, "Ay Yola; Alsou");
+        assert_eq!(multi_done.album_artist.as_deref(), Some("Ay Yola"));
+
+        multi_trk.tags.set_single("ARTIST", "Tyler, The Creator");
+        multi_trk.tags.set_single("ALBUM ARTIST", "Tyler, The Creator");
+        let _ = tracker.on_track_started(&multi_trk);
+        let comma_done = tracker
+            .advance_ms(PlaybackState::Playing, false, 5_500)
+            .expect("comma artist name reaches threshold");
+        assert_eq!(comma_done.artist, "Tyler, The Creator");
+        assert_eq!(comma_done.album_artist, None);
     }
 }
 

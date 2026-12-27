@@ -3,8 +3,11 @@ use crate::color_utils::mix_color;
 use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
-use crate::theme::{PlayerDockPosition, ThemeTokens};
-use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button, volume_slider};
+use crate::theme::{PlayerDockPosition, PlayerDockStyle, ThemeTokens};
+use crate::widgets::{
+    draw_peak_meter, draw_timed_cinema_seekbar, draw_timed_waveform_seekbar, mute_button,
+    volume_slider,
+};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{PlaybackOrder, PlaybackState};
@@ -26,73 +29,23 @@ pub(crate) fn draw_player_dock(
 
     let stroke_col = mix_color(tokens.border_subtle, tokens.accent, bass_glow * 0.85);
 
+    let compact = app.appearance.theme.dock_style == PlayerDockStyle::Compact;
+    let margin = if compact {
+        egui::Margin::symmetric(10, 3)
+    } else {
+        egui::Margin::symmetric(12, 8)
+    };
     let frame = egui::Frame::new()
         .fill(tokens.header_fill(app.appearance.backdrop_rendered))
-        .inner_margin(egui::Margin::symmetric(12, 8))
+        .inner_margin(margin)
         .stroke(Stroke::new(1.0, stroke_col));
 
     let resp = panel.frame(frame).show(ui, |ui| {
-        let total_w = ui.available_width().max(240.0);
-        let gap = 16.0_f32;
-        let min_center = 180.0_f32;
-        let mut left_w = (total_w * 0.24).clamp(170.0, 320.0);
-        let mut right_w = (total_w * 0.22).clamp(215.0, 300.0);
-        let side_budget = (total_w - 2.0 * gap - min_center).max(160.0);
-        if left_w + right_w > side_budget {
-            let scale = side_budget / (left_w + right_w);
-            left_w *= scale;
-            right_w *= scale;
+        if compact {
+            draw_compact_dock(app, ui, tokens);
+        } else {
+            draw_standard_dock(app, ui, tokens);
         }
-        let dock_h = (ui.text_style_height(&egui::TextStyle::Body) * 3.0).clamp(56.0, 78.0);
-        let (dock_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, dock_h), Sense::hover());
-
-        // Pin left info to the left margin and right controls flush to the right margin
-        // so short track titles never drag the center or right controls away from the edges.
-        let left_rect = Rect::from_min_size(dock_rect.min, Vec2::new(left_w, dock_h));
-        let right_rect = Rect::from_min_size(
-            Pos2::new(dock_rect.right() - right_w, dock_rect.top()),
-            Vec2::new(right_w, dock_h),
-        );
-
-        let avail_center_left = left_rect.right() + gap;
-        let avail_center_right = right_rect.left() - gap;
-        let avail_center_w = (avail_center_right - avail_center_left).max(120.0);
-        let center_w = avail_center_w.min(760.0);
-        let ideal_center_left = dock_rect.center().x - center_w * 0.5;
-        let clamped_center_left = ideal_center_left
-            .max(avail_center_left)
-            .min((avail_center_right - center_w).max(avail_center_left));
-        let center_rect = Rect::from_min_size(
-            Pos2::new(clamped_center_left, dock_rect.top()),
-            Vec2::new(center_w, dock_h),
-        );
-
-        // 1. LEFT ZONE: Mini Cover Art + Now Playing Track + Signal Path Badge
-        let mut left_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(left_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        left_ui.set_clip_rect(left_rect);
-        draw_dock_track_info(app, &mut left_ui, tokens, dock_h);
-
-        // 2. CENTER ZONE: Transport Controls + Waveform Seekbar
-        let mut center_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(center_rect)
-                .layout(egui::Layout::top_down(egui::Align::Center)),
-        );
-        center_ui.set_clip_rect(center_rect);
-        draw_dock_transport_and_seek(app, &mut center_ui, tokens, center_w, dock_h);
-
-        // 3. RIGHT ZONE: Queue + EQ + Volume + Peak Meter
-        let mut right_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(right_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        right_ui.set_clip_rect(right_rect);
-        draw_dock_right_controls(app, &mut right_ui, tokens, right_w);
     });
 
     if bass_glow > 0.005 {
@@ -113,6 +66,127 @@ pub(crate) fn draw_player_dock(
             Stroke::new(1.2, tokens.accent.gamma_multiply(0.24 + 0.62 * bass_glow)),
         );
     }
+}
+
+fn draw_compact_dock(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+    let total_w = ui.available_width().max(240.0);
+    let dock_h = 24.0_f32;
+    let gap = 12.0_f32;
+    let (dock_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, dock_h), Sense::hover());
+
+    let left_w = 149.0_f32.min((total_w * 0.35).max(110.0));
+    let show_vol_pct = total_w >= 460.0;
+    let vol_w = ((total_w - left_w - 220.0) * 0.25).clamp(44.0, 84.0);
+    let right_w = 22.0 + 22.0 + vol_w + if show_vol_pct { 34.0 + 12.0 } else { 8.0 };
+
+    let left_rect = Rect::from_min_size(dock_rect.min, Vec2::new(left_w, dock_h));
+    let right_rect = Rect::from_min_size(
+        Pos2::new(dock_rect.right() - right_w, dock_rect.top()),
+        Vec2::new(right_w, dock_h),
+    );
+    let center_left = left_rect.right() + gap;
+    let center_right = (right_rect.left() - gap).max(center_left + 80.0);
+    let center_w = (center_right - center_left).max(80.0);
+    let center_rect = Rect::from_min_size(
+        Pos2::new(center_left, dock_rect.top()),
+        Vec2::new(center_w, dock_h),
+    );
+
+    let mut left_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    left_ui.set_clip_rect(left_rect);
+    left_ui.spacing_mut().item_spacing.x = 3.0;
+    draw_transport_buttons(app, &mut left_ui, tokens, true);
+
+    let mut center_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(center_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    center_ui.set_clip_rect(center_rect);
+    let dur_ms = app.active_duration_ms().max(1);
+    let pos_ms = app.seeking_ms.unwrap_or_else(|| app.active_position_ms().min(dur_ms));
+    if let Some((new_ms, committed)) =
+        draw_timed_cinema_seekbar(&mut center_ui, center_w, pos_ms, dur_ms, tokens)
+    {
+        app.handle_seekbar_interaction(new_ms, committed);
+    }
+
+    let mut right_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(right_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    right_ui.set_clip_rect(right_rect);
+    right_ui.spacing_mut().item_spacing.x = 4.0;
+    draw_volume_and_eq(app, &mut right_ui, tokens, vol_w, show_vol_pct, true);
+}
+
+fn draw_standard_dock(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+    let total_w = ui.available_width().max(240.0);
+    let gap = 16.0_f32;
+    let min_center = 180.0_f32;
+    let mut left_w = (total_w * 0.24).clamp(170.0, 320.0);
+    let mut right_w = (total_w * 0.22).clamp(215.0, 300.0);
+    let side_budget = (total_w - 2.0 * gap - min_center).max(160.0);
+    if left_w + right_w > side_budget {
+        let scale = side_budget / (left_w + right_w);
+        left_w *= scale;
+        right_w *= scale;
+    }
+    let dock_h = (ui.text_style_height(&egui::TextStyle::Body) * 3.0).clamp(56.0, 78.0);
+    let (dock_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, dock_h), Sense::hover());
+
+    // Pin left info to the left margin and right controls flush to the right margin
+    // so short track titles never drag the center or right controls away from the edges.
+    let left_rect = Rect::from_min_size(dock_rect.min, Vec2::new(left_w, dock_h));
+    let right_rect = Rect::from_min_size(
+        Pos2::new(dock_rect.right() - right_w, dock_rect.top()),
+        Vec2::new(right_w, dock_h),
+    );
+
+    let avail_center_left = left_rect.right() + gap;
+    let avail_center_right = right_rect.left() - gap;
+    let avail_center_w = (avail_center_right - avail_center_left).max(120.0);
+    let center_w = avail_center_w.min(760.0);
+    let ideal_center_left = dock_rect.center().x - center_w * 0.5;
+    let clamped_center_left = ideal_center_left
+        .max(avail_center_left)
+        .min((avail_center_right - center_w).max(avail_center_left));
+    let center_rect = Rect::from_min_size(
+        Pos2::new(clamped_center_left, dock_rect.top()),
+        Vec2::new(center_w, dock_h),
+    );
+
+    // 1. LEFT ZONE: Mini Cover Art + Now Playing Track + Signal Path Badge
+    let mut left_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    left_ui.set_clip_rect(left_rect);
+    draw_dock_track_info(app, &mut left_ui, tokens, dock_h);
+
+    // 2. CENTER ZONE: Transport Controls + Waveform Seekbar
+    let mut center_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(center_rect)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+    );
+    center_ui.set_clip_rect(center_rect);
+    draw_dock_transport_and_seek(app, &mut center_ui, tokens, center_w, dock_h);
+
+    // 3. RIGHT ZONE: Queue + EQ + Volume + Peak Meter
+    let mut right_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(right_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    right_ui.set_clip_rect(right_rect);
+    draw_dock_right_controls(app, &mut right_ui, tokens, right_w);
 }
 
 #[derive(Clone)]
@@ -290,6 +364,145 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
     });
 }
 
+fn draw_transport_buttons(
+    app: &mut KassetteApp,
+    ui: &mut egui::Ui,
+    tokens: &ThemeTokens,
+    compact: bool,
+) {
+    let st = app.active_playback_state();
+    let is_shuffle = matches!(
+        app.playback.order,
+        PlaybackOrder::Random
+            | PlaybackOrder::ShuffleTracks
+            | PlaybackOrder::ShuffleAlbums
+            | PlaybackOrder::ShuffleFolders
+    );
+    let side_sz = if compact {
+        Vec2::splat(22.0)
+    } else {
+        Vec2::splat(24.0)
+    };
+    let step_sz = if compact {
+        Vec2::splat(22.0)
+    } else {
+        Vec2::splat(26.0)
+    };
+
+    let shuf_resp = icon_button(
+        ui,
+        IconKind::Shuffle,
+        side_sz,
+        &tf("player.shuffle_tip", &[("order", playback_order_label(app.playback.order))]),
+        is_shuffle,
+        tokens.accent,
+    );
+    if shuf_resp.clicked() {
+        app.playback.order = if is_shuffle {
+            PlaybackOrder::Default
+        } else {
+            PlaybackOrder::ShuffleTracks
+        };
+        app.rebuild_shuffle_deck();
+        app.queue_next_track();
+    }
+    shuf_resp.context_menu(|ui| {
+        for ord in PlaybackOrder::ALL {
+            if ui
+                .radio_value(&mut app.playback.order, ord, playback_order_label(ord))
+                .clicked()
+            {
+                app.rebuild_shuffle_deck();
+                app.queue_next_track();
+                ui.close();
+            }
+        }
+    });
+
+    if icon_button(
+        ui,
+        IconKind::Prev,
+        step_sz,
+        t("player.previous_track"),
+        false,
+        tokens.accent,
+    )
+    .clicked()
+    {
+        app.play_prev();
+    }
+
+    let is_playing = st == PlaybackState::Playing;
+    let play_tip = if is_playing {
+        t("player.pause_tip")
+    } else {
+        t("player.play_tip")
+    };
+    let play_clicked = if compact {
+        let icon = if is_playing {
+            IconKind::Pause
+        } else {
+            IconKind::Play
+        };
+        icon_button(ui, icon, Vec2::new(24.0, 22.0), play_tip, is_playing, tokens.accent).clicked()
+    } else {
+        primary_play_button(ui, is_playing, tokens.accent, play_tip).clicked()
+    };
+    if play_clicked {
+        app.toggle_play_pause();
+    }
+
+    if icon_button(
+        ui,
+        IconKind::Next,
+        step_sz,
+        t("player.next_track"),
+        false,
+        tokens.accent,
+    )
+    .clicked()
+    {
+        app.play_next();
+    }
+
+    if icon_button(
+        ui,
+        IconKind::Stop,
+        side_sz,
+        t("player.stop_playback"),
+        false,
+        tokens.accent,
+    )
+    .clicked()
+    {
+        app.stop_playback();
+    }
+
+    let (rep_icon, rep_active) = match app.playback.order {
+        PlaybackOrder::RepeatTrack => (IconKind::RepeatOne, true),
+        PlaybackOrder::RepeatPlaylist => (IconKind::Repeat, true),
+        _ => (IconKind::Repeat, false),
+    };
+    if icon_button(
+        ui,
+        rep_icon,
+        side_sz,
+        &tf("player.repeat_tip", &[("order", playback_order_label(app.playback.order))]),
+        rep_active,
+        tokens.accent,
+    )
+    .clicked()
+    {
+        app.playback.order = match app.playback.order {
+            PlaybackOrder::RepeatPlaylist => PlaybackOrder::RepeatTrack,
+            PlaybackOrder::RepeatTrack => PlaybackOrder::Default,
+            _ => PlaybackOrder::RepeatPlaylist,
+        };
+        app.rebuild_shuffle_deck();
+        app.queue_next_track();
+    }
+}
+
 fn draw_dock_transport_and_seek(
     app: &mut KassetteApp,
     ui: &mut egui::Ui,
@@ -304,15 +517,6 @@ fn draw_dock_transport_and_seek(
         ui.add_space(top_pad);
     }
 
-    let st = app.active_playback_state();
-    let is_shuffle = matches!(
-        app.playback.order,
-        PlaybackOrder::Random
-            | PlaybackOrder::ShuffleTracks
-            | PlaybackOrder::ShuffleAlbums
-            | PlaybackOrder::ShuffleFolders
-    );
-
     // Top row: Transport buttons horizontally and vertically centered within the 30px row
     let spacing_x = ui.spacing().item_spacing.x;
     let btns_w = 24.0 + 26.0 + 34.0 + 26.0 + 24.0 + 24.0 + spacing_x * 5.0;
@@ -320,109 +524,7 @@ fn draw_dock_transport_and_seek(
         Vec2::new(btns_w.min(center_w), 30.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            let shuf_resp = icon_button(
-                ui,
-                IconKind::Shuffle,
-                Vec2::new(24.0, 24.0),
-                &tf("player.shuffle_tip", &[("order", playback_order_label(app.playback.order))]),
-                is_shuffle,
-                tokens.accent,
-            );
-            if shuf_resp.clicked() {
-                app.playback.order = if is_shuffle {
-                    PlaybackOrder::Default
-                } else {
-                    PlaybackOrder::ShuffleTracks
-                };
-                app.rebuild_shuffle_deck();
-                app.queue_next_track();
-            }
-            shuf_resp.context_menu(|ui| {
-                for ord in PlaybackOrder::ALL {
-                    if ui
-                        .radio_value(&mut app.playback.order, ord, playback_order_label(ord))
-                        .clicked()
-                    {
-                        app.rebuild_shuffle_deck();
-                        app.queue_next_track();
-                        ui.close();
-                    }
-                }
-            });
-
-            if icon_button(
-                ui,
-                IconKind::Prev,
-                Vec2::new(26.0, 26.0),
-                t("player.previous_track"),
-                false,
-                tokens.accent,
-            )
-            .clicked()
-            {
-                app.play_prev();
-            }
-
-            let play_tip = if st == PlaybackState::Playing {
-                t("player.pause_tip")
-            } else {
-                t("player.play_tip")
-            };
-            if primary_play_button(ui, st == PlaybackState::Playing, tokens.accent, play_tip)
-                .clicked()
-            {
-                app.toggle_play_pause();
-            }
-
-            if icon_button(
-                ui,
-                IconKind::Next,
-                Vec2::new(26.0, 26.0),
-                t("player.next_track"),
-                false,
-                tokens.accent,
-            )
-            .clicked()
-            {
-                app.play_next();
-            }
-
-            if icon_button(
-                ui,
-                IconKind::Stop,
-                Vec2::new(24.0, 24.0),
-                t("player.stop_playback"),
-                false,
-                tokens.accent,
-            )
-            .clicked()
-            {
-                app.stop_playback();
-            }
-
-            let (rep_icon, rep_active) = match app.playback.order {
-                PlaybackOrder::RepeatTrack => (IconKind::RepeatOne, true),
-                PlaybackOrder::RepeatPlaylist => (IconKind::Repeat, true),
-                _ => (IconKind::Repeat, false),
-            };
-            if icon_button(
-                ui,
-                rep_icon,
-                Vec2::new(24.0, 24.0),
-                &tf("player.repeat_tip", &[("order", playback_order_label(app.playback.order))]),
-                rep_active,
-                tokens.accent,
-            )
-            .clicked()
-            {
-                app.playback.order = match app.playback.order {
-                    PlaybackOrder::RepeatPlaylist => PlaybackOrder::RepeatTrack,
-                    PlaybackOrder::RepeatTrack => PlaybackOrder::Default,
-                    _ => PlaybackOrder::RepeatPlaylist,
-                };
-                app.rebuild_shuffle_deck();
-                app.queue_next_track();
-            }
+            draw_transport_buttons(app, ui, tokens, false);
         },
     );
 
@@ -442,6 +544,61 @@ fn draw_dock_transport_and_seek(
     }
 }
 
+fn draw_volume_and_eq(
+    app: &mut KassetteApp,
+    ui: &mut egui::Ui,
+    tokens: &ThemeTokens,
+    vol_w: f32,
+    show_vol_pct: bool,
+    compact: bool,
+) {
+    if show_vol_pct {
+        let vol_pct = if app.playback.muted {
+            t("player.mute_label").to_string()
+        } else {
+            format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
+        };
+        ui.add_sized(
+            [34.0, 18.0],
+            egui::Label::new(
+                RichText::new(vol_pct)
+                    .monospace()
+                    .size(11.0)
+                    .color(tokens.text_muted),
+            ),
+        );
+    }
+
+    let mut ui_vol = app.playback.volume;
+    let vol_resp = volume_slider(ui, &mut ui_vol, vol_w, 18.0);
+    if vol_resp.changed() {
+        app.apply_volume_change(ui_vol);
+    }
+
+    if mute_button(ui, app.playback.muted, app.playback.volume, tokens).clicked() {
+        app.toggle_mute();
+    }
+
+    let eq_sz = if compact {
+        Vec2::splat(22.0)
+    } else {
+        Vec2::splat(24.0)
+    };
+    if icon_button(
+        ui,
+        IconKind::Equalizer,
+        eq_sz,
+        t("player.eq_dsp_tip"),
+        app.audio_cfg.any_dsp_active(),
+        tokens.accent,
+    )
+    .clicked()
+    {
+        app.modals.prefs.tab = PrefTab::Equalizer;
+        app.modals.prefs.open = true;
+    }
+}
+
 fn draw_dock_right_controls(
     app: &mut KassetteApp,
     ui: &mut egui::Ui,
@@ -453,46 +610,8 @@ fn draw_dock_right_controls(
     let (pl, pr) = app.audio.metrics.peaks();
     draw_peak_meter(ui, pl, pr, tokens, meter_w);
 
-    let vol_pct = if app.playback.muted {
-        t("player.mute_label").to_string()
-    } else {
-        format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
-    };
-    let vol_lbl_w = 34.0_f32;
-    ui.add_sized(
-        [vol_lbl_w, 18.0],
-        egui::Label::new(
-            RichText::new(vol_pct)
-                .monospace()
-                .size(11.0)
-                .color(tokens.text_muted),
-        ),
-    );
-
-    let fixed_controls_w = meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0;
+    let fixed_controls_w = meter_w + 34.0 + 22.0 + 24.0 + 24.0 + 25.0;
     let vol_w = (right_w - fixed_controls_w).clamp(36.0, 108.0);
-    let mut ui_vol = app.playback.volume;
-    let vol_resp = volume_slider(ui, &mut ui_vol, vol_w, 18.0);
-    if vol_resp.changed() {
-        app.apply_volume_change(ui_vol);
-    }
-
-    if mute_button(ui, app.playback.muted, app.playback.volume, tokens).clicked() {
-        app.toggle_mute();
-    }
-
-    if icon_button(
-        ui,
-        IconKind::Equalizer,
-        Vec2::new(24.0, 24.0),
-        t("player.eq_dsp_tip"),
-        app.audio_cfg.any_dsp_active(),
-        tokens.accent,
-    )
-    .clicked()
-    {
-        app.modals.prefs.tab = PrefTab::Equalizer;
-        app.modals.prefs.open = true;
-    }
+    draw_volume_and_eq(app, ui, tokens, vol_w, true, false);
 }
 

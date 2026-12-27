@@ -1,7 +1,7 @@
 use super::section::pref_section;
 use super::{PreferencesState, UiPrefActions};
 use crate::i18n::{Locale, t};
-use crate::theme::{PlayerDockPosition, ThemeConfig, ThemePreset, ThemeTokens};
+use crate::theme::{PlayerDockPosition, PlayerDockStyle, ThemeConfig, ThemePreset, ThemeTokens};
 use eframe::egui;
 
 #[allow(clippy::too_many_arguments)]
@@ -65,6 +65,30 @@ pub(super) fn show_appearance_tab(
                     &mut theme.dock_position,
                     PlayerDockPosition::Top,
                     t("prefs.appearance.dock_top"),
+                )
+                .clicked()
+            {
+                actions.theme_changed = true;
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.label(t("prefs.appearance.dock_style"));
+            if ui
+                .radio_value(
+                    &mut theme.dock_style,
+                    PlayerDockStyle::Standard,
+                    t("prefs.appearance.dock_standard"),
+                )
+                .clicked()
+            {
+                actions.theme_changed = true;
+            }
+            if ui
+                .radio_value(
+                    &mut theme.dock_style,
+                    PlayerDockStyle::Compact,
+                    t("prefs.appearance.dock_compact"),
                 )
                 .clicked()
             {

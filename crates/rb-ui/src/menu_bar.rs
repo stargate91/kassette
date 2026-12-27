@@ -35,6 +35,38 @@ fn shortcut_menu_button_enabled(
     ui.add_enabled(enabled, btn)
 }
 
+fn style_titlebar_menu(ui: &mut egui::Ui, tokens: &ThemeTokens) {
+    let hover_fill = tokens.text_primary.gamma_multiply(0.08);
+    let active_fill = tokens.text_primary.gamma_multiply(0.14);
+    let radius = egui::CornerRadius::same(4);
+
+    ui.spacing_mut().item_spacing.x = 2.0;
+    ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+
+    let visuals = ui.visuals_mut();
+    visuals.button_frame = true;
+
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.inactive.corner_radius = radius;
+
+    visuals.widgets.hovered.weak_bg_fill = hover_fill;
+    visuals.widgets.hovered.bg_fill = hover_fill;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.hovered.corner_radius = radius;
+
+    visuals.widgets.active.weak_bg_fill = active_fill;
+    visuals.widgets.active.bg_fill = active_fill;
+    visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.active.corner_radius = radius;
+
+    visuals.widgets.open.weak_bg_fill = active_fill;
+    visuals.widgets.open.bg_fill = active_fill;
+    visuals.widgets.open.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.open.corner_radius = radius;
+}
+
 pub(crate) fn draw_custom_titlebar(
     app: &mut KassetteApp,
     ui: &mut egui::Ui,
@@ -62,7 +94,7 @@ pub(crate) fn draw_custom_titlebar(
                 // right-aligned window controls + drag strip off-screen.
                 let mut pending = PendingAction::default();
                 ui.horizontal(|ui| {
-                    ui.visuals_mut().button_frame = false;
+                    style_titlebar_menu(ui, tokens);
                     ui.menu_button(t("menu.file"), |ui| {
                         draw_file_menu(ui, app, ctx);
                     });

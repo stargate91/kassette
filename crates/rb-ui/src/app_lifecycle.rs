@@ -272,7 +272,6 @@ impl KassetteApp {
             last_live_seek: now,
             last_live_seek_ms: 0,
             artwork_cache,
-            artwork_follow_selection: false,
             artwork_fullscreen: crate::modals::artwork_fullscreen::ArtworkFullscreenState::new(
                 p.theater_layout_mode,
             ),

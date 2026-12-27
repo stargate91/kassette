@@ -161,7 +161,7 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
             PaneKind::PlaylistView => {
                 playlist::show_playlist_view(self.app, self.action, self.tokens, ui)
             }
-            PaneKind::Artwork => artwork::show_artwork(self.app, self.action, self.tokens, ui),
+            PaneKind::Artwork => artwork::show_artwork(self.app, self.tokens, ui),
             PaneKind::Visualizer => show_visualizer_pane(self.app, self.action, self.tokens, ui),
             PaneKind::Console => console::show_console(self.app, self.action, self.tokens, ui),
             PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),

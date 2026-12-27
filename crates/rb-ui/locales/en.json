@@ -253,9 +253,6 @@
   "artwork": {
     "follow_selection": "Follow: Selection",
     "follow_playing": "Follow: Playing",
-    "follow_tip": "Toggle whether artwork follows selected track or playing track",
-    "fullscreen": "Fullscreen",
-    "fullscreen_tip": "Expand cover art (or double-click image)",
     "double_click_tip": "Double-click for fullscreen",
     "no_cover_art": "No Cover Art"
   },
@@ -651,6 +648,9 @@
       "player_dock": "Player Dock:",
       "dock_bottom": "Bottom",
       "dock_top": "Top",
+      "dock_style": "Dock Style:",
+      "dock_standard": "Standard",
+      "dock_compact": "Compact",
       "row_height": "Playlist Row Height (px)",
       "ui_scale": "UI Scale",
       "release_to_apply": "(release to apply)",

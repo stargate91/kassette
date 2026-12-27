@@ -65,7 +65,7 @@ mod gherkin_e2e_tests;
 pub use column_spec::ColumnSpec;
 pub use i18n::Locale;
 pub use panes::PaneKind;
-pub use theme::{PlayerDockPosition, ThemeConfig, ThemePreset};
+pub use theme::{PlayerDockPosition, PlayerDockStyle, ThemeConfig, ThemePreset};
 pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
 
 use actions::PendingAction;
@@ -188,7 +188,6 @@ pub struct KassetteApp {
     pub(crate) last_live_seek_ms: u64,
 
     pub(crate) artwork_cache: RefCell<ArtworkCache>,
-    pub(crate) artwork_follow_selection: bool,
     pub(crate) artwork_fullscreen: ArtworkFullscreenState,
     pub(crate) lyrics: LyricsState,
     pub(crate) visualizers: VisualizerState,

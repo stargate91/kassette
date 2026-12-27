@@ -63,6 +63,13 @@ pub enum PlayerDockPosition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PlayerDockStyle {
+    #[default]
+    Standard,
+    Compact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WorkspaceBackdropMode {
     #[default]
     None,
@@ -114,6 +121,7 @@ pub struct ThemeConfig {
     pub accent_rgb: [u8; 3],
     pub adaptive_accent: bool,
     pub dock_position: PlayerDockPosition,
+    pub dock_style: PlayerDockStyle,
     pub background_mode: WorkspaceBackdropMode,
     pub background_image_path: Option<PathBuf>,
     pub artist_art_folder: Option<PathBuf>,
@@ -138,6 +146,7 @@ impl Default for ThemeConfig {
             accent_rgb: ThemePreset::KassetteMidnight.default_accent(),
             adaptive_accent: true,
             dock_position: PlayerDockPosition::Bottom,
+            dock_style: PlayerDockStyle::Standard,
             background_mode: WorkspaceBackdropMode::None,
             background_image_path: None,
             artist_art_folder: None,
@@ -163,6 +172,7 @@ impl ThemeConfig {
         self.adaptive_accent = def.adaptive_accent;
         self.audio_reactive_glow = def.audio_reactive_glow;
         self.dock_position = def.dock_position;
+        self.dock_style = def.dock_style;
         self.row_height = def.row_height;
         self.font_scale = def.font_scale;
     }

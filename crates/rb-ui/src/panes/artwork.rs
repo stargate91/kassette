@@ -1,8 +1,6 @@
 use crate::KassetteApp;
 use crate::i18n::t;
-use crate::panes::{PendingAction, pane_header_bar};
 use crate::theme::ThemeTokens;
-use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{RichText, Sense, Stroke, Vec2};
 use rb_core::TrackId;
@@ -19,45 +17,15 @@ pub(crate) fn fit_size_preserving_aspect(bounds: Vec2, native: Vec2) -> Vec2 {
 }
 
 pub(crate) fn resolve_artwork_target_tid(app: &KassetteApp) -> Option<TrackId> {
-    let selected_tid = app
-        .playlist
-        .primary_row
-        .and_then(|r| app.playlist.visible_track_ids.get(r).copied())
-        .or(app.browser.selected_track_id);
-    if app.artwork_follow_selection {
-        selected_tid.or(app.playback.playing_track_id)
-    } else {
-        app.playback.playing_track_id.or(selected_tid)
-    }
+    app.playback.playing_track_id.or_else(|| {
+        app.playlist
+            .primary_row
+            .and_then(|r| app.playlist.visible_track_ids.get(r).copied())
+            .or(app.browser.selected_track_id)
+    })
 }
 
-pub(crate) fn show_artwork(
-    app: &mut KassetteApp,
-    action: &mut PendingAction,
-    tokens: ThemeTokens,
-    ui: &mut egui::Ui,
-) {
-    pane_header_bar(ui, action, tokens, None, |ui, _action| {
-        let lbl = if app.artwork_follow_selection {
-            t("artwork.follow_selection")
-        } else {
-            t("artwork.follow_playing")
-        };
-        if pane_pill_button(ui, lbl, app.artwork_follow_selection, tokens)
-            .on_hover_text(t("artwork.follow_tip"))
-            .clicked()
-        {
-            app.artwork_follow_selection = !app.artwork_follow_selection;
-        }
-        if pane_pill_button(ui, t("artwork.fullscreen"), app.artwork_fullscreen.open, tokens)
-            .on_hover_text(t("artwork.fullscreen_tip"))
-            .clicked()
-        {
-            app.artwork_fullscreen.open = true;
-        }
-    });
-
-    ui.add_space(2.0);
+pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let art_top_y = ui.cursor().top();
     let target_tid = resolve_artwork_target_tid(app);
     let avail = ui.available_size();

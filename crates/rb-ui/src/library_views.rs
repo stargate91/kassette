@@ -2,9 +2,7 @@ use crate::album_cards::{
     AlbumCard, AlbumSortMode, ArtistCard, ArtistSortMode, GridEntityMode, build_album_cards,
     build_artist_cards, build_track_artist_cards,
 };
-use crate::jobs::{
-    BgJobMsg, spawn_rebuild_album_cards, spawn_rebuild_album_tree, spawn_rebuild_insights,
-};
+use crate::jobs::{BgJobMsg, spawn_rebuild_album_cards, spawn_rebuild_album_tree};
 use crate::library_catalog::LibraryCatalog;
 use crate::library_tree::{
     LibraryTreeCache, LibraryTreeNode, LibraryViewMode, build_library_tree,
@@ -12,12 +10,7 @@ use crate::library_tree::{
 use crate::panes::library::{AlbumGridCache, ArtistGridCache};
 use crossbeam_channel::Sender;
 use rb_core::TrackId;
-use rb_library::LibraryDb;
-use rb_services::insights::{
-    InsightRange, ListeningInsights, compute_listening_insights_from_db,
-};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -136,15 +129,13 @@ impl<T> AsyncViewSlot<T> {
     }
 }
 
-/// Owns the asynchronous derived library views (tree, cover/artist cards, listening insights, and facet dirty flag).
+/// Owns the asynchronous derived library views (tree, cover/artist cards, and facet dirty flag).
 #[derive(Default)]
 pub(crate) struct LibraryViewCaches {
     pub(crate) album_tree: AsyncViewSlot<Vec<LibraryTreeNode>>,
     pub(crate) album_cards: AsyncViewSlot<Vec<AlbumCard>>,
     pub(crate) artist_cards: Arc<Vec<ArtistCard>>,
     pub(crate) track_artist_cards: Arc<Vec<ArtistCard>>,
-    pub(crate) insights: AsyncViewSlot<ListeningInsights>,
-    pub(crate) insights_range: InsightRange,
     pub(crate) facets_dirty: bool,
 }
 
@@ -159,19 +150,10 @@ impl LibraryViewCaches {
     pub(crate) fn invalidate_album_views(&mut self) {
         self.album_tree.invalidate();
         self.album_cards.invalidate();
-        self.insights.invalidate();
     }
 
     pub(crate) fn invalidate_play_stats(&mut self) {
         self.album_cards.invalidate();
-        self.insights.invalidate();
-    }
-
-    pub(crate) fn set_insights_range(&mut self, range: InsightRange) {
-        if self.insights_range != range {
-            self.insights_range = range;
-            self.insights.invalidate();
-        }
     }
 
     pub(crate) fn on_album_tree_ready(&mut self, gen_id: u64, nodes: Arc<Vec<LibraryTreeNode>>) {
@@ -187,16 +169,6 @@ impl LibraryViewCaches {
         if self.album_cards.on_ready(gen_id, Arc::clone(&cards)) {
             self.artist_cards = Arc::new(build_artist_cards(&cards));
             self.track_artist_cards = track_artists;
-        }
-    }
-
-    pub(crate) fn on_insights_ready(&mut self, gen_id: u64, insights: Arc<ListeningInsights>) {
-        self.insights.on_ready(gen_id, insights);
-    }
-
-    pub(crate) fn on_insights_failed(&mut self, gen_id: u64) {
-        if self.insights.gen_id == gen_id {
-            self.insights.building = false;
         }
     }
 
@@ -242,33 +214,6 @@ impl LibraryViewCaches {
             let gen_id = self.album_cards.begin_async();
             let lib_tracks = catalog.library_snapshot();
             spawn_rebuild_album_cards(gen_id, lib_tracks, bg_tx.clone());
-        }
-    }
-
-    pub(crate) fn ensure_insights(
-        &mut self,
-        catalog: &mut LibraryCatalog,
-        db: &LibraryDb,
-        db_path: &Path,
-        bg_tx: &Sender<BgJobMsg>,
-    ) {
-        if !self.insights.should_rebuild() {
-            return;
-        }
-        let range = self.insights_range;
-        if catalog.tracks.len() <= 1000 {
-            let insights = compute_listening_insights_from_db(&catalog.tracks, db, range);
-            self.insights.finish_sync(insights);
-        } else {
-            let gen_id = self.insights.begin_async();
-            let lib_tracks = catalog.library_snapshot();
-            spawn_rebuild_insights(
-                gen_id,
-                lib_tracks,
-                db_path.to_path_buf(),
-                range,
-                bg_tx.clone(),
-            );
         }
     }
 }

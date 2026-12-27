@@ -1,7 +1,6 @@
 use rb_audio::dsp::ParametricFilterKind;
-use rb_audio::{ConverterFormat, DitherMode, DownmixMode, DspKind};
+use rb_audio::{DitherMode, DownmixMode, DspKind};
 use rb_core::PlaybackOrder;
-use rb_services::insights::InsightRange;
 use rb_services::ytdlp::{YtdlpAudioFormat, YtdlpVideoQuality};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -179,16 +178,6 @@ pub(crate) fn playback_order_label(order: PlaybackOrder) -> &'static str {
     }
 }
 
-pub(crate) fn converter_format_label(fmt: ConverterFormat) -> &'static str {
-    match fmt {
-        ConverterFormat::Flac => t("enums.converter_flac"),
-        ConverterFormat::Mp3Lame => t("enums.converter_mp3"),
-        ConverterFormat::Opus => t("enums.converter_opus"),
-        ConverterFormat::AacM4a => t("enums.converter_aac"),
-        ConverterFormat::Wav => t("enums.converter_wav"),
-    }
-}
-
 pub(crate) fn dither_mode_label(mode: DitherMode) -> &'static str {
     match mode {
         DitherMode::Off => t("enums.dither_off"),
@@ -221,15 +210,6 @@ pub(crate) fn peq_filter_kind_label(kind: ParametricFilterKind) -> &'static str 
         ParametricFilterKind::Peaking => t("enums.peq_pk"),
         ParametricFilterKind::LowShelf => t("enums.peq_ls"),
         ParametricFilterKind::HighShelf => t("enums.peq_hs"),
-    }
-}
-
-pub(crate) fn insight_range_label(range: InsightRange) -> &'static str {
-    match range {
-        InsightRange::AllTime => t("enums.insight_all_time"),
-        InsightRange::Last7Days => t("enums.insight_7_days"),
-        InsightRange::Last30Days => t("enums.insight_30_days"),
-        InsightRange::ThisYear => t("enums.insight_this_year"),
     }
 }
 

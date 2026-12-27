@@ -1,11 +1,10 @@
 use crate::KassetteApp;
 use crate::actions::ToolActions;
 use crate::i18n::{t, tf};
-use crate::modals::PrefTab;
 use eframe::egui;
 use rb_core::{Track, TrackId};
 
-pub(crate) fn materialize_selection_tracks(app: &KassetteApp, sel_ids: &[TrackId]) -> Vec<Track> {
+fn materialize_selection_tracks(app: &KassetteApp, sel_ids: &[TrackId]) -> Vec<Track> {
     sel_ids
         .iter()
         .filter_map(|id| app.get_track(*id).cloned())
@@ -25,7 +24,7 @@ fn format_tracks_batch_label(tracks: &[Track]) -> String {
     }
 }
 
-pub(crate) fn draw_selection_rg_verify_bpm(
+pub(crate) fn draw_selection_rg_and_verify(
     ui: &mut egui::Ui,
     app: &KassetteApp,
     tools: &mut ToolActions,
@@ -60,7 +59,6 @@ pub(crate) fn draw_selection_rg_verify_bpm(
         tools.verify_tracks = Some((label, tracks, true));
         ui.close();
     }
-    draw_bpm_scan_submenu(ui, tools, || materialize_selection_tracks(app, sel_ids));
 }
 
 pub(crate) fn draw_selection_spectrogram_and_compare(
@@ -99,87 +97,20 @@ pub(crate) fn draw_selection_spectrogram_and_compare(
     }
 }
 
-pub(crate) fn draw_selection_batch_tools(
+pub(crate) fn draw_open_containing_folder_button(
     ui: &mut egui::Ui,
     app: &KassetteApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
 ) {
-    if ui.button(t("ctx_menu.convert")).clicked() {
-        tools.open_converter = Some(materialize_selection_tracks(app, sel_ids));
+    if let Some(first_local) = sel_ids
+        .iter()
+        .filter_map(|id| app.get_track(*id))
+        .find(|t| !t.is_stream())
+        && ui.button(t("ctx_menu.open_containing_folder")).clicked()
+    {
+        tools.open_containing_folder = Some(first_local.path.clone());
         ui.close();
-    }
-}
-
-pub(crate) fn draw_bpm_scan_submenu(
-    ui: &mut egui::Ui,
-    tools: &mut ToolActions,
-    build_tracks: impl FnOnce() -> Vec<Track>,
-) {
-    let mut selected_range = None;
-    ui.menu_button(t("ctx_menu.detect_bpm"), |ui| {
-        for (range, key) in [
-            (rb_audio::BpmRange::Auto, "ctx_menu.bpm_auto"),
-            (rb_audio::BpmRange::DnbJungle, "ctx_menu.bpm_dnb"),
-            (rb_audio::BpmRange::TechnoHouse, "ctx_menu.bpm_techno"),
-        ] {
-            if ui.button(t(key)).clicked() {
-                selected_range = Some(range);
-                ui.close();
-            }
-        }
-    });
-    if let Some(range) = selected_range {
-        tools.scan_bpm_tracks = Some((build_tracks(), range));
-    }
-}
-
-pub(crate) fn draw_text_and_run_submenus(
-    ui: &mut egui::Ui,
-    app: &KassetteApp,
-    tools: &mut ToolActions,
-    build_tracks: impl FnOnce() -> Vec<Track>,
-) {
-    let mut picked_preset = None;
-    let mut open_custom_text = false;
-    ui.menu_button(t("ctx_menu.text_tools"), |ui| {
-        for preset in &app.text_tool_presets {
-            if ui.button(&preset.name).clicked() {
-                picked_preset = Some(preset.clone());
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button(t("ctx_menu.text_tools_edit")).clicked() {
-            open_custom_text = true;
-            ui.close();
-        }
-    });
-
-    let mut picked_run = None;
-    let mut open_run_prefs = false;
-    ui.menu_button(t("ctx_menu.run_services"), |ui| {
-        for entry in &app.run_services {
-            if ui.button(&entry.name).clicked() {
-                picked_run = Some(entry.clone());
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button(t("ctx_menu.configure_run")).clicked() {
-            open_run_prefs = true;
-            ui.close();
-        }
-    });
-
-    if let Some(preset) = picked_preset {
-        tools.copy_text_preset = Some((preset, build_tracks()));
-    } else if open_custom_text {
-        tools.open_text_tools = Some(build_tracks());
-    } else if let Some(entry) = picked_run {
-        tools.run_service = Some((entry, build_tracks()));
-    } else if open_run_prefs {
-        tools.open_prefs_tab = Some(PrefTab::ExternalTools);
     }
 }
 

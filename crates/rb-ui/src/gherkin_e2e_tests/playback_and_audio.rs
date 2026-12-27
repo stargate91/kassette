@@ -1,16 +1,13 @@
 use super::*;
 use crate::abx::AbxTrial;
 use crate::actions::ToolActions;
-use crate::jobs::{AudioToolsJobMsg, BgJobMsg, spawn_converter};
-use crate::modals::converter::ConverterDialog;
+use crate::jobs::{AudioToolsJobMsg, BgJobMsg};
 use rb_audio::dsp::{CrossfeedConfig, ParametricBand, ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig};
 use rb_audio::{
-    AudioCommand, AudioEngine, ConverterFormat, DitherMode, OutputMode, TrackCrossfadeConfig,
+    AudioCommand, AudioEngine, DitherMode, OutputMode, TrackCrossfadeConfig,
     parse_autoeq_txt,
 };
 use rb_core::{PlaybackOrder, ReplayGainMode};
-use rb_library::cue::parse_cue_file;
-use rb_library::metadata::read_track_metadata;
 use rb_services::ytdlp::{YtdlpAudioFormat, YtdlpMediaMode, YtdlpResolvedStreams};
 
 /// Feature: Audio Output & Hardware Switching
@@ -574,104 +571,5 @@ fn gherkin_35_abx_switching_tracks_position_and_computes_p_value() {
     assert_eq!(app.modals.abx.correct_count(), 10);
     assert!(app.modals.abx.p_value() < 0.002);
     assert!(app.services.scrobble_tracker.active_summary().is_none());
-}
-
-/// Feature: Batch Audio Converter
-/// Rule: Batch transcoding must honor CUE track boundaries and handle missing external encoders
-/// Scenario: Converting selected CUE sub-tracks produces individual trimmed audio files
-#[test]
-fn gherkin_36_converter_cue_subtracks_produce_trimmed_files() {
-    let tmp = TempDir::new("g36");
-    let image = tmp.path().join("Image.wav");
-    write_wav_file(&image, 44_100, 3000, 440.0);
-
-    let cue_path = tmp.path().join("Image.cue");
-    std::fs::write(
-        &cue_path,
-        "PERFORMER \"Artist\"\nTITLE \"Split Album\"\nFILE \"Image.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"Part One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Part Two\"\n    INDEX 01 00:01:00\n  TRACK 03 AUDIO\n    TITLE \"Part Three\"\n    INDEX 01 00:02:00\n",
-    )
-    .unwrap();
-
-    let cue_tracks = parse_cue_file(&cue_path).unwrap();
-    assert_eq!(cue_tracks.len(), 3);
-
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
-    let out_dir = tmp.path().join("converted_out");
-
-    // Drive real ConverterDialog -> spawn_converter for sub-tracks 1 and 2 (1.0s each).
-    app.modals.converter = ConverterDialog {
-        open: true,
-        output_dir: out_dir.to_string_lossy().into_owned(),
-        format: ConverterFormat::Wav,
-        tracks: vec![cue_tracks[0].clone(), cue_tracks[1].clone()],
-    };
-    app.active_bg_jobs += 1;
-    spawn_converter(
-        out_dir.clone(),
-        ConverterFormat::Wav,
-        app.modals.converter.tracks.clone(),
-        app.bg_tx.clone(),
-    );
-
-    let done = wait_until(&mut app, &ctx, Duration::from_secs(10), |a| {
-        a.active_bg_jobs == 0
-    });
-    assert!(done, "converter job did not finish");
-
-    let out_files: Vec<_> = std::fs::read_dir(&out_dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .collect();
-    assert_eq!(out_files.len(), 2, "expected 2 trimmed WAV files: {out_files:?}");
-    for f in out_files {
-        let meta = read_track_metadata(&f).unwrap();
-        assert!(
-            meta.audio.duration_ms >= 850 && meta.audio.duration_ms <= 1150,
-            "expected ~1000ms trimmed CUE track, got {}ms for {}",
-            meta.audio.duration_ms,
-            f.display()
-        );
-    }
-}
-
-/// Feature: Batch Audio Converter
-/// Rule: Batch transcoding must honor CUE track boundaries and handle missing external encoders
-/// Scenario: Converting to Opus or AAC when encoder invocation fails exits cleanly with diagnostics
-#[test]
-fn gherkin_37_converter_opus_missing_ffmpeg_fails_fast_and_clears_busy() {
-    let tmp = TempDir::new("g37");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
-
-    // Point a non-existent/unreadable source and missing encoder scenario through real spawn_converter.
-    let missing_src = tmp.path().join("does_not_exist.wav");
-    let bad_track = make_track(
-        missing_src,
-        "Artist",
-        "Artist",
-        "Album",
-        "Broken",
-        "Test",
-        1000,
-        44_100,
-    );
-
-    app.active_bg_jobs += 1;
-    app.converter_progress = Some((0, 1));
-    spawn_converter(
-        tmp.path().join("out"),
-        ConverterFormat::Opus,
-        vec![bad_track],
-        app.bg_tx.clone(),
-    );
-
-    let done = wait_until(&mut app, &ctx, Duration::from_secs(5), |a| {
-        a.active_bg_jobs == 0 && a.converter_progress.is_none()
-    });
-    assert!(done, "failed converter job left busy/progress stuck");
-    assert!(
-        app.console_log.iter().any(|l| l.contains("1 error(s)")),
-        "expected converter failure logged to console: {:?}",
-        app.console_log
-    );
 }
 

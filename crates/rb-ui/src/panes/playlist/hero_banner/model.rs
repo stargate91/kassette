@@ -101,7 +101,7 @@ pub(super) fn build_hero_banner_cache(
     let dur_s = format_duration_ms(total_ms);
     meta_parts.push(format!(
         "{} · {}",
-        crate::i18n::tf("palette.tracks_count", &[("count", &count_s)]),
+        crate::i18n::tf("common.tracks_count", &[("count", &count_s)]),
         dur_s,
     ));
     Some(HeroBannerCache {

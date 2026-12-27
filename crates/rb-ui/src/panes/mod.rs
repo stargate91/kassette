@@ -1,6 +1,5 @@
 pub mod artwork;
 pub mod console;
-pub mod insights;
 pub mod layout;
 pub mod library;
 pub mod lyrics;
@@ -15,7 +14,6 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::WidgetText;
 use egui_tiles::{Behavior, Tile, TileId, Tiles, UiResponse};
-use insights::show_insights_pane;
 pub(crate) use layout::{
     LayoutPresetKind, default_layout_tree, has_active_visualizer_pane, pane_count_in_tree,
 };
@@ -38,11 +36,11 @@ pub enum PaneKind {
     Console,
     Lyrics,
     RadioBrowser,
-    Insights,
 }
 
 impl PaneKind {
-    pub(crate) const ALL: [Self; 8] = [
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 7] = [
         Self::Library,
         Self::PlaylistView,
         Self::Artwork,
@@ -50,7 +48,6 @@ impl PaneKind {
         Self::Console,
         Self::Lyrics,
         Self::RadioBrowser,
-        Self::Insights,
     ];
 
     pub(crate) const PRIMARY: [Self; 3] = [
@@ -59,11 +56,10 @@ impl PaneKind {
         Self::Artwork,
     ];
 
-    pub(crate) const AUXILIARY: [Self; 5] = [
+    pub(crate) const AUXILIARY: [Self; 4] = [
         Self::Visualizer,
         Self::Lyrics,
         Self::RadioBrowser,
-        Self::Insights,
         Self::Console,
     ];
 
@@ -76,7 +72,6 @@ impl PaneKind {
             Self::Console => crate::i18n::t("panes.console"),
             Self::Lyrics => crate::i18n::t("panes.lyrics"),
             Self::RadioBrowser => crate::i18n::t("panes.radio"),
-            Self::Insights => crate::i18n::t("panes.insights"),
         }
     }
 
@@ -88,7 +83,6 @@ impl PaneKind {
                 | Self::Console
                 | Self::Lyrics
                 | Self::RadioBrowser
-                | Self::Insights
         )
     }
 
@@ -97,11 +91,11 @@ impl PaneKind {
         matches!(self, Self::Visualizer | Self::Console)
     }
 
-    /// Utility tool panes (Lyrics, Radio, Insights) dock on the right edge and tab together.
+    /// Utility tool panes (Lyrics, Radio) dock on the right edge and tab together.
     pub(super) fn is_side_tool(&self) -> bool {
         matches!(
             self,
-            Self::Lyrics | Self::RadioBrowser | Self::Insights
+            Self::Lyrics | Self::RadioBrowser
         )
     }
 }
@@ -174,7 +168,6 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
             PaneKind::RadioBrowser => {
                 show_radio_browser_pane(self.app, self.action, self.tokens, ui)
             }
-            PaneKind::Insights => show_insights_pane(self.app, self.action, self.tokens, ui),
         });
         UiResponse::None
     }

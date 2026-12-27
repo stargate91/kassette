@@ -6,7 +6,7 @@ mod media;
 mod tagging;
 mod ytdlp;
 
-use super::messages::{BgJobMsg, PresenceJobMsg, UiCacheJobMsg};
+use super::messages::{BgJobMsg, UiCacheJobMsg};
 use crate::KassetteApp;
 use crate::actions::apply_file_dialog_paths;
 use eframe::egui;
@@ -22,7 +22,6 @@ impl KassetteApp {
                 BgJobMsg::AudioTools(m) => audio_tools::handle(self, m),
                 BgJobMsg::UiCache(m) => handle_ui_cache(self, m),
                 BgJobMsg::Lastfm(m) => lastfm::handle(self, ctx, m),
-                BgJobMsg::Presence(m) => handle_presence(self, m),
                 BgJobMsg::Media(m) => media::handle(self, ctx, m),
                 BgJobMsg::Ytdlp(m) => ytdlp::handle(self, ctx, m),
                 BgJobMsg::FileDialogPaths { target, paths } => {
@@ -35,47 +34,12 @@ impl KassetteApp {
                 }
                 BgJobMsg::TrackedJobError(e) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
-                    self.converter_progress = None;
                     error!("Background job error: {e}");
                     self.log(format!("Background job error: {e}"));
                 }
                 BgJobMsg::Error(e) => {
                     error!("Background task error: {e}");
                     self.log(format!("Background task error: {e}"));
-                }
-            }
-        }
-    }
-}
-
-fn handle_presence(app: &mut KassetteApp, msg: PresenceJobMsg) {
-    match msg {
-        PresenceJobMsg::LbStatus {
-            pending_count,
-            last_scrobbled,
-            last_error,
-            auth_invalid,
-        } => {
-            app.services.lb_status.pending_count = pending_count;
-            app.services.lb_status.auth_invalid = auth_invalid;
-            if let Some(item) = last_scrobbled {
-                app.services.lb_status.last_scrobbled = Some(item);
-            }
-            app.services.lb_status.last_error = last_error;
-        }
-        PresenceJobMsg::LbTokenCheck(res) => {
-            app.services.lb_status.validating = false;
-            match res {
-                Ok(user) => {
-                    app.services.lb_status.auth_invalid = false;
-                    app.services.lb_status.last_error = None;
-                    app.services.lb_status.validated_user = Some(user.clone());
-                    app.log(format!("ListenBrainz token verified for '{user}'."));
-                }
-                Err(err) => {
-                    app.services.lb_status.validated_user = None;
-                    app.services.lb_status.last_error = Some(err.clone());
-                    app.log(format!("ListenBrainz token check failed: {err}"));
                 }
             }
         }
@@ -93,14 +57,6 @@ fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
             track_artists,
         } => {
             app.views.on_album_cards_ready(gen_id, cards, track_artists);
-        }
-        UiCacheJobMsg::Insights { gen_id, insights } => {
-            app.views.on_insights_ready(gen_id, insights);
-        }
-        UiCacheJobMsg::InsightsFailed { gen_id, error } => {
-            app.views.on_insights_failed(gen_id);
-            error!("{error}");
-            app.log(error);
         }
         UiCacheJobMsg::Facets {
             gen_id,

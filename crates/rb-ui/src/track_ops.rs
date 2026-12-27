@@ -51,8 +51,6 @@ impl KassetteApp {
             self.catalog.increment_play_count_in_memory(tid, now_unix);
             self.views.invalidate_play_stats();
             self.playlist.mark_all_autoplaylists_stale();
-        } else {
-            self.views.insights.invalidate();
         }
     }
 
@@ -101,7 +99,6 @@ impl KassetteApp {
             return;
         }
         self.catalog.apply_rating_in_memory(&valid_ids, clamped);
-        self.views.insights.invalidate();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
     }

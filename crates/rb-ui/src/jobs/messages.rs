@@ -8,7 +8,6 @@ use rb_core::{Track, TrackId};
 use rb_library::ScanStats;
 use rb_library::artist_art::{ArtistArtBundle, ArtistArtIndex};
 use rb_library::cover_art::PictureSlot;
-use rb_services::insights::ListeningInsights;
 use rb_services::lyrics::LyricLine;
 use rb_services::radio::RadioStation;
 use std::collections::HashSet;
@@ -158,13 +157,7 @@ pub(crate) enum TaggingJobMsg {
         gen_id: u64,
         refreshed: Vec<(TrackId, rb_core::TagMap)>,
     },
-    BpmScanDone {
-        tracks: Vec<Track>,
-        errors: Vec<String>,
-    },
 }
-
-pub(crate) use crate::jobs::presence::PresenceJobMsg;
 
 pub(crate) enum AudioToolsJobMsg {
     WaveformDone {
@@ -173,15 +166,6 @@ pub(crate) enum AudioToolsJobMsg {
     },
     WaveformFailed {
         track_id: TrackId,
-    },
-    ConverterProgress {
-        done: usize,
-        total: usize,
-    },
-    ConverterDone {
-        converted: usize,
-        errors: usize,
-        error_samples: Vec<String>,
     },
     DrAnalysisDone {
         title: String,
@@ -206,14 +190,6 @@ pub(crate) enum UiCacheJobMsg {
         gen_id: u64,
         cards: Arc<Vec<AlbumCard>>,
         track_artists: Arc<Vec<ArtistCard>>,
-    },
-    Insights {
-        gen_id: u64,
-        insights: Arc<ListeningInsights>,
-    },
-    InsightsFailed {
-        gen_id: u64,
-        error: String,
     },
     Facets {
         gen_id: u64,
@@ -284,7 +260,6 @@ pub(crate) enum BgJobMsg {
     AudioTools(AudioToolsJobMsg),
     UiCache(UiCacheJobMsg),
     Lastfm(LastfmJobMsg),
-    Presence(PresenceJobMsg),
     Media(MediaJobMsg),
     Ytdlp(YtdlpJobMsg),
     FileDialogPaths {
@@ -335,11 +310,6 @@ impl From<MediaJobMsg> for BgJobMsg {
 impl From<YtdlpJobMsg> for BgJobMsg {
     fn from(v: YtdlpJobMsg) -> Self {
         Self::Ytdlp(v)
-    }
-}
-impl From<PresenceJobMsg> for BgJobMsg {
-    fn from(v: PresenceJobMsg) -> Self {
-        Self::Presence(v)
     }
 }
 

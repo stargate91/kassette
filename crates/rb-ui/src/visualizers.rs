@@ -341,9 +341,8 @@ impl VisualizerState {
         metrics: &SharedPlaybackMetrics,
         is_playing: bool,
         needs_spectrum: bool,
-        mini_mode: bool,
     ) {
-        if needs_spectrum && !mini_mode {
+        if needs_spectrum {
             let sr = metrics.output_sample_rate();
             let raw_spec = if is_playing {
                 metrics.drain_spectrum_samples(&mut self.spectrum_cursor, &mut self.spectrum_scratch);

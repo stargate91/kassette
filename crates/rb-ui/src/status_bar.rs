@@ -298,27 +298,16 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                         )
                         .on_hover_text(summary);
                     });
-                } else if app.active_bg_jobs > 0 || app.scanning || app.converter_progress.is_some() {
+                } else if app.active_bg_jobs > 0 || app.scanning {
                     ui.separator();
-                    if let Some((done, total)) = app.converter_progress {
-                        let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-                        ui.add_sized(
-                            [96.0, 14.0],
-                            egui::ProgressBar::new(frac)
-                                .text(RichText::new(format!("{done}/{total}")).small())
-                                .fill(accent),
-                        );
-                        ui.label(RichText::new(t("status_bar.converting")).small());
-                    } else {
-                        ui.label(
-                            RichText::new(tf(
-                                "status_bar.working",
-                                &[("count", &app.active_bg_jobs.max(1).to_string())],
-                            ))
-                            .small(),
-                        );
-                        ui.spinner();
-                    }
+                    ui.label(
+                        RichText::new(tf(
+                            "status_bar.working",
+                            &[("count", &app.active_bg_jobs.max(1).to_string())],
+                        ))
+                        .small(),
+                    );
+                    ui.spinner();
                 }
                 if app.playback.stop_after_current {
                     ui.separator();

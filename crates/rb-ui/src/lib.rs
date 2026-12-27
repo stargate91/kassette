@@ -12,7 +12,6 @@ mod cassette_icon;
 mod cell_cache;
 mod color_utils;
 mod column_spec;
-mod command_palette;
 mod db_runtime;
 mod events;
 mod facets_state;
@@ -29,7 +28,6 @@ mod library_views;
 mod library_watcher;
 mod media_keys;
 mod menu_bar;
-mod mini_deck;
 mod modals;
 mod mpv;
 mod os_drop;
@@ -43,7 +41,6 @@ mod player_bar;
 mod playlist_ops;
 mod playlist_state;
 mod playlist_view;
-mod run_services;
 mod scheduler;
 mod services_runtime;
 mod settings;
@@ -52,7 +49,6 @@ mod slideshow;
 mod spectrogram_palette;
 mod status_bar;
 mod tag_draft;
-mod text_tools;
 mod theme;
 mod track_ops;
 mod tray;
@@ -77,7 +73,6 @@ use appearance::AppearanceRuntime;
 use artwork_cache::ArtworkCache;
 use artist_art::ArtistArtState;
 use audio_config::AudioChainConfig;
-use command_palette::show_command_palette;
 use crossbeam_channel::{Receiver, Sender};
 use db_runtime::DbRuntime;
 use eframe::egui;
@@ -86,7 +81,6 @@ use facets_state::FacetState;
 use jobs::BgJobMsg;
 use media_keys::OsMediaControls;
 use menu_bar::draw_custom_titlebar;
-use mini_deck::{MiniDeckState, draw_mini_deck};
 use modals::{
     ModalState, artwork_fullscreen::ArtworkFullscreenState, handle_modals_and_dialogs,
     properties::PropertiesSummaryCache,
@@ -174,8 +168,6 @@ pub struct KassetteApp {
     pub(crate) os_drop_consumed: bool,
     pub(crate) facets: FacetState,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
-    pub(crate) text_tool_presets: Vec<text_tools::TextToolPreset>,
-    pub(crate) run_services: Vec<run_services::RunServiceEntry>,
     pub(crate) layout_editing_mode: bool,
     pub(crate) always_on_top: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
@@ -202,7 +194,7 @@ pub struct KassetteApp {
     pub(crate) visualizers: VisualizerState,
     pub(crate) mpv: mpv::MpvPlayer,
     pub(crate) gl_get_proc_address: Option<mpv::gl_renderer::GlGetProcAddress>,
-    pub(crate) mini_deck: MiniDeckState,
+    pub(crate) startup_window_clamped: bool,
     pub(crate) tag_draft: Option<TagEditDraft>,
 
     pub(crate) modals: ModalState,
@@ -215,7 +207,6 @@ pub struct KassetteApp {
     pub(crate) scanning: bool,
     pub(crate) active_bg_jobs: usize,
     pub(crate) job_progress: std::sync::Arc<jobs::TaskProgressTracker>,
-    pub(crate) converter_progress: Option<(usize, usize)>,
 
     pub(crate) art_worker_joins: Vec<JoinHandle<()>>,
     pub(crate) services: ExternalServices,
@@ -274,11 +265,6 @@ impl KassetteApp {
 
     pub(crate) fn ensure_album_cards(&mut self) {
         self.views.ensure_album_cards(&mut self.catalog, &self.bg_tx);
-    }
-
-    pub(crate) fn ensure_insights(&mut self) {
-        self.views
-            .ensure_insights(&mut self.catalog, &self.db.conn, &self.db.path, &self.bg_tx);
     }
 
     pub(crate) fn invalidate_all_library_views(&mut self) {
@@ -408,18 +394,6 @@ impl eframe::App for KassetteApp {
         let (has_viz, reactive_active, bass_backdrop, border_col) =
             self.sync_spectrum_and_reactive_glow(is_playing, effective_accent);
         handle_window_resize_edges(&ctx, border_col);
-
-        if self.mini_deck.active {
-            self.appearance.backdrop_rendered = false;
-            draw_mini_deck(self, &ctx, ui, &tokens);
-            show_command_palette(self, &ctx, &tokens);
-            if !self.window_hidden && is_playing {
-                ctx.request_repaint();
-            } else if !self.window_hidden && (self.scanning || self.active_bg_jobs > 0) {
-                ctx.request_repaint_after(Duration::from_millis(80));
-            }
-            return;
-        }
 
         let backdrop_rendered = self.appearance.backdrop.paint(&ctx, &tokens, bass_backdrop);
         self.appearance.backdrop_rendered = backdrop_rendered;

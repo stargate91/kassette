@@ -10,7 +10,6 @@ use crate::library_catalog::LibraryCatalog;
 use crate::library_views::{LibraryBrowserState, LibraryViewCaches};
 use crate::library_watcher::LibraryWatcherState;
 use crate::media_keys::OsMediaControls;
-use crate::mini_deck::MiniDeckState;
 use crate::modals::ModalState;
 use crate::panes::lyrics::LyricsState;
 use crate::column_spec::compile_columns;
@@ -140,7 +139,7 @@ impl KassetteApp {
         crate::i18n::set_active_locale(p.locale);
         install_fonts(egui_ctx);
         let appearance = AppearanceRuntime::new(egui_ctx, p.theme);
-        let mut playback = PlaybackController::new(
+        let playback = PlaybackController::new(
             p.replay_gain_mode,
             p.rg_preamp_db,
             p.rg_prevent_clipping,
@@ -150,8 +149,6 @@ impl KassetteApp {
             p.playback_follows_cursor,
             p.cursor_follows_playback,
         );
-        playback.skip_query_enabled = p.skip_query_enabled;
-        playback.set_skip_query(p.skip_query);
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         p.audio_cfg.send_all(&audio);
 
@@ -210,7 +207,6 @@ impl KassetteApp {
             db_writer,
             bg_tx.clone(),
             p.lastfm,
-            p.listenbrainz,
             p.discord_rpc,
         );
         let compiled_cols = compile_columns(&p.columns);
@@ -244,8 +240,6 @@ impl KassetteApp {
             os_drop_consumed: false,
             facets: FacetState::new(p.facet_patterns),
             shortcuts: p.shortcuts,
-            text_tool_presets: p.text_tool_presets,
-            run_services: p.run_services,
             layout_editing_mode: false,
             always_on_top: false,
             playlist_table_id: None,
@@ -278,7 +272,7 @@ impl KassetteApp {
             visualizers: VisualizerState::new(p.visualizer_mode),
             mpv,
             gl_get_proc_address,
-            mini_deck: MiniDeckState::default(),
+            startup_window_clamped: false,
             tag_draft: None,
             modals: ModalState::default(),
             caches: UiCaches::default(),
@@ -289,7 +283,6 @@ impl KassetteApp {
             scanning: false,
             active_bg_jobs: 0,
             job_progress: crate::jobs::TaskProgressTracker::new(egui_ctx.clone()),
-            converter_progress: None,
             art_worker_joins,
             services,
             ytdlp: p.ytdlp,
@@ -324,8 +317,6 @@ impl KassetteApp {
             theme: self.appearance.theme.clone(),
             playback_follows_cursor: self.playback.follows_cursor,
             cursor_follows_playback: self.playback.cursor_follows_playback,
-            skip_query_enabled: self.playback.skip_query_enabled,
-            skip_query: self.playback.skip_query.clone(),
             group_by_album: self.playlist.group_by_album,
             collapsed_album_groups: self.playlist.collapsed_album_groups.clone(),
             library_pane_mode: self.browser.pane_mode,
@@ -339,10 +330,7 @@ impl KassetteApp {
             theater_fit_mode: self.artwork_fullscreen.fit_mode,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),
-            text_tool_presets: self.text_tool_presets.clone(),
-            run_services: self.run_services.clone(),
             lastfm: self.services.lastfm.clone(),
-            listenbrainz: self.services.listenbrainz.clone(),
             discord_rpc: self.services.discord_rpc.clone(),
             ytdlp: self.ytdlp.clone(),
         };

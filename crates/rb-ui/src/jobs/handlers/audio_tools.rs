@@ -10,23 +10,6 @@ pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
         AudioToolsJobMsg::WaveformFailed { track_id } => {
             app.caches.on_waveform_failed(track_id);
         }
-        AudioToolsJobMsg::ConverterProgress { done, total } => {
-            app.converter_progress = Some((done, total));
-        }
-        AudioToolsJobMsg::ConverterDone {
-            converted,
-            errors,
-            error_samples,
-        } => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.converter_progress = None;
-            app.log(format!(
-                "Converter finished: {converted} converted, {errors} error(s)."
-            ));
-            for msg in error_samples {
-                app.log(format!("  [Converter] {msg}"));
-            }
-        }
         AudioToolsJobMsg::DrAnalysisDone { title, summary } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.log(format!(

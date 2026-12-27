@@ -15,7 +15,6 @@ use crate::i18n::{Locale, t};
 use crate::playback::PlaybackController;
 use crate::services_runtime::ExternalServices;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
-use crate::run_services::RunServiceEntry;
 use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
 use eframe::egui;
 use rb_audio::{OutputMode, TrackCrossfadeConfig};
@@ -182,7 +181,6 @@ pub(crate) fn show_preferences_window(
     services: &mut ExternalServices,
     ytdlp_cfg: &mut YtdlpConfig,
     mpv_available: bool,
-    run_services: &mut Vec<RunServiceEntry>,
     tokens: &ThemeTokens,
 ) -> PrefActions {
     let mut actions = PrefActions::default();
@@ -288,7 +286,6 @@ pub(crate) fn show_preferences_window(
                         services,
                         ytdlp_cfg,
                         mpv_available,
-                        run_services,
                         tokens,
                         &mut actions,
                     );
@@ -510,7 +507,6 @@ fn draw_active_page(
     services: &mut ExternalServices,
     ytdlp_cfg: &mut YtdlpConfig,
     mpv_available: bool,
-    run_services: &mut Vec<RunServiceEntry>,
     tokens: &ThemeTokens,
     actions: &mut PrefActions,
 ) {
@@ -570,9 +566,6 @@ fn draw_active_page(
         PrefTab::Presence => {
             presence::show_presence_tab(
                 ui,
-                ctx,
-                &mut services.listenbrainz,
-                &mut services.lb_status,
                 &mut services.discord_rpc,
                 tokens,
                 &mut actions.presence,
@@ -584,7 +577,6 @@ fn draw_active_page(
                 state,
                 ytdlp_cfg,
                 mpv_available,
-                run_services,
                 tokens,
                 &mut actions.ytdlp,
                 &mut actions.tools,
@@ -755,7 +747,6 @@ mod tests {
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
         let mut ytdlp_cfg = YtdlpConfig::default();
-        let mut run_services = crate::run_services::default_run_services();
         let tokens = ThemeTokens::from_config(&theme, None);
 
         let all_tabs = [
@@ -796,7 +787,6 @@ mod tests {
                 &mut services,
                 &mut ytdlp_cfg,
                 true,
-                &mut run_services,
                 &tokens,
             );
             let mut out = ctx.end_pass();
@@ -827,7 +817,6 @@ mod tests {
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
         let mut ytdlp_cfg = YtdlpConfig::default();
-        let mut run_services = crate::run_services::default_run_services();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {
             open: true,
@@ -861,7 +850,6 @@ mod tests {
                 &mut services,
                 &mut ytdlp_cfg,
                 true,
-                &mut run_services,
                 &tokens,
             );
             let mut out = ctx.end_pass();
@@ -908,7 +896,6 @@ mod tests {
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
         let mut ytdlp_cfg = YtdlpConfig::default();
-        let mut run_services = crate::run_services::default_run_services();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {
             open: true,
@@ -951,7 +938,6 @@ mod tests {
             &mut services,
             &mut ytdlp_cfg,
             true,
-            &mut run_services,
             &tokens,
         );
         ctx.end_pass().textures_delta.clear();
@@ -976,7 +962,6 @@ mod tests {
             &mut services,
             &mut ytdlp_cfg,
             true,
-            &mut run_services,
             &tokens,
         );
         ctx.end_pass().textures_delta.clear();

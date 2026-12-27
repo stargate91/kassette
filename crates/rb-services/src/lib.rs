@@ -3,7 +3,6 @@ pub mod discord_rpc;
 pub mod http;
 pub mod insights;
 pub mod lastfm;
-pub mod listenbrainz;
 pub mod lyrics;
 pub mod lyrics_fetch;
 mod md5;

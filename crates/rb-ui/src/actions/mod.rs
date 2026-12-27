@@ -12,11 +12,10 @@ pub(crate) use library::{AlbumContextAction, LibraryActions};
 pub(crate) use playlist::PlaylistActions;
 pub(crate) use prefs::process_preferences_window;
 pub(crate) use selection_menu::{
-    draw_bpm_scan_submenu, draw_selection_batch_tools,
-    draw_selection_rg_verify_bpm, draw_selection_spectrogram_and_compare,
-    draw_text_and_run_submenus, materialize_selection_tracks,
+    draw_open_containing_folder_button, draw_selection_rg_and_verify,
+    draw_selection_spectrogram_and_compare,
 };
-pub(crate) use shortcuts::{execute_shortcut_action, handle_shortcuts};
+pub(crate) use shortcuts::handle_shortcuts;
 pub(crate) use tools::ToolActions;
 
 use crate::KassetteApp;

@@ -19,7 +19,6 @@ pub enum ShortcutAction {
     Undo,
     Redo,
     ToggleMute,
-    CommandPalette,
     EditTags,
     AddFiles,
     OpenUrl,
@@ -27,7 +26,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 19] = [
         Self::PlayPause,
         Self::PlaySelected,
         Self::NextTrack,
@@ -36,7 +35,6 @@ impl ShortcutAction {
         Self::StopAfterCurrent,
         Self::JumpToPlaying,
         Self::FocusSearch,
-        Self::CommandPalette,
         Self::AddFiles,
         Self::OpenUrl,
         Self::NewPlaylist,
@@ -67,7 +65,6 @@ impl ShortcutAction {
             Self::Undo => crate::i18n::t("shortcuts.undo"),
             Self::Redo => crate::i18n::t("shortcuts.redo"),
             Self::ToggleMute => crate::i18n::t("shortcuts.toggle_mute"),
-            Self::CommandPalette => crate::i18n::t("shortcuts.command_palette"),
             Self::EditTags => crate::i18n::t("shortcuts.edit_tags"),
             Self::AddFiles => crate::i18n::t("shortcuts.add_files"),
             Self::OpenUrl => crate::i18n::t("shortcuts.open_url"),
@@ -147,7 +144,6 @@ pub fn default_shortcuts() -> BTreeMap<ShortcutAction, ShortcutCombo> {
         (ShortcutAction::Undo, ShortcutCombo::new(true, false, false, Key::Z)),
         (ShortcutAction::Redo, ShortcutCombo::new(true, false, false, Key::Y)),
         (ShortcutAction::ToggleMute, ShortcutCombo::new(false, false, false, Key::M)),
-        (ShortcutAction::CommandPalette, ShortcutCombo::new(true, false, false, Key::K)),
         (ShortcutAction::EditTags, ShortcutCombo::new(false, true, false, Key::Enter)),
         (ShortcutAction::AddFiles, ShortcutCombo::new(true, false, false, Key::O)),
         (ShortcutAction::OpenUrl, ShortcutCombo::new(true, false, false, Key::U)),

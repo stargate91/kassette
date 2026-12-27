@@ -1,14 +1,12 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan, spawn_cover_embed, spawn_dr_analysis,
+    spawn_album_rg_scan, spawn_bit_compare, spawn_cover_embed, spawn_dr_analysis,
     spawn_lyrics_fetch, spawn_radio_search, spawn_remove_picture_slot, spawn_spectrogram,
     spawn_tag_updates, spawn_track_rg_scan, spawn_verify_tracks,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
 use crate::tag_draft::TagEditDraft;
-use crate::run_services::{RunServiceEntry, execute_run_service};
-use crate::text_tools::{TextToolPreset, format_tracks_with_preset};
 use rb_core::{Track, TrackId};
 use rb_library::cover_art::PictureSlot;
 
@@ -20,16 +18,12 @@ pub(crate) struct ToolActions {
     pub(crate) analyze_dr_tracks: Option<(String, Vec<Track>)>,
     pub(crate) verify_tracks: Option<(String, Vec<Track>, bool)>,
     pub(crate) bit_compare_tracks: Option<(Track, Track)>,
-    pub(crate) scan_bpm_tracks: Option<(Vec<Track>, rb_audio::BpmRange)>,
     pub(crate) open_spectrogram: Option<Track>,
-    pub(crate) copy_text_preset: Option<(TextToolPreset, Vec<Track>)>,
-    pub(crate) open_text_tools: Option<Vec<Track>>,
-    pub(crate) run_service: Option<(RunServiceEntry, Vec<Track>)>,
+    pub(crate) open_containing_folder: Option<std::path::PathBuf>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) reset_play_count: Option<Vec<TrackId>>,
     pub(crate) save_tags: Option<TagEditDraft>,
-    pub(crate) open_converter: Option<Vec<Track>>,
     pub(crate) open_properties: Option<Option<Vec<usize>>>,
     pub(crate) pick_embed_cover: Option<(Vec<Track>, PictureSlot)>,
     pub(crate) export_cover: Option<(std::path::PathBuf, PictureSlot)>,
@@ -51,7 +45,7 @@ impl ToolActions {
         self.apply_with_ctx(app, None);
     }
 
-    pub(crate) fn apply_with_ctx(self, app: &mut KassetteApp, ctx: Option<&eframe::egui::Context>) {
+    pub(crate) fn apply_with_ctx(self, app: &mut KassetteApp, _ctx: Option<&eframe::egui::Context>) {
         if let Some(tab) = self.open_prefs_tab {
             app.modals.prefs.tab = tab;
             app.modals.prefs.open = true;
@@ -97,41 +91,15 @@ impl ToolActions {
             app.log("Running bit-compare on 2 selected tracks...");
             spawn_bit_compare(track_a, track_b, app.bg_tx.clone());
         }
-        if let Some((bpm_tracks, range)) = self.scan_bpm_tracks
-            && !bpm_tracks.is_empty()
-            && let Some(writer) = app.db.clone_writer()
-        {
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Detecting BPM ({range:?}) for {} track(s)...",
-                bpm_tracks.len()
-            ));
-            spawn_bpm_scan(writer, bpm_tracks, range, app.bg_tx.clone());
-        }
         if let Some(track) = self.open_spectrogram {
             app.active_bg_jobs += 1;
             app.log(format!("Computing spectrogram for {}...", track.path.display()));
             spawn_spectrogram(track, app.bg_tx.clone());
         }
-        if let Some((preset, tracks)) = self.copy_text_preset {
-            match format_tracks_with_preset(&preset, &tracks) {
-                Ok(text) => {
-                    if let Some(c) = ctx {
-                        c.copy_text(text);
-                    }
-                    app.log(format!("Copied formatted text using '{}'.", preset.name));
-                }
-                Err(e) => app.log(format!("Text Tools error: {e}")),
-            }
-        }
-        if let Some(tracks) = self.open_text_tools {
-            app.modals.text_tools.open_with(tracks, &app.text_tool_presets);
-        }
-        if let Some((entry, tracks)) = self.run_service {
-            match execute_run_service(&entry, &tracks) {
-                Ok(n) => app.log(format!("Run '{}': launched {n} command(s).", entry.name)),
-                Err(e) => app.log(format!("Run '{}' failed: {e}", entry.name)),
-            }
+        if let Some(path) = self.open_containing_folder
+            && let Err(e) = crate::file_dialogs::reveal_in_folder(&path)
+        {
+            app.log(format!("Open containing folder failed: {e}"));
         }
         if self.discard_tags {
             app.tag_draft = None;
@@ -172,10 +140,6 @@ impl ToolActions {
                     app.bg_tx.clone(),
                 );
             }
-        }
-        if let Some(tracks) = self.open_converter {
-            app.modals.converter.tracks = tracks;
-            app.modals.converter.open = true;
         }
         if let Some(rows_opt) = self.open_properties {
             app.open_properties_modal(rows_opt);

@@ -3,7 +3,6 @@ use crate::actions::PendingAction;
 use crate::file_dialogs::{FileDialogTarget, spawn_pick_files, spawn_pick_folder};
 use crate::i18n::{playback_order_label, t};
 use crate::jobs::{ScrobbleCmd, send_scrobble_cmd};
-use crate::mini_deck::toggle_mini_mode;
 use crate::modals::PrefTab;
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
 use crate::playlist_state::PlaylistSortField;
@@ -91,13 +90,6 @@ pub(crate) fn draw_custom_titlebar(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_window_controls(ui);
-                    if ui
-                        .small_button(t("menu.mini_btn"))
-                        .on_hover_text(t("menu.mini_btn_tip"))
-                        .clicked()
-                    {
-                        toggle_mini_mode(app, ctx);
-                    }
                     if app.scanning {
                         ui.separator();
                         ui.label(t("menu.scanning"));
@@ -229,13 +221,7 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                 }
             }
             ui.separator();
-            crate::actions::draw_selection_batch_tools(
-                ui,
-                app,
-                &mut pending.tools,
-                &sel_ids,
-            );
-            crate::actions::draw_selection_rg_verify_bpm(
+            crate::actions::draw_selection_rg_and_verify(
                 ui,
                 app,
                 &mut pending.tools,
@@ -249,12 +235,12 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                 &sel_ids,
                 false,
             );
-            crate::actions::draw_text_and_run_submenus(ui, app, &mut pending.tools, || {
-                sel_ids
-                    .iter()
-                    .filter_map(|id| app.get_track(*id).cloned())
-                    .collect()
-            });
+            crate::actions::draw_open_containing_folder_button(
+                ui,
+                app,
+                &mut pending.tools,
+                &sel_ids,
+            );
             ui.separator();
             if shortcut_menu_button_enabled(
                 ui,
@@ -382,22 +368,12 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
         }
         ui.close();
     }
-    if ui.button(t("menu.mini_deck_mode")).clicked() {
-        toggle_mini_mode(app, ctx);
-        ui.close();
-    }
     if ui.button(t("menu.hide_to_tray")).clicked() {
         app.window_hidden = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ui.close();
     }
     ui.separator();
-    if shortcut_menu_button(ui, app, ShortcutAction::CommandPalette, "menu.command_palette")
-        .clicked()
-    {
-        app.modals.command_palette.toggle();
-        ui.close();
-    }
     if ui.button(t("menu.abx_comparator")).clicked() {
         let sel = app.selected_tracks();
         if sel.len() >= 2 {
@@ -502,12 +478,6 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
         t("menu.cursor_follows_playback"),
     )
     .on_hover_text(t("menu.cursor_follows_playback_tip"));
-    if ui
-        .checkbox(&mut app.playback.skip_query_enabled, t("menu.skip_matching"))
-        .changed()
-    {
-        app.queue_next_track();
-    }
     if ui.button(t("menu.sleep_timer")).clicked() {
         app.modals.sleep_timer.open = true;
         ui.close();
@@ -539,11 +509,9 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
 
 fn draw_library_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
     ui.set_min_width(200.0);
-    for kind in [PaneKind::Library, PaneKind::Insights] {
-        if ui.button(kind.label()).clicked() {
-            app.focus_or_open_pane(kind);
-            ui.close();
-        }
+    if ui.button(PaneKind::Library.label()).clicked() {
+        app.focus_or_open_pane(PaneKind::Library);
+        ui.close();
     }
     ui.separator();
     if shortcut_menu_button(ui, app, ShortcutAction::FocusSearch, "menu.search").clicked() {

@@ -55,7 +55,6 @@ pub(crate) fn process_preferences_window(
         &mut app.services,
         &mut app.ytdlp,
         mpv_available,
-        &mut app.run_services,
         tokens,
     );
     apply_preferences_actions(app, ctx, pref_actions, prev_sort_col);
@@ -106,7 +105,6 @@ fn apply_ui_pref_actions(
         app.locale = new_locale;
         set_active_locale(new_locale);
         app.tray.refresh_labels();
-        app.modals.command_palette.cached_query = None;
         app.caches.hero_banner = None;
         app.caches.properties = None;
         app.caches.dock_meta = None;

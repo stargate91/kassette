@@ -400,19 +400,15 @@ mod tests {
         assert!(is_tile_on_right_side(&tree, lyr_id));
         assert!(!is_tile_on_right_side(&tree, art_id));
 
-        toggle_pane_in_tree(&mut tree, PaneKind::Insights);
-        let ins_id = find_pane_id(&tree, |k| *k == PaneKind::Insights).expect("insights added");
-        let tabs_id = tree.tiles.parent_of(ins_id).expect("tabs wrapper");
+        toggle_pane_in_tree(&mut tree, PaneKind::RadioBrowser);
+        let rad_id = find_pane_id(&tree, |k| *k == PaneKind::RadioBrowser).expect("radio added");
+        let tabs_id = tree.tiles.parent_of(rad_id).expect("tabs wrapper");
         assert_eq!(tree.tiles.parent_of(lyr_id), Some(tabs_id));
         assert!(matches!(
             tree.tiles.get(tabs_id),
             Some(Tile::Container(Container::Tabs(_)))
         ));
         assert_eq!(tree.tiles.parent_of(art_id), orig_art_parent);
-
-        toggle_pane_in_tree(&mut tree, PaneKind::RadioBrowser);
-        let rad_id = find_pane_id(&tree, |k| *k == PaneKind::RadioBrowser).expect("radio added");
-        assert_eq!(tree.tiles.parent_of(rad_id), Some(tabs_id));
 
         toggle_pane_in_tree(&mut tree, PaneKind::Lyrics);
         assert!(find_pane_id(&tree, |k| *k == PaneKind::Lyrics).is_none());
@@ -425,18 +421,18 @@ mod tests {
         let art_id = find_pane_id(&grid_tree, |k| *k == PaneKind::Artwork).expect("right artwork");
         assert!(is_tile_on_right_side(&grid_tree, art_id));
 
-        toggle_pane_in_tree(&mut grid_tree, PaneKind::Insights);
-        let ins_id = find_pane_id(&grid_tree, |k| *k == PaneKind::Insights).expect("insights added");
+        toggle_pane_in_tree(&mut grid_tree, PaneKind::RadioBrowser);
+        let rad_id = find_pane_id(&grid_tree, |k| *k == PaneKind::RadioBrowser).expect("radio added");
         assert_eq!(
-            grid_tree.tiles.parent_of(ins_id),
+            grid_tree.tiles.parent_of(rad_id),
             grid_tree.tiles.parent_of(art_id)
         );
 
         let mut compact = preset_compact_tree();
-        toggle_pane_in_tree(&mut compact, PaneKind::Insights);
-        let c_ins_id =
-            find_pane_id(&compact, |k| *k == PaneKind::Insights).expect("compact insights added");
-        assert!(is_tile_on_right_side(&compact, c_ins_id));
+        toggle_pane_in_tree(&mut compact, PaneKind::RadioBrowser);
+        let c_rad_id =
+            find_pane_id(&compact, |k| *k == PaneKind::RadioBrowser).expect("compact radio added");
+        assert!(is_tile_on_right_side(&compact, c_rad_id));
     }
 
     #[test]

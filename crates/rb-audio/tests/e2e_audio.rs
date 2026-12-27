@@ -2,9 +2,9 @@ use rb_audio::dsp::{
     CrossfeedConfig, DownmixMode, DspKind, DspRack, EqConfig, SkipSilenceConfig,
 };
 use rb_audio::{
-    AudioCommand, AudioEngine, AudioEvent, ConverterFormat, DitherMode, OutputMode,
-    TrackCrossfadeConfig, analyze_album_dr, convert_track_range, equal_power_gains,
-    parse_autoeq_txt, scan_album_replay_gain, stream_as_wav,
+    AudioCommand, AudioEngine, AudioEvent, DitherMode, OutputMode,
+    TrackCrossfadeConfig, analyze_album_dr, equal_power_gains,
+    parse_autoeq_txt, scan_album_replay_gain,
 };
 use rb_core::{AudioProperties, PlaybackState, ReplayGainInfo, TagMap, Track, TrackId};
 use std::path::{Path, PathBuf};
@@ -433,37 +433,6 @@ fn e2e_15_rapid_scrubbing_seeks_real_audio_engine() {
         assert_ne!(engine.metrics.state(), PlaybackState::Stopped);
     }
     engine.send(AudioCommand::Stop);
-}
-
-/// E2E-33: Format conversion (WAV & CUE subtrack range) preserves exact segment audio.
-#[test]
-fn e2e_33_converter_wav_and_cue_subtrack_range() {
-    let tmp = TempDir::new("e2e33");
-    let src = tmp.path().join("two_parts.wav");
-    // 0..2s = 440 Hz, 2..4s = 880 Hz
-    write_wav_with_generator(&src, 44_100, 44_100 * 4, |i, sr| {
-        let freq = if i < 44_100 * 2 { 440.0 } else { 880.0 };
-        let s = (2.0 * std::f32::consts::PI * freq * i as f32 / sr as f32).sin() * 0.4;
-        (s, s)
-    });
-
-    // Full stream_as_wav roundtrip
-    let mut mem_wav = Vec::new();
-    let (rate, ch) = stream_as_wav(&src, &mut mem_wav).expect("stream_as_wav");
-    assert_eq!((rate, ch), (44_100, 2));
-    assert!(mem_wav.starts_with(b"RIFF"));
-
-    // CUE subtrack range conversion [2000ms..4000ms] -> dest WAV
-    let dest = tmp.path().join("part2.wav");
-    convert_track_range(&src, Some(2000), Some(4000), &dest, ConverterFormat::Wav)
-        .expect("CUE range WAV conversion (requires ffmpeg if subrange uses ffmpeg)");
-    assert!(dest.is_file());
-    let dest_len = std::fs::metadata(&dest).unwrap().len();
-    // 2 seconds stereo 16-bit @ 44.1kHz = ~352,844 bytes (not ~705,644 bytes of full 4s file!)
-    assert!(
-        dest_len > 300_000 && dest_len < 420_000,
-        "CUE subrange WAV size should reflect 2s segment, got {dest_len} bytes"
-    );
 }
 
 /// E2E-34: EBU R128 Album ReplayGain scanning across mixed sample rates produces uniform finite album gain/peak.

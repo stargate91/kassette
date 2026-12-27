@@ -6,7 +6,6 @@ use crate::facets_state::compute_facets_for_patterns;
 use crate::library_tree::{LibraryViewMode, build_library_tree};
 use crossbeam_channel::Sender;
 use rb_core::Track;
-use rb_services::insights::{InsightRange, compute_listening_insights_from_db};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -54,35 +53,6 @@ pub(crate) fn spawn_rebuild_album_cards(
                 track_artists,
             },
         );
-    });
-}
-
-pub(crate) fn spawn_rebuild_insights(
-    gen_id: u64,
-    tracks: Arc<Vec<Arc<Track>>>,
-    db_path: PathBuf,
-    range: InsightRange,
-    tx: Sender<BgJobMsg>,
-) {
-    spawn_worker("rb-insights", tx, BgJobMsg::Error, move |tx| {
-        match rb_library::LibraryDb::open(&db_path) {
-            Ok(db) => {
-                let insights = Arc::new(compute_listening_insights_from_db(&tracks, &db, range));
-                send_bg(tx, UiCacheJobMsg::Insights { gen_id, insights });
-            }
-            Err(e) => {
-                send_bg(
-                    tx,
-                    UiCacheJobMsg::InsightsFailed {
-                        gen_id,
-                        error: format!(
-                            "Failed to open library DB for Insights ({}): {e}",
-                            db_path.display()
-                        ),
-                    },
-                );
-            }
-        }
     });
 }
 

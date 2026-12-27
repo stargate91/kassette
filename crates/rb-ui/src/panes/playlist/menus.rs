@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::actions::{
-    draw_bpm_scan_submenu, draw_selection_batch_tools, draw_selection_rg_verify_bpm,
-    draw_selection_spectrogram_and_compare, draw_text_and_run_submenus, materialize_selection_tracks,
+    draw_open_containing_folder_button, draw_selection_rg_and_verify,
+    draw_selection_spectrogram_and_compare,
 };
 use crate::i18n::{t, tf};
 use crate::modals::PrefTab;
@@ -107,9 +107,6 @@ pub(super) fn draw_group_context_menu(
         action.tools.verify_tracks = Some((group_key.to_string(), collect_album_tracks(), true));
         ui.close();
     }
-    if track_count > 0 {
-        draw_bpm_scan_submenu(ui, &mut action.tools, collect_album_tracks);
-    }
     if track_count > 0 && ui.button(t("ctx_menu.edit_album_tags")).clicked() {
         action.tools.open_properties = Some(Some(track_rows.clone().collect()));
         ui.close();
@@ -133,8 +130,7 @@ pub(super) fn draw_track_context_menu(
     } else {
         vec![track.id]
     };
-    let materialize_tracks = || materialize_selection_tracks(app, &sel_ids);
-    draw_selection_rg_verify_bpm(ui, app, &mut action.tools, &sel_ids, true);
+    draw_selection_rg_and_verify(ui, app, &mut action.tools, &sel_ids, true);
     let edit_tags_lbl = if sel_ids.len() > 1 {
         let count_s = sel_ids.len().to_string();
         tf("ctx_menu.edit_tags_multi", &[("count", &count_s)])
@@ -155,8 +151,7 @@ pub(super) fn draw_track_context_menu(
         ui.close();
     }
     draw_selection_spectrogram_and_compare(ui, app, &mut action.tools, &sel_ids, true);
-    draw_selection_batch_tools(ui, app, &mut action.tools, &sel_ids);
-    draw_text_and_run_submenus(ui, app, &mut action.tools, materialize_tracks);
+    draw_open_containing_folder_button(ui, app, &mut action.tools, &sel_ids);
     let has_youtube = sel_ids.iter().any(|id| {
         app.get_track(*id)
             .is_some_and(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 impl KassetteApp {
     pub(crate) fn clamp_startup_window(&mut self, ctx: &egui::Context) {
-        if self.mini_deck.startup_window_clamped || self.mini_deck.active {
+        if self.startup_window_clamped {
             return;
         }
         let (outer, mon, is_max) = ctx.input(|i| {
@@ -19,7 +19,7 @@ impl KassetteApp {
             )
         });
         if let (Some(out), Some(mon)) = (outer, mon) {
-            self.mini_deck.startup_window_clamped = true;
+            self.startup_window_clamped = true;
             if !is_max && (out.right() > mon.x || out.bottom() > mon.y) {
                 let (clamped_size, clamped_pos) =
                     compute_restored_window_rect(Some(out.size()), None, Some(out.min), Some(mon));
@@ -43,22 +43,15 @@ impl KassetteApp {
         let reactive_active = self.appearance.theme.audio_reactive_glow
             || (self.appearance.theme.audio_reactive_backdrop
                 && self.appearance.theme.background_mode != WorkspaceBackdropMode::None);
-        let has_viz = !self.window_hidden
-            && !self.mini_deck.active
-            && has_active_visualizer_pane(&self.tree);
+        let has_viz = !self.window_hidden && has_active_visualizer_pane(&self.tree);
         let needs_spectrum = !self.window_hidden
-            && ((has_viz && self.visualizers.mode.is_spectrum())
-                || (!self.mini_deck.active && reactive_active));
+            && ((has_viz && self.visualizers.mode.is_spectrum()) || reactive_active);
         let needs_scope = has_viz && self.visualizers.mode.needs_scope();
         self.audio.metrics.set_spectrum_active(needs_spectrum);
         self.audio.metrics.set_scope_active(needs_scope);
 
-        self.visualizers.sync_spectrum(
-            &self.audio.metrics,
-            is_playing,
-            needs_spectrum,
-            self.mini_deck.active,
-        );
+        self.visualizers
+            .sync_spectrum(&self.audio.metrics, is_playing, needs_spectrum);
 
         let bass_glow = if self.appearance.theme.audio_reactive_glow {
             self.visualizers.spectrum_visual.bass_energy
@@ -163,8 +156,7 @@ impl KassetteApp {
 
     pub(crate) fn set_always_on_top(&mut self, ctx: &egui::Context, on_top: bool) {
         self.always_on_top = on_top;
-        let effective = on_top || self.mini_deck.active;
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if effective {
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
             egui::WindowLevel::AlwaysOnTop
         } else {
             egui::WindowLevel::Normal

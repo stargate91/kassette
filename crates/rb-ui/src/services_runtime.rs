@@ -1,7 +1,6 @@
 use crate::jobs::{
-    BgJobMsg, DbWriter, DiscordCmd, LbCmd, LbUiStatus, ScrobbleCmd, send_discord_cmd, send_lb_cmd,
-    send_lb_transition, send_scrobble_cmd, send_scrobble_transition, spawn_discord_worker,
-    spawn_listenbrainz_worker, spawn_scrobble_worker,
+    BgJobMsg, DbWriter, DiscordCmd, ScrobbleCmd, send_discord_cmd, send_scrobble_cmd,
+    send_scrobble_transition, spawn_discord_worker, spawn_scrobble_worker,
 };
 use crate::lastfm_ui::LastfmUiStatus;
 use crate::modals::prefs::{LastfmPrefActions, PresencePrefActions};
@@ -9,25 +8,18 @@ use crossbeam_channel::Sender;
 use rb_core::{PlaybackState, Track, TrackId};
 use rb_services::discord_rpc::{DiscordRpcConfig, activity_from_track};
 use rb_services::lastfm::LastfmConfig;
-use rb_services::listenbrainz::ListenBrainzConfig;
-use rb_services::scrobble::{ScrobbleRules, ScrobbleTracker};
+use rb_services::scrobble::ScrobbleTracker;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use tracing::{error, warn};
 
-/// Owns external metadata/scrobble/presence configurations, trackers, UI status, and worker handles.
+/// Owns external scrobble/presence configurations, trackers, UI status, and worker handles.
 pub(crate) struct ExternalServices {
     pub(crate) lastfm: LastfmConfig,
     pub(crate) lastfm_status: LastfmUiStatus,
     pub(crate) scrobble_tracker: ScrobbleTracker,
     pub(crate) scrobble_tx: Option<Sender<ScrobbleCmd>>,
     scrobble_join: Option<JoinHandle<()>>,
-
-    pub(crate) listenbrainz: ListenBrainzConfig,
-    pub(crate) lb_status: LbUiStatus,
-    pub(crate) lb_tracker: ScrobbleTracker,
-    pub(crate) lb_tx: Option<Sender<LbCmd>>,
-    lb_join: Option<JoinHandle<()>>,
 
     pub(crate) discord_rpc: DiscordRpcConfig,
     pub(crate) discord_tx: Option<Sender<DiscordCmd>>,
@@ -42,13 +34,10 @@ impl ExternalServices {
         db_writer: DbWriter,
         bg_tx: Sender<BgJobMsg>,
         lastfm: LastfmConfig,
-        listenbrainz: ListenBrainzConfig,
         discord_rpc: DiscordRpcConfig,
     ) -> Self {
         let (scrobble_tx, scrobble_join) =
-            spawn_scrobble_worker(db_path.clone(), db_writer.clone(), lastfm.clone(), bg_tx.clone());
-        let (lb_tx, lb_join) =
-            spawn_listenbrainz_worker(db_path, db_writer, listenbrainz.clone(), bg_tx);
+            spawn_scrobble_worker(db_path, db_writer, lastfm.clone(), bg_tx);
         let (discord_tx, discord_join) = spawn_discord_worker(discord_rpc.clone());
         Self {
             lastfm,
@@ -56,11 +45,6 @@ impl ExternalServices {
             scrobble_tracker: ScrobbleTracker::default(),
             scrobble_tx: Some(scrobble_tx),
             scrobble_join: Some(scrobble_join),
-            listenbrainz,
-            lb_status: LbUiStatus::default(),
-            lb_tracker: ScrobbleTracker::default(),
-            lb_tx: Some(lb_tx),
-            lb_join: Some(lb_join),
             discord_rpc,
             discord_tx: Some(discord_tx),
             discord_join: Some(discord_join),
@@ -76,11 +60,6 @@ impl ExternalServices {
             scrobble_tracker: ScrobbleTracker::default(),
             scrobble_tx: None,
             scrobble_join: None,
-            listenbrainz: ListenBrainzConfig::default(),
-            lb_status: LbUiStatus::default(),
-            lb_tracker: ScrobbleTracker::default(),
-            lb_tx: None,
-            lb_join: None,
             discord_rpc: DiscordRpcConfig::default(),
             discord_tx: None,
             discord_join: None,
@@ -98,15 +77,6 @@ impl ExternalServices {
         {
             error!("Last.fm scrobble worker thread panicked during shutdown");
         }
-        if let Some(ref tx) = self.lb_tx {
-            let _ = tx.send(LbCmd::Shutdown);
-        }
-        self.lb_tx.take();
-        if let Some(j) = self.lb_join.take()
-            && j.join().is_err()
-        {
-            error!("ListenBrainz worker thread panicked during shutdown");
-        }
         if let Some(ref tx) = self.discord_tx {
             let _ = tx.send(DiscordCmd::Shutdown);
         }
@@ -118,56 +88,25 @@ impl ExternalServices {
         }
     }
 
-    pub(crate) fn lb_scrobble_rules(&self) -> ScrobbleRules {
-        ScrobbleRules {
-            enabled: self.listenbrainz.enabled,
-            send_now_playing: self.listenbrainz.send_now_playing,
-            scrobble_radio: self.listenbrainz.scrobble_radio,
-            threshold_pct: self.listenbrainz.threshold_pct,
-        }
-    }
-
     pub(crate) fn tick_scrobblers(&mut self, state: PlaybackState, abx_active: bool) {
         if let Some(item) = self.scrobble_tracker.tick(state, abx_active, &self.lastfm) {
             send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
         }
-        if let Some(item) = self
-            .lb_tracker
-            .tick_enabled(state, abx_active, self.listenbrainz.enabled)
-        {
-            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
-        }
     }
 
     pub(crate) fn on_track_started(&mut self, track: &Track) {
-        let lb_rules = self.lb_scrobble_rules();
         let tr = self.scrobble_tracker.on_track_started(track, &self.lastfm);
         send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
-        let lb_tr = self
-            .lb_tracker
-            .on_track_started_rules(track, lb_rules, false);
-        send_lb_transition(self.lb_tx.as_ref(), lb_tr);
     }
 
     pub(crate) fn on_stream_metadata(&mut self, track: &Track) {
-        let lb_rules = self.lb_scrobble_rules();
         let tr = self.scrobble_tracker.on_stream_metadata(track, &self.lastfm);
         send_scrobble_transition(self.scrobble_tx.as_ref(), tr);
-        let lb_tr = self
-            .lb_tracker
-            .on_stream_metadata_rules(track, lb_rules, false);
-        send_lb_transition(self.lb_tx.as_ref(), lb_tr);
     }
 
     pub(crate) fn finalize_scrobble_sessions(&mut self) {
         if let Some(item) = self.scrobble_tracker.on_stop_or_clear(&self.lastfm) {
             send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
-        }
-        if let Some(item) = self
-            .lb_tracker
-            .on_stop_or_clear_enabled(self.listenbrainz.enabled)
-        {
-            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::EnqueueAndFlush(item));
         }
     }
 
@@ -253,18 +192,6 @@ impl ExternalServices {
     }
 
     pub(crate) fn apply_presence_pref_actions(&self, actions: PresencePrefActions) -> bool {
-        if actions.lb_changed {
-            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::UpdateConfig(self.listenbrainz.clone()));
-        }
-        if actions.lb_validate {
-            send_lb_cmd(
-                self.lb_tx.as_ref(),
-                LbCmd::ValidateToken(self.listenbrainz.clone()),
-            );
-        }
-        if actions.lb_flush {
-            send_lb_cmd(self.lb_tx.as_ref(), LbCmd::FlushNow);
-        }
         if actions.discord_changed {
             send_discord_cmd(
                 self.discord_tx.as_ref(),

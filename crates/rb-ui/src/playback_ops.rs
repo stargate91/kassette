@@ -206,15 +206,10 @@ impl KassetteApp {
             self.audio.send(AudioCommand::QueueNext(None));
             return;
         }
-        let cand = self.playback.resolve_next_track_candidate_filtered(
+        let cand = self.playback.resolve_next_track_candidate(
             &self.playlist.visible_track_ids,
             self.playlist.primary_row,
             &self.catalog.track_index,
-            |cand| {
-                self.catalog
-                    .get(cand)
-                    .is_some_and(|t| self.playback.should_skip_track(t))
-            },
         );
         let Some((tid, _)) = cand else {
             self.audio.send(AudioCommand::QueueNext(None));
@@ -237,23 +232,9 @@ impl KassetteApp {
     }
 
     pub(crate) fn play_next(&mut self) {
-        let next_target = {
-            let catalog = &self.catalog;
-            let skip_expr = self
-                .playback
-                .skip_query_enabled
-                .then(|| self.playback.compiled_skip_query.clone())
-                .flatten();
-            self.playback.resolve_next_play_target_filtered(
-                &self.playlist.visible_track_ids,
-                self.playlist.primary_row,
-                |cand| {
-                    skip_expr
-                        .as_ref()
-                        .is_some_and(|q| catalog.get(cand).is_some_and(|t| q.matches(t)))
-                },
-            )
-        };
+        let next_target = self
+            .playback
+            .resolve_next_play_target(&self.playlist.visible_track_ids, self.playlist.primary_row);
         if let Some((tid, row_opt)) = next_target {
             if row_opt.is_some() {
                 self.playback.library_play_tracks.clear();

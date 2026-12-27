@@ -7,13 +7,7 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
     if app.modals.prefs.capturing_shortcut.is_some() {
         return;
     }
-    if let Some(cp_combo) = app.shortcuts.get(&ShortcutAction::CommandPalette)
-        && ctx.input(|i| cp_combo.matches(i))
-    {
-        app.modals.command_palette.toggle();
-        return;
-    }
-    if app.modals.command_palette.open || ctx.egui_wants_keyboard_input() {
+    if ctx.egui_wants_keyboard_input() {
         return;
     }
     let any_focused = ctx.memory(|m| m.focused().is_some());
@@ -118,10 +112,9 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
-pub(crate) fn execute_shortcut_action(app: &mut KassetteApp, act: ShortcutAction) {
+fn execute_shortcut_action(app: &mut KassetteApp, act: ShortcutAction) {
     match act {
         ShortcutAction::FocusSearch => app.browser.focus_search_requested = true,
-        ShortcutAction::CommandPalette => app.modals.command_palette.toggle(),
         ShortcutAction::NewPlaylist => app.create_manual_playlist(),
         ShortcutAction::Undo => app.undo_playlist_edit(),
         ShortcutAction::Redo => app.redo_playlist_edit(),

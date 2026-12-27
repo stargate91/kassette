@@ -87,43 +87,6 @@ pub(super) fn show_playback_tab(
             }
         });
     });
-
-    pref_section(ui, tokens, t("prefs.playback.skip_heading"), |ui| {
-        if ui
-            .checkbox(
-                &mut playback.skip_query_enabled,
-                t("prefs.playback.skip_enable"),
-            )
-            .changed()
-        {
-            actions.requeue_next = true;
-        }
-        let mut query_buf = playback.skip_query.clone();
-        ui.horizontal(|ui| {
-            ui.label(t("prefs.playback.skip_query_label"));
-            let w = (ui.available_width() - 12.0).clamp(160.0, 380.0);
-            if ui
-                .add_sized(
-                    [w, 20.0],
-                    egui::TextEdit::singleline(&mut query_buf)
-                        .hint_text(t("prefs.playback.skip_hint")),
-                )
-                .changed()
-            {
-                playback.set_skip_query(query_buf);
-                actions.requeue_next = true;
-            }
-        });
-        if let Some(ref err) = playback.skip_query_error {
-            ui.label(egui::RichText::new(err).small().color(tokens.danger));
-        } else {
-            ui.label(
-                egui::RichText::new(t("prefs.playback.skip_help"))
-                    .small()
-                    .color(tokens.text_muted),
-            );
-        }
-    });
 }
 
 pub(super) fn show_output_tab(

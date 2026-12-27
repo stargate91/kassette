@@ -24,9 +24,8 @@ pub(crate) use artist_art::{
     spawn_scan_artist_art_folder,
 };
 pub(crate) use audio::{
-    spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan, spawn_converter, spawn_dr_analysis,
-    spawn_list_output_devices, spawn_load_waveform, spawn_spectrogram, spawn_track_rg_scan,
-    spawn_verify_tracks,
+    spawn_album_rg_scan, spawn_bit_compare, spawn_dr_analysis, spawn_list_output_devices,
+    spawn_load_waveform, spawn_spectrogram, spawn_track_rg_scan, spawn_verify_tracks,
 };
 pub(crate) use backdrop::{BackdropSource, spawn_load_backdrop};
 pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};
@@ -38,10 +37,7 @@ pub(crate) use messages::{
     ArtworkJobMsg, AudioToolsJobMsg, BgJobMsg, LastfmJobMsg, LibraryJobMsg, MediaJobMsg,
     TaggingJobMsg, UiCacheJobMsg, YtdlpJobMsg,
 };
-pub(crate) use presence::{
-    DiscordCmd, LbCmd, LbUiStatus, send_discord_cmd, send_lb_cmd, send_lb_transition,
-    spawn_discord_worker, spawn_listenbrainz_worker,
-};
+pub(crate) use presence::{DiscordCmd, send_discord_cmd, spawn_discord_worker};
 pub(crate) use progress::TaskProgressTracker;
 pub(crate) use radio::spawn_radio_search;
 pub(crate) use runtime::send_bg;
@@ -55,7 +51,7 @@ pub(crate) use tagging::{
 pub(crate) use tools::spawn_install_external_tools;
 pub(crate) use ui_cache::{
     spawn_build_accent_icons, spawn_rebuild_album_cards, spawn_rebuild_album_tree,
-    spawn_rebuild_facets, spawn_rebuild_insights,
+    spawn_rebuild_facets,
 };
 pub(crate) use ytdlp::{
     spawn_save_youtube_clips, spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,

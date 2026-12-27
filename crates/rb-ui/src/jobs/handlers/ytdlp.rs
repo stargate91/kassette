@@ -158,7 +158,6 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                 }
                 app.catalog.rebuild_track_index();
                 app.invalidate_all_library_views();
-                app.views.insights.invalidate();
                 app.refresh_autoplaylists();
                 app.rebuild_visible_rows();
             }

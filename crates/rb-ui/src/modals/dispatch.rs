@@ -2,14 +2,11 @@ use crate::KassetteApp;
 use crate::actions::modals::{
     apply_abx_action, apply_autoplaylist_submit, apply_sleep_timer_action, spawn_verify_spectrogram,
 };
-use crate::command_palette::show_command_palette;
-use crate::jobs::spawn_converter;
 use crate::modals::{
     OpenLocationOutcome, PrefTab, SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover,
     show_about_window, show_abx_window, show_autoplaylist_dialog, show_bit_compare_dialog,
-    show_converter_dialog, show_dr_report_dialog, show_open_location_dialog,
-    show_rename_playlist_dialog, show_sleep_timer_dialog, show_spectrogram_dialog,
-    show_text_tools_dialog, show_verify_report_dialog,
+    show_dr_report_dialog, show_open_location_dialog, show_rename_playlist_dialog,
+    show_sleep_timer_dialog, show_spectrogram_dialog, show_verify_report_dialog,
 };
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -33,16 +30,6 @@ pub(crate) fn handle_modals_and_dialogs(
         app.save_playlist_persist(idx);
     }
 
-    if let Some((out_dir, fmt, tracks)) =
-        show_converter_dialog(ctx, &mut app.modals.converter, &app.bg_tx, tokens)
-    {
-        let total = tracks.len();
-        app.active_bg_jobs += 1;
-        app.converter_progress = Some((0, total));
-        app.log(format!("Converting {total} track(s) to {}...", fmt.label()));
-        spawn_converter(out_dir, fmt, tracks, app.bg_tx.clone());
-    }
-
     show_dr_report_dialog(ctx, &mut app.modals.dr_report, &app.bg_tx, tokens);
 
     if let Some(tid) =
@@ -52,12 +39,6 @@ pub(crate) fn handle_modals_and_dialogs(
     }
 
     show_bit_compare_dialog(ctx, &mut app.modals.bit_compare, tokens);
-    show_text_tools_dialog(
-        ctx,
-        &mut app.modals.text_tools,
-        &mut app.text_tool_presets,
-        tokens,
-    );
 
     if let Some(SpectrogramAction::SeekMs(ms)) = show_spectrogram_dialog(
         ctx,
@@ -125,5 +106,4 @@ pub(crate) fn handle_modals_and_dialogs(
 
     show_about_window(ctx, &mut app.modals.about_open, tokens);
     crate::modals::artwork_fullscreen::show_artwork_fullscreen(app, ctx, tokens);
-    show_command_palette(app, ctx, tokens);
 }

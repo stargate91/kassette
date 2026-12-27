@@ -8,8 +8,6 @@ use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
 use crate::column_spec::ColumnSpec;
 use crate::panes::{PaneKind, default_layout_tree};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
-use crate::run_services::{RunServiceEntry, default_run_services};
-use crate::text_tools::{TextToolPreset, default_text_tool_presets};
 use crate::theme::ThemeConfig;
 use crate::visualizers::VisualizerMode;
 use egui_tiles::Tree;
@@ -39,12 +37,6 @@ pub(crate) struct PersistedUiState {
     pub(crate) theme: ThemeConfig,
     pub(crate) playback_follows_cursor: bool,
     pub(crate) cursor_follows_playback: bool,
-    pub(crate) skip_query_enabled: bool,
-    pub(crate) skip_query: String,
-    #[serde(default = "default_text_tool_presets")]
-    pub(crate) text_tool_presets: Vec<TextToolPreset>,
-    #[serde(default = "default_run_services")]
-    pub(crate) run_services: Vec<RunServiceEntry>,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
     pub(crate) library_pane_mode: LibraryBrowserPaneMode,
@@ -59,7 +51,6 @@ pub(crate) struct PersistedUiState {
     pub(crate) facet_patterns: Vec<String>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
-    pub(crate) listenbrainz: rb_services::listenbrainz::ListenBrainzConfig,
     pub(crate) discord_rpc: rb_services::discord_rpc::DiscordRpcConfig,
     pub(crate) ytdlp: rb_services::ytdlp::YtdlpConfig,
 }
@@ -80,10 +71,6 @@ impl Default for PersistedUiState {
             theme: ThemeConfig::default(),
             playback_follows_cursor: false,
             cursor_follows_playback: true,
-            skip_query_enabled: false,
-            skip_query: String::new(),
-            text_tool_presets: default_text_tool_presets(),
-            run_services: default_run_services(),
             group_by_album: false,
             collapsed_album_groups: BTreeSet::new(),
             library_pane_mode: LibraryBrowserPaneMode::default(),
@@ -98,7 +85,6 @@ impl Default for PersistedUiState {
             facet_patterns: default_facet_patterns(),
             shortcuts: default_shortcuts(),
             lastfm: rb_services::lastfm::LastfmConfig::default(),
-            listenbrainz: rb_services::listenbrainz::ListenBrainzConfig::default(),
             discord_rpc: rb_services::discord_rpc::DiscordRpcConfig::default(),
             ytdlp: rb_services::ytdlp::YtdlpConfig::default(),
         }

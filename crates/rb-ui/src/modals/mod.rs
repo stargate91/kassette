@@ -2,7 +2,6 @@ pub mod about;
 pub mod abx;
 pub mod artwork_fullscreen;
 pub mod bit_compare;
-pub mod converter;
 pub mod dispatch;
 pub mod dr_report;
 mod lastfm_popover;
@@ -13,17 +12,14 @@ pub mod properties;
 pub mod scheduler;
 pub mod signal_path;
 pub mod spectrogram;
-pub mod text_tools;
 pub mod verify_report;
 
 pub(crate) use about::show_about_window;
 pub(crate) use abx::show_abx_window;
 pub use bit_compare::{BitCompareDialog, show_bit_compare_dialog};
-pub use converter::{ConverterDialog, show_converter_dialog};
 pub(crate) use dispatch::handle_modals_and_dialogs;
 pub use dr_report::{DrReportDialog, show_dr_report_dialog};
 pub use spectrogram::{SpectrogramAction, SpectrogramDialog, show_spectrogram_dialog};
-pub use text_tools::{TextToolsDialog, show_text_tools_dialog};
 pub use verify_report::{VerifyReportDialog, show_verify_report_dialog};
 pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub use open_location::{
@@ -39,7 +35,6 @@ pub(crate) use scheduler::{SleepTimerDialog, SleepTimerDialogAction, show_sleep_
 pub(crate) use signal_path::draw_signal_path_popover;
 
 use crate::abx::AbxState;
-use crate::command_palette::CommandPaletteState;
 use crate::icons::{IconKind, icon_button};
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -51,16 +46,13 @@ pub(crate) struct ModalState {
     pub(crate) prefs: PreferencesState,
     pub(crate) autoplaylist: AutoplaylistDialog,
     pub(crate) rename_playlist: RenamePlaylistDialog,
-    pub(crate) converter: ConverterDialog,
     pub(crate) open_location: OpenLocationDialog,
     pub(crate) dr_report: DrReportDialog,
     pub(crate) verify_report: VerifyReportDialog,
     pub(crate) bit_compare: BitCompareDialog,
     pub(crate) spectrogram: SpectrogramDialog,
-    pub(crate) text_tools: TextToolsDialog,
     pub(crate) abx: AbxState,
     pub(crate) sleep_timer: SleepTimerDialog,
-    pub(crate) command_palette: CommandPaletteState,
     pub(crate) properties_open: bool,
     pub(crate) properties_ids: Vec<TrackId>,
     pub(crate) properties_tab: properties::PropertiesTab,
@@ -118,16 +110,13 @@ impl ModalState {
         self.prefs.open
             || self.autoplaylist.open
             || self.rename_playlist.open
-            || self.converter.open
             || self.open_location.open
             || self.dr_report.open
             || self.verify_report.open
             || self.bit_compare.open
             || self.spectrogram.open
-            || self.text_tools.open
             || self.abx.open
             || self.sleep_timer.open
-            || self.command_palette.open
             || self.properties_open
             || self.signal_path_open
             || self.about_open

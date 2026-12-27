@@ -1,7 +1,6 @@
 use crate::actions::{LibraryActions, PendingAction, handle_shortcuts};
 use crate::album_cards::{GridEntityMode, build_track_artist_cards};
 use crate::jobs::spawn_tag_updates;
-use crate::mini_deck::toggle_mini_mode;
 use crate::modals::artwork_fullscreen::ArtworkFullscreenState;
 use crate::os_drop::OsDroppedUrl;
 use crate::column_spec::{ColumnSpec, compile_columns};
@@ -689,9 +688,9 @@ fn e2e_41_layout_last_pane_guard_and_preset_persistence() {
     assert_eq!(app2.browser.pane_mode, crate::library_views::LibraryBrowserPaneMode::Grid);
 }
 
-/// E2E-42: Theater fullscreen HUD auto-hide, Escape precedence, and Mini-Deck window geometry restore.
+/// E2E-42: Theater fullscreen HUD auto-hide and Escape closes cleanly.
 #[test]
-fn e2e_42_theater_hud_autohide_escape_and_minideck_restore() {
+fn e2e_42_theater_hud_autohide_and_escape() {
     let tmp = TempDir::new("e2e42");
     let (mut app, ctx) = new_app(&tmp, None);
 
@@ -703,13 +702,6 @@ fn e2e_42_theater_hud_autohide_escape_and_minideck_restore() {
     assert!(a_idle < 1.0, "HUD must begin fading out after idle timeout");
     let (a_wake, _) = fs.step_hud_alpha(true, Some(egui::pos2(140.0, 100.0)), false, t0 + Duration::from_secs(4));
     assert!(a_wake > a_idle, "pointer movement must wake HUD");
-
-    // Mini-Deck toggle and restore
-    assert!(!app.mini_deck.active);
-    toggle_mini_mode(&mut app, &ctx);
-    assert!(app.mini_deck.active);
-    toggle_mini_mode(&mut app, &ctx);
-    assert!(!app.mini_deck.active);
 
     // Escape closes Theater cleanly
     app.artwork_fullscreen.open = true;

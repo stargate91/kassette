@@ -323,15 +323,6 @@ pub(crate) fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
     haystack.to_lowercase().contains(needle_lower)
 }
 
-pub(crate) fn starts_with_icase(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_ascii() && haystack.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return haystack.len() >= nb.len()
-            && haystack.as_bytes()[..nb.len()].eq_ignore_ascii_case(nb);
-    }
-    haystack.to_lowercase().starts_with(needle_lower)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

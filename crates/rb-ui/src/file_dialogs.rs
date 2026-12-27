@@ -30,12 +30,34 @@ pub(crate) fn open_dir_in_os(dir: &Path) -> std::io::Result<()> {
     cmd.spawn().map(|_| ())
 }
 
+pub(crate) fn reveal_in_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    if path.is_file() {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(arg);
+        return cmd.spawn().map(|_| ());
+    }
+    #[cfg(target_os = "macos")]
+    if path.is_file() {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg("-R").arg(path);
+        return cmd.spawn().map(|_| ());
+    }
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    open_dir_in_os(dir)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileDialogTarget {
     ImportAudioFiles,
     ImportFolder,
     AddLibraryRoot,
-    ConverterOutputDir,
     PickBackgroundImage,
     PickArtistArtFolder,
     PickArtistPortrait,

@@ -1,6 +1,5 @@
 pub mod analysis;
 mod autoeq;
-pub mod convert;
 mod decoder;
 mod dither;
 pub mod dsp;
@@ -15,16 +14,12 @@ pub mod spectrum;
 pub mod wasapi_out;
 
 pub use analysis::{
-    AlbumDrSummary, BitCompareResult, BitCompareStatus, BpmRange, SPECTROGRAM_DB_CEIL,
-    SPECTROGRAM_DB_FLOOR, SampleDiffStats, SpectrogramData, TrackBpmUpdate, TrackDrResult,
+    AlbumDrSummary, BitCompareResult, BitCompareStatus, SPECTROGRAM_DB_CEIL,
+    SPECTROGRAM_DB_FLOOR, SampleDiffStats, SpectrogramData, TrackDrResult,
     TrackReplayGainUpdate, TrackVerifyResult, TranscodeAssessment, TranscodeVerdict, VerifyOptions,
     VerifyStatus, VerifySummary, analyze_album_dr, bit_compare_tracks, compute_spectrogram,
-    compute_track_dr_range, compute_waveform_peaks_range, detect_bpm_for_track,
-    scan_album_replay_gain, scan_bpm_tracks, scan_replay_gain, verify_tracks,
-    verify_tracks_with_options,
-};
-pub use convert::{
-    ConverterFormat, build_ffmpeg_convert_args, convert_track_range, stream_as_wav,
+    compute_track_dr_range, compute_waveform_peaks_range, scan_album_replay_gain,
+    scan_replay_gain, verify_tracks, verify_tracks_with_options,
 };
 pub use autoeq::parse_autoeq_txt;
 pub use dither::DitherMode;

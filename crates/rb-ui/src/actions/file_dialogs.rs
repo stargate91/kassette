@@ -20,11 +20,6 @@ pub(crate) fn apply_file_dialog_paths(
                 app.trigger_rescan(vec![dir]);
             }
         }
-        FileDialogTarget::ConverterOutputDir => {
-            if let Some(dir) = paths.into_iter().next() {
-                app.modals.converter.output_dir = dir.to_string_lossy().into_owned();
-            }
-        }
         FileDialogTarget::PickBackgroundImage => {
             if let Some(path) = paths.into_iter().next() {
                 app.appearance.theme.background_image_path = Some(path);

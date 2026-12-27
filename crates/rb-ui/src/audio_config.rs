@@ -67,6 +67,7 @@ impl AudioChainConfig {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_output_mode(&mut self, mode: OutputMode, audio: &AudioEngine) {
         self.output_mode = mode;
         audio.send(AudioCommand::SetOutputConfig {
@@ -78,26 +79,6 @@ impl AudioChainConfig {
     pub(crate) fn set_parametric_eq(&mut self, cfg: ParametricEqConfig, audio: &AudioEngine) {
         self.parametric_eq = cfg;
         audio.send(AudioCommand::SetParametricEq(self.parametric_eq.clone()));
-    }
-
-    pub(crate) fn toggle_eq(&mut self, audio: &AudioEngine) {
-        self.eq_config.enabled = !self.eq_config.enabled;
-        audio.send(AudioCommand::SetEq(self.eq_config.clone()));
-    }
-
-    pub(crate) fn toggle_crossfeed(&mut self, audio: &AudioEngine) {
-        self.crossfeed.enabled = !self.crossfeed.enabled;
-        audio.send(AudioCommand::SetCrossfeed(self.crossfeed.clone()));
-    }
-
-    pub(crate) fn toggle_limiter(&mut self, audio: &AudioEngine) {
-        self.limiter_enabled = !self.limiter_enabled;
-        audio.send(AudioCommand::SetLimiter(self.limiter_enabled));
-    }
-
-    pub(crate) fn toggle_skip_silence(&mut self, audio: &AudioEngine) {
-        self.skip_silence.enabled = !self.skip_silence.enabled;
-        audio.send(AudioCommand::SetSkipSilence(self.skip_silence.clone()));
     }
 
     pub(crate) fn apply_pref_actions(&self, actions: &AudioPrefActions, audio: &AudioEngine) {

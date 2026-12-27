@@ -56,8 +56,10 @@ pub(crate) struct LibraryTreeNode {
 pub(crate) mod tests {
     use super::*;
     use super::filter::filter_library_tree;
-    use crate::album_cards::{build_album_cards, tracks_matching_album};
-    use crate::library_catalog::resolve_library_artists;
+    use crate::album_cards::build_album_cards;
+    use crate::library_catalog::{
+        resolve_library_artists, track_matches_album_filter_with_buf, tracks_matching_album,
+    };
     use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -171,13 +173,13 @@ pub(crate) mod tests {
         assert_eq!(tree[0].label, "Artist1");
         assert_eq!(tree[1].label, "Artist2");
         let mut buf = String::with_capacity(64);
-        assert!(crate::album_cards::track_matches_album_filter_with_buf(
+        assert!(track_matches_album_filter_with_buf(
             &t,
             "Artist2",
             Some("Split EP"),
             &mut buf,
         ));
-        assert!(crate::album_cards::track_matches_album_filter_with_buf(
+        assert!(track_matches_album_filter_with_buf(
             &t,
             "Artist1, Artist2",
             Some("Split EP"),

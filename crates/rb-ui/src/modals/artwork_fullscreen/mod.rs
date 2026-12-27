@@ -1,5 +1,7 @@
 mod backdrop;
+mod backdrop_policy;
 mod hud;
+mod lyrics_stage;
 mod showcase;
 mod state;
 
@@ -17,10 +19,9 @@ use hud::{
     STAGE_BOTTOM_RESERVE, TopBarMode, compute_hud_geometry, draw_synced_lyric_line, draw_top_bar,
     draw_transport_hud,
 };
+use lyrics_stage::draw_lyrics_stage;
 use rb_core::{PlaybackState, TrackId};
-use showcase::{
-    CoverVisual, draw_cinema_stage, draw_focus_stage, draw_lyrics_stage, draw_video_stage,
-};
+use showcase::{CoverVisual, draw_cinema_stage, draw_focus_stage, draw_video_stage};
 use std::time::Instant;
 
 fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
@@ -438,9 +439,9 @@ pub(crate) fn show_artwork_fullscreen(
 
 #[cfg(test)]
 mod tests {
-    use super::backdrop::{
-        TheaterRenderPlan, build_feathered_image_mesh, classify_theater_render,
-        compute_editorial_split_rect, paint_bottom_spectrum_aura,
+    use super::backdrop::{build_feathered_image_mesh, paint_bottom_spectrum_aura};
+    use super::backdrop_policy::{
+        TheaterRenderPlan, classify_theater_render, compute_editorial_split_rect,
     };
     use super::hud::STAGE_BOTTOM_RESERVE;
     use super::showcase::{

@@ -51,6 +51,44 @@ impl LyricsState {
         }
     }
 
+    pub(crate) fn active_line_index(&self, is_playing_track: bool, pos_ms: u64) -> Option<usize> {
+        if !self.is_synced || !is_playing_track {
+            return None;
+        }
+        let pp = self
+            .lines
+            .partition_point(|l| l.timestamp_ms.unwrap_or(0) <= pos_ms);
+        pp.checked_sub(1)
+    }
+
+    pub(crate) fn empty_status_message(
+        &self,
+        tid: TrackId,
+        tokens: &ThemeTokens,
+    ) -> (String, egui::Color32) {
+        let status_msg = self
+            .fetch_status
+            .as_ref()
+            .filter(|(id, _)| *id == tid)
+            .map(|(_, s)| s);
+        if self.fetching == Some(tid) {
+            (t("lyrics.fetching_status").to_string(), tokens.accent)
+        } else if self.loading == Some(tid) {
+            (t("lyrics.loading_status").to_string(), tokens.text_muted)
+        } else if let Some(s) = status_msg {
+            match s {
+                LyricsFetchStatus::NotFound => {
+                    (t("lyrics.lrclib_not_found").to_string(), tokens.text_muted)
+                }
+                LyricsFetchStatus::Failed(e) => {
+                    (tf("lyrics.fetch_failed", &[("err", e)]), tokens.danger)
+                }
+            }
+        } else {
+            (t("lyrics.not_found").to_string(), tokens.text_muted)
+        }
+    }
+
     pub(crate) fn on_fetched(
         &mut self,
         track_id: TrackId,
@@ -218,28 +256,7 @@ pub(crate) fn show_lyrics_pane(
     maybe_auto_fetch_lyrics(app, tid);
 
     if app.lyrics.lines.is_empty() {
-        let status_msg = app
-            .lyrics
-            .fetch_status
-            .as_ref()
-            .filter(|(id, _)| *id == tid)
-            .map(|(_, s)| s);
-        let (msg, col) = if app.lyrics.fetching == Some(tid) {
-            (t("lyrics.fetching_status").to_string(), tokens.accent)
-        } else if app.lyrics.loading == Some(tid) {
-            (t("lyrics.loading_status").to_string(), tokens.text_muted)
-        } else if let Some(s) = status_msg {
-            match s {
-                LyricsFetchStatus::NotFound => {
-                    (t("lyrics.lrclib_not_found").to_string(), tokens.text_muted)
-                }
-                LyricsFetchStatus::Failed(e) => {
-                    (tf("lyrics.fetch_failed", &[("err", e)]), tokens.danger)
-                }
-            }
-        } else {
-            (t("lyrics.not_found").to_string(), tokens.text_muted)
-        };
+        let (msg, col) = app.lyrics.empty_status_message(tid, &tokens);
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(msg).color(col));
         });
@@ -248,15 +265,7 @@ pub(crate) fn show_lyrics_pane(
 
     let is_active_playing = app.playback.playing_track_id == Some(tid);
     let pos_ms = app.active_position_ms();
-    let active_idx = if app.lyrics.is_synced && is_active_playing {
-        let pp = app
-            .lyrics
-            .lines
-            .partition_point(|l| l.timestamp_ms.unwrap_or(0) <= pos_ms);
-        pp.checked_sub(1)
-    } else {
-        None
-    };
+    let active_idx = app.lyrics.active_line_index(is_active_playing, pos_ms);
 
     let accent = tokens.accent;
     let line_count = app.lyrics.lines.len();
@@ -267,18 +276,13 @@ pub(crate) fn show_lyrics_pane(
         .id_salt("lyrics_scroll")
         .auto_shrink([false, false])
         .show_rows_kassette(ui, row_h, line_count, |ui, row_range| {
-            if let Some(target_idx) = need_scroll
-                && !row_range.contains(&target_idx)
-            {
-                let stride = row_h + ui.spacing().item_spacing.y;
-                let y = ui.min_rect().top() + target_idx as f32 * stride;
-                let target_rect = Rect::from_min_size(
-                    Pos2::new(ui.min_rect().left(), y),
-                    Vec2::new(10.0, row_h),
-                );
-                ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
-                app.lyrics.last_scrolled = Some(target_idx);
-            }
+            scroll_lyrics_to_active_if_offscreen(
+                ui,
+                &row_range,
+                row_h,
+                need_scroll,
+                &mut app.lyrics.last_scrolled,
+            );
             let row_w = ui.available_width().max(40.0);
             for i in row_range {
                 let Some(line) = app.lyrics.lines.get(i) else {
@@ -316,6 +320,27 @@ pub(crate) fn show_lyrics_pane(
                 }
             }
         });
+}
+
+pub(crate) fn scroll_lyrics_to_active_if_offscreen(
+    ui: &mut egui::Ui,
+    row_range: &std::ops::Range<usize>,
+    row_h: f32,
+    need_scroll: Option<usize>,
+    last_scrolled: &mut Option<usize>,
+) {
+    if let Some(target_idx) = need_scroll
+        && !row_range.contains(&target_idx)
+    {
+        let stride = row_h + ui.spacing().item_spacing.y;
+        let y = ui.min_rect().top() + target_idx as f32 * stride;
+        let target_rect = Rect::from_min_size(
+            Pos2::new(ui.min_rect().left(), y),
+            Vec2::new(10.0, row_h),
+        );
+        ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+        *last_scrolled = Some(target_idx);
+    }
 }
 
 #[cfg(test)]

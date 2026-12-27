@@ -1,4 +1,4 @@
-use crate::album_cards::{track_matches_album_filter_with_buf, track_matches_track_artist};
+use crate::library_catalog::{track_matches_album_filter_with_buf, track_matches_track_artist};
 use crate::column_spec::ColumnSpec;
 use crate::facets_state::FacetState;
 use crate::library_catalog::LibraryCatalog;

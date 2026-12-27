@@ -278,71 +278,10 @@ pub(crate) fn build_track_artist_cards(tracks: &[impl Borrow<Track>]) -> Vec<Art
     map.into_values().collect()
 }
 
-pub(crate) fn track_matches_album_filter_with_buf(
-    t: &Track,
-    artist: &str,
-    album: Option<&str>,
-    buf: &mut String,
-) -> bool {
-    buf.clear();
-    rb_titlefmt::resolve_field_into("album artist", t, buf);
-    let matches_art = buf.eq_ignore_ascii_case(artist)
-        || t.tags
-            .matches_first_key_group_ci(&[&["ALBUM ARTIST", "ALBUMARTIST"], &["ARTIST"]], artist)
-            .unwrap_or(false);
-    if !matches_art {
-        return false;
-    }
-    if let Some(alb) = album {
-        buf.clear();
-        rb_titlefmt::resolve_field_into("album", t, buf);
-        let eff_alb = if buf.is_empty() {
-            "[Single Tracks]"
-        } else {
-            buf.as_str()
-        };
-        if !eff_alb.eq_ignore_ascii_case(alb) {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn track_matches_track_artist(t: &Track, artist: &str) -> bool {
-    t.tags
-        .matches_first_key_group_ci(&[&["ARTIST"], &["ALBUM ARTIST"], &["ALBUMARTIST"]], artist)
-        .unwrap_or_else(|| artist.eq_ignore_ascii_case("[Unknown Artist]"))
-}
-
-pub(crate) fn tracks_matching_track_artist(
-    tracks: &[impl Borrow<Track>],
-    artist: &str,
-) -> Vec<TrackId> {
-    tracks
-        .iter()
-        .map(Borrow::borrow)
-        .filter(|t| t.in_library && track_matches_track_artist(t, artist))
-        .map(|t| t.id)
-        .collect()
-}
-
-pub(crate) fn tracks_matching_album(
-    tracks: &[impl Borrow<Track>],
-    artist: &str,
-    album: Option<&str>,
-) -> Vec<TrackId> {
-    let mut buf = String::with_capacity(64);
-    tracks
-        .iter()
-        .map(Borrow::borrow)
-        .filter(|t| t.in_library && track_matches_album_filter_with_buf(t, artist, album, &mut buf))
-        .map(|t| t.id)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library_catalog::{tracks_matching_album, tracks_matching_track_artist};
     use crate::library_tree::tests::make_test_track;
 
     #[test]

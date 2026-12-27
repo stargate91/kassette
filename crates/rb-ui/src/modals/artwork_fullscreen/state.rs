@@ -1,4 +1,4 @@
-use super::backdrop::{TheaterRenderPlan, TheaterSlide, classify_theater_render};
+use super::backdrop_policy::{TheaterRenderPlan, TheaterSlide, classify_theater_render};
 use crate::artist_art::ArtistArtState;
 use crate::color_utils::AccentTransition;
 use crate::slideshow::{ArtistSlideshowTrack, crossfade_alpha};

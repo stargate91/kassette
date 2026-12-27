@@ -39,6 +39,7 @@ pub(crate) fn process_preferences_window(
         app.artist_art.catalog.index.len()
     };
     let mpv_available = app.mpv.is_available();
+    let was_open = app.modals.prefs.open;
     let pref_actions = show_preferences_window(
         ctx,
         &mut app.modals.prefs,
@@ -58,6 +59,9 @@ pub(crate) fn process_preferences_window(
         tokens,
     );
     apply_preferences_actions(app, ctx, pref_actions, prev_sort_col);
+    if was_open && !app.modals.prefs.open {
+        app.save_persisted_state();
+    }
 }
 
 fn apply_preferences_actions(

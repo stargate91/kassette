@@ -31,9 +31,19 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
     let avail = ui.available_size();
     let prefer_full = app.artwork_fullscreen.open || avail.x.max(avail.y) > 170.0;
     let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
-    let mpv_video = is_showing_playing
-        .then(|| app.mpv.paint_stage_resources())
-        .flatten();
+    let mpv_video = if is_showing_playing && !app.artwork_fullscreen.open {
+        app.mpv.video_size().and_then(|vsz| {
+            let disp = fit_size_preserving_aspect(avail, vsz);
+            // Render at 2x physical pixels so GL_LINEAR samples cleanly without aliasing or high-res GPU stalls.
+            let scale = ui.ctx().pixels_per_point() * 2.0;
+            app.mpv.paint_stage_resources(Some([
+                (disp.x * scale).round() as i32,
+                (disp.y * scale).round() as i32,
+            ]))
+        })
+    } else {
+        None
+    };
     let (live_video, mpv_cb) = match mpv_video {
         Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
         None => (None, None),

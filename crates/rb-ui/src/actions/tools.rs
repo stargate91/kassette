@@ -206,6 +206,7 @@ impl ToolActions {
                         dest_dir,
                         true,
                         None,
+                        std::sync::Arc::clone(&app.shutdown_flag),
                         std::sync::Arc::clone(&app.job_progress),
                         app.bg_tx.clone(),
                     );

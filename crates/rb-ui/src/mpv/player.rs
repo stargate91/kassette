@@ -77,6 +77,9 @@ impl MpvPlayer {
         let mut wakeup_box = Box::new(egui_ctx.clone());
         let init_res = (|| -> Result<(), String> {
             api.set_option(handle, "vo", "libmpv")?;
+            #[cfg(target_os = "windows")]
+            api.set_option(handle, "hwdec", "auto-copy")?;
+            #[cfg(not(target_os = "windows"))]
             api.set_option(handle, "hwdec", "auto-safe")?;
             api.set_option(handle, "keep-open", "no")?;
             api.set_option(handle, "idle", "yes")?;
@@ -85,6 +88,19 @@ impl MpvPlayer {
             api.set_option(handle, "cache", "yes")?;
             api.set_option(handle, "demuxer-max-bytes", "67108864")?;
             api.set_option(handle, "demuxer-max-back-bytes", "16777216")?;
+            for (k, v) in [
+                ("gpu-dumb-mode", "yes"),
+                ("opengl-pbo", "yes"),
+                ("scale", "bilinear"),
+                ("cscale", "bilinear"),
+                ("dscale", "hermite"),
+                ("dither-depth", "no"),
+                ("video-sync", "audio"),
+            ] {
+                if let Err(e) = api.set_option(handle, k, v) {
+                    debug!("mpv {k}={v} option skipped: {e}");
+                }
+            }
             #[cfg(target_os = "windows")]
             if let Err(e) = api.set_option(handle, "ao", "wasapi") {
                 debug!("mpv ao=wasapi option failed: {e}");
@@ -207,6 +223,11 @@ impl MpvPlayer {
 
     pub(crate) fn has_video(&self) -> bool {
         self.is_active() && self.video_size[0] > 0 && self.video_size[1] > 0
+    }
+
+    pub(crate) fn video_size(&self) -> Option<Vec2> {
+        self.has_video()
+            .then(|| Vec2::new(self.video_size[0] as f32, self.video_size[1] as f32))
     }
 
     pub(crate) fn play(
@@ -364,6 +385,7 @@ impl MpvPlayer {
 
     pub(crate) fn paint_stage_resources(
         &self,
+        desired_px: Option<[i32; 2]>,
     ) -> Option<(egui::TextureId, Vec2, egui::PaintCallback)> {
         if !self.has_video() {
             return None;
@@ -371,8 +393,15 @@ impl MpvPlayer {
         let renderer = self.renderer.as_ref()?;
         let tex_id = renderer.lock().ok()?.tex_id?;
         let native_sz = Vec2::new(self.video_size[0] as f32, self.video_size[1] as f32);
-        let target_w = (self.video_size[0] as i32).clamp(2, 2560);
-        let target_h = (self.video_size[1] as i32).clamp(2, 1440);
+        let max_w = (self.video_size[0] as i32).clamp(2, 2560);
+        let max_h = (self.video_size[1] as i32).clamp(2, 1440);
+        let (target_w, target_h) = match desired_px {
+            Some([dw, dh]) => (
+                ((dw + 1) & !1).clamp(64.min(max_w), max_w),
+                ((dh + 1) & !1).clamp(64.min(max_h), max_h),
+            ),
+            None => (max_w, max_h),
+        };
         let renderer_arc = Arc::clone(renderer);
         let ui_seq = self.ui_frame_seq;
         let cb = egui::PaintCallback {
@@ -521,14 +550,34 @@ impl MpvPlayer {
             guard.destroy(gl);
         }
         self.renderer = None;
-        if let Some(ref api) = self.api
+        if let Some(api) = self.api.clone()
             && !self.handle.is_null()
         {
-            unsafe {
-                (api.set_wakeup_callback)(self.handle, None, std::ptr::null_mut());
-                (api.terminate_destroy)(self.handle);
-            }
+            let handle_addr = self.handle as usize;
             self.handle = std::ptr::null_mut();
+            unsafe {
+                (api.set_wakeup_callback)(
+                    handle_addr as *mut mpv_handle,
+                    None,
+                    std::ptr::null_mut(),
+                );
+            }
+            if self.active_track_id.is_some() {
+                let _ = api.command_args(handle_addr as *mut mpv_handle, &["stop"]);
+            }
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            if std::thread::Builder::new()
+                .name("rb-mpv-shutdown".into())
+                .spawn(move || {
+                    unsafe {
+                        (api.terminate_destroy)(handle_addr as *mut mpv_handle);
+                    }
+                    let _ = done_tx.send(());
+                })
+                .is_ok()
+            {
+                let _ = done_rx.recv_timeout(std::time::Duration::from_millis(250));
+            }
         }
         self.wakeup_ctx_box = None;
         self.active_track_id = None;

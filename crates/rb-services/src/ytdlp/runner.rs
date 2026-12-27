@@ -7,7 +7,8 @@ use crate::http::build_http_agent;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
@@ -79,8 +80,12 @@ fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String>
 fn run_ytdlp_download_with_progress(
     cfg: &YtdlpConfig,
     args: &[&str],
+    cancel: Option<&AtomicBool>,
     on_progress: &mut dyn FnMut(Option<f32>, &str),
 ) -> Result<(), String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err("Download cancelled".to_string());
+    }
     let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
     let mut cmd = build_ytdlp_command(cfg, args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -93,6 +98,17 @@ fn run_ytdlp_download_with_progress(
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let (line_tx, line_rx) = mpsc::channel::<String>();
+    let stdout_handle = std::thread::spawn(move || {
+        if let Some(so) = stdout {
+            let reader = BufReader::new(so);
+            for line in reader.lines().map_while(Result::ok) {
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    });
     let stderr_handle = std::thread::spawn(move || {
         let mut buf = String::new();
         if let Some(mut se) = stderr
@@ -103,18 +119,39 @@ fn run_ytdlp_download_with_progress(
         buf
     });
 
-    if let Some(so) = stdout {
-        let reader = BufReader::new(so);
-        for line in reader.lines().map_while(Result::ok) {
+    let mut cancelled = false;
+    let status = loop {
+        while let Ok(line) = line_rx.try_recv() {
             if let Some((frac, detail)) = parse_ytdlp_progress_line(&line) {
                 on_progress(frac, &detail);
             }
         }
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            cancelled = true;
+            let _ = child.kill();
+            break child
+                .wait()
+                .map_err(|e| format!("Failed waiting for cancelled yt-dlp: {e}"))?;
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if let Ok(line) = line_rx.recv_timeout(Duration::from_millis(40))
+                    && let Some((frac, detail)) = parse_ytdlp_progress_line(&line)
+                {
+                    on_progress(frac, &detail);
+                }
+            }
+            Err(e) => return Err(format!("Failed polling yt-dlp: {e}")),
+        }
+    };
+    while let Ok(line) = line_rx.try_recv() {
+        if !cancelled && let Some((frac, detail)) = parse_ytdlp_progress_line(&line) {
+            on_progress(frac, &detail);
+        }
     }
+    let _ = stdout_handle.join();
 
-    let status = child
-        .wait()
-        .map_err(|e| format!("Failed waiting for yt-dlp: {e}"))?;
     let stderr_str = match stderr_handle.join() {
         Ok(s) => s,
         Err(_) => {
@@ -122,6 +159,9 @@ fn run_ytdlp_download_with_progress(
             String::new()
         }
     };
+    if cancelled {
+        return Err("Download cancelled".to_string());
+    }
     if !status.success() {
         let trimmed = stderr_str.trim();
         if !trimmed.is_empty() {
@@ -136,14 +176,20 @@ fn run_ytdlp_download_with_progress(
     Ok(())
 }
 
+pub(crate) fn metadata_fetch_args(url: &str) -> Vec<&str> {
+    if extract_youtube_video_id(url).is_some() {
+        vec!["--dump-single-json", "--no-playlist", "--no-warnings", url]
+    } else {
+        vec!["--dump-single-json", "--flat-playlist", "--no-warnings", url]
+    }
+}
+
 pub fn fetch_ytdlp_metadata(
     cfg: &YtdlpConfig,
     url: &str,
 ) -> Result<Vec<YtdlpTrackEntry>, String> {
-    let stdout = run_ytdlp_command(
-        cfg,
-        &["--dump-single-json", "--flat-playlist", "--no-warnings", url],
-    )?;
+    let args = metadata_fetch_args(url);
+    let stdout = run_ytdlp_command(cfg, &args)?;
     parse_ytdlp_metadata_json(&stdout, url)
 }
 
@@ -168,6 +214,7 @@ fn download_ytdlp_clip_atomically(
     dest_dir: &Path,
     dest_stem: &str,
     tmp_tag: &str,
+    cancel: Option<&AtomicBool>,
     on_progress: &mut dyn FnMut(Option<f32>, &str),
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir)
@@ -235,7 +282,7 @@ fn download_ytdlp_clip_atomically(
     args.push(&out_tmpl);
     args.push(url);
 
-    run_ytdlp_download_with_progress(cfg, &args, on_progress)?;
+    run_ytdlp_download_with_progress(cfg, &args, cancel, on_progress)?;
 
     let rd = std::fs::read_dir(&tmp_dir).map_err(|e| {
         format!(
@@ -314,6 +361,29 @@ pub fn save_ytdlp_clip_to_folder_with_progress(
     title: &str,
     on_progress: &mut dyn FnMut(Option<f32>, &str),
 ) -> Result<PathBuf, String> {
+    save_ytdlp_clip_to_folder_cancellable(
+        cfg,
+        mpv_available,
+        url,
+        dest_dir,
+        artist,
+        title,
+        None,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_ytdlp_clip_to_folder_cancellable(
+    cfg: &YtdlpConfig,
+    mpv_available: bool,
+    url: &str,
+    dest_dir: &Path,
+    artist: &str,
+    title: &str,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(Option<f32>, &str),
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
     let stem = sanitize_clip_stem(artist, title);
@@ -325,6 +395,7 @@ pub fn save_ytdlp_clip_to_folder_with_progress(
         dest_dir,
         &stem,
         &tmp_tag,
+        cancel,
         on_progress,
     )
 }
@@ -416,5 +487,20 @@ mod tests {
         assert_eq!(p2, tmp.join("Artist - Track (2).mp3"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn metadata_args_use_no_playlist_when_video_id_is_present() {
+        let watch_in_list =
+            "https://www.youtube.com/watch?v=BcbKoY7XpJE&list=PLbgjLtlwj1Sl4FE8CqL1gKG7gEB5n2Ebd&index=1";
+        let args = metadata_fetch_args(watch_in_list);
+        assert!(args.contains(&"--no-playlist"));
+        assert!(!args.contains(&"--flat-playlist"));
+
+        let pure_playlist =
+            "https://www.youtube.com/playlist?list=PLbgjLtlwj1Sl4FE8CqL1gKG7gEB5n2Ebd";
+        let pl_args = metadata_fetch_args(pure_playlist);
+        assert!(pl_args.contains(&"--flat-playlist"));
+        assert!(!pl_args.contains(&"--no-playlist"));
     }
 }

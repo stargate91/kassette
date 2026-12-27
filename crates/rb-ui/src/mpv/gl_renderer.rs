@@ -9,7 +9,8 @@ use glow::HasContext as _;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tracing::{error, info, warn};
+use std::time::{Duration, Instant};
+use tracing::{debug, error, info, warn};
 
 pub(crate) type GlGetProcAddress =
     Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
@@ -50,6 +51,10 @@ pub(crate) struct MpvGlRenderer {
     pub(crate) tex_id: Option<egui::TextureId>,
     fbo_size: [i32; 2],
     last_rendered_ui_seq: u64,
+    diag_window_start: Instant,
+    diag_ui_frames: u32,
+    diag_mpv_renders: u32,
+    diag_max_render_us: u64,
 }
 
 unsafe impl Send for MpvGlRenderer {}
@@ -74,6 +79,10 @@ impl MpvGlRenderer {
             tex_id: None,
             fbo_size: [0, 0],
             last_rendered_ui_seq: u64::MAX,
+            diag_window_start: Instant::now(),
+            diag_ui_frames: 0,
+            diag_mpv_renders: 0,
+            diag_max_render_us: 0,
         }
     }
 
@@ -209,6 +218,7 @@ impl MpvGlRenderer {
         if self.last_rendered_ui_seq == ui_seq {
             return;
         }
+        self.diag_ui_frames = self.diag_ui_frames.saturating_add(1);
         let Some(tex_id) = self.tex_id else {
             return;
         };
@@ -238,13 +248,14 @@ impl MpvGlRenderer {
 
         let resized = self.fbo_size != [w, h];
         let update_flags = unsafe { (self.api.render_context_update)(self.render_ctx) };
-        let dirty = self.needs_redraw.swap(false, Ordering::AcqRel);
-        if !resized && (update_flags & MPV_RENDER_UPDATE_FRAME) == 0 && !dirty {
+        self.needs_redraw.store(false, Ordering::Release);
+        if !resized && (update_flags & MPV_RENDER_UPDATE_FRAME) == 0 {
             self.last_rendered_ui_seq = ui_seq;
+            self.maybe_log_perf();
             return;
         }
 
-        let prev_fbo = unsafe { gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) };
+        let t_start = Instant::now();
 
         if resized {
             unsafe {
@@ -311,17 +322,34 @@ impl MpvGlRenderer {
             if rc < 0 {
                 warn!("mpv_render_context_render failed: {}", self.api.error_text(rc));
             }
-            (self.api.render_context_report_swap)(self.render_ctx);
-
-            let restore = if prev_fbo > 0 {
-                std::num::NonZeroU32::new(prev_fbo as u32).map(glow::NativeFramebuffer)
-            } else {
-                None
-            };
-            gl.bind_framebuffer(glow::FRAMEBUFFER, restore);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
 
+        let elapsed_us = t_start.elapsed().as_micros() as u64;
+        self.diag_mpv_renders = self.diag_mpv_renders.saturating_add(1);
+        self.diag_max_render_us = self.diag_max_render_us.max(elapsed_us);
         self.last_rendered_ui_seq = ui_seq;
+        self.maybe_log_perf();
+    }
+
+    fn maybe_log_perf(&mut self) {
+        let elapsed = self.diag_window_start.elapsed();
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
+        let secs = elapsed.as_secs_f64().max(0.001);
+        debug!(
+            "mpv ui perf: ui_fps={:.1} mpv_draws={:.1}/s max_mpv_render_ms={:.2} fbo={}x{}",
+            self.diag_ui_frames as f64 / secs,
+            self.diag_mpv_renders as f64 / secs,
+            self.diag_max_render_us as f64 / 1000.0,
+            self.fbo_size[0],
+            self.fbo_size[1],
+        );
+        self.diag_window_start = Instant::now();
+        self.diag_ui_frames = 0;
+        self.diag_mpv_renders = 0;
+        self.diag_max_render_us = 0;
     }
 
     pub(crate) fn destroy(&mut self, gl: Option<&glow::Context>) {

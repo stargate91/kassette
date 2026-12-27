@@ -6,7 +6,8 @@ pub use parse::{
 };
 pub use runner::{
     detect_ytdlp_js_runtime, fetch_thumbnail_bytes, fetch_ytdlp_metadata, resolve_ytdlp_binary,
-    resolve_ytdlp_streams, save_ytdlp_clip_to_folder, save_ytdlp_clip_to_folder_with_progress,
+    resolve_ytdlp_streams, save_ytdlp_clip_to_folder, save_ytdlp_clip_to_folder_cancellable,
+    save_ytdlp_clip_to_folder_with_progress,
 };
 
 use serde::{Deserialize, Serialize};

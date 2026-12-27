@@ -205,6 +205,7 @@ pub struct KassetteApp {
     pub(crate) bg_rx: Receiver<BgJobMsg>,
     pub(crate) scanning: bool,
     pub(crate) active_bg_jobs: usize,
+    pub(crate) shutdown_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) job_progress: std::sync::Arc<jobs::TaskProgressTracker>,
 
     pub(crate) art_worker_joins: Vec<JoinHandle<()>>,

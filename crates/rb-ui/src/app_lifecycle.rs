@@ -28,11 +28,14 @@ use rb_library::LibraryWatcher;
 use rb_titlefmt::TitleFormat;
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tracing::{error, warn};
 
 impl Drop for KassetteApp {
     fn drop(&mut self) {
+        self.shutdown_flag.store(true, Ordering::Release);
         self.save_persisted_state();
         self.finalize_active_play_session();
         self.services.shutdown();
@@ -289,6 +292,7 @@ impl KassetteApp {
             bg_rx,
             scanning: false,
             active_bg_jobs: 0,
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
             job_progress: crate::jobs::TaskProgressTracker::new(egui_ctx.clone()),
             art_worker_joins,
             services,

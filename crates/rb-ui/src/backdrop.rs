@@ -25,6 +25,7 @@ struct BackdropSignature {
 #[derive(Default)]
 pub(crate) struct BackdropState {
     pub(crate) generation: u64,
+    loaded_generation: u64,
     active_sig: Option<BackdropSignature>,
     pub(crate) texture: Option<TextureHandle>,
     prev_texture: Option<TextureHandle>,
@@ -112,6 +113,7 @@ impl BackdropState {
 
         let source = match theme.background_mode {
             WorkspaceBackdropMode::None => {
+                self.loaded_generation = self.generation;
                 self.texture = None;
                 self.prev_texture = None;
                 self.crossfade_started = None;
@@ -121,6 +123,7 @@ impl BackdropState {
             WorkspaceBackdropMode::CustomImage => match &theme.background_image_path {
                 Some(path) if !path.as_os_str().is_empty() => BackdropSource::File(path.clone()),
                 _ => {
+                    self.loaded_generation = self.generation;
                     self.texture = None;
                     self.prev_texture = None;
                     self.crossfade_started = None;
@@ -131,6 +134,7 @@ impl BackdropState {
             WorkspaceBackdropMode::AmbientAlbumArt => match playing_track {
                 Some(t) if !t.is_stream() => BackdropSource::EmbeddedAudio(t.path.clone()),
                 _ => {
+                    self.loaded_generation = self.generation;
                     self.texture = None;
                     self.prev_texture = None;
                     self.crossfade_started = None;
@@ -149,6 +153,7 @@ impl BackdropState {
                         fallback_album: theme.artist_fallback_to_album,
                     }
                 } else {
+                    self.loaded_generation = self.generation;
                     self.texture = None;
                     self.prev_texture = None;
                     self.crossfade_started = None;
@@ -166,6 +171,12 @@ impl BackdropState {
         );
     }
 
+    pub(crate) fn current_texture(&self) -> Option<&TextureHandle> {
+        (self.loaded_generation == self.generation)
+            .then_some(self.texture.as_ref())
+            .flatten()
+    }
+
     pub(crate) fn on_loaded(
         &mut self,
         ctx: &egui::Context,
@@ -177,6 +188,7 @@ impl BackdropState {
         if generation != self.generation {
             return;
         }
+        self.loaded_generation = generation;
         self.background_accent_rgb = accent_rgb;
         if let Some(img) = image {
             self.prev_texture = self.texture.take();

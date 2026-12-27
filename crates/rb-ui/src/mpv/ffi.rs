@@ -150,7 +150,6 @@ pub(crate) struct MpvApi {
     pub(crate) render_context_update: unsafe extern "C" fn(*mut mpv_render_context) -> u64,
     pub(crate) render_context_render:
         unsafe extern "C" fn(*mut mpv_render_context, *mut mpv_render_param) -> c_int,
-    pub(crate) render_context_report_swap: unsafe extern "C" fn(*mut mpv_render_context),
     pub(crate) render_context_free: unsafe extern "C" fn(*mut mpv_render_context),
     // Kept last so all resolved function pointers and mpv objects outlive the DLL handle.
     _lib: Library,
@@ -205,7 +204,6 @@ impl MpvApi {
                 )?,
                 render_context_update: load_sym(&lib, b"mpv_render_context_update\0")?,
                 render_context_render: load_sym(&lib, b"mpv_render_context_render\0")?,
-                render_context_report_swap: load_sym(&lib, b"mpv_render_context_report_swap\0")?,
                 render_context_free: load_sym(&lib, b"mpv_render_context_free\0")?,
                 _lib: lib,
             })

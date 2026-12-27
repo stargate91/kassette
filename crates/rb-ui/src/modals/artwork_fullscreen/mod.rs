@@ -56,6 +56,9 @@ pub(crate) struct ArtworkFullscreenState {
     pub(crate) os_fullscreen: bool,
     pub(crate) os_fullscreen_user_toggled: bool,
     pub(crate) prev_maximized: bool,
+    entering_fullscreen_until: Option<Instant>,
+    theater_track_id: Option<TrackId>,
+    theater_artist: Option<String>,
     theater_slideshow: ArtistSlideshowTrack,
     theater_slides_cache_key: Option<(Option<String>, Vec<PathBuf>, (i32, i32))>,
     theater_slides_sorted: Vec<PathBuf>,
@@ -84,6 +87,9 @@ impl ArtworkFullscreenState {
             os_fullscreen: false,
             os_fullscreen_user_toggled: false,
             prev_maximized: false,
+            entering_fullscreen_until: None,
+            theater_track_id: None,
+            theater_artist: None,
             theater_slideshow: ArtistSlideshowTrack::default(),
             theater_slides_cache_key: None,
             theater_slides_sorted: Vec::new(),
@@ -103,7 +109,17 @@ impl ArtworkFullscreenState {
         }
         self.os_fullscreen = enable;
         if enable {
-            let was_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            let (already_fs, was_max) = ctx.input(|i| {
+                (
+                    i.viewport().fullscreen.unwrap_or(false),
+                    i.viewport().maximized.unwrap_or(false),
+                )
+            });
+            self.entering_fullscreen_until = if already_fs {
+                None
+            } else {
+                Some(Instant::now() + Duration::from_millis(200))
+            };
             self.prev_maximized = was_max;
             if was_max {
                 // On Windows, winit's WM_NCCALCSIZE clamps an undecorated maximized window
@@ -115,6 +131,7 @@ impl ArtworkFullscreenState {
             // Windows MARKER_UNDECORATED_SHADOW, avoiding winit's 1px top non-client inset line.
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
         } else {
+            self.entering_fullscreen_until = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             if self.prev_maximized {
@@ -127,7 +144,13 @@ impl ArtworkFullscreenState {
     pub(crate) fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
         self.os_fullscreen_user_toggled = false;
+        self.entering_fullscreen_until = None;
         self.set_os(ctx, false);
+        self.theater_track_id = None;
+        self.theater_artist = None;
+        self.theater_shown_path = None;
+        self.theater_slideshow.reset();
+        self.theater_slides_cache_key = None;
         self.theater_prev_tex = None;
         self.theater_fade_started = None;
         self.hud_alpha = 1.0;
@@ -192,15 +215,23 @@ impl ArtworkFullscreenState {
         (self.hud_alpha, None)
     }
 
-    /// Updates and returns `(current_texture, prev_texture, crossfade_alpha)` for fullscreen Theater mode.
+    /// Updates and returns `(current_texture, prev_texture, crossfade_alpha, has_slides)` for fullscreen Theater mode.
     fn sync_theater_slides(
         &mut self,
         ctx: &egui::Context,
         track: Option<&Track>,
         slideshow_secs: u64,
         artist_art: &mut ArtistArtState,
-    ) -> (Option<TheaterSlide>, Option<TheaterSlide>, f32) {
+    ) -> (Option<TheaterSlide>, Option<TheaterSlide>, f32, bool) {
+        let track_id = track.map(|t| t.id);
         let (artist_opt, bundle) = artist_art.resolve_for_track_cached(track);
+        if self.theater_track_id != track_id || self.theater_artist != artist_opt {
+            self.theater_track_id = track_id;
+            self.theater_artist = artist_opt.clone();
+            self.theater_shown_path = None;
+            self.theater_prev_tex = None;
+            self.theater_fade_started = None;
+        }
         let raw_slides = bundle.all_slideshow_paths();
         let viewport = ctx.content_rect().size();
         let vp_key = (viewport.x.round() as i32, viewport.y.round() as i32);
@@ -213,6 +244,7 @@ impl ArtworkFullscreenState {
             self.theater_slides_cache_key = Some((artist_opt.clone(), raw_slides, vp_key));
         }
         let slides = self.theater_slides_sorted.clone();
+        let has_slides = !slides.is_empty();
         let interval_secs = slideshow_secs.max(12);
         let target_path = self
             .theater_slideshow
@@ -257,7 +289,7 @@ impl ArtworkFullscreenState {
             ctx.request_repaint();
         }
 
-        (cur_tex, self.theater_prev_tex.clone(), alpha)
+        (cur_tex, self.theater_prev_tex.clone(), alpha, has_slides)
     }
 }
 
@@ -318,20 +350,48 @@ pub(crate) fn show_artwork_fullscreen(
     let target_track = target_tid.and_then(|tid| app.get_track(tid).cloned());
 
     let is_showing_playing = target_tid.is_some() && target_tid == app.playback.playing_track_id;
-    let mpv_video = is_showing_playing
-        .then(|| app.mpv.paint_stage_resources())
-        .flatten();
-    let (video_clip_mode, mpv_cb) = match mpv_video {
-        Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
-        None => (None, None),
-    };
-
-    if video_clip_mode.is_some()
+    let is_video_active = is_showing_playing && app.mpv.has_video();
+    if is_video_active
         && !app.artwork_fullscreen.os_fullscreen
         && !app.artwork_fullscreen.os_fullscreen_user_toggled
     {
         app.artwork_fullscreen.set_os(ctx, true);
     }
+
+    if let Some(until) = app.artwork_fullscreen.entering_fullscreen_until {
+        let now = Instant::now();
+        let in_os_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if in_os_fs || now >= until {
+            app.artwork_fullscreen.entering_fullscreen_until = None;
+        } else {
+            // Cover the intermediate windowed/unmaximized frame with solid black while Windows
+            // transitions into true OS fullscreen so the video never flashes at windowed size.
+            egui::Area::new(egui::Id::unique("kassette_artwork_fullscreen_transition"))
+                .fixed_pos(screen.min)
+                .constrain(false)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                    ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+                });
+            ctx.request_repaint();
+            return;
+        }
+    }
+
+    let mpv_video = if is_showing_playing {
+        let ppp = ctx.pixels_per_point();
+        app.mpv.paint_stage_resources(Some([
+            (screen.width() * ppp).round() as i32,
+            (screen.height() * ppp).round() as i32,
+        ]))
+    } else {
+        None
+    };
+    let (video_clip_mode, mpv_cb) = match mpv_video {
+        Some((tid, sz, cb)) => (Some((tid, sz)), Some(cb)),
+        None => (None, None),
+    };
 
     let mut thumb_accent: Option<[u8; 3]> = None;
     let tex_info = if video_clip_mode.is_some() {
@@ -353,7 +413,7 @@ pub(crate) fn show_artwork_fullscreen(
         .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
         .unwrap_or(tokens.accent);
 
-    let (theater_cur, theater_prev, theater_alpha) =
+    let (theater_cur, theater_prev, theater_alpha, has_theater_slides) =
         if video_clip_mode.is_none() && app.artwork_fullscreen.theater {
             app.artwork_fullscreen.sync_theater_slides(
                 ctx,
@@ -362,7 +422,7 @@ pub(crate) fn show_artwork_fullscreen(
                 &mut app.artist_art,
             )
         } else {
-            (None, None, 1.0)
+            (None, None, 1.0, false)
         };
     let dur_ms = app.active_duration_ms().max(1);
     let live_ms = app.active_position_ms().min(dur_ms);
@@ -442,8 +502,11 @@ pub(crate) fn show_artwork_fullscreen(
                 } else {
                     0.0
                 };
-                let theater_fallback = if app.artwork_fullscreen.theater && theater_cur.is_none() {
-                    app.appearance.backdrop.texture.clone()
+                let theater_fallback = if app.artwork_fullscreen.theater
+                    && theater_cur.is_none()
+                    && !has_theater_slides
+                {
+                    app.appearance.backdrop.current_texture().cloned()
                 } else {
                     None
                 };

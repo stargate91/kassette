@@ -45,10 +45,11 @@ impl DbRuntime {
         }
     }
 
-    /// Drops the writer sender and joins the DB writer thread.
-    /// Call only after all cloned `DbWriter` holders (such as artwork workers) have stopped.
+    /// Signals the DB writer thread to exit after flushing pending queued writes and joins it.
     pub(crate) fn shutdown(&mut self) {
-        self.writer.take();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.send(DbWriteMsg::Shutdown);
+        }
         if let Some(j) = self.writer_join.take()
             && j.join().is_err()
         {

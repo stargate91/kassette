@@ -76,6 +76,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                                     dest_dir,
                                     in_library,
                                     play_req,
+                                    std::sync::Arc::clone(&app.shutdown_flag),
                                     std::sync::Arc::clone(&app.job_progress),
                                     app.bg_tx.clone(),
                                 );

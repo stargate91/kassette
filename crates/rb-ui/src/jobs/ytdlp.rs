@@ -6,10 +6,11 @@ use eframe::egui::ColorImage;
 use rb_core::{Track, TrackId};
 use rb_services::ytdlp::{
     YtdlpConfig, fetch_thumbnail_bytes, fetch_ytdlp_metadata, resolve_ytdlp_streams,
-    save_ytdlp_clip_to_folder_with_progress,
+    save_ytdlp_clip_to_folder_cancellable,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
 fn decode_ytdlp_thumbnail(bytes: &[u8], entry_url: &str) -> Option<(ColorImage, Option<[u8; 3]>)> {
@@ -102,6 +103,7 @@ pub(crate) fn spawn_save_youtube_clips(
     dest_dir: PathBuf,
     in_library: bool,
     play_track_id: Option<(TrackId, u64)>,
+    cancel: Arc<AtomicBool>,
     progress: Arc<super::TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
@@ -115,6 +117,9 @@ pub(crate) fn spawn_save_youtube_clips(
             let mut saved_tracks = Vec::new();
             let mut errors = Vec::new();
             for (idx, mut track) in tracks.into_iter().enumerate() {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
                 let url = track.path.to_string_lossy().into_owned();
                 let artist = rb_titlefmt::resolve_field("artist", &track).text;
                 let title = rb_titlefmt::resolve_field("title", &track).text;
@@ -128,13 +133,14 @@ pub(crate) fn spawn_save_youtube_clips(
                     Some(idx as f32 / total as f32),
                     None,
                 );
-                match save_ytdlp_clip_to_folder_with_progress(
+                match save_ytdlp_clip_to_folder_cancellable(
                     &cfg,
                     mpv_available,
                     &url,
                     &dest_dir,
                     &artist,
                     &title,
+                    Some(&cancel),
                     &mut |sub_frac, detail| {
                         let overall = sub_frac.map(|f| (idx as f32 + f) / total as f32);
                         let badge = if !detail.is_empty() {

@@ -42,6 +42,7 @@ pub(crate) enum DbWriteMsg {
         cache_key: String,
     },
     Exec(DbWriteTask),
+    Shutdown,
 }
 
 /// Single FIFO writer handle serializing every SQLite write across the entire application
@@ -105,7 +106,7 @@ pub(crate) fn spawn_db_writer(
                     return;
                 }
             };
-            while let Ok(first) = rx.recv() {
+            'writer_loop: while let Ok(first) = rx.recv() {
                 // Coalesce rapid updates targeting the same playlist ID.
                 let mut batch: Vec<DbWriteMsg> = vec![first];
                 for next in rx.try_iter() {
@@ -121,6 +122,9 @@ pub(crate) fn spawn_db_writer(
                     }
                 }
                 for msg in batch {
+                    if matches!(msg, DbWriteMsg::Shutdown) {
+                        break 'writer_loop;
+                    }
                     match msg {
                         DbWriteMsg::SavePlaylist(pl) => {
                             if let Err(e) = db.save_playlist(&pl) {
@@ -223,6 +227,7 @@ pub(crate) fn spawn_db_writer(
                             }
                         }
                         DbWriteMsg::Exec(task) => task(&mut db),
+                        DbWriteMsg::Shutdown => break 'writer_loop,
                     }
                 }
             }

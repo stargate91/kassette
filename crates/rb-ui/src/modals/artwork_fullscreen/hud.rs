@@ -1,4 +1,4 @@
-use super::{TheaterFitMode, TheaterLayoutMode};
+use super::TheaterLayoutMode;
 use crate::KassetteApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, primary_play_button};
@@ -132,17 +132,6 @@ pub(super) fn draw_top_bar(
                 app.artwork_fullscreen.video_fill = !app.artwork_fullscreen.video_fill;
             }
             return;
-        }
-        if app.artwork_fullscreen.theater
-            && ui
-                .selectable_label(
-                    app.artwork_fullscreen.fit_mode == TheaterFitMode::Fit,
-                    app.artwork_fullscreen.fit_mode.label(),
-                )
-                .on_hover_text(t("theater.backdrop_fit_tip"))
-                .clicked()
-        {
-            app.artwork_fullscreen.fit_mode = app.artwork_fullscreen.fit_mode.toggled();
         }
         if ui
             .selectable_label(app.artwork_fullscreen.theater, t("theater.theater"))

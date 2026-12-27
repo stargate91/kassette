@@ -20,9 +20,7 @@ pub(super) fn render_grid_view(
 ) {
     match app.browser.grid_mode {
         GridEntityMode::Albums => albums::render_album_cards_grid(app, action, tokens, ui),
-        GridEntityMode::AlbumArtists | GridEntityMode::Artists => {
-            artists::render_artist_cards_grid(app, action, tokens, ui)
-        }
+        GridEntityMode::Artists => artists::render_artist_cards_grid(app, action, tokens, ui),
     }
 }
 

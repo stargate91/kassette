@@ -9,6 +9,7 @@ pub struct OpenLocationDialog {
     pub open: bool,
     pub url: String,
     pub name: String,
+    pub save_locally: bool,
     pub(crate) cached_ytdlp_ready: Option<bool>,
 }
 
@@ -18,22 +19,15 @@ pub enum OpenLocationAction {
     AddAndPlay,
     DownloadAndAdd,
     DownloadAddAndPlay,
-    DownloadAndPlay,
 }
 
 impl OpenLocationAction {
     pub fn is_download(self) -> bool {
-        matches!(
-            self,
-            Self::DownloadAndAdd | Self::DownloadAddAndPlay | Self::DownloadAndPlay
-        )
+        matches!(self, Self::DownloadAndAdd | Self::DownloadAddAndPlay)
     }
 
     pub fn wants_play(self) -> bool {
-        matches!(
-            self,
-            Self::AddAndPlay | Self::DownloadAddAndPlay | Self::DownloadAndPlay
-        )
+        matches!(self, Self::AddAndPlay | Self::DownloadAddAndPlay)
     }
 }
 
@@ -69,7 +63,7 @@ pub fn show_open_location_dialog(
         t("modals.open_url.title"),
         &mut open,
         tokens,
-        [520.0, 206.0],
+        [500.0, 178.0],
         false,
         None,
         |ui| {
@@ -104,78 +98,60 @@ pub fn show_open_location_dialog(
                     action,
                 }
             };
+            let save_dl = is_yt && ytdlp_ready && dlg.save_locally;
+            let add_action = if save_dl {
+                OpenLocationAction::DownloadAndAdd
+            } else {
+                OpenLocationAction::Add
+            };
+            let play_action = if save_dl {
+                OpenLocationAction::DownloadAddAndPlay
+            } else {
+                OpenLocationAction::AddAndPlay
+            };
+            let disabled_tip = if is_yt && !ytdlp_ready {
+                t("modals.open_url.ytdlp_missing_warn")
+            } else {
+                t("modals.open_url.yt_only_tip")
+            };
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(t("modals.open_url.stream_label")).small().weak());
-                if ui
-                    .add_enabled(can_stream, egui::Button::new(t("common.add")))
-                    .on_hover_text(if is_yt && !ytdlp_ready {
-                        t("modals.open_url.ytdlp_missing_warn")
-                    } else {
-                        t("modals.open_url.add_tip")
-                    })
-                    .clicked()
-                {
-                    outcome = Some(make_payload(OpenLocationAction::Add));
-                }
-                if ui
-                    .add_enabled(can_stream, egui::Button::new(t("modals.open_url.add_play")))
-                    .on_hover_text(if is_yt && !ytdlp_ready {
-                        t("modals.open_url.ytdlp_missing_warn")
-                    } else {
-                        t("modals.open_url.add_play_tip")
-                    })
-                    .clicked()
-                {
-                    outcome = Some(make_payload(OpenLocationAction::AddAndPlay));
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(t("modals.open_url.download_label"))
-                        .small()
-                        .weak(),
-                );
-                let tip_disabled = if is_yt && !ytdlp_ready {
-                    t("modals.open_url.ytdlp_missing_warn")
+                ui.add_enabled(
+                    can_yt_dl,
+                    egui::Checkbox::new(&mut dlg.save_locally, t("modals.open_url.save_locally")),
+                )
+                .on_hover_text(if can_yt_dl {
+                    t("modals.open_url.save_locally_tip")
                 } else {
-                    t("modals.open_url.yt_only_tip")
-                };
-                if ui
-                    .add_enabled(can_yt_dl, egui::Button::new(t("modals.open_url.download_add")))
-                    .on_hover_text(if can_yt_dl {
-                        t("modals.open_url.download_add_tip")
-                    } else {
-                        tip_disabled
-                    })
-                    .clicked()
-                {
-                    outcome = Some(make_payload(OpenLocationAction::DownloadAndAdd));
-                }
-                if ui
-                    .add_enabled(
-                        can_yt_dl,
-                        egui::Button::new(t("modals.open_url.download_add_play")),
-                    )
-                    .on_hover_text(if can_yt_dl {
-                        t("modals.open_url.download_add_play_tip")
-                    } else {
-                        tip_disabled
-                    })
-                    .clicked()
-                {
-                    outcome = Some(make_payload(OpenLocationAction::DownloadAddAndPlay));
-                }
-                if ui
-                    .add_enabled(can_yt_dl, egui::Button::new(t("modals.open_url.download_play")))
-                    .on_hover_text(if can_yt_dl {
-                        t("modals.open_url.download_play_tip")
-                    } else {
-                        tip_disabled
-                    })
-                    .clicked()
-                {
-                    outcome = Some(make_payload(OpenLocationAction::DownloadAndPlay));
-                }
+                    disabled_tip
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(can_stream, egui::Button::new(t("modals.open_url.add_play")))
+                        .on_hover_text(if is_yt && !ytdlp_ready {
+                            t("modals.open_url.ytdlp_missing_warn")
+                        } else if save_dl {
+                            t("modals.open_url.download_add_play_tip")
+                        } else {
+                            t("modals.open_url.add_play_tip")
+                        })
+                        .clicked()
+                    {
+                        outcome = Some(make_payload(play_action));
+                    }
+                    if ui
+                        .add_enabled(can_stream, egui::Button::new(t("common.add")))
+                        .on_hover_text(if is_yt && !ytdlp_ready {
+                            t("modals.open_url.ytdlp_missing_warn")
+                        } else if save_dl {
+                            t("modals.open_url.download_add_tip")
+                        } else {
+                            t("modals.open_url.add_tip")
+                        })
+                        .clicked()
+                    {
+                        outcome = Some(make_payload(add_action));
+                    }
+                });
             });
 
             if !ytdlp_ready || is_yt {

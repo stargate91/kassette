@@ -83,7 +83,7 @@ impl BackdropState {
             }
             WorkspaceBackdropMode::ArtistArt => {
                 let (artist_opt, bundle) = artist_art.resolve_for_track_cached(playing_track);
-                let paths = bundle.backdrop_paths().to_vec();
+                let paths = bundle.all_slideshow_paths();
                 let slide_path = self
                     .slideshow
                     .sync(ctx, artist_opt, paths, theme.artist_slideshow_secs)

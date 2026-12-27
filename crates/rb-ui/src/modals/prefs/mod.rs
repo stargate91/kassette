@@ -35,8 +35,7 @@ pub enum PrefTab {
     Backdrop,
     Shortcuts,
     Library,
-    Lastfm,
-    Presence,
+    Services,
     ExternalTools,
 }
 
@@ -51,8 +50,7 @@ impl PrefTab {
             Self::Playback => t("prefs.tree_playback"),
             Self::Equalizer => t("prefs.tree_dsp_manager"),
             Self::Output => t("prefs.tree_output"),
-            Self::Lastfm => t("prefs.tree_lastfm"),
-            Self::Presence => t("prefs.tree_presence"),
+            Self::Services => t("prefs.tree_services"),
             Self::ExternalTools => t("prefs.tree_external_tools"),
         }
     }
@@ -459,22 +457,12 @@ fn draw_nav_tree(ui: &mut egui::Ui, state: &mut PreferencesState, tokens: &Theme
         if pref_tree_row(
             ui,
             tokens,
-            t("prefs.tree_lastfm"),
-            state.tab == PrefTab::Lastfm,
+            t("prefs.tree_services"),
+            state.tab == PrefTab::Services,
             14.0,
             None,
         ) {
-            state.tab = PrefTab::Lastfm;
-        }
-        if pref_tree_row(
-            ui,
-            tokens,
-            t("prefs.tree_presence"),
-            state.tab == PrefTab::Presence,
-            14.0,
-            None,
-        ) {
-            state.tab = PrefTab::Presence;
+            state.tab = PrefTab::Services;
         }
         if pref_tree_row(
             ui,
@@ -553,7 +541,7 @@ fn draw_active_page(
         PrefTab::Library => {
             library::show_library_tab(ui, roots, tokens, &mut actions.library);
         }
-        PrefTab::Lastfm => {
+        PrefTab::Services => {
             lastfm::show_lastfm_tab(
                 ui,
                 ctx,
@@ -562,8 +550,6 @@ fn draw_active_page(
                 tokens,
                 &mut actions.lastfm,
             );
-        }
-        PrefTab::Presence => {
             presence::show_presence_tab(
                 ui,
                 &mut services.discord_rpc,
@@ -624,10 +610,7 @@ fn reset_active_page(
         PrefTab::Output => {
             audio_cfg.reset_output(&mut actions.audio);
         }
-        PrefTab::Library
-        | PrefTab::Lastfm
-        | PrefTab::Presence
-        | PrefTab::ExternalTools => {}
+        PrefTab::Library | PrefTab::Services | PrefTab::ExternalTools => {}
     }
 }
 
@@ -758,8 +741,7 @@ mod tests {
             PrefTab::Playback,
             PrefTab::Equalizer,
             PrefTab::Output,
-            PrefTab::Lastfm,
-            PrefTab::Presence,
+            PrefTab::Services,
             PrefTab::ExternalTools,
         ];
 

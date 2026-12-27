@@ -38,7 +38,7 @@ impl KassetteApp {
         if allow_art_fetch
             && self.appearance.theme.auto_fetch_artist_art
             && let Some(artist) = rb_library::artist_art::primary_artist_for_art(track)
-            && self.artist_art.resolve(&artist, Some(track)).is_empty()
+            && !self.artist_art.resolve_any_for_track(track)
         {
             self.trigger_fetch_artist_art(artist, true);
         }

@@ -325,7 +325,6 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
         }
     };
 
-    toggle_pane(ui, app, PaneKind::Visualizer, PaneKind::Visualizer.label());
     ui.menu_button(t("menu.panels"), |ui| {
         for kind in PaneKind::AUXILIARY {
             toggle_pane(ui, app, kind, kind.label());
@@ -335,11 +334,6 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
             toggle_pane(ui, app, kind, kind.label());
         }
     });
-    toggle_pane(ui, app, PaneKind::Console, t("menu.console"));
-    if ui.button(t("menu.internet_radio")).clicked() {
-        app.focus_or_open_pane(PaneKind::RadioBrowser);
-        ui.close();
-    }
 
     ui.menu_button(t("menu.layout"), |ui| {
         ui.checkbox(&mut app.layout_editing_mode, t("menu.layout_editing_mode"));
@@ -349,11 +343,6 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
                 preset.apply(app);
                 ui.close();
             }
-        }
-        ui.separator();
-        if ui.button(t("menu.reset_default_layout")).clicked() {
-            LayoutPresetKind::DefaultSplit.apply(app);
-            ui.close();
         }
     });
 
@@ -495,11 +484,6 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
 
 fn draw_library_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
     ui.set_min_width(200.0);
-    if ui.button(PaneKind::Library.label()).clicked() {
-        app.focus_or_open_pane(PaneKind::Library);
-        ui.close();
-    }
-    ui.separator();
     if shortcut_menu_button(ui, app, ShortcutAction::FocusSearch, "menu.search").clicked() {
         app.browser.focus_search_requested = true;
         ui.close();

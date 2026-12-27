@@ -47,8 +47,13 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 app.log(msg);
             }
         }
-        ArtworkJobMsg::ArtistImageLoaded { key, image, focus } => {
-            app.artist_art.on_image_loaded(ctx, key, image, focus);
+        ArtworkJobMsg::ArtistImageLoaded {
+            key,
+            image,
+            ambient,
+            focus,
+        } => {
+            app.artist_art.on_image_loaded(ctx, key, image, ambient, focus);
         }
         ArtworkJobMsg::CompanionArtLoaded { album_dir, bundle } => {
             app.artist_art.on_companion_loaded(album_dir, bundle);
@@ -87,14 +92,14 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
         }
         ArtworkJobMsg::ArtistArtFetched {
             artist,
-            saved_path,
+            saved_paths,
             error,
             auto,
         } => {
-            let got_one = saved_path.is_some();
-            app.artist_art.finish_fetch(&artist, saved_path);
+            let count = saved_paths.len();
+            app.artist_art.finish_fetch(&artist, saved_paths);
             let neg_key = rb_library::artist_art::normalize_artist_key(&artist);
-            if got_one {
+            if count > 0 {
                 if !neg_key.is_empty() {
                     app.db.enqueue(crate::jobs::DbWriteMsg::ClearNegativeLookup {
                         kind: "artist_art".into(),
@@ -103,7 +108,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
                 }
                 app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
-                app.log(format!("Fetched and saved artist image for '{artist}'."));
+                app.log(format!("Fetched and saved {count} artist image(s) for '{artist}'."));
             } else if let Some(err) = error {
                 warn!("Artist image fetch failed for '{artist}': {err}");
                 if !auto {
@@ -128,18 +133,19 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
         ArtworkJobMsg::ArtistArtBatchProgress {
             gen_id,
             artist,
-            saved_path,
+            saved_paths,
             done,
             total,
         } => {
+            let n = saved_paths.len();
             if app
                 .artist_art
-                .on_batch_progress(gen_id, &artist, saved_path, done, total)
+                .on_batch_progress(gen_id, &artist, saved_paths, done, total)
             {
                 app.appearance.backdrop.invalidate();
                 app.caches.hero_banner = None;
                 app.log(format!(
-                    "[{done}/{total}] Fetched artist photo for '{artist}'."
+                    "[{done}/{total}] Fetched {n} artist photo(s) for '{artist}'."
                 ));
             }
         }

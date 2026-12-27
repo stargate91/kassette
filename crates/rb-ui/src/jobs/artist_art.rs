@@ -6,7 +6,7 @@ use crossbeam_channel::Sender;
 use eframe::egui::ColorImage;
 use rb_library::artist_art::{
     ArtistArtIndex, discover_companion_artist_art_in_dir, resolve_artist_art,
-    save_artist_image_bytes, save_artist_image_file,
+    save_artist_image_bytes, save_artist_image_file, split_artist_credit_parts,
 };
 use rb_services::artist_fetch;
 use std::collections::VecDeque;
@@ -102,18 +102,26 @@ pub(crate) fn spawn_artist_image_workers(bg_tx: Sender<BgJobMsg>) -> ArtistImage
                     let Some(req) = req else { continue };
                     match req {
                         ArtistImageRequest::LoadImage(key) => {
-                            let (image, focus) = match std::fs::read(&key.path) {
+                            let (image, ambient, focus) = match std::fs::read(&key.path) {
                                 Ok(bytes) => decode_artist_image_bytes(&bytes, key.max_side),
                                 Err(e) => {
                                     tracing::warn!(
                                         "Failed reading artist image '{}': {e}",
                                         key.path.display()
                                     );
-                                    (None, DEFAULT_ARTIST_FOCUS)
+                                    (None, None, DEFAULT_ARTIST_FOCUS)
                                 }
                             };
                             if tx
-                                .send(ArtworkJobMsg::ArtistImageLoaded { key, image, focus }.into())
+                                .send(
+                                    ArtworkJobMsg::ArtistImageLoaded {
+                                        key,
+                                        image,
+                                        ambient,
+                                        focus,
+                                    }
+                                    .into(),
+                                )
                                 .is_err()
                             {
                                 break;
@@ -195,6 +203,47 @@ pub(crate) fn spawn_save_artist_images(
     );
 }
 
+fn save_fetched_artist_blobs(
+    root: &std::path::Path,
+    artist: &str,
+    blobs: Vec<Vec<u8>>,
+) -> (Vec<PathBuf>, Option<String>) {
+    let mut saved = Vec::new();
+    let mut last_err = None;
+    for bytes in blobs {
+        match save_artist_image_bytes(root, artist, &bytes) {
+            Ok(dest) => saved.push(dest),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let err = if saved.is_empty() { last_err } else { None };
+    (saved, err)
+}
+
+fn stream_save_artist_images(
+    root: &std::path::Path,
+    artist: &str,
+    mut on_saved: impl FnMut(Vec<PathBuf>),
+) -> (Vec<PathBuf>, Option<String>) {
+    let mut all_saved = Vec::new();
+    let mut first_err = None;
+    let res = artist_fetch::fetch_artist_images_streaming(artist, |blobs| {
+        let (paths, err) = save_fetched_artist_blobs(root, artist, blobs);
+        if paths.is_empty() {
+            if first_err.is_none() {
+                first_err = err;
+            }
+        } else {
+            all_saved.extend(paths.iter().cloned());
+            on_saved(paths);
+        }
+    });
+    match res {
+        Ok(_) => (all_saved, first_err),
+        Err(e) => (all_saved, first_err.or(Some(e))),
+    }
+}
+
 pub(crate) fn spawn_fetch_artist_art(
     root: PathBuf,
     artist: String,
@@ -208,30 +257,80 @@ pub(crate) fn spawn_fetch_artist_art(
         move |err| {
             ArtworkJobMsg::ArtistArtFetched {
                 artist: err_artist.clone(),
-                saved_path: None,
+                saved_paths: Vec::new(),
                 error: Some(err),
                 auto,
             }
             .into()
         },
         move |tx| {
-            let (saved_path, error) = match artist_fetch::fetch_artist_image(&artist) {
-                Ok(Some(bytes)) => match save_artist_image_bytes(&root, &artist, &bytes) {
-                    Ok(dest) => (Some(dest), None),
-                    Err(e) => (None, Some(e)),
-                },
-                Ok(None) => (None, None),
-                Err(e) => (None, Some(e)),
+            let mut sent_primary = false;
+            let mut sub_fulfilled = false;
+            let mut emit_for = |target_artist: &str, paths: Vec<PathBuf>| {
+                if !sent_primary && target_artist == artist {
+                    sent_primary = true;
+                    send_bg(
+                        tx,
+                        ArtworkJobMsg::ArtistArtFetched {
+                            artist: target_artist.to_string(),
+                            saved_paths: paths,
+                            error: None,
+                            auto,
+                        },
+                    );
+                } else {
+                    send_bg(
+                        tx,
+                        ArtworkJobMsg::ArtistArtSaved {
+                            artist: target_artist.to_string(),
+                            saved_paths: paths,
+                            errors: Vec::new(),
+                        },
+                    );
+                }
             };
-            send_bg(
-                tx,
-                ArtworkJobMsg::ArtistArtFetched {
-                    artist,
-                    saved_path,
-                    error,
-                    auto,
-                },
-            );
+
+            let (all_saved, error) = stream_save_artist_images(&root, &artist, |paths| {
+                emit_for(&artist, paths);
+            });
+
+            // If compound credit like "Billx, Otyken" yielded nothing, fetch split members cleanly.
+            if all_saved.is_empty() {
+                let parts = split_artist_credit_parts(&artist);
+                for sub in parts.into_iter().skip(1) {
+                    let (sub_saved, _) = stream_save_artist_images(&root, &sub, |paths| {
+                        send_bg(
+                            tx,
+                            ArtworkJobMsg::ArtistArtSaved {
+                                artist: sub.clone(),
+                                saved_paths: paths,
+                                errors: Vec::new(),
+                            },
+                        );
+                    });
+                    if !sub_saved.is_empty() {
+                        sub_fulfilled = true;
+                    }
+                }
+            }
+
+            if !sent_primary {
+                // Only record negative lookup (`error: None`, empty) when neither primary nor splits yielded art.
+                let err_msg = if sub_fulfilled {
+                    Some("Resolved via split artist credits".to_string())
+                } else {
+                    error
+                };
+                send_bg(
+                    tx,
+                    ArtworkJobMsg::ArtistArtFetched {
+                        artist,
+                        saved_paths: Vec::new(),
+                        error: err_msg,
+                        auto: auto || sub_fulfilled,
+                    },
+                );
+            }
         },
     );
 }
@@ -276,22 +375,14 @@ pub(crate) fn spawn_batch_fetch_artist_art(
                     Some(&disk_index),
                 )
                 .is_empty();
-                let mut saved_path = None;
+                let mut saved_paths = Vec::new();
                 if !has_local {
-                    match artist_fetch::fetch_artist_image(&artist) {
-                        Ok(Some(bytes)) => match save_artist_image_bytes(&root, &artist, &bytes) {
-                            Ok(dest) => {
-                                saved += 1;
-                                saved_path = Some(dest);
-                            }
-                            Err(e) => {
-                                debug!("Batch save artist photo failed for '{artist}': {e}");
-                            }
-                        },
-                        Ok(None) => {}
-                        Err(e) => {
-                            debug!("Batch fetch artist photo failed for '{artist}': {e}");
-                        }
+                    let (paths, err) = stream_save_artist_images(&root, &artist, |_| {});
+                    if !paths.is_empty() {
+                        saved += 1;
+                        saved_paths = paths;
+                    } else if let Some(e) = err {
+                        debug!("Batch fetch artist photo failed for '{artist}': {e}");
                     }
 
                     // Polite pacing between network lookups with fast cancel checks
@@ -308,7 +399,7 @@ pub(crate) fn spawn_batch_fetch_artist_art(
                     ArtworkJobMsg::ArtistArtBatchProgress {
                         gen_id,
                         artist,
-                        saved_path,
+                        saved_paths,
                         done,
                         total,
                     },
@@ -331,15 +422,28 @@ pub(crate) fn spawn_batch_fetch_artist_art(
     );
 }
 
-fn decode_artist_image_bytes(bytes: &[u8], max_side: u32) -> (Option<ColorImage>, [f32; 2]) {
+fn build_ambient_color_image(decoded: &image::DynamicImage) -> ColorImage {
+    let small = decoded.resize(160, 160, image::imageops::FilterType::Triangle);
+    let blurred = image::imageops::fast_blur(&small.to_rgba8(), 10.0);
+    ColorImage::from_rgba_unmultiplied(
+        [blurred.width() as usize, blurred.height() as usize],
+        blurred.as_raw(),
+    )
+}
+
+fn decode_artist_image_bytes(
+    bytes: &[u8],
+    max_side: u32,
+) -> (Option<ColorImage>, Option<ColorImage>, [f32; 2]) {
     let decoded = match image::load_from_memory(bytes) {
         Ok(img) => img,
         Err(e) => {
             debug!("Failed to decode artist image: {e}");
-            return (None, DEFAULT_ARTIST_FOCUS);
+            return (None, None, DEFAULT_ARTIST_FOCUS);
         }
     };
     let focus = detect_focal_point(&decoded);
+    let ambient = (max_side > 256).then(|| build_ambient_color_image(&decoded));
     let cap = max_side.max(64);
     let scaled = if decoded.width() > cap || decoded.height() > cap {
         decoded.thumbnail(cap, cap)
@@ -351,6 +455,6 @@ fn decode_artist_image_bytes(bytes: &[u8], max_side: u32) -> (Option<ColorImage>
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
     );
-    (Some(img), focus)
+    (Some(img), ambient, focus)
 }
 

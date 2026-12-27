@@ -49,8 +49,25 @@ fn has_existing_portrait(dir: &Path) -> bool {
     })
 }
 
+fn find_identical_existing_image(dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    let target_len = bytes.len() as u64;
+    let rd = std::fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() || !is_supported_image(&p) {
+            continue;
+        }
+        if entry.metadata().ok().is_some_and(|m| m.len() == target_len)
+            && std::fs::read(&p).is_ok_and(|existing| existing == bytes)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// Saves raw image bytes into `root/<Artist>/artist.<ext>` (or `fanart_NN.<ext>` if a portrait
-/// already exists so extra drops build a slideshow without overwriting the primary portrait).
+/// already exists so extra images build a slideshow without overwriting the primary portrait).
 pub fn save_artist_image_bytes(
     root: &Path,
     artist: &str,
@@ -60,6 +77,10 @@ pub fn save_artist_image_bytes(
     let artist_dir = root.join(sanitize_artist_folder_name(artist));
     std::fs::create_dir_all(&artist_dir)
         .map_err(|e| format!("Failed to create {}: {e}", artist_dir.display()))?;
+
+    if let Some(existing) = find_identical_existing_image(&artist_dir, bytes) {
+        return Ok(existing);
+    }
 
     let dest = if !has_existing_portrait(&artist_dir) {
         artist_dir.join(format!("artist.{ext}"))
@@ -117,6 +138,13 @@ impl ArtistArtBundle {
         } else {
             &self.backdrops
         }
+    }
+
+    /// Returns all unique artist image paths (`backdrops` first, then `portraits`) for slideshows.
+    pub fn all_slideshow_paths(&self) -> Vec<PathBuf> {
+        let mut out = self.backdrops.clone();
+        push_unique(&mut out, self.portraits.clone());
+        out
     }
 
     pub fn merge_from(&mut self, other: Self) {
@@ -325,6 +353,71 @@ pub fn primary_artist_for_art(track: &Track) -> Option<String> {
     }
 }
 
+/// Splits a raw artist credit into candidate names (`"; "` values first, then individual parts
+/// split on `", "`, `" & "`, `" feat. "`, `" ft. "`, `" featuring "`, `" vs. "`, `" x "`).
+/// Keeps full compound names first so artists like `"Tyler, The Creator"` still match intact.
+pub fn split_artist_credit_parts(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |name: &str| {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = normalize_artist_key(trimmed);
+        if !key.is_empty() && !out.iter().any(|s: &String| normalize_artist_key(s) == key) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    for semi in raw.split("; ") {
+        push_unique(semi);
+    }
+    let seps = [
+        ", ",
+        " & ",
+        " feat. ",
+        " ft. ",
+        " featuring ",
+        " Feat. ",
+        " Ft. ",
+        " vs. ",
+        " x ",
+        " / ",
+    ];
+    for semi in raw.split("; ") {
+        let mut queue = vec![semi.trim()];
+        for sep in seps {
+            let mut next = Vec::with_capacity(queue.len());
+            for item in queue {
+                for piece in item.split(sep) {
+                    next.push(piece.trim());
+                }
+            }
+            queue = next;
+        }
+        for piece in queue {
+            push_unique(piece);
+        }
+    }
+    out
+}
+
+/// Returns ordered artist names to try when resolving or auto-fetching artist artwork for a track.
+pub fn artist_art_candidates(track: &Track) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["ARTIST", "ALBUM ARTIST", "ALBUMARTIST"] {
+        for val in track.tags.get_all(key) {
+            for candidate in split_artist_credit_parts(val) {
+                let norm = normalize_artist_key(&candidate);
+                if !norm.is_empty() && !out.iter().any(|s: &String| normalize_artist_key(s) == norm) {
+                    out.push(candidate);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Discovers artist portrait and fanart files located in `album_dir` or its parent artist directory.
 pub fn discover_companion_artist_art_in_dir(album_dir: &Path) -> ArtistArtBundle {
     let mut bundle = ArtistArtBundle::default();
@@ -449,6 +542,15 @@ mod tests {
             primary_artist_for_art(&trk).as_deref(),
             Some("Fred again..")
         );
+        let collab = make_track("Billx, Otyken", PathBuf::from("/music/collab.flac"));
+        assert_eq!(
+            artist_art_candidates(&collab),
+            vec![
+                "Billx, Otyken".to_string(),
+                "Billx".to_string(),
+                "Otyken".to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -512,7 +614,12 @@ mod tests {
         idx.upsert_saved_image("AC/DC", p2.clone());
         let bundle = idx.get("AC/DC").unwrap();
         assert_eq!(bundle.primary_portrait(), Some(p1.as_path()));
-        assert_eq!(bundle.backdrop_paths(), &[p2]);
+        assert_eq!(bundle.backdrop_paths(), std::slice::from_ref(&p2));
+        assert_eq!(bundle.all_slideshow_paths(), vec![p2.clone(), p1.clone()]);
+
+        // Re-saving identical bytes dedupes instead of writing fanart_02.
+        let p2_dup = save_artist_image_bytes(&root, "AC/DC", &jpg_hdr).unwrap();
+        assert_eq!(p2_dup, p2);
 
         assert!(save_artist_image_bytes(&root, "AC/DC", b"not an image").is_err());
     }

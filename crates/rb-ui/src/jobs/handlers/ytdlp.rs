@@ -40,11 +40,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                         }
                     }
                     if action.is_download() {
-                        let add_to_playlist =
-                            action != crate::modals::OpenLocationAction::DownloadAndPlay;
-                        if add_to_playlist {
-                            insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
-                        }
+                        insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
                         if let Some(dest_dir) =
                             download_dir.or_else(|| app.ytdlp.effective_download_dir())
                         {
@@ -65,8 +61,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
                             if !tracks.is_empty()
                                 && let Some(writer) = app.db.clone_writer()
                             {
-                                let in_library = add_to_playlist
-                                    || app.catalog.roots.iter().any(|r| dest_dir.starts_with(r));
+                                let in_library = true;
                                 app.active_bg_jobs += 1;
                                 app.log(format!(
                                     "Downloading {} YouTube clip(s) to {}...",

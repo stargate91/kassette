@@ -87,7 +87,7 @@ pub(crate) fn show_library_pane(
                                 }
                             });
                     }
-                    GridEntityMode::AlbumArtists | GridEntityMode::Artists => {
+                    GridEntityMode::Artists => {
                         egui::ComboBox::from_id_salt("artist_grid_sort")
                             .selected_text(app.browser.artist_grid_sort.label())
                             .width(120.0)
@@ -133,10 +133,6 @@ pub(crate) fn show_library_pane(
                     GridEntityMode::Albums => {
                         let c = app.views.album_cards.data.len().to_string();
                         tf("library.albums_count", &[("count", &c)])
-                    }
-                    GridEntityMode::AlbumArtists => {
-                        let c = app.views.artist_cards.len().to_string();
-                        tf("library.album_artists_count", &[("count", &c)])
                     }
                     GridEntityMode::Artists => {
                         let c = app.views.track_artist_cards.len().to_string();

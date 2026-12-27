@@ -313,21 +313,8 @@ fn preset_cover_grid_tree() -> Tree<PaneKind> {
 }
 
 impl KassetteApp {
-    pub(crate) fn add_pane_to_tree(&mut self, kind: PaneKind) {
-        add_pane_in_tree(&mut self.tree, kind);
-    }
-
     pub(crate) fn toggle_pane_kind(&mut self, kind: PaneKind) {
         toggle_pane_in_tree(&mut self.tree, kind);
-    }
-
-    pub(crate) fn focus_or_open_pane(&mut self, kind: PaneKind) {
-        if !self
-            .tree
-            .make_active(|_, tile| matches!(tile, Tile::Pane(k) if *k == kind))
-        {
-            self.add_pane_to_tree(kind);
-        }
     }
 
     pub(crate) fn has_pane(&self, kind: PaneKind) -> bool {

@@ -6,7 +6,7 @@ use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
     os_image_drop_state,
 };
-use crate::album_cards::{ArtistCard, ArtistSortMode, GridEntityMode};
+use crate::album_cards::{ArtistCard, ArtistSortMode};
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align2, FontId, Pos2, Rect, RichText, Stroke, Vec2};
@@ -28,12 +28,7 @@ pub(super) fn render_artist_cards_grid(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
-    let use_track_artists = app.browser.grid_mode == GridEntityMode::Artists;
-    let cards_arc = if use_track_artists {
-        Arc::clone(&app.views.track_artist_cards)
-    } else {
-        Arc::clone(&app.views.artist_cards)
-    };
+    let cards_arc = Arc::clone(&app.views.track_artist_cards);
     let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
     let cards_len = cards_arc.len();
     let q_trimmed = app.browser.applied_search_query.trim();
@@ -78,7 +73,6 @@ pub(super) fn render_artist_cards_grid(
                 tokens,
                 ui,
                 card,
-                use_track_artists,
                 card_w,
                 card_h,
                 art_side,
@@ -128,7 +122,6 @@ fn draw_artist_card(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
     card: &ArtistCard,
-    is_track_artist_mode: bool,
     card_w: f32,
     card_h: f32,
     art_side: f32,
@@ -138,7 +131,7 @@ fn draw_artist_card(
     let is_selected = app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
         alb.is_none()
             && a.eq_ignore_ascii_case(&card.artist)
-            && app.playlist.album_filter_by_track_artist == is_track_artist_mode
+            && app.playlist.album_filter_by_track_artist
     });
     let (card_rect, art_rect, resp, hovered) =
         allocate_card_shell(ui, tokens, card_w, card_h, art_side, is_selected);
@@ -261,7 +254,7 @@ fn draw_artist_card(
         ) {
             action.library.album_context =
                 Some((AlbumContextAction::Play, card.artist.clone(), None));
-            action.library.album_context_by_track_artist = is_track_artist_mode;
+            action.library.album_context_by_track_artist = true;
             overlay_clicked = true;
         }
     }
@@ -325,13 +318,13 @@ fn draw_artist_card(
         if resp.double_clicked() {
             action.library.album_context =
                 Some((AlbumContextAction::Play, card.artist.clone(), None));
-            action.library.album_context_by_track_artist = is_track_artist_mode;
+            action.library.album_context_by_track_artist = true;
         } else if resp.clicked() {
             if is_selected {
                 action.library.album_filter = Some(None);
             } else {
                 action.library.album_filter = Some(Some((card.artist.clone(), None)));
-                action.library.album_filter_by_track_artist = is_track_artist_mode;
+                action.library.album_filter_by_track_artist = true;
             }
         }
         if resp.drag_started() {
@@ -394,7 +387,7 @@ fn draw_artist_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::album_cards::{build_album_cards, build_artist_cards};
+    use crate::album_cards::build_track_artist_cards;
     use crate::library_tree::tests::make_test_track;
 
     #[test]
@@ -409,8 +402,7 @@ mod tests {
         t3.play_count = 1;
         t3.added_unix_secs = 200;
 
-        let albums = build_album_cards(&[t1, t2, t3]);
-        let artists = build_artist_cards(&albums);
+        let artists = build_track_artist_cards(&[t1, t2, t3]);
         let mut idx: Vec<usize> = (0..artists.len()).collect();
 
         sort_artist_indices(&artists, &mut idx, ArtistSortMode::Name);

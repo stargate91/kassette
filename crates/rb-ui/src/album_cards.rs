@@ -1,4 +1,4 @@
-use crate::library_catalog::{resolve_library_artists, resolve_track_artists};
+use crate::library_catalog::resolve_track_artists;
 use rb_core::{TagMap, Track, TrackId, format_duration_ms};
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
@@ -8,17 +8,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub enum GridEntityMode {
     #[default]
     Albums,
-    AlbumArtists,
     Artists,
 }
 
 impl GridEntityMode {
-    pub const ALL: [Self; 3] = [Self::Albums, Self::AlbumArtists, Self::Artists];
+    pub const ALL: [Self; 2] = [Self::Albums, Self::Artists];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Albums => crate::i18n::t("enums.grid_albums"),
-            Self::AlbumArtists => crate::i18n::t("enums.grid_album_artists"),
             Self::Artists => crate::i18n::t("enums.grid_artists"),
         }
     }
@@ -101,7 +99,6 @@ impl AlbumSortMode {
 #[derive(Clone, Debug)]
 pub(crate) struct AlbumCard {
     pub(crate) artist: String,
-    pub(crate) artists: Vec<String>,
     pub(crate) album: String,
     pub(crate) artist_lower: String,
     pub(crate) album_lower: String,
@@ -139,7 +136,6 @@ pub(crate) fn build_album_cards(tracks: &[impl Borrow<Track>]) -> Vec<AlbumCard>
         let year = t.tags.get_first("DATE").unwrap_or("");
         let entry = map.entry(key).or_insert_with(|| AlbumCard {
             artist: artist_buf.clone(),
-            artists: resolve_library_artists(t),
             album: album_str.to_string(),
             artist_lower,
             album_lower,
@@ -246,31 +242,6 @@ fn accumulate_artist_entry(
         entry.added_max = entry.added_max.max(added_max);
         entry.play_count_sum = entry.play_count_sum.saturating_add(play_count_sum);
     }
-}
-
-/// Aggregates library `AlbumCard`s into per-album-artist cards (< 1 ms for typical libraries).
-pub(crate) fn build_artist_cards(album_cards: &[AlbumCard]) -> Vec<ArtistCard> {
-    let mut map: BTreeMap<String, ArtistCard> = BTreeMap::new();
-    let mut seen_albums: HashMap<String, HashSet<String>> = HashMap::new();
-    for alb in album_cards {
-        let candidates = if alb.artists.is_empty() {
-            std::slice::from_ref(&alb.artist)
-        } else {
-            alb.artists.as_slice()
-        };
-        accumulate_artist_entry(
-            &mut map,
-            &mut seen_albums,
-            candidates,
-            &alb.album_lower,
-            alb.sample_track_id,
-            &alb.track_ids,
-            alb.total_ms,
-            alb.added_max,
-            alb.play_count_sum,
-        );
-    }
-    map.into_values().collect()
 }
 
 /// Aggregates library tracks directly by track `ARTIST` (falling back to `ALBUM ARTIST` when empty).
@@ -444,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn build_artist_cards_aggregates_albums_samples_and_initials() {
+    fn build_track_artist_cards_aggregates_albums_samples_and_initials() {
         assert_eq!(artist_initials("Daft Punk"), "DP");
         assert_eq!(artist_initials("Boards of Canada"), "BO");
         assert_eq!(artist_initials("Björk"), "B");
@@ -458,8 +429,7 @@ mod tests {
         let mut t3 = make_test_track(3, "Daft Punk", "Discovery");
         t3.audio.duration_ms = 300_000;
 
-        let albums = build_album_cards(&[t1, t2, t3]);
-        let artists = build_artist_cards(&albums);
+        let artists = build_track_artist_cards(&[t1, t2, t3]);
         assert_eq!(artists.len(), 2);
         let burial = artists.iter().find(|a| a.artist == "Burial").unwrap();
         assert_eq!(burial.album_count, 2);
@@ -471,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn build_artist_cards_splits_multi_value_and_preserves_comma_names() {
+    fn build_track_artist_cards_splits_multi_value_and_preserves_comma_names() {
         let mut t_multi = make_test_track(1, "", "Auxcast");
         t_multi.tags.set_multi("ARTIST", "Method One; ASC; Indigo");
         t_multi.audio.duration_ms = 3_600_000;
@@ -483,8 +453,7 @@ mod tests {
         t_comma.audio.duration_ms = 240_000;
 
         let tracks = [t_multi, t_semi, t_comma];
-        let albums = build_album_cards(&tracks);
-        let artists = build_artist_cards(&albums);
+        let artists = build_track_artist_cards(&tracks);
 
         let names: Vec<&str> = artists.iter().map(|a| a.artist.as_str()).collect();
         assert_eq!(
@@ -531,13 +500,6 @@ mod tests {
         t3.audio.duration_ms = 300_000;
 
         let tracks = [t1, t2, t3];
-        let album_cards = build_album_cards(&tracks);
-        let album_artists: Vec<String> = build_artist_cards(&album_cards)
-            .into_iter()
-            .map(|c| c.artist)
-            .collect();
-        assert_eq!(album_artists, vec!["Burial", "Various Artists"]);
-
         let track_artists = build_track_artist_cards(&tracks);
         let names: Vec<&str> = track_artists.iter().map(|c| c.artist.as_str()).collect();
         assert_eq!(names, vec!["ASC", "Burial", "Indigo", "Method One"]);

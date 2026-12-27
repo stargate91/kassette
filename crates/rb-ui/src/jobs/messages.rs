@@ -59,6 +59,7 @@ pub(crate) enum ArtworkJobMsg {
     ArtistImageLoaded {
         key: ArtistImageKey,
         image: Option<ColorImage>,
+        ambient: Option<ColorImage>,
         focus: [f32; 2],
     },
     CompanionArtLoaded {
@@ -76,14 +77,14 @@ pub(crate) enum ArtworkJobMsg {
     },
     ArtistArtFetched {
         artist: String,
-        saved_path: Option<PathBuf>,
+        saved_paths: Vec<PathBuf>,
         error: Option<String>,
         auto: bool,
     },
     ArtistArtBatchProgress {
         gen_id: u64,
         artist: String,
-        saved_path: Option<PathBuf>,
+        saved_paths: Vec<PathBuf>,
         done: usize,
         total: usize,
     },

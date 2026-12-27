@@ -130,7 +130,7 @@ pub(crate) fn draw_lastfm_popover(
 
     app.modals.lastfm_popover_open = is_open;
     if open_settings {
-        app.modals.prefs.tab = PrefTab::Lastfm;
+        app.modals.prefs.tab = PrefTab::Services;
         app.modals.prefs.open = true;
         app.modals.lastfm_popover_open = false;
     }

@@ -4,7 +4,7 @@ use crate::facets_state::default_facet_patterns;
 use crate::i18n::Locale;
 use crate::library_tree::LibraryViewMode;
 use crate::library_views::LibraryBrowserPaneMode;
-use crate::modals::artwork_fullscreen::{TheaterFitMode, TheaterLayoutMode};
+use crate::modals::artwork_fullscreen::TheaterLayoutMode;
 use crate::column_spec::ColumnSpec;
 use crate::panes::{PaneKind, default_layout_tree};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
@@ -48,7 +48,6 @@ pub(crate) struct PersistedUiState {
     pub(crate) visualizer_mode: VisualizerMode,
     pub(crate) lyrics_backdrop: bool,
     pub(crate) theater_layout_mode: TheaterLayoutMode,
-    pub(crate) theater_fit_mode: TheaterFitMode,
     pub(crate) facet_patterns: Vec<String>,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
@@ -86,7 +85,6 @@ impl Default for PersistedUiState {
             visualizer_mode: VisualizerMode::default(),
             lyrics_backdrop: true,
             theater_layout_mode: TheaterLayoutMode::default(),
-            theater_fit_mode: TheaterFitMode::default(),
             facet_patterns: default_facet_patterns(),
             shortcuts: default_shortcuts(),
             lastfm: rb_services::lastfm::LastfmConfig::default(),

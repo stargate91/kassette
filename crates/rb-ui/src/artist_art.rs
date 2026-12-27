@@ -3,7 +3,7 @@ use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use rb_core::Track;
 use rb_library::artist_art::{
-    ArtistArtBundle, ArtistArtIndex, normalize_artist_key, primary_artist_for_art,
+    ArtistArtBundle, ArtistArtIndex, artist_art_candidates, normalize_artist_key,
     resolve_artist_art,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -25,6 +25,7 @@ pub(crate) struct ArtistImageKey {
 
 struct CachedArtistTex {
     tex: TextureHandle,
+    ambient: Option<TextureHandle>,
     last_used: u64,
     focus: [f32; 2],
 }
@@ -64,7 +65,14 @@ impl TexCachePool {
         None
     }
 
-    fn insert(&mut self, key: ArtistImageKey, tex: TextureHandle, focus: [f32; 2], tick: u64) {
+    fn insert(
+        &mut self,
+        key: ArtistImageKey,
+        tex: TextureHandle,
+        ambient: Option<TextureHandle>,
+        focus: [f32; 2],
+        tick: u64,
+    ) {
         if self.map.len() >= self.max_entries && !self.map.contains_key(&key) {
             evict_oldest_artist_tex(&mut self.map, &mut self.lru_order);
         }
@@ -73,6 +81,7 @@ impl TexCachePool {
             key,
             CachedArtistTex {
                 tex,
+                ambient,
                 last_used: tick,
                 focus,
             },
@@ -186,7 +195,7 @@ impl ArtistArtState {
         &mut self,
         gen_id: u64,
         artist: &str,
-        saved_path: Option<PathBuf>,
+        saved_paths: Vec<PathBuf>,
         done: usize,
         total: usize,
     ) -> bool {
@@ -194,9 +203,9 @@ impl ArtistArtState {
             return false;
         }
         let prev_saved = self.batch_progress.map_or(0, |(_, _, s)| s);
-        let got_one = saved_path.is_some();
-        if let Some(path) = saved_path {
-            self.on_saved_images(artist, vec![path]);
+        let got_one = !saved_paths.is_empty();
+        if got_one {
+            self.on_saved_images(artist, saved_paths);
         }
         let next_saved = prev_saved + usize::from(got_one);
         self.batch_progress = Some((done, total, next_saved));
@@ -275,11 +284,11 @@ impl ArtistArtState {
         true
     }
 
-    pub(crate) fn finish_fetch(&mut self, artist: &str, saved_path: Option<PathBuf>) {
+    pub(crate) fn finish_fetch(&mut self, artist: &str, saved_paths: Vec<PathBuf>) {
         let key = normalize_artist_key(artist);
         self.pending_fetches.remove(&key);
-        if let Some(path) = saved_path {
-            self.on_saved_images(artist, vec![path]);
+        if !saved_paths.is_empty() {
+            self.on_saved_images(artist, saved_paths);
         }
     }
 
@@ -291,13 +300,6 @@ impl ArtistArtState {
             self.index.upsert_saved_image(artist, p);
         }
         self.failed.clear();
-    }
-
-    pub(crate) fn resolve(&self, artist: &str, sample_track: Option<&Track>) -> ArtistArtBundle {
-        let track_path = sample_track
-            .filter(|t| !t.is_stream())
-            .map(|t| t.path.as_path());
-        resolve_artist_art(artist, track_path, Some(&self.index))
     }
 
     /// Non-blocking portrait lookup for per-frame UI rendering: checks the in-memory index
@@ -340,6 +342,13 @@ impl ArtistArtState {
         bundle
     }
 
+    pub(crate) fn resolve_any_for_track(&self, track: &Track) -> bool {
+        let track_path = (!track.is_stream()).then_some(track.path.as_path());
+        artist_art_candidates(track)
+            .into_iter()
+            .any(|cand| !resolve_artist_art(&cand, track_path, Some(&self.index)).is_empty())
+    }
+
     pub(crate) fn resolve_for_track_cached(
         &mut self,
         track: Option<&Track>,
@@ -347,11 +356,20 @@ impl ArtistArtState {
         let Some(t) = track else {
             return (None, ArtistArtBundle::default());
         };
-        let Some(artist) = primary_artist_for_art(t) else {
+        let candidates = artist_art_candidates(t);
+        if candidates.is_empty() {
             return (None, ArtistArtBundle::default());
-        };
-        let bundle = self.resolve_bundle_cached(&artist, Some(t));
-        (Some(artist), bundle)
+        }
+        // Prefer any candidate already present in the managed artist_art index (e.g. "Billx, Otyken" -> "Otyken").
+        for cand in &candidates {
+            if self.index.get(cand).is_some() {
+                let bundle = self.resolve_bundle_cached(cand, Some(t));
+                return (Some(cand.clone()), bundle);
+            }
+        }
+        let first = candidates.into_iter().next().unwrap();
+        let bundle = self.resolve_bundle_cached(&first, Some(t));
+        (Some(first), bundle)
     }
 
     fn request_companion_discovery(&mut self, album_dir: &Path) {
@@ -386,11 +404,11 @@ impl ArtistArtState {
         self.failed.contains(&key)
     }
 
-    pub(crate) fn get_cached_texture_with_focus(
+    pub(crate) fn get_cached_theater_image(
         &self,
         path: &Path,
         max_side: u32,
-    ) -> Option<(&TextureHandle, [f32; 2])> {
+    ) -> Option<(TextureHandle, Option<TextureHandle>, [f32; 2])> {
         let key = ArtistImageKey {
             path: path.to_path_buf(),
             max_side,
@@ -400,7 +418,8 @@ impl ArtistArtState {
         } else {
             &self.large
         };
-        pool.get_cached(&key).map(|e| (&e.tex, e.focus))
+        pool.get_cached(&key)
+            .map(|e| (e.tex.clone(), e.ambient.clone(), e.focus))
     }
 
     pub(crate) fn get_or_request_image(
@@ -421,14 +440,48 @@ impl ArtistArtState {
             path: path.to_path_buf(),
             max_side,
         };
+        let hit = {
+            let pool = if max_side <= ARTIST_THUMB_SIDE_LIMIT {
+                &mut self.thumbs
+            } else {
+                &mut self.large
+            };
+            pool.touch_and_get(&key, self.tick).is_some()
+        };
+        if hit {
+            let pool = if max_side <= ARTIST_THUMB_SIDE_LIMIT {
+                &self.thumbs
+            } else {
+                &self.large
+            };
+            return pool.get_cached(&key).map(|e| (&e.tex, e.focus));
+        }
+        self.queue_image_request(key);
+        None
+    }
+
+    pub(crate) fn get_or_request_theater_image(
+        &mut self,
+        path: &Path,
+        max_side: u32,
+    ) -> Option<(TextureHandle, Option<TextureHandle>, [f32; 2])> {
+        let key = ArtistImageKey {
+            path: path.to_path_buf(),
+            max_side,
+        };
         let pool = if max_side <= ARTIST_THUMB_SIDE_LIMIT {
             &mut self.thumbs
         } else {
             &mut self.large
         };
-        if pool.touch_and_get(&key, self.tick).is_some() {
-            return pool.get_cached(&key).map(|e| (&e.tex, e.focus));
+        if let Some(entry) = pool.touch_and_get(&key, self.tick) {
+            return Some((entry.tex.clone(), entry.ambient.clone(), entry.focus));
         }
+        self.queue_image_request(key);
+        None
+    }
+
+    fn queue_image_request(&mut self, key: ArtistImageKey) {
         let mut channel_closed = false;
         if !self.pending.contains(&key)
             && !self.failed.contains(&key)
@@ -447,7 +500,6 @@ impl ArtistArtState {
         if channel_closed {
             self.req_tx = None;
         }
-        None
     }
 
     pub(crate) fn on_image_loaded(
@@ -455,6 +507,7 @@ impl ArtistArtState {
         ctx: &egui::Context,
         key: ArtistImageKey,
         image: Option<ColorImage>,
+        ambient: Option<ColorImage>,
         focus: [f32; 2],
     ) {
         self.pending.remove(&key);
@@ -468,12 +521,16 @@ impl ArtistArtState {
         self.failed.remove(&key);
         let tex_name = format!("artist_art_{}_{}", key.max_side, key.path.display());
         let tex = ctx.load_texture(tex_name, img, TextureOptions::LINEAR);
+        let ambient_tex = ambient.map(|aimg| {
+            let amb_name = format!("artist_art_amb_{}_{}", key.max_side, key.path.display());
+            ctx.load_texture(amb_name, aimg, TextureOptions::LINEAR)
+        });
         let pool = if key.max_side <= ARTIST_THUMB_SIDE_LIMIT {
             &mut self.thumbs
         } else {
             &mut self.large
         };
-        pool.insert(key, tex, focus, self.tick);
+        pool.insert(key, tex, ambient_tex, focus, self.tick);
     }
 }
 
@@ -557,7 +614,7 @@ mod tests {
                 max_side: 256,
             };
             let img = ColorImage::filled([2, 2], egui::Color32::WHITE);
-            state.on_image_loaded(&ctx, key, Some(img), [0.5, 0.18]);
+            state.on_image_loaded(&ctx, key, Some(img), None, [0.5, 0.18]);
         }
         // Previously MAX_ARTIST_TEXTURES = 32 would evict thumbnails >= 32; now all 40 stay cached.
         assert_eq!(state.thumbs.map.len(), 40);
@@ -568,7 +625,7 @@ mod tests {
                 max_side: 1920,
             };
             let img = ColorImage::filled([2, 2], egui::Color32::BLACK);
-            state.on_image_loaded(&ctx, key, Some(img), [0.5, 0.18]);
+            state.on_image_loaded(&ctx, key, Some(img), None, [0.5, 0.18]);
         }
         assert_eq!(state.large.map.len(), MAX_ARTIST_LARGE);
         assert_eq!(state.thumbs.map.len(), 40);

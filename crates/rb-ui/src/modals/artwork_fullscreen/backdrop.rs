@@ -471,9 +471,10 @@ pub(super) fn paint_bottom_spectrum_aura(
 
     let band_y = |i: usize| -> f32 {
         let v = bands[i].clamp(0.0, 1.0).powf(0.85);
-        // Gentle edge taper so the wave melts cleanly into screen borders
+        // Gentle edge taper so the wave melts cleanly into screen borders; clamp `.sin()` >= 0
+        // because `sin(f32::consts::PI)` is slightly negative in IEEE-754 and `.powf(0.35)` would yield NaN.
         let pos = i as f32 / (n.saturating_sub(1).max(1)) as f32;
-        let edge_taper = (pos * std::f32::consts::PI).sin().powf(0.35);
+        let edge_taper = (pos * std::f32::consts::PI).sin().max(0.0).powf(0.35);
         base_y - v * max_h * edge_taper
     };
 
@@ -485,6 +486,9 @@ pub(super) fn paint_bottom_spectrum_aura(
             let x1 = bg_rect.min.x + (i + 1) as f32 * dx;
             let y0 = base_y - (base_y - band_y(i)) * height_mul;
             let y1 = base_y - (base_y - band_y(i + 1)) * height_mul;
+            if y0 >= base_y - 0.05 && y1 >= base_y - 0.05 {
+                continue;
+            }
             painter.add(Shape::convex_polygon(
                 vec![
                     Pos2::new(x0, base_y),

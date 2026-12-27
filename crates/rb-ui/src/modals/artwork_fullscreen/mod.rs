@@ -649,4 +649,27 @@ mod tests {
         }
         assert!(st.hud_alpha > 0.95, "expected HUD visible on wakeup, got {}", st.hud_alpha);
     }
+
+    #[test]
+    fn bottom_spectrum_aura_tessellates_cleanly_without_nan_at_right_edge() {
+        let ctx = egui::Context::default();
+        let mut bands = [0.4_f32; rb_audio::SPECTRUM_BANDS];
+        bands[rb_audio::SPECTRUM_BANDS - 1] = 0.85;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1920.0, 1080.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let bg = ui.ctx().content_rect();
+                paint_bottom_spectrum_aura(ui.painter(), bg, &bands, Color32::LIGHT_GREEN);
+            },
+        );
+        out.textures_delta.clear();
+        let clipped = ctx.tessellate(out.shapes, out.pixels_per_point);
+        assert!(!clipped.is_empty());
+    }
 }

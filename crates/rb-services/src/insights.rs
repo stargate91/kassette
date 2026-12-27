@@ -83,48 +83,26 @@ struct SkipCountSlot {
     track_id: Option<TrackId>,
 }
 
-fn push_unique_ci(out: &mut Vec<String>, candidate: &str) {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() || out.iter().any(|s| s.eq_ignore_ascii_case(trimmed)) {
-        return;
-    }
-    out.push(trimmed.to_string());
-}
-
 fn resolve_track_artist_names(track: &Track) -> Vec<String> {
-    let mut out = Vec::new();
-    for v in track.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value_iter(v) {
-            push_unique_ci(&mut out, part);
-        }
+    let mut out = track
+        .tags
+        .first_key_group_values_ci(&[&["ARTIST"], &["ALBUM ARTIST"], &["ALBUMARTIST"]]);
+    if out.is_empty() {
+        out.push("Unknown Artist".to_string());
     }
-    if !out.is_empty() {
-        return out;
-    }
-    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
-        for v in track.tags.get_all(key) {
-            for part in TagMap::split_multi_value_iter(v) {
-                push_unique_ci(&mut out, part);
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    out.push("Unknown Artist".to_string());
     out
 }
 
 fn resolve_history_artists(entry: &PlayHistoryEntry) -> Vec<String> {
     let mut out = Vec::new();
     for part in TagMap::split_multi_value_iter(entry.artist.trim()) {
-        push_unique_ci(&mut out, part);
+        TagMap::push_unique_ci(&mut out, part);
     }
     if out.is_empty()
         && let Some(aa) = entry.album_artist.as_deref()
     {
         for part in TagMap::split_multi_value_iter(aa.trim()) {
-            push_unique_ci(&mut out, part);
+            TagMap::push_unique_ci(&mut out, part);
         }
     }
     out

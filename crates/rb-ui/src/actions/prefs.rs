@@ -33,10 +33,10 @@ pub(crate) fn process_preferences_window(
         app.views
             .track_artist_cards
             .iter()
-            .filter(|c| app.artist_art.index.get(&c.artist).is_some())
+            .filter(|c| app.artist_art.catalog.index.get(&c.artist).is_some())
             .count()
     } else {
-        app.artist_art.index.len()
+        app.artist_art.catalog.index.len()
     };
     let mpv_available = app.mpv.is_available();
     let pref_actions = show_preferences_window(

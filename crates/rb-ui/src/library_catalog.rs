@@ -239,29 +239,15 @@ impl LibraryCatalog {
 }
 
 pub(crate) fn push_unique_ci(out: &mut Vec<String>, val: &str) {
-    let trimmed = val.trim();
-    if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
-        out.push(trimmed.to_string());
-    }
+    TagMap::push_unique_ci(out, val);
 }
 
 pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
-    let mut out = Vec::new();
-    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
-        for v in track.tags.get_all(key) {
-            for part in TagMap::split_multi_value_iter(v) {
-                push_unique_ci(&mut out, part);
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    for v in track.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value_iter(v) {
-            push_unique_ci(&mut out, part);
-        }
-    }
+    let mut out = track.tags.first_key_group_values_ci(&[
+        &["ALBUM ARTIST"],
+        &["ALBUMARTIST"],
+        &["ARTIST"],
+    ]);
     if out.is_empty() {
         out.push(rb_titlefmt::resolve_field("album artist", track).text);
     }
@@ -270,36 +256,17 @@ pub(crate) fn resolve_library_artists(track: &Track) -> Vec<String> {
 
 /// Resolves individual track artist names (prioritizing `ARTIST` over `ALBUM ARTIST`).
 pub(crate) fn resolve_track_artists(track: &Track) -> Vec<String> {
-    let mut out = Vec::new();
-    for v in track.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value_iter(v) {
-            push_unique_ci(&mut out, part);
-        }
+    let mut out = track
+        .tags
+        .first_key_group_values_ci(&[&["ARTIST"], &["ALBUM ARTIST"], &["ALBUMARTIST"]]);
+    if out.is_empty() {
+        out.push("[Unknown Artist]".to_string());
     }
-    if !out.is_empty() {
-        return out;
-    }
-    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
-        for v in track.tags.get_all(key) {
-            for part in TagMap::split_multi_value_iter(v) {
-                push_unique_ci(&mut out, part);
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    out.push("[Unknown Artist]".to_string());
     out
 }
 
 pub(crate) fn resolve_track_genres(track: &Track) -> Vec<String> {
-    let mut out = Vec::new();
-    for v in track.tags.get_all("GENRE") {
-        for part in TagMap::split_multi_value_iter(v) {
-            push_unique_ci(&mut out, part);
-        }
-    }
+    let mut out = track.tags.first_key_group_values_ci(&[&["GENRE"]]);
     if out.is_empty() {
         out.push("[Unknown Genre]".to_string());
     }

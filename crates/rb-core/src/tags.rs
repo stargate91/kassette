@@ -164,6 +164,56 @@ impl TagMap {
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
     }
+
+    /// Pushes `candidate` (trimmed) into `out` if non-empty and not already present case-insensitively.
+    pub fn push_unique_ci(out: &mut Vec<String>, candidate: &str) {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+
+    /// Evaluates `key_groups` in priority order and returns split, case-insensitively deduplicated
+    /// multi-values from the first group that yields at least one non-empty entry.
+    pub fn first_key_group_values_ci(&self, key_groups: &[&[&str]]) -> Vec<String> {
+        let mut out = Vec::new();
+        for group in key_groups {
+            for &key in *group {
+                for v in self.get_all(key) {
+                    for part in Self::split_multi_value_iter(v) {
+                        Self::push_unique_ci(&mut out, part);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        out
+    }
+
+    /// Allocation-free counterpart to `first_key_group_values_ci`: returns `Some(true)` if the
+    /// first non-empty key group contains `target` (case-insensitive), `Some(false)` if a non-empty
+    /// group was found without a match, or `None` if all groups were empty.
+    pub fn matches_first_key_group_ci(&self, key_groups: &[&[&str]], target: &str) -> Option<bool> {
+        for group in key_groups {
+            let mut found_any = false;
+            for &key in *group {
+                for v in self.get_all(key) {
+                    for part in Self::split_multi_value_iter(v) {
+                        found_any = true;
+                        if part.eq_ignore_ascii_case(target) {
+                            return Some(true);
+                        }
+                    }
+                }
+            }
+            if found_any {
+                return Some(false);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +236,30 @@ mod tests {
             tags.joined_cow("ARTIST", ", "),
             Some(Cow::Owned(ref s)) if s == "Aphex Twin, Squarepusher"
         ));
+    }
+
+    #[test]
+    fn first_key_group_values_and_matches_respect_priority_and_dedupe_ci() {
+        let mut tags = TagMap::new();
+        tags.set_multi("ALBUM ARTIST", "Various Artists");
+        tags.set_multi("ARTIST", "Burial; burial; Four Tet");
+
+        let artists = tags.first_key_group_values_ci(&[&["ARTIST"], &["ALBUM ARTIST", "ALBUMARTIST"]]);
+        assert_eq!(artists, vec!["Burial", "Four Tet"]);
+        assert_eq!(
+            tags.matches_first_key_group_ci(&[&["ARTIST"], &["ALBUM ARTIST"]], "four tet"),
+            Some(true)
+        );
+        // Does not fall through to ALBUM ARTIST once ARTIST is populated:
+        assert_eq!(
+            tags.matches_first_key_group_ci(&[&["ARTIST"], &["ALBUM ARTIST"]], "Various Artists"),
+            Some(false)
+        );
+        // Empty tag groups return None:
+        assert_eq!(
+            tags.matches_first_key_group_ci(&[&["COMPOSER"]], "Anyone"),
+            None
+        );
     }
 }
 

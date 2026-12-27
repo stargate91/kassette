@@ -1,12 +1,101 @@
 use crate::KassetteApp;
-use crate::jobs::spawn_ytdlp_resolve_streams;
+use crate::jobs::{spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams};
 use crate::playback_order::mix_seed;
 use rb_audio::AudioCommand;
 use rb_core::{Track, TrackId};
-use rb_services::ytdlp::{YtdlpMediaMode, YtdlpResolvedStreams, is_youtube_url};
+use rb_services::ytdlp::{YtdlpMediaMode, YtdlpResolvedStreams, YtdlpTrackEntry, is_youtube_url};
 use std::path::PathBuf;
+use tracing::error;
 
 impl KassetteApp {
+    pub(crate) fn open_youtube_url_action(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+    ) {
+        if action.is_download() {
+            if let Some(dest_dir) = self.ytdlp.effective_download_dir() {
+                self.add_youtube_url(url, action, Some(dest_dir));
+            } else {
+                self.modals.pending_url_download = Some((url.to_string(), action));
+                self.log("Select a YouTube download folder...");
+                crate::file_dialogs::spawn_pick_folder(
+                    crate::file_dialogs::FileDialogTarget::PickYoutubeDownloadDir,
+                    self.bg_tx.clone(),
+                );
+            }
+        } else {
+            self.add_youtube_url(url, action, None);
+        }
+    }
+
+    pub(crate) fn add_youtube_url(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+    ) {
+        self.add_youtube_url_to_playlist(url, action, download_dir, None);
+    }
+
+    pub(crate) fn add_youtube_url_to_playlist(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
+    ) {
+        self.add_youtube_url_to_playlist_at(url, action, download_dir, target_playlist_idx, None);
+    }
+
+    pub(crate) fn add_youtube_url_to_playlist_at(
+        &mut self,
+        url: &str,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
+        insert_at: Option<usize>,
+    ) {
+        self.active_bg_jobs += 1;
+        self.log(format!("Looking up YouTube metadata for {url}..."));
+        spawn_ytdlp_metadata(
+            self.ytdlp.clone(),
+            url.to_string(),
+            action,
+            download_dir,
+            target_playlist_idx,
+            insert_at,
+            std::sync::Arc::clone(&self.job_progress),
+            self.bg_tx.clone(),
+        );
+    }
+
+    pub(crate) fn upsert_ytdlp_entry(&mut self, entry: &YtdlpTrackEntry) -> Result<TrackId, String> {
+        let path = PathBuf::from(&entry.url);
+        if let Some(&tid) = self.catalog.path_index.get(&path) {
+            return Ok(tid);
+        }
+        let mut track = Track::new_stream(path, Some(&entry.title));
+        if !entry.artist.trim().is_empty() {
+            track.tags.set_single("ARTIST", entry.artist.trim());
+        }
+        track.audio.duration_ms = entry.duration_ms;
+        track.audio.codec = "YOUTUBE".to_string();
+        let trk_clone = track.clone();
+        match self.write_db_sync(move |db| db.upsert_single_track(&trk_clone)) {
+            Ok(tid) => {
+                track.id = tid;
+                self.catalog.upsert_track(track, true);
+                Ok(tid)
+            }
+            Err(e) => {
+                let msg = format!("Failed saving YouTube entry '{}': {e}", entry.url);
+                error!("{msg}");
+                Err(msg)
+            }
+        }
+    }
+
     pub(crate) fn play_resolved_youtube_track(
         &mut self,
         tid: TrackId,
@@ -61,7 +150,7 @@ impl KassetteApp {
             &fmt,
             &self.ytdlp.cookies_from_browser,
         ) {
-            tracing::error!("libmpv play failed: {e}");
+            error!("libmpv play failed: {e}");
             self.log(format!("libmpv playback failed: {e}"));
             return;
         }
@@ -138,3 +227,4 @@ impl KassetteApp {
         true
     }
 }
+

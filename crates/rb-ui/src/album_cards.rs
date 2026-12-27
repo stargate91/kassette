@@ -1,5 +1,5 @@
 use crate::library_catalog::resolve_track_artists;
-use rb_core::{TagMap, Track, TrackId, format_duration_ms};
+use rb_core::{Track, TrackId, format_duration_ms};
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -286,32 +286,10 @@ pub(crate) fn track_matches_album_filter_with_buf(
 ) -> bool {
     buf.clear();
     rb_titlefmt::resolve_field_into("album artist", t, buf);
-    let mut matches_art = buf.eq_ignore_ascii_case(artist);
-    if !matches_art {
-        let mut checked_album_artist = false;
-        for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
-            let vals = t.tags.get_all(key);
-            if !vals.is_empty() {
-                checked_album_artist = true;
-                if vals
-                    .iter()
-                    .flat_map(|v| TagMap::split_multi_value_iter(v))
-                    .any(|part| part.eq_ignore_ascii_case(artist))
-                {
-                    matches_art = true;
-                    break;
-                }
-            }
-        }
-        if !matches_art && !checked_album_artist {
-            matches_art = t
-                .tags
-                .get_all("ARTIST")
-                .iter()
-                .flat_map(|v| TagMap::split_multi_value_iter(v))
-                .any(|part| part.eq_ignore_ascii_case(artist));
-        }
-    }
+    let matches_art = buf.eq_ignore_ascii_case(artist)
+        || t.tags
+            .matches_first_key_group_ci(&[&["ALBUM ARTIST", "ALBUMARTIST"], &["ARTIST"]], artist)
+            .unwrap_or(false);
     if !matches_art {
         return false;
     }
@@ -331,39 +309,9 @@ pub(crate) fn track_matches_album_filter_with_buf(
 }
 
 pub(crate) fn track_matches_track_artist(t: &Track, artist: &str) -> bool {
-    let mut found_track_artist = false;
-    for v in t.tags.get_all("ARTIST") {
-        for part in TagMap::split_multi_value_iter(v) {
-            let trimmed = part.trim();
-            if !trimmed.is_empty() {
-                found_track_artist = true;
-                if trimmed.eq_ignore_ascii_case(artist) {
-                    return true;
-                }
-            }
-        }
-    }
-    if found_track_artist {
-        return false;
-    }
-    let mut found_album_artist = false;
-    for key in ["ALBUM ARTIST", "ALBUMARTIST"] {
-        for v in t.tags.get_all(key) {
-            for part in TagMap::split_multi_value_iter(v) {
-                let trimmed = part.trim();
-                if !trimmed.is_empty() {
-                    found_album_artist = true;
-                    if trimmed.eq_ignore_ascii_case(artist) {
-                        return true;
-                    }
-                }
-            }
-        }
-        if found_album_artist {
-            return false;
-        }
-    }
-    artist.eq_ignore_ascii_case("[Unknown Artist]")
+    t.tags
+        .matches_first_key_group_ci(&[&["ARTIST"], &["ALBUM ARTIST"], &["ALBUMARTIST"]], artist)
+        .unwrap_or_else(|| artist.eq_ignore_ascii_case("[Unknown Artist]"))
 }
 
 pub(crate) fn tracks_matching_track_artist(

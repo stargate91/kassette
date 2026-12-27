@@ -39,7 +39,7 @@ impl KassetteApp {
     }
 
     pub(crate) fn trigger_fetch_artist_art(&mut self, artist: String, auto: bool) {
-        if !self.artist_art.begin_fetch(&artist, auto) {
+        if !self.artist_art.catalog.begin_fetch(&artist, auto) {
             return;
         }
         let root = self.ensure_artist_art_folder_configured();
@@ -50,12 +50,12 @@ impl KassetteApp {
     }
 
     pub(crate) fn trigger_batch_fetch_missing_artist_art(&mut self, auto: bool) {
-        self.artist_art.cancel_batch_fetch();
+        self.artist_art.catalog.cancel_batch_fetch();
         let targets = collect_missing_artist_art_targets(
             &self.catalog.tracks,
-            &self.artist_art.index,
-            self.artist_art.pending_fetches(),
-            auto.then(|| self.artist_art.auto_attempted_fetches()),
+            &self.artist_art.catalog.index,
+            self.artist_art.catalog.pending_fetches(),
+            auto.then(|| self.artist_art.catalog.auto_attempted_fetches()),
         );
         if targets.is_empty() {
             if !auto {
@@ -65,7 +65,7 @@ impl KassetteApp {
         }
         let count = targets.len();
         let root = self.ensure_artist_art_folder_configured();
-        let (gen_id, cancel) = self.artist_art.start_batch_fetch(&targets, auto);
+        let (gen_id, cancel) = self.artist_art.catalog.start_batch_fetch(&targets, auto);
         self.log(format!(
             "Fetching missing artist photos for {count} artist(s) in background..."
         ));
@@ -73,7 +73,7 @@ impl KassetteApp {
     }
 
     pub(crate) fn cancel_batch_fetch_artist_art(&mut self) {
-        if self.artist_art.cancel_batch_fetch() {
+        if self.artist_art.catalog.cancel_batch_fetch() {
             self.log("Stopping batch artist photo fetch...");
         }
     }

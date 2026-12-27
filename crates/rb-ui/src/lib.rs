@@ -36,7 +36,6 @@ mod playback;
 mod playback_ops;
 mod playback_order;
 mod playback_sync;
-mod playback_youtube;
 mod player_bar;
 mod playlist_ops;
 mod playlist_state;
@@ -55,6 +54,7 @@ mod tray;
 mod visualizers;
 mod widgets;
 mod window_chrome;
+mod youtube_ops;
 mod youtube_session;
 
 #[cfg(test)]

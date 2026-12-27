@@ -299,7 +299,7 @@ impl KassetteApp {
             ipc_rx,
             corrupt_ui_state_backup,
         };
-        app.artist_art.seed_auto_attempted(neg_artist_art);
+        app.artist_art.catalog.seed_auto_attempted(neg_artist_art);
         if let Some(pid) = active_playlist_id
             && let Some(idx) = app.playlist.playlists.iter().position(|pl| pl.id.0 == pid)
         {

@@ -31,8 +31,21 @@ struct ArtistQueueInner {
     cv: Condvar,
 }
 
+struct ArtistQueueCloseGuard(Arc<ArtistQueueInner>);
+
+impl Drop for ArtistQueueCloseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.state.lock() {
+            guard.closed = true;
+            self.0.cv.notify_all();
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct ArtistImageSender {
     inner: Arc<ArtistQueueInner>,
+    _close_guard: Arc<ArtistQueueCloseGuard>,
 }
 
 impl ArtistImageSender {
@@ -48,15 +61,6 @@ impl ArtistImageSender {
         guard.queue.push_back(req);
         self.inner.cv.notify_one();
         Ok(())
-    }
-}
-
-impl Drop for ArtistImageSender {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.inner.state.lock() {
-            guard.closed = true;
-            self.inner.cv.notify_all();
-        }
     }
 }
 
@@ -145,7 +149,11 @@ pub(crate) fn spawn_artist_image_workers(bg_tx: Sender<BgJobMsg>) -> ArtistImage
             error!("Failed to spawn artist image worker thread {idx}: {e}");
         }
     }
-    ArtistImageSender { inner }
+    let close_guard = Arc::new(ArtistQueueCloseGuard(Arc::clone(&inner)));
+    ArtistImageSender {
+        inner,
+        _close_guard: close_guard,
+    }
 }
 
 pub(crate) fn spawn_scan_artist_art_folder(

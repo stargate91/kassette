@@ -5,7 +5,9 @@ use crate::i18n::{dither_mode_label, playback_order_label, t};
 use crate::playback::PlaybackController;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use rb_audio::{DitherMode, OutputMode};
+use rb_audio::DitherMode;
+#[cfg(target_os = "windows")]
+use rb_audio::OutputMode;
 use rb_core::{PlaybackOrder, ReplayGainMode};
 
 pub(super) fn show_playback_tab(

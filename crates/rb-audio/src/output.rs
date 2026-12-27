@@ -47,6 +47,7 @@ pub(crate) fn output_manager_loop(
     let mut wasapi_handle: Option<wasapi_out::WasapiExclusiveHandle> = None;
     let mut requested_device: Option<String> = None;
     let mut requested_mode: OutputMode = OutputMode::Shared;
+    #[cfg(target_os = "windows")]
     let mut preferred_rate: Option<u32> = None;
 
     loop {
@@ -217,7 +218,10 @@ pub(crate) fn output_manager_loop(
                     break;
                 }
                 Ok(OutputRequest::PreferredRate(new_pref)) => {
-                    preferred_rate = Some(new_pref);
+                    #[cfg(target_os = "windows")]
+                    {
+                        preferred_rate = Some(new_pref);
+                    }
                     if requested_mode == OutputMode::WasapiExclusive
                         && active_rate > 0
                         && active_rate != new_pref

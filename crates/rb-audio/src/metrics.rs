@@ -71,6 +71,7 @@ pub struct SharedPlaybackMetrics {
     pub(crate) wasapi_wait_timeout_count: AtomicU64,
     pub(crate) wasapi_slow_write_count: AtomicU64,
     pub(crate) last_wasapi_write_us: AtomicU64,
+    #[cfg(target_os = "windows")]
     pub(crate) max_wasapi_write_us: AtomicU64,
     pub(crate) ring_buffered_ms: AtomicU32,
     pub(crate) spectrum: [AtomicU32; SPECTRUM_BANDS],
@@ -124,6 +125,7 @@ impl Default for SharedPlaybackMetrics {
             wasapi_wait_timeout_count: AtomicU64::new(0),
             wasapi_slow_write_count: AtomicU64::new(0),
             last_wasapi_write_us: AtomicU64::new(0),
+            #[cfg(target_os = "windows")]
             max_wasapi_write_us: AtomicU64::new(0),
             ring_buffered_ms: AtomicU32::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -454,11 +456,13 @@ impl SharedPlaybackMetrics {
         }
     }
 
+    #[cfg(target_os = "windows")]
     #[inline]
     pub(crate) fn record_wasapi_timeout(&self) {
         self.wasapi_wait_timeout_count.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(target_os = "windows")]
     #[inline]
     pub(crate) fn record_wasapi_write(&self, write_us: u64) {
         self.max_wasapi_write_us.fetch_max(write_us, Ordering::Relaxed);

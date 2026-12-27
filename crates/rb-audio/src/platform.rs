@@ -16,9 +16,6 @@ impl Drop for MmcssGuard {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub(crate) struct MmcssGuard;
-
 #[cfg(target_os = "windows")]
 fn register_mmcss_pro_audio() -> isize {
     #[link(name = "avrt")]
@@ -63,11 +60,6 @@ pub(crate) fn promote_realtime_audio_thread() -> MmcssGuard {
         }
     }
     MmcssGuard(mmcss)
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn promote_realtime_audio_thread() -> MmcssGuard {
-    MmcssGuard
 }
 
 /// Promotes a library-owned RT callback thread (e.g. CPAL) without reverting from another thread on drop.

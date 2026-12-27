@@ -118,6 +118,7 @@ impl Pcm16Ditherer {
         }
     }
 
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn encode_le_bytes(
         &mut self,
         samples: &[f32],

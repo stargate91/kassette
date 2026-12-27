@@ -59,7 +59,10 @@ impl Default for OsDropController {
 
 impl OsDropController {
     pub(crate) fn attach(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(windows)]
         let (tx, rx) = unbounded();
+        #[cfg(not(windows))]
+        let (_tx, rx) = unbounded();
         let hover = Arc::new(Mutex::new(OsDropHoverState::default()));
 
         #[cfg(windows)]
@@ -202,6 +205,7 @@ fn parse_internet_shortcut_str(body: &str) -> Option<String> {
     None
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn extract_urls_from_text(text: &str) -> Vec<OsDroppedUrl> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -220,6 +224,7 @@ pub(super) fn extract_urls_from_text(text: &str) -> Vec<OsDroppedUrl> {
     out
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn parse_moz_url(text: &str) -> Option<OsDroppedUrl> {
     let mut lines = text.lines().map(str::trim);
     let url = lines.next()?;

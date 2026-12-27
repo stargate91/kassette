@@ -1,0 +1,11 @@
+[package]
+name = "rack-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Shared egui theme, embedded typography, frameless window chrome, and widgets for the Kassette / Krate / Gazelle Herder desktop ecosystem."
+
+[dependencies]
+egui = { version = "0.38", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+

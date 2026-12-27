@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Kassette
+GenericName=Audio Player
+Comment=Fast, bit-perfect desktop audio and media player
+Exec=kassette %U
+Icon=kassette
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/flac;audio/mpeg;audio/ogg;audio/aac;audio/mp4;audio/wav;audio/x-wav;audio/x-ape;audio/x-wavpack;audio/x-musepack;audio/opus;audio/x-mpegurl;audio/x-scpls;
+StartupNotify=true
+StartupWMClass=Kassette
+

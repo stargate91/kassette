@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (defaults to Cargo.toml workspace version, e.g. 0.1.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VER="$(awk '
+            /^\[workspace\.package\]/ { in_ws=1; next }
+            /^\[/ { in_ws=0 }
+            in_ws && /^version[[:space:]]*=/ {
+              gsub(/.*=[[:space:]]*"|".*/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+
+          if [ -z "$CARGO_VER" ]; then
+            echo "Could not parse workspace version from Cargo.toml" >&2
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TAG_VER="${TAG#v}"
+            if [ "$TAG_VER" != "$CARGO_VER" ]; then
+              echo "Tag version ($TAG_VER) does not match Cargo.toml workspace version ($CARGO_VER)" >&2
+              exit 1
+            fi
+            VERSION="$TAG_VER"
+          else
+            INPUT_VER="${{ inputs.version }}"
+            VERSION="${INPUT_VER#v}"
+            if [ -z "$VERSION" ]; then
+              VERSION="$CARGO_VER"
+            fi
+            TAG="v${VERSION}"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=$VERSION tag=$TAG"
+
+  build-windows:
+    name: Build Windows (standard + portable zip)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p kassette
+
+      - name: Package standard Windows zip
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Version "${{ needs.prepare.outputs.version }}" -SkipBuild
+
+      - name: Package portable Windows zip
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Version "${{ needs.prepare.outputs.version }}" -SkipBuild -Portable
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: dist/*.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (.deb + .AppImage)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libgl-dev \
+            libegl-dev \
+            dpkg-dev \
+            file \
+            wget \
+            ca-certificates
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p kassette
+
+      - name: Package .deb and .AppImage
+        run: bash scripts/package-linux.sh "${{ needs.prepare.outputs.version }}" "target/release/kassette"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Kassette ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*
+

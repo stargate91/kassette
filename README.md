@@ -12,6 +12,7 @@ Kassette is structured as a Cargo workspace with strict boundaries between real-
 
 ```text
 apps/kassette       Desktop entry point, single-instance IPC, portable mode, rolling logs
+crates/rack-ui      Shared egui theme, embedded typography, frameless window chrome, and widgets
 crates/rb-core      Domain types (Track, TagMap, Playlist, ReplayGain, PlaybackOrder)
 crates/rb-titlefmt  foobar2000-style title formatting parser, evaluator, and query engine
 crates/rb-library   SQLite store, migrations, tag/artwork I/O, CUE/M3U, file ops, FS watcher
@@ -74,7 +75,6 @@ crates/rb-ui        egui/eframe workspace, dockable panes, visualizers, Theater 
 ### Prerequisites
 
 - **Rust**: `1.95` or newer (Edition `2024`, see [Cargo.toml](Cargo.toml))
-- **Sibling UI crate**: `rack-ui` checked out at `../rack-ui` (referenced by [Cargo.toml](Cargo.toml))
 - **Optional media tools** (can be installed via `Preferences -> External Tools` or placed on `PATH`):
   - `ffmpeg` / `ffprobe` for fallback container decoding and live HTTP streams
   - `yt-dlp` (plus a JS runtime such as `deno` or `node`) for YouTube resolution and downloads

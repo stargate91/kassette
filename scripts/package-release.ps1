@@ -1,5 +1,7 @@
 param(
+    [string]$Version = "",
     [switch]$Portable,
+    [switch]$SkipBuild,
     [switch]$IncludeTools,
     [switch]$DownloadMissingTools
 )
@@ -9,13 +11,30 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $RepoRoot
 
 try {
-    Write-Host "Building release binary (kassette)..." -ForegroundColor Cyan
-    cargo build --release -p kassette
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build --release -p kassette failed"
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $cargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
+        if ($cargoToml -match '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            $Version = $Matches[1]
+        } else {
+            throw "Could not determine workspace version from Cargo.toml; pass -Version explicitly."
+        }
+    }
+    $Version = $Version.TrimStart('v')
+
+    if (-not $SkipBuild) {
+        Write-Host "Building release binary (kassette)..." -ForegroundColor Cyan
+        cargo build --release --locked -p kassette
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --release --locked -p kassette failed"
+        }
     }
 
-    $StageName = if ($Portable) { "kassette-windows-x86_64-portable" } else { "kassette-windows-x86_64" }
+    $BinaryPath = Join-Path $RepoRoot "target\release\kassette.exe"
+    if (-not (Test-Path $BinaryPath)) {
+        throw "Release binary not found at $BinaryPath"
+    }
+
+    $StageName = if ($Portable) { "kassette-v$Version-windows-x86_64-portable" } else { "kassette-v$Version-windows-x86_64" }
     $DistRoot = Join-Path $RepoRoot "dist"
     $StageDir = Join-Path $DistRoot $StageName
     $ZipPath = Join-Path $DistRoot "$StageName.zip"
@@ -24,7 +43,7 @@ try {
     if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
     New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-    Copy-Item (Join-Path $RepoRoot "target\release\kassette.exe") (Join-Path $StageDir "kassette.exe")
+    Copy-Item $BinaryPath (Join-Path $StageDir "kassette.exe")
     foreach ($doc in @("README.md", "LICENSE-MIT", "LICENSE-APACHE")) {
         $p = Join-Path $RepoRoot $doc
         if (Test-Path $p) { Copy-Item $p (Join-Path $StageDir $doc) }

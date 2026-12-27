@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/rack-ui",
     "crates/rb-core",
     "crates/rb-titlefmt",
     "crates/rb-library",
@@ -23,7 +24,7 @@ rb-library = { path = "crates/rb-library" }
 rb-audio = { path = "crates/rb-audio" }
 rb-services = { path = "crates/rb-services" }
 rb-ui = { path = "crates/rb-ui" }
-rack-ui = { path = "../rack-ui" }
+rack-ui = { path = "crates/rack-ui" }
 
 # Core / Utilities
 serde = { version = "1.0", features = ["derive"] }

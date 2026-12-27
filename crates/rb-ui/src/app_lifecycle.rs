@@ -152,7 +152,6 @@ impl KassetteApp {
         );
         playback.skip_query_enabled = p.skip_query_enabled;
         playback.set_skip_query(p.skip_query);
-        playback.auto_dj = p.auto_dj;
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         p.audio_cfg.send_all(&audio);
 
@@ -213,8 +212,6 @@ impl KassetteApp {
             p.lastfm,
             p.listenbrainz,
             p.discord_rpc,
-            p.acoustid,
-            p.discogs,
         );
         let compiled_cols = compile_columns(&p.columns);
         let now = Instant::now();
@@ -248,7 +245,6 @@ impl KassetteApp {
             shortcuts: p.shortcuts,
             text_tool_presets: p.text_tool_presets,
             run_services: p.run_services,
-            masstag_scripts: p.masstag_scripts,
             layout_editing_mode: false,
             always_on_top: false,
             playlist_table_id: None,
@@ -298,7 +294,6 @@ impl KassetteApp {
             ytdlp: p.ytdlp,
             yt_session: crate::youtube_session::YoutubeSessionState::default(),
             sleep_timer: crate::scheduler::SleepTimerState::default(),
-            remote: crate::remote::RemoteRuntime::new(p.http_control),
             ipc_rx,
             corrupt_ui_state_backup,
         };
@@ -330,7 +325,6 @@ impl KassetteApp {
             cursor_follows_playback: self.playback.cursor_follows_playback,
             skip_query_enabled: self.playback.skip_query_enabled,
             skip_query: self.playback.skip_query.clone(),
-            auto_dj: self.playback.auto_dj.clone(),
             group_by_album: self.playlist.group_by_album,
             collapsed_album_groups: self.playlist.collapsed_album_groups.clone(),
             grid_mode: self.browser.grid_mode,
@@ -346,14 +340,10 @@ impl KassetteApp {
             shortcuts: self.shortcuts.clone(),
             text_tool_presets: self.text_tool_presets.clone(),
             run_services: self.run_services.clone(),
-            masstag_scripts: self.masstag_scripts.clone(),
             lastfm: self.services.lastfm.clone(),
             listenbrainz: self.services.listenbrainz.clone(),
             discord_rpc: self.services.discord_rpc.clone(),
-            acoustid: self.services.acoustid.clone(),
-            discogs: self.services.discogs.clone(),
             ytdlp: self.ytdlp.clone(),
-            http_control: self.remote.cfg.clone(),
         };
         state.save_to_storage(storage, &mut self.corrupt_ui_state_backup);
     }

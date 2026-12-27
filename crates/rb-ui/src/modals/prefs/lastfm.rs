@@ -184,12 +184,6 @@ pub(super) fn show_lastfm_tab(
         {
             actions.cfg_changed = true;
         }
-        if ui
-            .checkbox(&mut cfg.auto_love_5star, t("prefs.lastfm.auto_love_5star"))
-            .changed()
-        {
-            actions.cfg_changed = true;
-        }
 
         ui.horizontal(|ui| {
             let mut pct = cfg.threshold_pct;

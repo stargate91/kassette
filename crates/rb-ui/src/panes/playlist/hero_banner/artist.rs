@@ -155,20 +155,16 @@ pub(super) fn draw_artist_hero_banner(
                         )
                         .clicked()
                         {
-                            action.queue.play_tracks_ids =
+                            action.playlist.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui.small_button(t("library.play_artist")).clicked() {
-                            action.queue.play_tracks_ids =
+                            action.playlist.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui.small_button(t("common.shuffle")).clicked() {
-                            action.queue.play_tracks_ids =
+                            action.playlist.play_tracks_ids =
                                 Some((app.playlist.visible_track_ids.clone(), true));
-                        }
-                        if ui.small_button(t("playlist.add_queue_short")).clicked() {
-                            action.queue.queue_add =
-                                Some((app.playlist.visible_track_ids.clone(), false));
                         }
                         if ui
                             .small_button(t("playlist.set_image"))

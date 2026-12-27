@@ -94,47 +94,6 @@ impl KassetteApp {
         );
     }
 
-    fn try_fill_auto_dj(&mut self) -> bool {
-        if !self.playback.auto_dj.enabled || self.playback.stop_after_current {
-            return false;
-        }
-        let target = self.playback.auto_dj.target_buffer_tracks.max(1);
-        if self.playback.queue.len() >= target {
-            return false;
-        }
-        let seed_track = self
-            .playback
-            .playing_track_id
-            .or_else(|| self.playback.play_history.last().copied())
-            .and_then(|id| self.get_track(id));
-        let mut excluded: std::collections::HashSet<TrackId> =
-            self.playback.queue.iter().copied().collect();
-        if let Some(tid) = self.playback.playing_track_id {
-            excluded.insert(tid);
-        }
-        let need = target - self.playback.queue.len();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(1);
-        let salt = self.playback.random_seed ^ nanos;
-        let picks = crate::auto_dj::pick_auto_dj_candidates(
-            seed_track,
-            &self.catalog.tracks,
-            &self.playback.play_history,
-            &excluded,
-            &self.playback.auto_dj,
-            salt,
-            |t| self.playback.should_skip_track(t),
-            need,
-        );
-        if picks.is_empty() {
-            return false;
-        }
-        self.playback.enqueue(&picks, false);
-        true
-    }
-
     pub(crate) fn sync_playing_row_idx(&mut self) {
         self.playback.sync_playing_row(&self.playlist.visible_track_ids);
     }
@@ -152,8 +111,6 @@ impl KassetteApp {
             return;
         };
         self.playback.library_play_tracks.clear();
-        self.playback.active_from_queue = false;
-        self.playback.queue_resume_row = None;
         self.play_track_id(tid, Some(row_idx), true);
     }
 
@@ -163,8 +120,6 @@ impl KassetteApp {
         }
         let target = start_tid.unwrap_or(ids[0]);
         self.playback.library_play_tracks = ids.to_vec();
-        self.playback.active_from_queue = false;
-        self.playback.queue_resume_row = None;
         self.play_track_id(target, None, true);
     }
 
@@ -231,10 +186,6 @@ impl KassetteApp {
 
         self.yt_session.clear_pending_play();
         self.playback.abx_playback_active = false;
-        self.playback.queued_next_from_queue = None;
-        if !self.playback.active_from_queue {
-            self.playback.queue_resume_row = None;
-        }
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);
@@ -252,40 +203,20 @@ impl KassetteApp {
     pub(crate) fn queue_next_track(&mut self) {
         self.playback.queued_next_unresolved_youtube = false;
         if self.mpv.is_active() {
-            self.playback.queued_next_from_queue = None;
             self.audio.send(AudioCommand::QueueNext(None));
             return;
         }
-        let cand = self
-            .playback
-            .resolve_next_track_candidate_filtered(
-                &self.playlist.visible_track_ids,
-                self.playlist.primary_row,
-                &self.catalog.track_index,
-                |cand| {
-                    self.catalog
-                        .get(cand)
-                        .is_some_and(|t| self.playback.should_skip_track(t))
-                },
-            )
-            .or_else(|| {
-                if self.try_fill_auto_dj() {
-                    self.playback.resolve_next_track_candidate_filtered(
-                        &self.playlist.visible_track_ids,
-                        self.playlist.primary_row,
-                        &self.catalog.track_index,
-                        |cand| {
-                            self.catalog
-                                .get(cand)
-                                .is_some_and(|t| self.playback.should_skip_track(t))
-                        },
-                    )
-                } else {
-                    None
-                }
-            });
-        let Some((tid, from_queue)) = cand else {
-            self.playback.queued_next_from_queue = None;
+        let cand = self.playback.resolve_next_track_candidate_filtered(
+            &self.playlist.visible_track_ids,
+            self.playlist.primary_row,
+            &self.catalog.track_index,
+            |cand| {
+                self.catalog
+                    .get(cand)
+                    .is_some_and(|t| self.playback.should_skip_track(t))
+            },
+        );
+        let Some((tid, _)) = cand else {
             self.audio.send(AudioCommand::QueueNext(None));
             return;
         };
@@ -293,38 +224,16 @@ impl KassetteApp {
             .get_track(tid)
             .map(|t| (t.clone(), self.playback.linear_gain_for(t)))
         else {
-            self.playback.queued_next_from_queue = None;
             self.audio.send(AudioCommand::QueueNext(None));
             return;
         };
         if !self.prepare_next_track_for_audio_queue(&mut track_clone) {
-            self.playback.queued_next_from_queue = None;
             self.playback.queued_next_unresolved_youtube = true;
             self.audio.send(AudioCommand::QueueNext(None));
             return;
         }
-        self.playback.queued_next_from_queue = from_queue.then_some(tid);
         self.audio
             .send(AudioCommand::QueueNext(Some((track_clone, rg))));
-    }
-
-    pub(crate) fn enqueue_tracks(&mut self, tids: &[TrackId], front: bool) {
-        if tids.is_empty() {
-            return;
-        }
-        self.playback.enqueue(tids, front);
-        self.queue_next_track();
-    }
-
-    pub(crate) fn remove_tracks_from_queue(&mut self, tids: &[TrackId]) {
-        if self.playback.remove_from_queue(tids) {
-            self.queue_next_track();
-        }
-    }
-
-    pub(crate) fn flush_queue(&mut self) {
-        self.playback.clear_queue();
-        self.queue_next_track();
     }
 
     pub(crate) fn play_next(&mut self) {
@@ -344,28 +253,7 @@ impl KassetteApp {
                         .is_some_and(|q| catalog.get(cand).is_some_and(|t| q.matches(t)))
                 },
             )
-        }
-        .or_else(|| {
-            if self.try_fill_auto_dj() {
-                let catalog = &self.catalog;
-                let skip_expr = self
-                    .playback
-                    .skip_query_enabled
-                    .then(|| self.playback.compiled_skip_query.clone())
-                    .flatten();
-                self.playback.resolve_next_play_target_filtered(
-                    &self.playlist.visible_track_ids,
-                    self.playlist.primary_row,
-                    |cand| {
-                        skip_expr
-                            .as_ref()
-                            .is_some_and(|q| catalog.get(cand).is_some_and(|t| q.matches(t)))
-                    },
-                )
-            } else {
-                None
-            }
-        });
+        };
         if let Some((tid, row_opt)) = next_target {
             if row_opt.is_some() {
                 self.playback.library_play_tracks.clear();
@@ -382,8 +270,6 @@ impl KassetteApp {
             if row_opt.is_some() {
                 self.playback.library_play_tracks.clear();
             }
-            self.playback.active_from_queue = false;
-            self.playback.queue_resume_row = None;
             self.play_track_id(tid, row_opt, false);
         }
     }

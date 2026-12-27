@@ -9,8 +9,6 @@ use rb_services::insights::{
 use rb_services::lastfm::{LastfmConfig, LastfmError};
 use rb_services::lyrics::parse_lyrics;
 use rb_services::lyrics_fetch::{extract_best_lyrics_from_get, extract_best_lyrics_from_search};
-use rb_services::identification::apply_release_to_track;
-use rb_services::musicbrainz::{fetch_mb_json, parse_mb_release_detail_json};
 use rb_services::play_tracker::PlayCountTracker;
 use rb_services::scrobble::{
     FOURTEEN_DAYS_SECS, ScrobbleTracker, ScrobbleWorkerState, backoff_secs,
@@ -80,77 +78,6 @@ fn e2e_17_ytdlp_media_mode_and_stream_url_parsing() {
     // Single muxed HLS livestream URL
     let hls = parse_ytdlp_stream_urls("https://manifest.googlevideo.com/api/manifest/hls_variant/index.m3u8\n").unwrap();
     assert_eq!(Some(hls.audio_url.as_str()), hls.video_url.as_deref());
-}
-
-/// E2E-29: MusicBrainz multi-disc release parsing & track tagging + offline closed-port error handling.
-#[test]
-fn e2e_29_musicbrainz_multidisc_and_unreachable_endpoint() {
-    let mb_json = r#"{
-        "id": "rel-multi-01",
-        "title": "Mellon Collie",
-        "date": "1995-10-24",
-        "artist-credit": [{"name": "The Smashing Pumpkins", "joinphrase": "", "artist": {"id": "art-1"}}],
-        "label-info": [{"label": {"name": "Virgin"}}],
-        "media": [
-            {
-                "position": 1,
-                "tracks": [
-                    {"number": "1", "title": "Mellon Collie and the Infinite Sadness", "length": 172000, "recording": {"id": "rec-1", "isrcs": ["USVI29500001"]}},
-                    {"number": "2", "title": "Tonight, Tonight", "length": 254000, "recording": {"id": "rec-2"}}
-                ]
-            },
-            {
-                "position": 2,
-                "tracks": [
-                    {"number": "1", "title": "Where Boys Fear to Tread", "length": 262000, "recording": {"id": "rec-3"}}
-                ]
-            }
-        ]
-    }"#;
-
-    let rel = parse_mb_release_detail_json(mb_json).unwrap();
-    assert_eq!(rel.track_count, 3);
-    assert_eq!(rel.tracks[2].disc, 2);
-    assert_eq!(rel.tracks[2].title, "Where Boys Fear to Tread");
-
-    let mut track = Track {
-        id: TrackId(1),
-        path: PathBuf::from("/music/test.flac"),
-        subsong_index: None,
-        start_ms: None,
-        end_ms: None,
-        file_size: 100,
-        modified_unix_secs: 0,
-        added_unix_secs: 0,
-        last_played_unix_secs: None,
-        audio: AudioProperties::default(),
-        replay_gain: ReplayGainInfo::default(),
-        tags: TagMap::new(),
-        rating: None,
-        play_count: 0,
-        in_library: true,
-    };
-    apply_release_to_track(&mut track, &rel, 2);
-    assert_eq!(track.tags.get_first("DISCNUMBER"), Some("2"));
-    assert_eq!(track.tags.get_first("TITLE"), Some("Where Boys Fear to Tread"));
-    assert_eq!(track.tags.get_first("MUSICBRAINZ_TRACKID"), Some("rec-3"));
-
-    // Real TCP connection refusal to closed localhost port (no external network required)
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_port = listener.local_addr().unwrap().port();
-    drop(listener);
-
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_millis(300)))
-        .build()
-        .new_agent();
-    let err = fetch_mb_json(
-        &agent,
-        &format!("http://127.0.0.1:{closed_port}/ws/2/release/test"),
-        "Offline MB test",
-    )
-    .unwrap_err();
-    assert!(err.contains("Offline MB test"));
 }
 
 /// E2E-37: Last.fm offline SQLite scrobble queue across app restart, 14-day prune, exponential backoff, and dedup.

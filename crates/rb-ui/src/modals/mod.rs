@@ -3,18 +3,13 @@ pub mod abx;
 pub mod artwork_fullscreen;
 pub mod bit_compare;
 pub mod converter;
-pub mod discogs;
 pub mod dispatch;
 pub mod dr_report;
-pub mod file_ops;
 mod lastfm_popover;
-pub mod masstagger;
-pub mod musicbrainz;
 pub mod open_location;
 pub mod playlist_dialogs;
 pub mod prefs;
 pub mod properties;
-mod release_lookup;
 pub mod scheduler;
 pub mod signal_path;
 pub mod spectrogram;
@@ -25,16 +20,12 @@ pub(crate) use about::show_about_window;
 pub(crate) use abx::show_abx_window;
 pub use bit_compare::{BitCompareDialog, show_bit_compare_dialog};
 pub use converter::{ConverterDialog, show_converter_dialog};
-pub(crate) use discogs::{DiscogsDialog, DiscogsDialogAction, show_discogs_dialog};
 pub(crate) use dispatch::handle_modals_and_dialogs;
 pub use dr_report::{DrReportDialog, show_dr_report_dialog};
-pub use masstagger::{MasstaggerDialog, show_masstagger_dialog};
 pub use spectrogram::{SpectrogramAction, SpectrogramDialog, show_spectrogram_dialog};
 pub use text_tools::{TextToolsDialog, show_text_tools_dialog};
 pub use verify_report::{VerifyReportDialog, show_verify_report_dialog};
-pub use file_ops::{FileOpsDialog, show_file_ops_dialog};
 pub(crate) use lastfm_popover::draw_lastfm_popover;
-pub(crate) use musicbrainz::{MbDialogAction, MusicBrainzDialog, show_musicbrainz_dialog};
 pub use open_location::{
     OpenLocationAction, OpenLocationDialog, OpenLocationOutcome, show_open_location_dialog,
 };
@@ -60,17 +51,13 @@ pub(crate) struct ModalState {
     pub(crate) prefs: PreferencesState,
     pub(crate) autoplaylist: AutoplaylistDialog,
     pub(crate) rename_playlist: RenamePlaylistDialog,
-    pub(crate) file_ops: FileOpsDialog,
     pub(crate) converter: ConverterDialog,
-    pub(crate) discogs: DiscogsDialog,
-    pub(crate) musicbrainz: MusicBrainzDialog,
     pub(crate) open_location: OpenLocationDialog,
     pub(crate) dr_report: DrReportDialog,
     pub(crate) verify_report: VerifyReportDialog,
     pub(crate) bit_compare: BitCompareDialog,
     pub(crate) spectrogram: SpectrogramDialog,
     pub(crate) text_tools: TextToolsDialog,
-    pub(crate) masstagger: MasstaggerDialog,
     pub(crate) abx: AbxState,
     pub(crate) sleep_timer: SleepTimerDialog,
     pub(crate) command_palette: CommandPaletteState,
@@ -86,7 +73,6 @@ pub(crate) struct ModalState {
     pub(crate) pending_artist_image_target: Option<String>,
     pub(crate) pending_save_clips_ids: Vec<TrackId>,
     pub(crate) pending_url_download: Option<(String, OpenLocationAction)>,
-    pub(crate) queue_popover_open: bool,
 }
 
 fn closed_layers_id() -> egui::Id {
@@ -132,17 +118,13 @@ impl ModalState {
         self.prefs.open
             || self.autoplaylist.open
             || self.rename_playlist.open
-            || self.file_ops.open
             || self.converter.open
-            || self.discogs.open
-            || self.musicbrainz.open
             || self.open_location.open
             || self.dr_report.open
             || self.verify_report.open
             || self.bit_compare.open
             || self.spectrogram.open
             || self.text_tools.open
-            || self.masstagger.open
             || self.abx.open
             || self.sleep_timer.open
             || self.command_palette.open
@@ -150,7 +132,6 @@ impl ModalState {
             || self.signal_path_open
             || self.about_open
             || self.lastfm_popover_open
-            || self.queue_popover_open
     }
 }
 

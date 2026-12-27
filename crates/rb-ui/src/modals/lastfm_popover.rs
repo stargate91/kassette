@@ -19,7 +19,6 @@ pub(crate) fn draw_lastfm_popover(
     let mut is_open = app.modals.lastfm_popover_open;
     let mut open_settings = false;
     let mut flush_now = false;
-    let mut toggle_love_tid = None;
 
     crate::modals::show_themed_window(
         ctx,
@@ -90,21 +89,6 @@ pub(crate) fn draw_lastfm_popover(
                     )
                 };
                 ui.add(egui::ProgressBar::new(frac).text(status_line));
-                if app.services.lastfm.is_connected()
-                    && let Some(tid) = app.playback.playing_track_id
-                {
-                    let loved = app.is_track_loved(tid);
-                    if ui
-                        .small_button(if loved {
-                            t("modals.lastfm.unlove")
-                        } else {
-                            t("modals.lastfm.love")
-                        })
-                        .clicked()
-                    {
-                        toggle_love_tid = Some(tid);
-                    }
-                }
             } else {
                 ui.label(
                     RichText::new(t("modals.lastfm.no_session"))
@@ -152,9 +136,6 @@ pub(crate) fn draw_lastfm_popover(
     }
     if flush_now {
         crate::jobs::send_scrobble_cmd(app.services.scrobble_tx.as_ref(), ScrobbleCmd::FlushNow);
-    }
-    if let Some(tid) = toggle_love_tid {
-        app.toggle_track_love(tid);
     }
 }
 

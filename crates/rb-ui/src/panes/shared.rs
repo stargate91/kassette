@@ -83,14 +83,6 @@ pub(crate) fn draw_library_playlist_menu(
         action.library.play_library_tracks = Some((ids.clone(), start_tid));
         ui.close();
     }
-    if ui.button(t("ctx_menu.add_to_queue")).clicked() {
-        action.queue.queue_add = Some((ids.clone(), false));
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.queue_next")).clicked() {
-        action.queue.queue_add = Some((ids.clone(), true));
-        ui.close();
-    }
     ui.separator();
     for (kind, txt) in [
         (AlbumContextAction::AddToCurrent, t("ctx_menu.add_to_current_pl")),

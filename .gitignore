@@ -18,6 +18,8 @@
 /logs/
 .env
 .env.*
+/.cargo/config.toml
+/AGENTS.md
 
 # Editor / IDE files
 .vscode/

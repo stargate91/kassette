@@ -6,7 +6,6 @@ mod lastfm;
 mod library;
 mod playback;
 mod presence;
-mod remote;
 mod section;
 mod shortcuts;
 
@@ -14,7 +13,6 @@ use crate::ColumnSpec;
 use crate::audio_config::AudioChainConfig;
 use crate::i18n::{Locale, t};
 use crate::playback::PlaybackController;
-use crate::remote::RemoteRuntime;
 use crate::services_runtime::ExternalServices;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use crate::run_services::RunServiceEntry;
@@ -38,11 +36,8 @@ pub enum PrefTab {
     Backdrop,
     Shortcuts,
     Library,
-    AcoustId,
-    Discogs,
     Lastfm,
     Presence,
-    Remote,
     ExternalTools,
 }
 
@@ -57,11 +52,8 @@ impl PrefTab {
             Self::Playback => t("prefs.tree_playback"),
             Self::Equalizer => t("prefs.tree_dsp_manager"),
             Self::Output => t("prefs.tree_output"),
-            Self::AcoustId => t("prefs.tree_acoustid"),
-            Self::Discogs => t("prefs.tree_discogs"),
             Self::Lastfm => t("prefs.tree_lastfm"),
             Self::Presence => t("prefs.tree_presence"),
-            Self::Remote => t("prefs.tree_remote"),
             Self::ExternalTools => t("prefs.tree_external_tools"),
         }
     }
@@ -135,8 +127,6 @@ pub(crate) struct LibraryPrefActions {
     pub(crate) pick_add_root: bool,
     pub(crate) remove_root: Option<PathBuf>,
     pub(crate) rescan_now: bool,
-    pub(crate) pick_fpcalc_binary: bool,
-    pub(crate) identify_missing_acoustid: bool,
 }
 
 #[derive(Default)]
@@ -171,7 +161,6 @@ pub(crate) struct PrefActions {
     pub(crate) library: LibraryPrefActions,
     pub(crate) lastfm: LastfmPrefActions,
     pub(crate) presence: PresencePrefActions,
-    pub(crate) remote_restart: bool,
     pub(crate) ytdlp: YtdlpPrefActions,
     pub(crate) tools: ToolsPrefActions,
 }
@@ -191,7 +180,6 @@ pub(crate) fn show_preferences_window(
     artist_art_stats: (usize, usize),
     artist_art_batch: Option<(usize, usize, usize)>,
     services: &mut ExternalServices,
-    remote: &mut RemoteRuntime,
     ytdlp_cfg: &mut YtdlpConfig,
     mpv_available: bool,
     run_services: &mut Vec<RunServiceEntry>,
@@ -298,7 +286,6 @@ pub(crate) fn show_preferences_window(
                         artist_art_stats,
                         artist_art_batch,
                         services,
-                        remote,
                         ytdlp_cfg,
                         mpv_available,
                         run_services,
@@ -475,26 +462,6 @@ fn draw_nav_tree(ui: &mut egui::Ui, state: &mut PreferencesState, tokens: &Theme
         if pref_tree_row(
             ui,
             tokens,
-            t("prefs.tree_acoustid"),
-            state.tab == PrefTab::AcoustId,
-            14.0,
-            None,
-        ) {
-            state.tab = PrefTab::AcoustId;
-        }
-        if pref_tree_row(
-            ui,
-            tokens,
-            t("prefs.tree_discogs"),
-            state.tab == PrefTab::Discogs,
-            14.0,
-            None,
-        ) {
-            state.tab = PrefTab::Discogs;
-        }
-        if pref_tree_row(
-            ui,
-            tokens,
             t("prefs.tree_lastfm"),
             state.tab == PrefTab::Lastfm,
             14.0,
@@ -511,16 +478,6 @@ fn draw_nav_tree(ui: &mut egui::Ui, state: &mut PreferencesState, tokens: &Theme
             None,
         ) {
             state.tab = PrefTab::Presence;
-        }
-        if pref_tree_row(
-            ui,
-            tokens,
-            t("prefs.tree_remote"),
-            state.tab == PrefTab::Remote,
-            14.0,
-            None,
-        ) {
-            state.tab = PrefTab::Remote;
         }
         if pref_tree_row(
             ui,
@@ -551,7 +508,6 @@ fn draw_active_page(
     artist_art_stats: (usize, usize),
     artist_art_batch: Option<(usize, usize, usize)>,
     services: &mut ExternalServices,
-    remote: &mut RemoteRuntime,
     ytdlp_cfg: &mut YtdlpConfig,
     mpv_available: bool,
     run_services: &mut Vec<RunServiceEntry>,
@@ -601,12 +557,6 @@ fn draw_active_page(
         PrefTab::Library => {
             library::show_library_tab(ui, roots, tokens, &mut actions.library);
         }
-        PrefTab::AcoustId => {
-            library::show_acoustid_tab(ui, &mut services.acoustid, tokens, &mut actions.library);
-        }
-        PrefTab::Discogs => {
-            library::show_discogs_tab(ui, &mut services.discogs, tokens);
-        }
         PrefTab::Lastfm => {
             lastfm::show_lastfm_tab(
                 ui,
@@ -627,9 +577,6 @@ fn draw_active_page(
                 tokens,
                 &mut actions.presence,
             );
-        }
-        PrefTab::Remote => {
-            actions.remote_restart = remote::show_remote_tab(ui, ctx, remote, tokens);
         }
         PrefTab::ExternalTools => {
             library::show_external_tools_tab(
@@ -686,11 +633,8 @@ fn reset_active_page(
             audio_cfg.reset_output(&mut actions.audio);
         }
         PrefTab::Library
-        | PrefTab::AcoustId
-        | PrefTab::Discogs
         | PrefTab::Lastfm
         | PrefTab::Presence
-        | PrefTab::Remote
         | PrefTab::ExternalTools => {}
     }
 }
@@ -810,7 +754,6 @@ mod tests {
         let roots = vec![PathBuf::from("C:/Music")];
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
-        let mut remote = RemoteRuntime::new(Default::default());
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
         let tokens = ThemeTokens::from_config(&theme, None);
@@ -824,11 +767,8 @@ mod tests {
             PrefTab::Playback,
             PrefTab::Equalizer,
             PrefTab::Output,
-            PrefTab::AcoustId,
-            PrefTab::Discogs,
             PrefTab::Lastfm,
             PrefTab::Presence,
-            PrefTab::Remote,
             PrefTab::ExternalTools,
         ];
 
@@ -854,7 +794,6 @@ mod tests {
                 (0, 0),
                 None,
                 &mut services,
-                &mut remote,
                 &mut ytdlp_cfg,
                 true,
                 &mut run_services,
@@ -887,7 +826,6 @@ mod tests {
         let roots = Vec::new();
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
-        let mut remote = RemoteRuntime::new(Default::default());
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
         let tokens = ThemeTokens::from_config(&theme, None);
@@ -921,7 +859,6 @@ mod tests {
                 (0, 0),
                 None,
                 &mut services,
-                &mut remote,
                 &mut ytdlp_cfg,
                 true,
                 &mut run_services,
@@ -970,7 +907,6 @@ mod tests {
         let roots = vec![PathBuf::from("C:/Music")];
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
-        let mut remote = RemoteRuntime::new(Default::default());
         let mut ytdlp_cfg = YtdlpConfig::default();
         let mut run_services = crate::run_services::default_run_services();
         let tokens = ThemeTokens::from_config(&theme, None);
@@ -1013,7 +949,6 @@ mod tests {
             (0, 0),
             None,
             &mut services,
-            &mut remote,
             &mut ytdlp_cfg,
             true,
             &mut run_services,
@@ -1039,7 +974,6 @@ mod tests {
             (0, 0),
             None,
             &mut services,
-            &mut remote,
             &mut ytdlp_cfg,
             true,
             &mut run_services,

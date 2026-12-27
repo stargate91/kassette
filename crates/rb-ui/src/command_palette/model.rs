@@ -327,7 +327,6 @@ pub(crate) fn build_palette_candidates(
         (PrefTab::Playback, "prefs.tree_playback"),
         (PrefTab::Equalizer, "prefs.tree_dsp_manager"),
         (PrefTab::Output, "prefs.tree_output"),
-        (PrefTab::AcoustId, "prefs.tree_acoustid"),
         (PrefTab::Lastfm, "prefs.tree_lastfm"),
         (PrefTab::ExternalTools, "prefs.tree_external_tools"),
     ] {

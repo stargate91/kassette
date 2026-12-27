@@ -195,7 +195,7 @@ pub(crate) fn show_radio_browser_pane(
                     )
                     .clicked()
                     {
-                        action.queue.play_or_add_stream =
+                        action.playlist.play_or_add_stream =
                             Some((url.to_string(), st.name.trim().to_string(), true));
                     }
                     if ui
@@ -203,7 +203,7 @@ pub(crate) fn show_radio_browser_pane(
                         .on_hover_text(t("radio.add_list_tip"))
                         .clicked()
                     {
-                        action.queue.play_or_add_stream =
+                        action.playlist.play_or_add_stream =
                             Some((url.to_string(), st.name.trim().to_string(), false));
                     }
                     ui.add(

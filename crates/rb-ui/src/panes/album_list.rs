@@ -37,16 +37,6 @@ fn node_context_menu(
             ui.close();
             return;
         }
-        if ui.button(t("ctx_menu.add_to_queue")).clicked() {
-            action.queue.queue_add = Some((node.track_ids.as_ref().clone(), false));
-            ui.close();
-            return;
-        }
-        if ui.button(t("ctx_menu.queue_next")).clicked() {
-            action.queue.queue_add = Some((node.track_ids.as_ref().clone(), true));
-            ui.close();
-            return;
-        }
         ui.separator();
         for (kind, txt) in [
             (

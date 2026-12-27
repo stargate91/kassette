@@ -4,8 +4,7 @@ use crate::playback_sync::TrackServiceSyncMode;
 use crate::tray::TrayAction;
 use eframe::egui;
 use rb_audio::{AudioCommand, AudioEvent};
-use rb_core::{PlaybackOrder, PlaybackState, TrackId};
-use rb_services::http_control::RemoteCommand;
+use rb_core::PlaybackState;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -38,8 +37,6 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     app.os_media.sync_playback(st, pos_ms);
     app.sync_discord_presence(st, pos_ms, false);
 
-    poll_remote_commands(app);
-    sync_remote_snapshot(app, st, pos_ms);
     tick_sleep_timer(app, ctx, st);
     tick_filter_debounces(app, ctx);
 
@@ -115,61 +112,6 @@ fn tick_sleep_timer(app: &mut KassetteApp, ctx: &egui::Context, st: PlaybackStat
     if app.sleep_timer.is_active() {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
-}
-
-fn poll_remote_commands(app: &mut KassetteApp) {
-    let cmds: Vec<RemoteCommand> = app.remote.cmd_rx.try_iter().collect();
-    for cmd in cmds {
-        match cmd {
-            RemoteCommand::Play => {
-                if app.active_playback_state() != PlaybackState::Playing {
-                    app.toggle_play_pause();
-                }
-            }
-            RemoteCommand::Pause => app.pause_playback(),
-            RemoteCommand::Toggle => app.toggle_play_pause(),
-            RemoteCommand::Stop => app.stop_playback(),
-            RemoteCommand::Next => app.play_next(),
-            RemoteCommand::Prev => app.play_prev(),
-            RemoteCommand::SeekMs(ms) => app.seek_to_ms(ms),
-            RemoteCommand::SetVolume(vol) => app.apply_volume_change(vol),
-            RemoteCommand::ToggleMute => app.toggle_mute(),
-            RemoteCommand::CycleOrder => {
-                let all = PlaybackOrder::ALL;
-                let idx = all
-                    .iter()
-                    .position(|&o| o == app.playback.order)
-                    .unwrap_or(0);
-                app.playback.order = all[(idx + 1) % all.len()];
-                app.rebuild_shuffle_deck();
-                app.queue_next_track();
-            }
-            RemoteCommand::ToggleAutoDj => {
-                app.playback.auto_dj.enabled = !app.playback.auto_dj.enabled;
-                app.queue_next_track();
-            }
-            RemoteCommand::PlayRow(row) => app.play_visible_row(row),
-            RemoteCommand::QueueAdd(id) => app.enqueue_tracks(&[TrackId(id)], false),
-        }
-    }
-}
-
-fn sync_remote_snapshot(app: &mut KassetteApp, st: PlaybackState, pos_ms: u64) {
-    let playing_tid = app.playback.playing_track_id;
-    let playing_track = playing_tid.and_then(|id| app.catalog.get(id));
-    app.remote.sync_snapshot_throttled(
-        st,
-        playing_tid,
-        playing_track,
-        pos_ms,
-        app.playback.volume,
-        app.playback.muted,
-        app.playback.order,
-        app.playback.auto_dj.enabled,
-        &app.playback.queue,
-        &app.playlist.visible_track_ids,
-        &app.catalog,
-    );
 }
 
 fn poll_ipc(app: &mut KassetteApp, ctx: &egui::Context) {

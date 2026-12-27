@@ -20,11 +20,6 @@ pub(crate) fn apply_file_dialog_paths(
                 app.trigger_rescan(vec![dir]);
             }
         }
-        FileDialogTarget::FileOpsTargetDir => {
-            if let Some(dir) = paths.into_iter().next() {
-                app.modals.file_ops.target_dir = dir.to_string_lossy().into_owned();
-            }
-        }
         FileDialogTarget::ConverterOutputDir => {
             if let Some(dir) = paths.into_iter().next() {
                 app.modals.converter.output_dir = dir.to_string_lossy().into_owned();
@@ -51,11 +46,6 @@ pub(crate) fn apply_file_dialog_paths(
                 && !paths.is_empty()
             {
                 app.save_artist_image_files(artist, paths);
-            }
-        }
-        FileDialogTarget::PickFpcalcBinary => {
-            if let Some(path) = paths.into_iter().next() {
-                app.services.acoustid.fpcalc_path = path.to_string_lossy().into_owned();
             }
         }
         FileDialogTarget::PickYtdlpBinary => {

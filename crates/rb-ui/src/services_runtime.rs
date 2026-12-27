@@ -7,12 +7,10 @@ use crate::lastfm_ui::LastfmUiStatus;
 use crate::modals::prefs::{LastfmPrefActions, PresencePrefActions};
 use crossbeam_channel::Sender;
 use rb_core::{PlaybackState, Track, TrackId};
-use rb_services::acoustid::AcoustIdConfig;
 use rb_services::discord_rpc::{DiscordRpcConfig, activity_from_track};
-use rb_services::discogs::DiscogsConfig;
 use rb_services::lastfm::LastfmConfig;
 use rb_services::listenbrainz::ListenBrainzConfig;
-use rb_services::scrobble::{self, ScrobbleRules, ScrobbleTracker};
+use rb_services::scrobble::{ScrobbleRules, ScrobbleTracker};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use tracing::{error, warn};
@@ -35,9 +33,6 @@ pub(crate) struct ExternalServices {
     pub(crate) discord_tx: Option<Sender<DiscordCmd>>,
     discord_join: Option<JoinHandle<()>>,
     last_discord_sig: Option<(Option<TrackId>, PlaybackState, Option<String>, u64)>,
-
-    pub(crate) acoustid: AcoustIdConfig,
-    pub(crate) discogs: DiscogsConfig,
 }
 
 impl ExternalServices {
@@ -49,8 +44,6 @@ impl ExternalServices {
         lastfm: LastfmConfig,
         listenbrainz: ListenBrainzConfig,
         discord_rpc: DiscordRpcConfig,
-        acoustid: AcoustIdConfig,
-        discogs: DiscogsConfig,
     ) -> Self {
         let (scrobble_tx, scrobble_join) =
             spawn_scrobble_worker(db_path.clone(), db_writer.clone(), lastfm.clone(), bg_tx.clone());
@@ -72,8 +65,6 @@ impl ExternalServices {
             discord_tx: Some(discord_tx),
             discord_join: Some(discord_join),
             last_discord_sig: None,
-            acoustid,
-            discogs,
         }
     }
 
@@ -94,8 +85,6 @@ impl ExternalServices {
             discord_tx: None,
             discord_join: None,
             last_discord_sig: None,
-            acoustid: AcoustIdConfig::default(),
-            discogs: DiscogsConfig::default(),
         }
     }
 
@@ -217,28 +206,6 @@ impl ExternalServices {
         let act = activity_from_track(t, pos_ms, state, &self.discord_rpc);
         self.last_discord_sig = Some((Some(tid), state, title_key, pos_bucket));
         send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(act));
-    }
-
-    pub(crate) fn is_track_loved(&self, tid: TrackId) -> bool {
-        self.lastfm_status
-            .loved_cache
-            .is_some_and(|(id, loved)| id == tid && loved)
-    }
-
-    pub(crate) fn send_love(&self, track_id: TrackId, track: &Track, loved: bool) -> Result<(), &'static str> {
-        let Some(meta) = scrobble::extract_scrobble_meta(track) else {
-            return Err("Cannot love track on Last.fm: missing ARTIST or TITLE tag.");
-        };
-        send_scrobble_cmd(
-            self.scrobble_tx.as_ref(),
-            ScrobbleCmd::SetLove {
-                track_id,
-                artist: meta.artist,
-                track: meta.track,
-                loved,
-            },
-        );
-        Ok(())
     }
 
     pub(crate) fn apply_lastfm_pref_actions(

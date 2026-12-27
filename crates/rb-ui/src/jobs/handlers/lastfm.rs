@@ -29,14 +29,6 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: LastfmJobM
             warn!("Last.fm auth failed: {err}");
             app.log(format!("Last.fm auth failed: {err}"));
         }
-        LastfmJobMsg::LoveDone {
-            track_id,
-            loved,
-            label,
-        } => {
-            let entry = app.services.lastfm_status.on_love_done(track_id, loved, &label);
-            app.log(format!("Last.fm {entry}"));
-        }
         LastfmJobMsg::Status {
             pending_count,
             last_scrobbled,

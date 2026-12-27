@@ -1,5 +1,5 @@
 pub use crate::md5::md5_hex;
-use crate::http::build_http_agent;
+use crate::http::build_http_agent_raw;
 use crate::scrobble::{ScrobblePayload, glob_match};
 use rb_library::PendingScrobble;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,6 @@ pub struct LastfmConfig {
     pub enabled: bool,
     pub send_now_playing: bool,
     pub scrobble_radio: bool,
-    pub auto_love_5star: bool,
     pub threshold_pct: u8,
     pub ignored_path_patterns: String,
     pub username: Option<String>,
@@ -33,7 +32,6 @@ impl Default for LastfmConfig {
             enabled: true,
             send_now_playing: true,
             scrobble_radio: true,
-            auto_love_5star: false,
             threshold_pct: 50,
             ignored_path_patterns: String::new(),
             username: None,
@@ -157,7 +155,7 @@ fn call_lastfm(
     post: bool,
 ) -> Result<String, LastfmError> {
     let sig = sign_params(&params, secret);
-    let agent = build_http_agent(Duration::from_secs(10), LASTFM_USER_AGENT);
+    let agent = build_http_agent_raw(Duration::from_secs(10), LASTFM_USER_AGENT);
 
     let resp = if post {
         let mut form: Vec<(&str, &str)> = Vec::with_capacity(params.len() + 2);
@@ -177,20 +175,41 @@ fn call_lastfm(
     };
 
     match resp {
-        Ok(mut ok) => ok
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| LastfmError::Transient(format!("Failed reading Last.fm response: {e}"))),
-        Err(ureq::Error::StatusCode(code)) => {
-            if code == 403 || code == 401 {
-                Err(LastfmError::AuthInvalid(format!("Last.fm auth HTTP {code}")))
-            } else if code >= 500 || code == 429 {
-                Err(LastfmError::Transient(format!("Last.fm temporary HTTP {code}")))
-            } else {
-                Err(LastfmError::Rejected(format!("Last.fm HTTP {code}")))
-            }
+        Ok(mut ok) => {
+            let status = ok.status().as_u16();
+            let body = ok
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| LastfmError::Transient(format!("Failed reading Last.fm response: {e}")))?;
+            interpret_lastfm_http_response(status, body)
         }
+        Err(ureq::Error::StatusCode(code)) => map_http_status_error(code, None),
         Err(e) => Err(LastfmError::Transient(format!("Last.fm request failed: {e}"))),
+    }
+}
+
+fn interpret_lastfm_http_response(status: u16, body: String) -> Result<String, LastfmError> {
+    if status < 400 || check_lastfm_api_error(&body).is_err() {
+        return Ok(body);
+    }
+    let snippet = body
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    map_http_status_error(status, snippet)
+}
+
+fn map_http_status_error(code: u16, detail: Option<&str>) -> Result<String, LastfmError> {
+    let suffix = detail
+        .map(|d| format!(": {}", d.chars().take(160).collect::<String>()))
+        .unwrap_or_default();
+    if code == 403 || code == 401 {
+        Err(LastfmError::AuthInvalid(format!("Last.fm auth HTTP {code}{suffix}")))
+    } else if code >= 500 || code == 429 {
+        Err(LastfmError::Transient(format!("Last.fm temporary HTTP {code}{suffix}")))
+    } else {
+        Err(LastfmError::Rejected(format!("Last.fm HTTP {code}{suffix}")))
     }
 }
 
@@ -211,7 +230,7 @@ fn check_lastfm_api_error(body: &str) -> Result<(), (u32, String)> {
 
 fn map_api_error(code: u32, msg: String) -> LastfmError {
     match code {
-        4 | 9 | 10 | 26 => LastfmError::AuthInvalid(format!("{msg} (error {code})")),
+        4 | 9 | 10 | 13 | 26 => LastfmError::AuthInvalid(format!("{msg} (error {code})")),
         11 | 16 | 29 | 8 => LastfmError::Transient(format!("{msg} (error {code})")),
         _ => LastfmError::Rejected(format!("{msg} (error {code})")),
     }
@@ -251,6 +270,25 @@ struct SessionBody {
     key: String,
 }
 
+fn parse_auth_session_body(body: &str) -> Result<AuthSessionPoll, LastfmError> {
+    if let Err((code, msg)) = check_lastfm_api_error(body) {
+        // Error 14: "This token has not been authorized yet"
+        if code == 14 {
+            return Ok(AuthSessionPoll::Pending);
+        }
+        return Err(map_api_error(code, msg));
+    }
+    let parsed: SessionResp = serde_json::from_str(body)
+        .map_err(|e| LastfmError::Rejected(format!("Invalid auth.getSession JSON: {e}")))?;
+    let sess = parsed
+        .session
+        .ok_or_else(|| LastfmError::Rejected("Last.fm session missing in response".into()))?;
+    Ok(AuthSessionPoll::Ready {
+        username: sess.name,
+        session_key: sess.key,
+    })
+}
+
 pub fn auth_get_session(
     api_key: &str,
     api_secret: &str,
@@ -261,22 +299,7 @@ pub fn auth_get_session(
     params.insert("api_key".into(), api_key.to_string());
     params.insert("token".into(), token.to_string());
     let body = call_lastfm(params, api_secret, false)?;
-    if let Err((code, msg)) = check_lastfm_api_error(&body) {
-        // Error 14: "This token has not been authorized yet"
-        if code == 14 {
-            return Ok(AuthSessionPoll::Pending);
-        }
-        return Err(map_api_error(code, msg));
-    }
-    let parsed: SessionResp = serde_json::from_str(&body)
-        .map_err(|e| LastfmError::Rejected(format!("Invalid auth.getSession JSON: {e}")))?;
-    let sess = parsed
-        .session
-        .ok_or_else(|| LastfmError::Rejected("Last.fm session missing in response".into()))?;
-    Ok(AuthSessionPoll::Ready {
-        username: sess.name,
-        session_key: sess.key,
-    })
+    parse_auth_session_body(&body)
 }
 
 pub fn update_now_playing(
@@ -407,28 +430,6 @@ pub fn parse_batch_scrobble_response(
     Ok(report)
 }
 
-pub fn set_track_love(
-    creds: &LastfmCredentials,
-    artist: &str,
-    track: &str,
-    loved: bool,
-) -> Result<(), LastfmError> {
-    let mut params = BTreeMap::new();
-    params.insert(
-        "method".into(),
-        if loved { "track.love" } else { "track.unlove" }.into(),
-    );
-    params.insert("api_key".into(), creds.api_key.clone());
-    params.insert("sk".into(), creds.session_key.clone());
-    params.insert("artist".into(), artist.to_string());
-    params.insert("track".into(), track.to_string());
-    let body = call_lastfm(params, &creds.api_secret, true)?;
-    if let Err((code, msg)) = check_lastfm_api_error(&body) {
-        return Err(map_api_error(code, msg));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +478,27 @@ mod tests {
         assert!(matches!(
             parse_batch_scrobble_response(malformed_json, &items),
             Err(LastfmError::Transient(_))
+        ));
+    }
+
+    #[test]
+    fn http_403_with_lastfm_json_surfaces_api_error_and_pending_token() {
+        let pending_body = r#"{"error":14,"message":"This token has not been authorized yet."}"#;
+        let raw_pending = interpret_lastfm_http_response(403, pending_body.into()).unwrap();
+        assert_eq!(
+            parse_auth_session_body(&raw_pending).unwrap(),
+            AuthSessionPoll::Pending
+        );
+
+        let bad_key_body = r#"{"error":10,"message":"Invalid API key"}"#;
+        let raw_bad_key = interpret_lastfm_http_response(403, bad_key_body.into()).unwrap();
+        let err = parse_auth_session_body(&raw_bad_key).unwrap_err();
+        assert!(matches!(err, LastfmError::AuthInvalid(ref m) if m.contains("Invalid API key")));
+
+        let html_403 = interpret_lastfm_http_response(403, "<html>Forbidden</html>".into());
+        assert!(matches!(
+            html_403,
+            Err(LastfmError::AuthInvalid(ref m)) if m.contains("HTTP 403") && m.contains("Forbidden")
         ));
     }
 }

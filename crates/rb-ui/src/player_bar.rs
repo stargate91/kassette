@@ -3,7 +3,6 @@ use crate::color_utils::mix_color;
 use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
-use crate::panes::PaneKind;
 use crate::theme::{PlayerDockPosition, ThemeTokens};
 use crate::widgets::{draw_peak_meter, draw_timed_waveform_seekbar, mute_button, volume_slider};
 use eframe::egui;
@@ -470,11 +469,7 @@ fn draw_dock_right_controls(
         ),
     );
 
-    let show_love = app.services.lastfm.enabled
-        && app.services.lastfm.is_connected()
-        && app.playback.playing_track_id.is_some();
-    let fixed_controls_w =
-        meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0 + if show_love { 29.0 } else { 0.0 };
+    let fixed_controls_w = meter_w + vol_lbl_w + 22.0 + 24.0 + 24.0 + 25.0;
     let vol_w = (right_w - fixed_controls_w).clamp(36.0, 108.0);
     let mut ui_vol = app.playback.volume;
     let vol_resp = volume_slider(ui, &mut ui_vol, vol_w, 18.0);
@@ -498,48 +493,6 @@ fn draw_dock_right_controls(
     {
         app.modals.prefs.tab = PrefTab::Equalizer;
         app.modals.prefs.open = true;
-    }
-
-    let q_len = app.playback.queue.len();
-    let q_active =
-        q_len > 0 || app.modals.queue_popover_open || app.is_pane_visible(PaneKind::Queue);
-    let q_resp = icon_button(
-        ui,
-        IconKind::Queue,
-        Vec2::new(24.0, 24.0),
-        &tf("player.queue_tip", &[("count", &q_len.to_string())]),
-        q_active,
-        tokens.accent,
-    );
-    if q_len > 0 {
-        let pill_pos = q_resp.rect.right_top() + Vec2::new(-3.0, 3.0);
-        ui.painter().circle_filled(pill_pos, 4.0, tokens.accent);
-    }
-    if q_resp.clicked() {
-        app.toggle_queue_view();
-    }
-
-    if app.services.lastfm.enabled
-        && app.services.lastfm.is_connected()
-        && let Some(tid) = app.playback.playing_track_id
-    {
-        let loved = app.is_track_loved(tid);
-        if icon_button(
-            ui,
-            IconKind::Heart,
-            Vec2::new(24.0, 24.0),
-            if loved {
-                t("player.loved_tip")
-            } else {
-                t("player.love_tip")
-            },
-            loved,
-            tokens.accent,
-        )
-        .clicked()
-        {
-            app.toggle_track_love(tid);
-        }
     }
 }
 

@@ -1,5 +1,4 @@
-use crate::http::{build_http_agent, url_encode_component};
-use crate::musicbrainz::{MB_USER_AGENT, fetch_mb_json};
+use crate::http::{ApiRateLimiter, build_http_agent, url_encode_component};
 use rb_library::artist_art::normalize_artist_key;
 use rb_library::cover_art::detect_image_mime;
 use serde::Deserialize;
@@ -7,6 +6,50 @@ use std::io::Read;
 use std::time::Duration;
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
+const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
+const MB_MAX_ATTEMPTS: usize = 3;
+
+static MB_RATE_LIMITER: ApiRateLimiter = ApiRateLimiter::new(MB_MIN_REQUEST_INTERVAL);
+
+fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
+    for attempt in 0..MB_MAX_ATTEMPTS {
+        MB_RATE_LIMITER.wait();
+        match agent.get(url).call() {
+            Ok(mut resp) => {
+                return resp
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| format!("Failed reading MusicBrainz response: {e}"));
+            }
+            Err(ureq::Error::StatusCode(code))
+                if matches!(code, 429 | 500 | 502 | 503 | 504)
+                    && attempt + 1 < MB_MAX_ATTEMPTS =>
+            {
+                let delay = Duration::from_millis(1200 * (1u64 << attempt.min(3)));
+                tracing::warn!(
+                    "MusicBrainz returned HTTP {code} (attempt {}/{MB_MAX_ATTEMPTS}); retrying in {}ms",
+                    attempt + 1,
+                    delay.as_millis()
+                );
+                std::thread::sleep(delay);
+            }
+            Err(err @ (ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed))
+                if attempt + 1 < MB_MAX_ATTEMPTS =>
+            {
+                let delay = Duration::from_millis(1200 * (1u64 << attempt.min(3)));
+                tracing::warn!(
+                    "MusicBrainz transient transport error ({err}) on attempt {}/{MB_MAX_ATTEMPTS}; retrying in {}ms",
+                    attempt + 1,
+                    delay.as_millis()
+                );
+                std::thread::sleep(delay);
+            }
+            Err(err) => return Err(format!("{err_prefix}: {err}")),
+        }
+    }
+    Err(format!("{err_prefix}: exhausted retries"))
+}
 
 #[derive(Deserialize)]
 struct DeezerSearchResp {

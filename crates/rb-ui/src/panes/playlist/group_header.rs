@@ -148,22 +148,6 @@ pub(super) fn draw_group_header_cell(
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(
                         ui,
-                        IconKind::Queue,
-                        Vec2::splat(22.0),
-                        "Add Album to Playback Queue",
-                        false,
-                        tokens.accent,
-                    )
-                    .clicked()
-                    {
-                        let tids = track_rows
-                            .clone()
-                            .filter_map(|r| app.playlist.visible_track_ids.get(r).copied())
-                            .collect();
-                        action.queue.queue_add = Some((tids, false));
-                    }
-                    if icon_button(
-                        ui,
                         IconKind::Play,
                         Vec2::splat(22.0),
                         "Play Album",

@@ -1,4 +1,3 @@
-use crate::auto_dj::AutoDjConfig;
 use crate::playback_order::{build_shuffle_order, mix_seed, next_index_for_order};
 use rb_core::{PlaybackOrder, ReplayGainMode, Track, TrackId};
 use rb_services::play_tracker::PlayCountTracker;
@@ -6,18 +5,13 @@ use rb_titlefmt::QueryExpr;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
-/// Owns playback transport state, queue, history, shuffle deck, volume, and ReplayGain settings.
+/// Owns playback transport state, history, shuffle deck, volume, and ReplayGain settings.
 pub(crate) struct PlaybackController {
     pub(crate) playing_track_id: Option<TrackId>,
     pub(crate) playing_row_idx: Option<usize>,
-    pub(crate) queue_resume_row: Option<usize>,
-    pub(crate) active_from_queue: bool,
     pub(crate) abx_playback_active: bool,
     pub(crate) play_tracker: PlayCountTracker,
     pub(crate) play_history: Vec<TrackId>,
-    pub(crate) queue: Vec<TrackId>,
-    pub(crate) queue_labels: HashMap<TrackId, String>,
-    pub(crate) queued_next_from_queue: Option<TrackId>,
     pub(crate) queued_next_unresolved_youtube: bool,
     pub(crate) stop_after_current: bool,
     pub(crate) follows_cursor: bool,
@@ -37,7 +31,6 @@ pub(crate) struct PlaybackController {
     pub(crate) skip_query: String,
     pub(crate) compiled_skip_query: Option<QueryExpr>,
     pub(crate) skip_query_error: Option<String>,
-    pub(crate) auto_dj: AutoDjConfig,
 }
 
 impl PlaybackController {
@@ -55,14 +48,9 @@ impl PlaybackController {
         Self {
             playing_track_id: None,
             playing_row_idx: None,
-            queue_resume_row: None,
-            active_from_queue: false,
             abx_playback_active: false,
             play_tracker: PlayCountTracker::default(),
             play_history: Vec::new(),
-            queue: Vec::new(),
-            queue_labels: HashMap::new(),
-            queued_next_from_queue: None,
             queued_next_unresolved_youtube: false,
             stop_after_current: false,
             follows_cursor,
@@ -82,7 +70,6 @@ impl PlaybackController {
             skip_query: String::new(),
             compiled_skip_query: None,
             skip_query_error: None,
-            auto_dj: AutoDjConfig::default(),
         }
     }
 
@@ -148,8 +135,6 @@ impl PlaybackController {
         self.stop_after_current = false;
         self.playing_track_id = None;
         self.playing_row_idx = None;
-        self.queue_resume_row = None;
-        self.active_from_queue = false;
         self.play_tracker.on_stop_or_clear();
     }
 
@@ -215,16 +200,11 @@ impl PlaybackController {
         &self,
         visible_track_ids: &[TrackId],
         primary_row: Option<usize>,
-        track_index: &HashMap<TrackId, usize>,
+        _track_index: &HashMap<TrackId, usize>,
         is_skipped: impl Fn(TrackId) -> bool,
     ) -> Option<(TrackId, bool)> {
         if self.stop_after_current {
             return None;
-        }
-        if let Some(&q_tid) = self.queue.first()
-            && track_index.contains_key(&q_tid)
-        {
-            return Some((q_tid, true));
         }
         if self.follows_cursor
             && let Some(cursor_row) = primary_row
@@ -234,7 +214,7 @@ impl PlaybackController {
         {
             return Some((tid, false));
         }
-        if let Some(cur_row) = self.queue_resume_row.or(self.playing_row_idx)
+        if let Some(cur_row) = self.playing_row_idx
             && self.library_play_tracks.is_empty()
         {
             let next_idx = self.find_unskipped_row(cur_row, visible_track_ids, &is_skipped)?;
@@ -313,49 +293,12 @@ impl PlaybackController {
         None
     }
 
-    pub(crate) fn rebuild_queue_labels(&mut self) {
-        self.queue_labels.clear();
-        if self.queue.is_empty() {
-            return;
-        }
-        let mut grouped: HashMap<TrackId, Vec<usize>> = HashMap::new();
-        for (qi, &tid) in self.queue.iter().enumerate() {
-            grouped.entry(tid).or_default().push(qi + 1);
-        }
-        for (tid, positions) in grouped {
-            let mut s = String::from("[");
-            for (idx, pos) in positions.iter().enumerate() {
-                if idx > 0 {
-                    s.push(',');
-                }
-                use std::fmt::Write;
-                let _ = write!(s, "{pos}");
-            }
-            s.push(']');
-            self.queue_labels.insert(tid, s);
-        }
-    }
-
-    pub(crate) fn queue_label(&self, tid: TrackId) -> Option<&str> {
-        self.queue_labels.get(&tid).map(String::as_str)
-    }
-
     pub(crate) fn resolve_next_play_target_filtered(
         &mut self,
         visible_track_ids: &[TrackId],
         primary_row: Option<usize>,
         is_skipped: impl Fn(TrackId) -> bool,
     ) -> Option<(TrackId, Option<usize>)> {
-        if !self.queue.is_empty() {
-            let tid = self.queue.remove(0);
-            self.rebuild_queue_labels();
-            if self.queue_resume_row.is_none() {
-                self.queue_resume_row = self.playing_row_idx;
-            }
-            self.active_from_queue = true;
-            return Some((tid, None));
-        }
-        self.active_from_queue = false;
         if self.follows_cursor
             && let Some(cursor_row) = primary_row
             && Some(cursor_row) != self.playing_row_idx
@@ -364,7 +307,7 @@ impl PlaybackController {
         {
             return Some((tid, Some(cursor_row)));
         }
-        if let Some(cur_row) = self.queue_resume_row.or(self.playing_row_idx)
+        if let Some(cur_row) = self.playing_row_idx
             && self.library_play_tracks.is_empty()
             && let Some(idx) = self.find_unskipped_row(cur_row, visible_track_ids, &is_skipped)
             && let Some(&tid) = visible_track_ids.get(idx)
@@ -439,71 +382,6 @@ impl PlaybackController {
         visible_track_ids.get(prev_idx).copied().map(|tid| (tid, Some(prev_idx)))
     }
 
-    pub(crate) fn enqueue(&mut self, tids: &[TrackId], front: bool) {
-        if tids.is_empty() {
-            return;
-        }
-        if front {
-            for &tid in tids.iter().rev() {
-                self.queue.insert(0, tid);
-            }
-        } else {
-            self.queue.extend_from_slice(tids);
-        }
-        self.rebuild_queue_labels();
-    }
-
-    pub(crate) fn remove_from_queue(&mut self, tids: &[TrackId]) -> bool {
-        if tids.is_empty() {
-            return false;
-        }
-        let prev_len = self.queue.len();
-        self.queue.retain(|id| !tids.contains(id));
-        let changed = self.queue.len() != prev_len;
-        if changed {
-            self.rebuild_queue_labels();
-        }
-        changed
-    }
-
-    pub(crate) fn remove_queue_index(&mut self, idx: usize) -> bool {
-        if idx < self.queue.len() {
-            self.queue.remove(idx);
-            self.rebuild_queue_labels();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn take_queue_index(&mut self, idx: usize) -> Option<TrackId> {
-        if idx < self.queue.len() {
-            let tid = self.queue.remove(idx);
-            self.rebuild_queue_labels();
-            Some(tid)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn move_queue_item(&mut self, idx: usize, delta: isize) -> bool {
-        let target = idx as isize + delta;
-        if target >= 0 && (target as usize) < self.queue.len() && idx < self.queue.len() {
-            self.queue.swap(idx, target as usize);
-            self.rebuild_queue_labels();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn clear_queue(&mut self) {
-        if !self.queue.is_empty() {
-            self.queue.clear();
-            self.queue_labels.clear();
-        }
-    }
-
     pub(crate) fn record_history(&mut self, next_tid: TrackId) {
         if let Some(prev) = self.playing_track_id
             && prev != next_tid
@@ -516,20 +394,6 @@ impl PlaybackController {
     }
 
     pub(crate) fn on_track_started(&mut self, tid: TrackId, visible_track_ids: &[TrackId]) {
-        let from_queue = self.queued_next_from_queue == Some(tid);
-        if from_queue {
-            if self.queue.first().copied() == Some(tid) {
-                self.queue.remove(0);
-                self.rebuild_queue_labels();
-            }
-            if self.queue_resume_row.is_none() {
-                self.queue_resume_row = self.playing_row_idx;
-            }
-            self.active_from_queue = true;
-        } else if !self.active_from_queue {
-            self.queue_resume_row = None;
-        }
-        self.queued_next_from_queue = None;
         self.random_seed = mix_seed(self.random_seed ^ (tid.0 as u64));
         self.playing_track_id = Some(tid);
         self.playing_row_idx = visible_track_ids.iter().position(|&id| id == tid);
@@ -574,23 +438,16 @@ mod tests {
     }
 
     #[test]
-    fn queue_precedes_playlist_and_stop_after_current_blocks_next() {
+    fn stop_after_current_blocks_next() {
         let mut pc = test_controller();
         let visible = vec![TrackId(1), TrackId(2), TrackId(3)];
         let index = HashMap::from([(TrackId(1), 0), (TrackId(2), 1), (TrackId(3), 2)]);
         pc.playing_track_id = Some(TrackId(1));
         pc.playing_row_idx = Some(0);
 
-        pc.enqueue(&[TrackId(3)], false);
-        pc.enqueue(&[TrackId(2)], true);
-        assert_eq!(pc.queue_label(TrackId(2)), Some("[1]"));
-        assert_eq!(pc.queue_label(TrackId(3)), Some("[2]"));
-        assert_eq!(pc.queue_label(TrackId(1)), None);
-        assert_eq!(pc.queue, vec![TrackId(2), TrackId(3)]);
-
         assert_eq!(
             pc.resolve_next_track_candidate(&visible, None, &index),
-            Some((TrackId(2), true))
+            Some((TrackId(2), false))
         );
 
         pc.stop_after_current = true;

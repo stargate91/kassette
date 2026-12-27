@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::actions::PendingAction;
 use crate::file_dialogs::{FileDialogTarget, spawn_pick_files, spawn_pick_folder};
-use crate::i18n::{playback_order_label, t, tf};
+use crate::i18n::{playback_order_label, t};
 use crate::jobs::{ScrobbleCmd, send_scrobble_cmd};
 use crate::mini_deck::toggle_mini_mode;
 use crate::modals::PrefTab;
@@ -228,20 +228,12 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
                     pending.playlist.play_row = Some(first_row);
                 }
             }
-            crate::actions::draw_selection_queue_items(
-                ui,
-                app,
-                &mut pending.queue,
-                &sel_ids,
-                false,
-            );
             ui.separator();
             crate::actions::draw_selection_batch_tools(
                 ui,
                 app,
                 &mut pending.tools,
                 &sel_ids,
-                true,
             );
             crate::actions::draw_selection_rg_verify_bpm(
                 ui,
@@ -365,11 +357,6 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
     toggle_pane(ui, app, PaneKind::Console, t("menu.console"));
     if ui.button(t("menu.internet_radio")).clicked() {
         app.focus_or_open_pane(PaneKind::RadioBrowser);
-        ui.close();
-    }
-    if ui.button(t("menu.web_remote")).clicked() {
-        app.modals.prefs.tab = PrefTab::Remote;
-        app.modals.prefs.open = true;
         ui.close();
     }
 
@@ -524,12 +511,6 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
     {
         app.queue_next_track();
     }
-    if ui
-        .checkbox(&mut app.playback.auto_dj.enabled, t("menu.auto_dj"))
-        .changed()
-    {
-        app.queue_next_track();
-    }
     if ui.button(t("menu.sleep_timer")).clicked() {
         app.modals.sleep_timer.open = true;
         ui.close();
@@ -545,20 +526,6 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
             app.services.scrobble_tx.as_ref(),
             ScrobbleCmd::UpdateConfig(app.services.lastfm.clone()),
         );
-    }
-
-    if ui
-        .add_enabled(
-            !app.playback.queue.is_empty(),
-            egui::Button::new(tf(
-                "menu.flush_queue",
-                &[("count", &app.playback.queue.len().to_string())],
-            )),
-        )
-        .clicked()
-    {
-        app.flush_queue();
-        ui.close();
     }
 
     ui.separator();

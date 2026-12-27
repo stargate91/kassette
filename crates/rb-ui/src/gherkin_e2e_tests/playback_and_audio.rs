@@ -1,6 +1,6 @@
 use super::*;
 use crate::abx::AbxTrial;
-use crate::actions::{QueueActions, ToolActions};
+use crate::actions::ToolActions;
 use crate::jobs::{AudioToolsJobMsg, BgJobMsg, spawn_converter};
 use crate::modals::converter::ConverterDialog;
 use rb_audio::dsp::{CrossfeedConfig, ParametricBand, ParametricEqConfig, ParametricFilterKind, SkipSilenceConfig};
@@ -116,53 +116,6 @@ fn gherkin_03_crossfade_skips_same_album() {
         t0.elapsed() >= Duration::from_millis(650),
         "same-album track transitioned suspiciously early ({:?}), crossfade may not have been skipped",
         t0.elapsed()
-    );
-}
-
-/// Feature: Gapless, Crossfade & Playback Order
-/// Rule: Transitions and playback orders must respect album boundaries, queue overrides, and stop flags
-/// Scenario: Explicit Playback Queue interrupts and resumes the active playlist cleanly
-#[test]
-fn gherkin_04_playback_queue_interrupts_and_resumes_playlist() {
-    let tmp = TempDir::new("g04");
-    let (mut app, ctx) = new_app(&tmp, None, false, None);
-    let tracks: Vec<_> = (0..10)
-        .map(|i| {
-            let p = tmp.path().join(format!("{i:02}.wav"));
-            write_wav_file(&p, 44_100, 220, 300.0 + i as f32 * 30.0);
-            make_track(
-                p,
-                "Artist",
-                "Artist",
-                "Album",
-                &format!("Track {i}"),
-                "Pop",
-                220,
-                44_100,
-            )
-        })
-        .collect();
-    let ids = seed_tracks_into_app(&mut app, tracks);
-
-    app.play_visible_row(2);
-    QueueActions {
-        queue_add: Some((vec![ids[7], ids[8]], false)),
-        ..Default::default()
-    }
-    .apply(&mut app);
-
-    let resumed_row3 = wait_until(&mut app, &ctx, Duration::from_secs(8), |a| {
-        a.playback.playing_track_id == Some(ids[3])
-    });
-    assert!(
-        resumed_row3,
-        "expected playlist to resume at row 3 after queued tracks; history={:?}, current={:?}",
-        app.playback.play_history, app.playback.playing_track_id
-    );
-    assert!(app.playback.queue.is_empty());
-    assert_eq!(
-        app.playback.play_history,
-        vec![ids[2], ids[7], ids[8]]
     );
 }
 

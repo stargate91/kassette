@@ -1,8 +1,7 @@
 use crate::KassetteApp;
 use crate::actions::{
-    draw_bpm_scan_submenu, draw_selection_batch_tools, draw_selection_queue_items,
-    draw_selection_rg_verify_bpm, draw_selection_spectrogram_and_compare,
-    draw_text_and_run_submenus, materialize_selection_tracks,
+    draw_bpm_scan_submenu, draw_selection_batch_tools, draw_selection_rg_verify_bpm,
+    draw_selection_spectrogram_and_compare, draw_text_and_run_submenus, materialize_selection_tracks,
 };
 use crate::i18n::{t, tf};
 use crate::modals::PrefTab;
@@ -70,12 +69,6 @@ pub(super) fn draw_group_context_menu(
     track_rows: &std::ops::Range<usize>,
     collapsed: bool,
 ) {
-    let collect_group_tids = || -> Vec<TrackId> {
-        track_rows
-            .clone()
-            .filter_map(|r| app.playlist.visible_track_ids.get(r).copied())
-            .collect()
-    };
     let collect_album_tracks = || -> Vec<Track> {
         track_rows
             .clone()
@@ -85,14 +78,6 @@ pub(super) fn draw_group_context_menu(
     };
     if ui.button(t("ctx_menu.play_album")).clicked() {
         action.playlist.play_row = Some(track_rows.start);
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.add_album_queue")).clicked() {
-        action.queue.queue_add = Some((collect_group_tids(), false));
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.queue_album_next")).clicked() {
-        action.queue.queue_add = Some((collect_group_tids(), true));
         ui.close();
     }
     let toggle_lbl = if collapsed {
@@ -129,22 +114,6 @@ pub(super) fn draw_group_context_menu(
         action.tools.open_properties = Some(Some(track_rows.clone().collect()));
         ui.close();
     }
-    if track_count > 0 && ui.button(t("ctx_menu.masstagger")).clicked() {
-        action.tools.open_masstagger = Some(collect_album_tracks());
-        ui.close();
-    }
-    if track_count > 0 && ui.button(t("library.mb_lookup")).clicked() {
-        action.tools.open_musicbrainz = Some(collect_album_tracks());
-        ui.close();
-    }
-    if track_count > 0 && ui.button(t("library.discogs_lookup")).clicked() {
-        action.tools.open_discogs = Some(collect_album_tracks());
-        ui.close();
-    }
-    if track_count > 0 && ui.button(t("ctx_menu.identify_acoustid")).clicked() {
-        action.tools.identify_acoustid_tracks = Some(collect_album_tracks());
-        ui.close();
-    }
 }
 
 pub(super) fn draw_track_context_menu(
@@ -165,8 +134,6 @@ pub(super) fn draw_track_context_menu(
         vec![track.id]
     };
     let materialize_tracks = || materialize_selection_tracks(app, &sel_ids);
-    draw_selection_queue_items(ui, app, &mut action.queue, &sel_ids, true);
-    ui.separator();
     draw_selection_rg_verify_bpm(ui, app, &mut action.tools, &sel_ids, true);
     let edit_tags_lbl = if sel_ids.len() > 1 {
         let count_s = sel_ids.len().to_string();
@@ -187,20 +154,8 @@ pub(super) fn draw_track_context_menu(
         action.tools.open_properties = Some(rows_override);
         ui.close();
     }
-    if ui.button(t("library.mb_lookup")).clicked() {
-        action.tools.open_musicbrainz = Some(materialize_tracks());
-        ui.close();
-    }
-    if ui.button(t("library.discogs_lookup")).clicked() {
-        action.tools.open_discogs = Some(materialize_tracks());
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.identify_acoustid")).clicked() {
-        action.tools.identify_acoustid_tracks = Some(materialize_tracks());
-        ui.close();
-    }
     draw_selection_spectrogram_and_compare(ui, app, &mut action.tools, &sel_ids, true);
-    draw_selection_batch_tools(ui, app, &mut action.tools, &sel_ids, false);
+    draw_selection_batch_tools(ui, app, &mut action.tools, &sel_ids);
     draw_text_and_run_submenus(ui, app, &mut action.tools, materialize_tracks);
     let has_youtube = sel_ids.iter().any(|id| {
         app.get_track(*id)

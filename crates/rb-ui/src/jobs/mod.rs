@@ -4,7 +4,6 @@ mod audio;
 mod backdrop;
 mod db_writer;
 mod handlers;
-mod identification;
 mod library;
 mod lyrics;
 mod messages;
@@ -31,10 +30,6 @@ pub(crate) use audio::{
 };
 pub(crate) use backdrop::{BackdropSource, spawn_load_backdrop};
 pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};
-pub(crate) use identification::{
-    spawn_acoustid_identify, spawn_discogs_apply, spawn_discogs_detail, spawn_discogs_search,
-    spawn_mb_apply, spawn_mb_detail, spawn_mb_search,
-};
 pub(crate) use library::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
@@ -54,7 +49,7 @@ pub(crate) use scrobble::{
     ScrobbleCmd, send_scrobble_cmd, send_scrobble_transition, spawn_scrobble_worker,
 };
 pub(crate) use tagging::{
-    spawn_cover_embed, spawn_file_ops, spawn_load_properties_artwork, spawn_load_properties_tags,
+    spawn_cover_embed, spawn_load_properties_artwork, spawn_load_properties_tags,
     spawn_remove_picture_slot, spawn_tag_updates,
 };
 pub(crate) use tools::spawn_install_external_tools;

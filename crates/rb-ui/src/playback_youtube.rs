@@ -17,10 +17,6 @@ impl KassetteApp {
     ) {
         self.yt_session.clear_pending_play();
         self.playback.abx_playback_active = false;
-        self.playback.queued_next_from_queue = None;
-        if !self.playback.active_from_queue {
-            self.playback.queue_resume_row = None;
-        }
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);
@@ -48,10 +44,6 @@ impl KassetteApp {
     ) {
         self.yt_session.clear_pending_play();
         self.playback.abx_playback_active = false;
-        self.playback.queued_next_from_queue = None;
-        if !self.playback.active_from_queue {
-            self.playback.queue_resume_row = None;
-        }
         self.playback.random_seed = mix_seed(self.playback.random_seed ^ (tid.0 as u64));
         if record_history {
             self.playback.record_history(tid);

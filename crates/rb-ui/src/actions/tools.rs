@@ -1,9 +1,8 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_acoustid_identify, spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan,
-    spawn_cover_embed, spawn_dr_analysis, spawn_lyrics_fetch, spawn_radio_search,
-    spawn_remove_picture_slot, spawn_spectrogram, spawn_tag_updates, spawn_track_rg_scan,
-    spawn_verify_tracks,
+    spawn_album_rg_scan, spawn_bit_compare, spawn_bpm_scan, spawn_cover_embed, spawn_dr_analysis,
+    spawn_lyrics_fetch, spawn_radio_search, spawn_remove_picture_slot, spawn_spectrogram,
+    spawn_tag_updates, spawn_track_rg_scan, spawn_verify_tracks,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -25,18 +24,13 @@ pub(crate) struct ToolActions {
     pub(crate) open_spectrogram: Option<Track>,
     pub(crate) copy_text_preset: Option<(TextToolPreset, Vec<Track>)>,
     pub(crate) open_text_tools: Option<Vec<Track>>,
-    pub(crate) open_masstagger: Option<Vec<Track>>,
     pub(crate) run_service: Option<(RunServiceEntry, Vec<Track>)>,
     pub(crate) discard_tags: bool,
     pub(crate) set_rating: Option<(Vec<TrackId>, Option<u8>)>,
     pub(crate) reset_play_count: Option<Vec<TrackId>>,
     pub(crate) save_tags: Option<TagEditDraft>,
-    pub(crate) open_file_ops: Option<Vec<Track>>,
     pub(crate) open_converter: Option<Vec<Track>>,
     pub(crate) open_properties: Option<Option<Vec<usize>>>,
-    pub(crate) open_musicbrainz: Option<Vec<Track>>,
-    pub(crate) open_discogs: Option<Vec<Track>>,
-    pub(crate) identify_acoustid_tracks: Option<Vec<Track>>,
     pub(crate) pick_embed_cover: Option<(Vec<Track>, PictureSlot)>,
     pub(crate) export_cover: Option<(std::path::PathBuf, PictureSlot)>,
     pub(crate) embed_cover: Option<(Vec<Track>, PictureSlot, Vec<u8>)>,
@@ -133,9 +127,6 @@ impl ToolActions {
         if let Some(tracks) = self.open_text_tools {
             app.modals.text_tools.open_with(tracks, &app.text_tool_presets);
         }
-        if let Some(tracks) = self.open_masstagger {
-            app.modals.masstagger.open_with(tracks, &app.masstag_scripts);
-        }
         if let Some((entry, tracks)) = self.run_service {
             match execute_run_service(&entry, &tracks) {
                 Ok(n) => app.log(format!("Run '{}': launched {n} command(s).", entry.name)),
@@ -182,39 +173,12 @@ impl ToolActions {
                 );
             }
         }
-        if let Some(tracks) = self.open_file_ops {
-            app.modals.file_ops.tracks = tracks;
-            app.modals.file_ops.open = true;
-        }
         if let Some(tracks) = self.open_converter {
             app.modals.converter.tracks = tracks;
             app.modals.converter.open = true;
         }
         if let Some(rows_opt) = self.open_properties {
             app.open_properties_modal(rows_opt);
-        }
-        if let Some(tracks) = self.open_musicbrainz {
-            app.modals.musicbrainz.open_for_tracks(tracks);
-        }
-        if let Some(tracks) = self.open_discogs {
-            app.modals.discogs.open_for_tracks(tracks);
-        }
-        if let Some(tracks) = self.identify_acoustid_tracks
-            && !tracks.is_empty()
-            && let Some(writer) = app.db.clone_writer()
-        {
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Identifying {} track(s) via Chromaprint / AcoustID...",
-                tracks.len()
-            ));
-            spawn_acoustid_identify(
-                app.db.path.clone(),
-                writer,
-                app.services.acoustid.clone(),
-                tracks,
-                app.bg_tx.clone(),
-            );
         }
         if let Some((tracks, slot)) = self.pick_embed_cover
             && !tracks.is_empty()

@@ -1,14 +1,10 @@
 use crate::KassetteApp;
 use crate::abx::AbxAction;
-use crate::jobs::{
-    spawn_discogs_apply, spawn_discogs_detail, spawn_discogs_search, spawn_mb_apply,
-    spawn_mb_detail, spawn_mb_search, spawn_spectrogram, spawn_tag_updates,
-};
-use crate::masstagger::MasstagScript;
-use crate::modals::{DiscogsDialogAction, MbDialogAction, PrefTab, SleepTimerDialogAction};
+use crate::jobs::spawn_spectrogram;
+use crate::modals::SleepTimerDialogAction;
 use crate::scheduler::{SleepTrigger, track_album_key};
 use rb_audio::AudioCommand;
-use rb_core::{Playlist, PlaylistId, Track};
+use rb_core::{Playlist, PlaylistId};
 
 pub(crate) fn apply_autoplaylist_submit(
     app: &mut KassetteApp,
@@ -45,133 +41,6 @@ pub(crate) fn apply_autoplaylist_submit(
     app.clear_library_browse_filters();
     app.refresh_autoplaylists();
     app.rebuild_visible_rows();
-}
-
-pub(crate) fn apply_mb_dialog_action(app: &mut KassetteApp, mb_act: MbDialogAction) {
-    match mb_act {
-        MbDialogAction::Search { artist, album } => {
-            app.modals.musicbrainz.begin_search();
-            app.active_bg_jobs += 1;
-            spawn_mb_search(artist, album, app.bg_tx.clone());
-        }
-        MbDialogAction::FetchDetail { mbid, fetch_cover } => {
-            app.modals.musicbrainz.begin_detail();
-            app.active_bg_jobs += 1;
-            spawn_mb_detail(mbid, fetch_cover, app.bg_tx.clone());
-        }
-        MbDialogAction::Apply {
-            tracks,
-            release,
-            cover_bytes,
-        } => {
-            if let Some(writer) = app.db.clone_writer() {
-                app.active_bg_jobs += 1;
-                app.log(format!(
-                    "Applying MusicBrainz release '{}' to {} track(s)...",
-                    release.title,
-                    tracks.len()
-                ));
-                spawn_mb_apply(
-                    app.db.path.clone(),
-                    writer,
-                    tracks,
-                    *release,
-                    cover_bytes,
-                    app.bg_tx.clone(),
-                );
-            }
-        }
-    }
-}
-
-pub(crate) fn apply_discogs_dialog_action(app: &mut KassetteApp, dg_act: DiscogsDialogAction) {
-    match dg_act {
-        DiscogsDialogAction::Search { artist, query } => {
-            app.modals.discogs.begin_search();
-            app.active_bg_jobs += 1;
-            spawn_discogs_search(app.services.discogs.clone(), artist, query, app.bg_tx.clone());
-        }
-        DiscogsDialogAction::FetchDetail {
-            release_id,
-            fetch_cover,
-        } => {
-            app.modals.discogs.begin_detail();
-            app.active_bg_jobs += 1;
-            spawn_discogs_detail(
-                app.services.discogs.clone(),
-                release_id,
-                fetch_cover,
-                app.bg_tx.clone(),
-            );
-        }
-        DiscogsDialogAction::Apply {
-            tracks,
-            release,
-            cover_bytes,
-            normalize_vinyl_pos,
-        } => {
-            if let Some(writer) = app.db.clone_writer() {
-                app.active_bg_jobs += 1;
-                app.watcher_state
-                    .suppress_for(std::time::Duration::from_secs(3));
-                app.log(format!(
-                    "Applying Discogs release '{}' to {} track(s)...",
-                    release.title,
-                    tracks.len()
-                ));
-                spawn_discogs_apply(
-                    app.db.path.clone(),
-                    writer,
-                    tracks,
-                    *release,
-                    cover_bytes,
-                    normalize_vinyl_pos,
-                    app.bg_tx.clone(),
-                );
-            }
-        }
-        DiscogsDialogAction::OpenSettings => {
-            app.modals.prefs.tab = PrefTab::Discogs;
-            app.modals.prefs.open = true;
-        }
-    }
-}
-
-pub(crate) fn apply_masstagger_submit(
-    app: &mut KassetteApp,
-    tracks: Vec<Track>,
-    script: MasstagScript,
-) {
-    let updated: Vec<Track> = tracks
-        .into_iter()
-        .filter_map(|mut t| {
-            let new_tags = crate::masstagger::apply_masstag_script(&t, &script);
-            if new_tags == t.tags {
-                None
-            } else {
-                t.tags = new_tags;
-                Some(t)
-            }
-        })
-        .collect();
-    if !updated.is_empty()
-        && let Some(writer) = app.db.clone_writer()
-    {
-        app.active_bg_jobs += 1;
-        app.watcher_state
-            .suppress_for(std::time::Duration::from_secs(3));
-        app.log(format!(
-            "Masstagger '{}': writing tags for {} file(s)...",
-            script.name,
-            updated.len()
-        ));
-        spawn_tag_updates(
-            writer,
-            updated,
-            "Masstagger".to_string(),
-            app.bg_tx.clone(),
-        );
-    }
 }
 
 pub(crate) fn apply_abx_action(app: &mut KassetteApp, abx_act: AbxAction) {

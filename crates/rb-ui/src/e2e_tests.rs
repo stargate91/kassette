@@ -391,9 +391,9 @@ fn e2e_22_autoplaylist_live_refresh_preserves_playing_state() {
     assert_eq!(app.playlist.visible_track_ids, vec![ids[1]]);
 }
 
-/// E2E-23: Playback Queue + Playback Follows Cursor + Stop After Current + Flush Queue priority order.
+/// E2E-23: Playback Follows Cursor + Stop After Current priority order.
 #[test]
-fn e2e_23_queue_follows_cursor_stop_after_current_priority() {
+fn e2e_23_follows_cursor_stop_after_current_priority() {
     let tmp = TempDir::new("e2e23");
     let (mut app, _) = new_app(&tmp, None);
     let ids = seed_tracks_into_app(
@@ -408,12 +408,17 @@ fn e2e_23_queue_follows_cursor_stop_after_current_priority() {
     app.playback.playing_row_idx = Some(0);
     app.playback.follows_cursor = true;
     app.playlist.primary_row = Some(4);
-    app.enqueue_tracks(&[ids[2], ids[5]], false);
 
-    // Queue must precede Playback Follows Cursor
-    assert_eq!(app.playback.queued_next_from_queue, Some(ids[2]));
+    assert_eq!(
+        app.playback.resolve_next_track_candidate(
+            &app.playlist.visible_track_ids,
+            app.playlist.primary_row,
+            &app.catalog.track_index,
+        ),
+        Some((ids[4], false))
+    );
 
-    // Stop After Current overrides gapless next candidate (even with Queue populated)
+    // Stop After Current overrides gapless next candidate
     app.playback.stop_after_current = true;
     app.queue_next_track();
     assert_eq!(
@@ -425,10 +430,8 @@ fn e2e_23_queue_follows_cursor_stop_after_current_priority() {
         None
     );
 
-    // Disabling Stop After Current + flushing queue falls back to cursor (row 4 -> ids[4])
+    // Disabling Stop After Current falls back to cursor (row 4 -> ids[4])
     app.playback.stop_after_current = false;
-    app.flush_queue();
-    assert_eq!(app.playback.queued_next_from_queue, None);
     assert_eq!(
         app.playback.resolve_next_track_candidate(
             &app.playlist.visible_track_ids,
@@ -840,7 +843,7 @@ fn e2e_45_escape_closes_floating_modals_without_clearing_search() {
 
     app.playlist.search_query = "floyd".to_string();
     app.modals.about_open = true;
-    app.modals.queue_popover_open = true;
+    app.modals.sleep_timer.open = true;
 
     let esc_input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -857,7 +860,7 @@ fn e2e_45_escape_closes_floating_modals_without_clearing_search() {
         ..Default::default()
     };
 
-    // Render once so egui registers both windows and puts queue (drawn after about) on top.
+    // Render once so egui registers both windows and puts sleep timer (drawn before about) vs about properly stacked.
     ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -873,18 +876,7 @@ fn e2e_45_escape_closes_floating_modals_without_clearing_search() {
     .textures_delta
     .clear();
 
-    // First Escape closes queue popover only, leaving about and search query intact.
-    ctx.run_ui(esc_input(), |ui| {
-        handle_shortcuts(&mut app, ui.ctx());
-        crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
-    })
-    .textures_delta
-    .clear();
-    assert!(!app.modals.queue_popover_open);
-    assert!(app.modals.about_open);
-    assert_eq!(app.playlist.search_query, "floyd");
-
-    // Second Escape closes about modal, still preserving search query.
+    // First Escape closes top window (about) only, leaving sleep timer and search query intact.
     ctx.run_ui(esc_input(), |ui| {
         handle_shortcuts(&mut app, ui.ctx());
         crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
@@ -892,6 +884,17 @@ fn e2e_45_escape_closes_floating_modals_without_clearing_search() {
     .textures_delta
     .clear();
     assert!(!app.modals.about_open);
+    assert!(app.modals.sleep_timer.open);
+    assert_eq!(app.playlist.search_query, "floyd");
+
+    // Second Escape closes sleep timer modal, still preserving search query.
+    ctx.run_ui(esc_input(), |ui| {
+        handle_shortcuts(&mut app, ui.ctx());
+        crate::handle_modals_and_dialogs(&mut app, ui.ctx(), &tokens);
+    })
+    .textures_delta
+    .clear();
+    assert!(!app.modals.sleep_timer.open);
     assert_eq!(app.playlist.search_query, "floyd");
 
     // Third Escape (no modal open) clears the playlist search query.

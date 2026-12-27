@@ -278,9 +278,8 @@ fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
 
     let artwork = tiles.insert_pane(PaneKind::Artwork);
     let lyrics = tiles.insert_pane(PaneKind::Lyrics);
-    let queue = tiles.insert_pane(PaneKind::Queue);
     let vu = tiles.insert_pane(PaneKind::VuMeter);
-    let right = tiles.insert_tab_tile(vec![lyrics, artwork, queue, vu]);
+    let right = tiles.insert_tab_tile(vec![lyrics, artwork, vu]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
@@ -300,8 +299,7 @@ fn preset_cover_grid_tree() -> Tree<PaneKind> {
 
     let artwork = tiles.insert_pane(PaneKind::Artwork);
     let lyrics = tiles.insert_pane(PaneKind::Lyrics);
-    let queue = tiles.insert_pane(PaneKind::Queue);
-    let right = tiles.insert_tab_tile(vec![artwork, lyrics, queue]);
+    let right = tiles.insert_tab_tile(vec![artwork, lyrics]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
     Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
@@ -332,41 +330,14 @@ impl KassetteApp {
             .any(|(_, tile)| matches!(tile, Tile::Pane(k) if *k == kind))
     }
 
-    pub(crate) fn is_pane_visible(&self, kind: PaneKind) -> bool {
-        self.tree
-            .active_tiles()
-            .into_iter()
-            .any(|tid| matches!(self.tree.tiles.get(tid), Some(Tile::Pane(k)) if *k == kind))
-    }
-
     pub(crate) fn close_pane_kind(&mut self, kind: PaneKind) -> bool {
         close_pane_in_tree(&mut self.tree, kind)
-    }
-
-    pub(crate) fn toggle_queue_view(&mut self) {
-        if self.is_pane_visible(PaneKind::Queue) {
-            self.close_pane_kind(PaneKind::Queue);
-            self.modals.queue_popover_open = false;
-        } else if self.has_pane(PaneKind::Queue) {
-            self.focus_or_open_pane(PaneKind::Queue);
-        } else {
-            self.modals.queue_popover_open = !self.modals.queue_popover_open;
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn close_pane_in_tree_removes_queue_pane() {
-        let mut tree = preset_cover_grid_tree();
-        assert!(tree.tiles.iter().any(|(_, t)| matches!(t, Tile::Pane(PaneKind::Queue))));
-        assert!(close_pane_in_tree(&mut tree, PaneKind::Queue));
-        assert!(!tree.tiles.iter().any(|(_, t)| matches!(t, Tile::Pane(PaneKind::Queue))));
-        assert!(!close_pane_in_tree(&mut tree, PaneKind::Queue));
-    }
 
     #[test]
     fn default_and_compact_presets_make_spectrum_and_console_opt_in() {
@@ -444,7 +415,6 @@ mod tests {
     fn side_tool_tabs_with_right_artwork_or_splits_compact_to_right() {
         let mut grid_tree = preset_cover_grid_tree();
         close_pane_in_tree(&mut grid_tree, PaneKind::Lyrics);
-        close_pane_in_tree(&mut grid_tree, PaneKind::Queue);
         let art_id = find_pane_id(&grid_tree, |k| *k == PaneKind::Artwork).expect("right artwork");
         assert!(is_tile_on_right_side(&grid_tree, art_id));
 

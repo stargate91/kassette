@@ -124,45 +124,6 @@ pub(super) fn show_playback_tab(
             );
         }
     });
-
-    pref_section(ui, tokens, t("prefs.playback.auto_dj_heading"), |ui| {
-        if ui
-            .checkbox(
-                &mut playback.auto_dj.enabled,
-                t("prefs.playback.auto_dj_enable"),
-            )
-            .changed()
-        {
-            actions.requeue_next = true;
-        }
-        ui.add_enabled_ui(playback.auto_dj.enabled, |ui| {
-            ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut playback.auto_dj.match_genre,
-                    t("prefs.playback.auto_dj_genre"),
-                );
-                ui.checkbox(
-                    &mut playback.auto_dj.match_bpm,
-                    t("prefs.playback.auto_dj_bpm"),
-                );
-            });
-            ui.add(
-                egui::Slider::new(&mut playback.auto_dj.bpm_tolerance_pct, 2.0..=25.0)
-                    .text(t("prefs.playback.auto_dj_bpm_tol"))
-                    .fixed_decimals(0),
-            );
-            let mut avoid = playback.auto_dj.avoid_recent_count as u32;
-            if ui
-                .add(
-                    egui::Slider::new(&mut avoid, 0..=100)
-                        .text(t("prefs.playback.auto_dj_avoid_recent")),
-                )
-                .changed()
-            {
-                playback.auto_dj.avoid_recent_count = avoid as usize;
-            }
-        });
-    });
 }
 
 pub(super) fn show_output_tab(

@@ -199,20 +199,14 @@ pub(super) fn draw_card_hover_actions(
     id_salt: (&str, &str),
     tokens: ThemeTokens,
     play_tip: &str,
-    queue_tip: &str,
-) -> (bool, bool) {
+) -> bool {
     let op = ui.painter_at(art_rect);
     let play_r = Rect::from_min_size(
         Pos2::new(art_rect.right() - 32.0, art_rect.bottom() - 32.0),
         Vec2::splat(26.0),
     );
-    let q_r = Rect::from_min_size(
-        Pos2::new(play_r.left() - 28.0, art_rect.bottom() - 32.0),
-        Vec2::splat(24.0),
-    );
 
     let play_resp = ui.interact(play_r, ui.scope_id().with(("play", id_salt)), Sense::click());
-    let q_resp = ui.interact(q_r, ui.scope_id().with(("queue", id_salt)), Sense::click());
 
     op.rect_filled(
         play_r,
@@ -230,26 +224,6 @@ pub(super) fn draw_card_hover_actions(
         contrast_ink(tokens.accent),
     );
 
-    op.rect_filled(q_r, 12.0, tokens.bg_elevated.gamma_multiply(0.92));
-    op.rect_stroke(
-        q_r,
-        12.0,
-        Stroke::new(1.0, tokens.border_subtle),
-        egui::StrokeKind::Inside,
-    );
-    paint_icon(
-        &op,
-        q_r.shrink(5.0),
-        IconKind::Queue,
-        if q_resp.hovered() {
-            tokens.accent
-        } else {
-            tokens.text_primary
-        },
-    );
-
-    let play_clicked = play_resp.on_hover_text(play_tip).clicked();
-    let queue_clicked = q_resp.on_hover_text(queue_tip).clicked();
-    (play_clicked, queue_clicked)
+    play_resp.on_hover_text(play_tip).clicked()
 }
 

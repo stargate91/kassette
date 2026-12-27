@@ -7,7 +7,6 @@ pub mod insights;
 pub mod layout;
 pub mod lyrics;
 pub mod playlist;
-pub mod queue;
 pub mod radio;
 mod shared;
 pub mod spectrum;
@@ -25,7 +24,6 @@ pub(crate) use layout::{
     LayoutPresetKind, active_visualizer_panes, default_layout_tree, pane_count_in_tree,
 };
 use lyrics::show_lyrics_pane;
-use queue::show_queue_pane;
 use radio::show_radio_browser_pane;
 use serde::{Deserialize, Serialize};
 pub(crate) use shared::{
@@ -42,7 +40,6 @@ pub enum PaneKind {
     Artwork,
     Spectrum,
     Console,
-    Queue,
     Facets,
     Lyrics,
     VuMeter,
@@ -51,14 +48,13 @@ pub enum PaneKind {
 }
 
 impl PaneKind {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::AlbumList,
         Self::AlbumGrid,
         Self::PlaylistView,
         Self::Artwork,
         Self::Spectrum,
         Self::Console,
-        Self::Queue,
         Self::Facets,
         Self::Lyrics,
         Self::VuMeter,
@@ -74,10 +70,9 @@ impl PaneKind {
         Self::Artwork,
     ];
 
-    pub(crate) const AUXILIARY: [Self; 7] = [
+    pub(crate) const AUXILIARY: [Self; 6] = [
         Self::Spectrum,
         Self::VuMeter,
-        Self::Queue,
         Self::Lyrics,
         Self::RadioBrowser,
         Self::Insights,
@@ -92,7 +87,6 @@ impl PaneKind {
             Self::Artwork => crate::i18n::t("panes.artwork"),
             Self::Spectrum => crate::i18n::t("panes.spectrum"),
             Self::Console => crate::i18n::t("panes.console"),
-            Self::Queue => crate::i18n::t("panes.queue"),
             Self::Facets => crate::i18n::t("panes.facets"),
             Self::Lyrics => crate::i18n::t("panes.lyrics"),
             Self::VuMeter => crate::i18n::t("panes.vumeter"),
@@ -107,7 +101,6 @@ impl PaneKind {
             self,
             Self::Spectrum
                 | Self::Console
-                | Self::Queue
                 | Self::Lyrics
                 | Self::VuMeter
                 | Self::RadioBrowser
@@ -120,11 +113,11 @@ impl PaneKind {
         matches!(self, Self::Spectrum | Self::Console | Self::VuMeter)
     }
 
-    /// Utility tool panes (Queue, Lyrics, Radio, Insights) dock on the right edge and tab together.
+    /// Utility tool panes (Lyrics, Radio, Insights) dock on the right edge and tab together.
     pub(super) fn is_side_tool(&self) -> bool {
         matches!(
             self,
-            Self::Queue | Self::Lyrics | Self::RadioBrowser | Self::Insights
+            Self::Lyrics | Self::RadioBrowser | Self::Insights
         )
     }
 }
@@ -198,7 +191,6 @@ impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
             PaneKind::Artwork => artwork::show_artwork(self.app, self.action, self.tokens, ui),
             PaneKind::Spectrum => spectrum::show_spectrum(self.app, self.action, self.tokens, ui),
             PaneKind::Console => console::show_console(self.app, self.action, self.tokens, ui),
-            PaneKind::Queue => show_queue_pane(self.app, self.action, self.tokens, ui),
             PaneKind::Facets => show_facets_pane(self.app, self.action, self.tokens, ui),
             PaneKind::Lyrics => show_lyrics_pane(self.app, self.action, self.tokens, ui),
             PaneKind::VuMeter => show_vumeter_pane(self.app, self.action, self.tokens, ui),

@@ -1,5 +1,5 @@
 use crate::KassetteApp;
-use crate::actions::{QueueActions, ToolActions};
+use crate::actions::ToolActions;
 use crate::i18n::{t, tf};
 use crate::modals::PrefTab;
 use eframe::egui;
@@ -22,36 +22,6 @@ fn format_tracks_batch_label(tracks: &[Track]) -> String {
     } else {
         let count_s = tracks.len().to_string();
         tf("ctx_menu.dr_selected_tracks", &[("count", &count_s)])
-    }
-}
-
-pub(crate) fn draw_selection_queue_items(
-    ui: &mut egui::Ui,
-    app: &KassetteApp,
-    queue: &mut QueueActions,
-    sel_ids: &[TrackId],
-    show_queue_mgmt: bool,
-) {
-    if ui.button(t("ctx_menu.add_to_queue")).clicked() {
-        queue.queue_add = Some((sel_ids.to_vec(), false));
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.queue_next")).clicked() {
-        queue.queue_add = Some((sel_ids.to_vec(), true));
-        ui.close();
-    }
-    if show_queue_mgmt {
-        let any_queued = sel_ids
-            .iter()
-            .any(|id| app.playback.queue_labels.contains_key(id));
-        if any_queued && ui.button(t("ctx_menu.remove_from_queue")).clicked() {
-            queue.queue_remove_ids.extend(sel_ids.iter().copied());
-            ui.close();
-        }
-        if !app.playback.queue.is_empty() && ui.button(t("ctx_menu.flush_queue")).clicked() {
-            queue.queue_flush = true;
-            ui.close();
-        }
     }
 }
 
@@ -134,20 +104,7 @@ pub(crate) fn draw_selection_batch_tools(
     app: &KassetteApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
-    include_discogs: bool,
 ) {
-    if ui.button(t("ctx_menu.file_ops")).clicked() {
-        tools.open_file_ops = Some(materialize_selection_tracks(app, sel_ids));
-        ui.close();
-    }
-    if ui.button(t("ctx_menu.masstagger")).clicked() {
-        tools.open_masstagger = Some(materialize_selection_tracks(app, sel_ids));
-        ui.close();
-    }
-    if include_discogs && ui.button(t("library.discogs_lookup")).clicked() {
-        tools.open_discogs = Some(materialize_selection_tracks(app, sel_ids));
-        ui.close();
-    }
     if ui.button(t("ctx_menu.convert")).clicked() {
         tools.open_converter = Some(materialize_selection_tracks(app, sel_ids));
         ui.close();

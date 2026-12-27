@@ -9,9 +9,7 @@ use rb_library::ScanStats;
 use rb_library::artist_art::{ArtistArtBundle, ArtistArtIndex};
 use rb_library::cover_art::PictureSlot;
 use rb_services::insights::ListeningInsights;
-use rb_services::discogs::{DiscogsReleaseDetail, DiscogsReleaseSummary};
 use rb_services::lyrics::LyricLine;
-use rb_services::musicbrainz::MbReleaseCandidate;
 use rb_services::radio::RadioStation;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -150,12 +148,6 @@ pub(crate) enum TaggingJobMsg {
     AlbumReplayGain {
         tracks: Vec<Track>,
     },
-    FileOps {
-        moved: usize,
-        errors: usize,
-        error_samples: Vec<String>,
-        tracks: Vec<Track>,
-    },
     TagUpdates {
         context_label: String,
         saved_tracks: Vec<Track>,
@@ -166,28 +158,8 @@ pub(crate) enum TaggingJobMsg {
         gen_id: u64,
         refreshed: Vec<(TrackId, rb_core::TagMap)>,
     },
-    MbSearch(Result<Vec<MbReleaseCandidate>, String>),
-    MbDetail(Result<(MbReleaseCandidate, Option<Vec<u8>>), String>),
-    MbApply {
-        updated_tracks: Vec<Track>,
-        linked_count: usize,
-        errors: Vec<String>,
-    },
-    AcoustId {
-        updated_tracks: Vec<Track>,
-        fingerprinted: usize,
-        tagged: usize,
-        skipped: usize,
-        errors: Vec<String>,
-    },
     BpmScanDone {
         tracks: Vec<Track>,
-        errors: Vec<String>,
-    },
-    DiscogsSearch(Result<Vec<DiscogsReleaseSummary>, String>),
-    DiscogsDetail(Result<(DiscogsReleaseDetail, Option<Vec<u8>>), String>),
-    DiscogsApply {
-        updated_tracks: Vec<Track>,
         errors: Vec<String>,
     },
 }
@@ -259,11 +231,6 @@ pub(crate) enum LastfmJobMsg {
         session_key: String,
     },
     AuthFailed(String),
-    LoveDone {
-        track_id: TrackId,
-        loved: bool,
-        label: String,
-    },
     Status {
         pending_count: usize,
         last_scrobbled: Option<String>,

@@ -1,5 +1,3 @@
-use rb_core::TrackId;
-
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LastfmUiStatus {
     pub(crate) pending_count: usize,
@@ -9,7 +7,6 @@ pub(crate) struct LastfmUiStatus {
     pub(crate) auth_invalid: bool,
     pub(crate) auth_pending_url: Option<String>,
     pub(crate) auth_in_progress: bool,
-    pub(crate) loved_cache: Option<(TrackId, bool)>,
 }
 
 impl LastfmUiStatus {
@@ -40,15 +37,6 @@ impl LastfmUiStatus {
     pub(crate) fn cancel_auth(&mut self) {
         self.auth_in_progress = false;
         self.auth_pending_url = None;
-    }
-
-    pub(crate) fn on_love_done(&mut self, track_id: TrackId, loved: bool, label: &str) -> String {
-        self.loved_cache = Some((track_id, loved));
-        let verb = if loved { "Loved" } else { "Unloved" };
-        let entry = format!("{verb}: {label}");
-        self.recent_events.insert(0, entry.clone());
-        self.recent_events.truncate(6);
-        entry
     }
 
     pub(crate) fn on_status_update(
@@ -91,10 +79,9 @@ mod tests {
         assert!(st.auth_pending_url.is_none());
 
         for i in 0..8 {
-            st.on_love_done(TrackId(i), true, &format!("A - T{i}"));
+            st.on_status_update(0, Some(format!("A - T{i}")), None, false);
         }
         assert_eq!(st.recent_events.len(), 6);
-        assert_eq!(st.recent_events[0], "Loved: A - T7");
+        assert_eq!(st.recent_events[0], "Scrobbled: A - T7");
     }
 }
-

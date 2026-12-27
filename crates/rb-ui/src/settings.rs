@@ -1,6 +1,5 @@
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::audio_config::AudioChainConfig;
-use crate::auto_dj::AutoDjConfig;
 use crate::facets_state::default_facet_patterns;
 use crate::i18n::Locale;
 use crate::library_tree::LibraryViewMode;
@@ -10,7 +9,6 @@ use crate::panes::{PaneKind, default_layout_tree};
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
 use crate::run_services::{RunServiceEntry, default_run_services};
 use crate::text_tools::{TextToolPreset, default_text_tool_presets};
-use crate::masstagger::{MasstagScript, default_masstag_scripts};
 use crate::theme::ThemeConfig;
 use crate::visualizers::{SpectrumStyle, VuMeterStyle};
 use egui_tiles::Tree;
@@ -42,13 +40,10 @@ pub(crate) struct PersistedUiState {
     pub(crate) cursor_follows_playback: bool,
     pub(crate) skip_query_enabled: bool,
     pub(crate) skip_query: String,
-    pub(crate) auto_dj: AutoDjConfig,
     #[serde(default = "default_text_tool_presets")]
     pub(crate) text_tool_presets: Vec<TextToolPreset>,
     #[serde(default = "default_run_services")]
     pub(crate) run_services: Vec<RunServiceEntry>,
-    #[serde(default = "default_masstag_scripts")]
-    pub(crate) masstag_scripts: Vec<MasstagScript>,
     pub(crate) group_by_album: bool,
     pub(crate) collapsed_album_groups: BTreeSet<String>,
     pub(crate) grid_mode: GridEntityMode,
@@ -65,10 +60,7 @@ pub(crate) struct PersistedUiState {
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
     pub(crate) listenbrainz: rb_services::listenbrainz::ListenBrainzConfig,
     pub(crate) discord_rpc: rb_services::discord_rpc::DiscordRpcConfig,
-    pub(crate) acoustid: rb_services::acoustid::AcoustIdConfig,
-    pub(crate) discogs: rb_services::discogs::DiscogsConfig,
     pub(crate) ytdlp: rb_services::ytdlp::YtdlpConfig,
-    pub(crate) http_control: rb_services::http_control::HttpControlConfig,
 }
 
 impl Default for PersistedUiState {
@@ -89,10 +81,8 @@ impl Default for PersistedUiState {
             cursor_follows_playback: true,
             skip_query_enabled: false,
             skip_query: String::new(),
-            auto_dj: AutoDjConfig::default(),
             text_tool_presets: default_text_tool_presets(),
             run_services: default_run_services(),
-            masstag_scripts: default_masstag_scripts(),
             group_by_album: false,
             collapsed_album_groups: BTreeSet::new(),
             grid_mode: GridEntityMode::Albums,
@@ -109,10 +99,7 @@ impl Default for PersistedUiState {
             lastfm: rb_services::lastfm::LastfmConfig::default(),
             listenbrainz: rb_services::listenbrainz::ListenBrainzConfig::default(),
             discord_rpc: rb_services::discord_rpc::DiscordRpcConfig::default(),
-            acoustid: rb_services::acoustid::AcoustIdConfig::default(),
-            discogs: rb_services::discogs::DiscogsConfig::default(),
             ytdlp: rb_services::ytdlp::YtdlpConfig::default(),
-            http_control: rb_services::http_control::HttpControlConfig::default(),
         }
     }
 }

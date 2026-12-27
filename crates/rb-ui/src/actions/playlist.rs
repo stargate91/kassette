@@ -39,6 +39,9 @@ pub(crate) struct PlaylistActions {
     pub(crate) remove_selected: bool,
     pub(crate) move_row_delta: isize,
     pub(crate) play_row: Option<usize>,
+    pub(crate) seek_ms: Option<u64>,
+    pub(crate) play_or_add_stream: Option<(String, String, bool)>,
+    pub(crate) play_tracks_ids: Option<(Vec<rb_core::TrackId>, bool)>,
     pub(crate) toggle_group_albums: bool,
     pub(crate) toggle_group_collapse: Option<String>,
 }
@@ -254,6 +257,20 @@ impl PlaylistActions {
         }
         if let Some(row) = self.play_row {
             app.play_visible_row(row);
+        }
+        if let Some(ms) = self.seek_ms {
+            app.seek_to_ms(ms);
+        }
+        if let Some((url, name, play_now)) = self.play_or_add_stream {
+            app.add_or_insert_stream_track(&url, Some(&name), play_now);
+        }
+        if let Some((mut ids, shuffle)) = self.play_tracks_ids
+            && !ids.is_empty()
+        {
+            if shuffle {
+                app.playback.shuffle_slice(&mut ids);
+            }
+            app.play_library_tracks(&ids, None);
         }
         if self.toggle_group_albums {
             app.playlist.group_by_album = !app.playlist.group_by_album;

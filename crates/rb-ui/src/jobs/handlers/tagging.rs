@@ -8,29 +8,6 @@ pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
         TaggingJobMsg::AlbumReplayGain { tracks } => {
             handle_album_replay_gain_done(app, tracks);
         }
-        TaggingJobMsg::FileOps {
-            moved,
-            errors,
-            error_samples,
-            tracks,
-        } => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            if !tracks.is_empty() {
-                for t in tracks {
-                    app.artwork_cache.borrow_mut().invalidate_track(&t);
-                    app.catalog.upsert_track(t, true);
-                }
-                app.catalog.rebuild_track_index();
-                app.invalidate_all_library_views();
-                app.rebuild_visible_rows();
-            }
-            app.log(format!(
-                "File Operations finished: {moved} moved/renamed, {errors} error(s)."
-            ));
-            for msg in error_samples {
-                app.log(format!("  [FileOps] {msg}"));
-            }
-        }
         TaggingJobMsg::TagUpdates {
             context_label,
             saved_tracks,
@@ -42,64 +19,9 @@ pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
         TaggingJobMsg::PropertiesTagsLoaded { gen_id, refreshed } => {
             handle_properties_tags_loaded(app, gen_id, refreshed);
         }
-        TaggingJobMsg::MbSearch(res) => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.modals.musicbrainz.on_search_done(res);
-        }
-        TaggingJobMsg::MbDetail(res) => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.modals.musicbrainz.on_detail_done(res);
-        }
-        TaggingJobMsg::MbApply {
-            updated_tracks,
-            linked_count,
-            errors,
-        } => handle_mb_apply_done(app, updated_tracks, linked_count, errors),
-        TaggingJobMsg::AcoustId {
-            updated_tracks,
-            fingerprinted,
-            tagged,
-            skipped,
-            errors,
-        } => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            if !updated_tracks.is_empty() {
-                for t in updated_tracks {
-                    if app.catalog.contains(t.id) {
-                        app.catalog.upsert_track(t, false);
-                    }
-                }
-                app.catalog.rebuild_track_index();
-                app.invalidate_all_library_views();
-                app.views.insights.invalidate();
-                app.trigger_facets_rebuild();
-                app.refresh_autoplaylists();
-                app.rebuild_visible_rows();
-                app.tag_draft = None;
-            }
-            app.log(format!(
-                "AcoustID tagging done: {fingerprinted} fingerprinted, {tagged} file(s) tagged, {skipped} skipped ({} error(s)).",
-                errors.len()
-            ));
-            for e in errors.into_iter().take(5) {
-                app.log(format!("  [AcoustID] {e}"));
-            }
-        }
         TaggingJobMsg::BpmScanDone { tracks, errors } => {
             handle_bpm_scan_done(app, tracks, errors);
         }
-        TaggingJobMsg::DiscogsSearch(res) => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.modals.discogs.on_search_done(res);
-        }
-        TaggingJobMsg::DiscogsDetail(res) => {
-            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            app.modals.discogs.on_detail_done(res);
-        }
-        TaggingJobMsg::DiscogsApply {
-            updated_tracks,
-            errors,
-        } => handle_discogs_apply_done(app, updated_tracks, errors),
     }
 }
 
@@ -185,63 +107,6 @@ fn handle_bpm_scan_done(app: &mut KassetteApp, tracks: Vec<Track>, errors: Vec<S
     ));
     for e in errors.into_iter().take(5) {
         app.log(format!("  [BPM] {e}"));
-    }
-}
-
-fn handle_mb_apply_done(
-    app: &mut KassetteApp,
-    updated_tracks: Vec<Track>,
-    linked_count: usize,
-    errors: Vec<String>,
-) {
-    app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-    let count = updated_tracks.len();
-    if !updated_tracks.is_empty() {
-        for t in updated_tracks {
-            app.artwork_cache.borrow_mut().invalidate_track(&t);
-            if app.catalog.contains(t.id) {
-                app.catalog.upsert_track(t, false);
-            }
-        }
-        app.views.invalidate_album_views();
-        app.rebuild_visible_rows();
-        app.tag_draft = None;
-    } else if linked_count > 0 {
-        app.views.insights.invalidate();
-    }
-    app.log(format!(
-        "MusicBrainz tagged {count} file(s), linked {linked_count} in library ({} error(s)).",
-        errors.len()
-    ));
-    for e in errors.into_iter().take(5) {
-        app.log(format!("  [MusicBrainz] {e}"));
-    }
-}
-
-fn handle_discogs_apply_done(
-    app: &mut KassetteApp,
-    updated_tracks: Vec<Track>,
-    errors: Vec<String>,
-) {
-    app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-    let count = updated_tracks.len();
-    if !updated_tracks.is_empty() {
-        for t in updated_tracks {
-            app.artwork_cache.borrow_mut().invalidate_track(&t);
-            if app.catalog.contains(t.id) {
-                app.catalog.upsert_track(t, false);
-            }
-        }
-        app.views.invalidate_album_views();
-        app.rebuild_visible_rows();
-        app.tag_draft = None;
-    }
-    app.log(format!(
-        "Discogs tagged {count} file(s) ({} error(s)).",
-        errors.len()
-    ));
-    for e in errors.into_iter().take(5) {
-        app.log(format!("  [Discogs] {e}"));
     }
 }
 

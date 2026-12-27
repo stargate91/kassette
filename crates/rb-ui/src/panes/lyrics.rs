@@ -289,7 +289,7 @@ pub(crate) fn show_lyrics_pane(
                     && is_active_playing
                     && let Some(ts) = line.timestamp_ms
                 {
-                    action.queue.seek_ms = Some(ts);
+                    action.playlist.seek_ms = Some(ts);
                 }
             }
         });

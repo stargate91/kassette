@@ -7,9 +7,7 @@ use rb_library::cover_art::{
     PictureSlot, embed_picture_slot, extract_pictures_for_slots, remove_companion_front_cover,
     remove_picture_slot,
 };
-use rb_library::file_ops::{move_track_file, preview_target_path};
 use rb_library::metadata::{read_file_tag_map, write_track_tags};
-use rb_titlefmt::TitleFormat;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use tracing::warn;
@@ -238,78 +236,6 @@ pub(crate) fn spawn_load_properties_artwork(
         }
 
         send_bg(tx, ArtworkJobMsg::PropertiesArtworkLoaded { gen_id, slots });
-    });
-}
-
-pub(crate) fn spawn_file_ops(
-    db_writer: DbWriter,
-    base_dir: PathBuf,
-    pattern: TitleFormat,
-    tracks: Vec<Track>,
-    tx: Sender<BgJobMsg>,
-) {
-    spawn_worker("rb-file-ops", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let mut errors = 0;
-        let mut error_samples = Vec::new();
-        let mut moved_updates = Vec::new();
-        for t in tracks {
-            let dest = preview_target_path(&t, &base_dir, &pattern);
-            match move_track_file(&t.path, &dest) {
-                Ok(()) => moved_updates.push((t.id, dest)),
-                Err(e) => {
-                    errors += 1;
-                    warn!(
-                        "Move failed {} -> {}: {e}",
-                        t.path.display(),
-                        dest.display()
-                    );
-                    if error_samples.len() < 5 {
-                        error_samples.push(format!("{}: {e}", t.path.display()));
-                    }
-                }
-            }
-        }
-        let (moved, updated) = match db_writer.exec_sync(move |db| {
-            let mut moved_ids = Vec::with_capacity(moved_updates.len());
-            let mut err_msgs = Vec::new();
-            for (tid, dest) in moved_updates {
-                match db.update_track_path(tid, &dest) {
-                    Ok(()) => moved_ids.push(tid),
-                    Err(e) => {
-                        warn!("DB path update failed for {}: {e}", dest.display());
-                        err_msgs.push(format!("{}: {e}", dest.display()));
-                    }
-                }
-            }
-            let tracks = db.load_tracks_by_ids(&moved_ids)?;
-            Ok((tracks, moved_ids.len(), err_msgs))
-        }) {
-            Ok((tracks, ok_count, db_errs)) => {
-                errors += db_errs.len();
-                for msg in db_errs {
-                    if error_samples.len() < 5 {
-                        error_samples.push(msg);
-                    }
-                }
-                (ok_count, tracks)
-            }
-            Err(e) => {
-                send_bg(
-                    tx,
-                    BgJobMsg::TrackedJobError(format!("FileOps DB commit failed: {e}")),
-                );
-                return;
-            }
-        };
-        send_bg(
-            tx,
-            TaggingJobMsg::FileOps {
-                moved,
-                errors,
-                error_samples,
-                tracks: updated,
-            },
-        );
     });
 }
 

@@ -53,7 +53,6 @@ pub(crate) fn process_preferences_window(
         (with_art, total_artists),
         app.artist_art.batch_status(),
         &mut app.services,
-        &mut app.remote,
         &mut app.ytdlp,
         mpv_available,
         &mut app.run_services,
@@ -92,9 +91,6 @@ fn apply_preferences_actions(
         let st = app.active_playback_state();
         let pos = app.active_position_ms();
         app.sync_discord_presence(st, pos, true);
-    }
-    if pref_actions.remote_restart {
-        app.remote.restart();
     }
     apply_ytdlp_pref_actions(app, pref_actions.ytdlp);
     apply_tools_pref_actions(app, pref_actions.tools);
@@ -166,12 +162,6 @@ fn apply_library_pref_actions(
     }
     if actions.rescan_now {
         app.trigger_rescan(Vec::new());
-    }
-    if actions.pick_fpcalc_binary {
-        spawn_pick_executable(FileDialogTarget::PickFpcalcBinary, app);
-    }
-    if actions.identify_missing_acoustid {
-        app.identify_library_tracks_missing_acoustid();
     }
 }
 

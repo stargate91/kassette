@@ -320,17 +320,6 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                         ui.spinner();
                     }
                 }
-                if !app.playback.queue.is_empty() {
-                    ui.separator();
-                    ui.label(
-                        RichText::new(tf(
-                            "status_bar.queue_count",
-                            &[("count", &app.playback.queue.len().to_string())],
-                        ))
-                        .small()
-                        .color(accent),
-                    );
-                }
                 if app.playback.stop_after_current {
                     ui.separator();
                     ui.label(

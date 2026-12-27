@@ -33,7 +33,11 @@ impl ApiRateLimiter {
     }
 }
 
-pub fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
+fn build_agent_with_status_policy(
+    timeout: Duration,
+    user_agent: &str,
+    http_status_as_error: bool,
+) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -43,8 +47,17 @@ pub fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(4)))
         .user_agent(user_agent)
         .tls_config(tls)
+        .http_status_as_error(http_status_as_error)
         .build()
         .new_agent()
+}
+
+pub fn build_http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
+    build_agent_with_status_policy(timeout, user_agent, true)
+}
+
+pub fn build_http_agent_raw(timeout: Duration, user_agent: &str) -> ureq::Agent {
+    build_agent_with_status_policy(timeout, user_agent, false)
 }
 
 pub fn url_encode_component(s: &str) -> String {

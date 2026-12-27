@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    self, DbWriteMsg, spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
+    DbWriteMsg, spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
     spawn_ytdlp_metadata,
 };
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
@@ -39,39 +39,6 @@ impl KassetteApp {
         self.invalidate_all_library_views();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
-    }
-
-    pub(crate) fn identify_library_tracks_missing_acoustid(&mut self) {
-        let targets: Vec<Track> = self
-            .catalog
-            .tracks
-            .iter()
-            .filter(|t| {
-                t.in_library
-                    && t.subsong_index.is_none()
-                    && !t.is_stream()
-                    && t.tags
-                        .get_first("ACOUSTID_ID")
-                        .is_none_or(|v| v.trim().is_empty())
-            })
-            .map(|t| (**t).clone())
-            .collect();
-        if targets.is_empty() {
-            self.log("All library tracks already have AcoustID tags.");
-        } else if let Some(writer) = self.db.clone_writer() {
-            self.active_bg_jobs += 1;
-            self.log(format!(
-                "Identifying {} library track(s) missing AcoustID tags...",
-                targets.len()
-            ));
-            jobs::spawn_acoustid_identify(
-                self.db.path.clone(),
-                writer,
-                self.services.acoustid.clone(),
-                targets,
-                self.bg_tx.clone(),
-            );
-        }
     }
 
     pub(crate) fn trigger_rescan(&mut self, extra_roots: Vec<PathBuf>) {

@@ -152,23 +152,18 @@ fn draw_album_card(
 
     let mut overlay_clicked = false;
     if hovered {
-        let (play_clicked, queue_clicked) = draw_card_hover_actions(
+        if draw_card_hover_actions(
             ui,
             art_rect,
             (&card.artist, &card.album),
             tokens,
             t("library.play_album"),
-            t("library.add_album_queue"),
-        );
-        if play_clicked {
+        ) {
             action.library.album_context = Some((
                 AlbumContextAction::Play,
                 card.artist.clone(),
                 Some(card.album.clone()),
             ));
-            overlay_clicked = true;
-        } else if queue_clicked {
-            action.queue.queue_add = Some((card.track_ids.clone(), false));
             overlay_clicked = true;
         }
     }
@@ -270,17 +265,6 @@ fn draw_album_card(
             if !tracks.is_empty() {
                 action.tools.analyze_dr_tracks =
                     Some((format!("{} - {}", card.artist, card.album), tracks));
-            }
-            ui.close();
-        }
-        if ui.button(t("library.mb_lookup")).clicked() {
-            let tracks: Vec<_> = card
-                .track_ids
-                .iter()
-                .filter_map(|id| app.get_track(*id).cloned())
-                .collect();
-            if !tracks.is_empty() {
-                action.tools.open_musicbrainz = Some(tracks);
             }
             ui.close();
         }

@@ -341,15 +341,13 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
 }
 
 pub(super) fn format_col0_into<'a>(
-    playback: &'a crate::playback::PlaybackController,
+    _playback: &'a crate::playback::PlaybackController,
     row_idx: usize,
-    tid: TrackId,
+    _tid: TrackId,
     is_playing: bool,
     buf: &'a mut String,
 ) -> &'a str {
-    if let Some(q_lbl) = playback.queue_label(tid) {
-        q_lbl
-    } else if is_playing {
+    if is_playing {
         ""
     } else {
         buf.clear();

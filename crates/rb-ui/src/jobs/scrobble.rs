@@ -1,11 +1,10 @@
 use super::{BgJobMsg, DbWriter, LastfmJobMsg};
 use super::runtime::send_bg;
 use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
-use rb_core::TrackId;
 use rb_library::{LibraryDb, LibraryError, PendingScrobble};
 use rb_services::lastfm::{
     AuthSessionPoll, LastfmConfig, LastfmError, auth_get_session, auth_get_token,
-    set_track_love, update_now_playing,
+    update_now_playing,
 };
 use rb_services::scrobble::{
     ScrobblePayload, ScrobbleStore, ScrobbleTransition, ScrobbleWorkerState,
@@ -53,12 +52,6 @@ pub(crate) enum ScrobbleCmd {
     NowPlaying(ScrobblePayload),
     EnqueueAndFlush(PendingScrobble),
     FlushNow,
-    SetLove {
-        track_id: TrackId,
-        artist: String,
-        track: String,
-        loved: bool,
-    },
     StartAuth {
         api_key: String,
         api_secret: String,
@@ -228,37 +221,6 @@ pub(crate) fn spawn_scrobble_worker(
                                 worker_state.auth_invalid = false;
                                 worker_state.last_error = None;
                                 next_flush_at = Some(Instant::now());
-                            }
-                        }
-                        ScrobbleCmd::SetLove {
-                            track_id,
-                            artist,
-                            track,
-                            loved,
-                        } => {
-                            if let Some(creds) = cfg.resolve_session() {
-                                match set_track_love(&creds, &artist, &track, loved) {
-                                    Ok(()) => {
-                                        send_bg(
-                                            &bg_tx,
-                                            LastfmJobMsg::LoveDone {
-                                                track_id,
-                                                loved,
-                                                label: format!("{artist} - {track}"),
-                                            },
-                                        );
-                                    }
-                                    Err(LastfmError::AuthInvalid(msg)) => {
-                                        worker_state.auth_invalid = true;
-                                        worker_state.last_error = Some(msg);
-                                        publish_status(&store.read_db, &bg_tx, &worker_state);
-                                    }
-                                    Err(e) => {
-                                        warn!("Last.fm love failed: {e}");
-                                        worker_state.last_error = Some(e.to_string());
-                                        publish_status(&store.read_db, &bg_tx, &worker_state);
-                                    }
-                                }
                             }
                         }
                         ScrobbleCmd::StartAuth {

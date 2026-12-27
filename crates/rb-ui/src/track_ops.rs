@@ -102,35 +102,8 @@ impl KassetteApp {
         }
         self.catalog.apply_rating_in_memory(&valid_ids, clamped);
         self.views.insights.invalidate();
-        if clamped == Some(5)
-            && self.services.lastfm.enabled
-            && self.services.lastfm.auto_love_5star
-        {
-            for &tid in &valid_ids {
-                if let Some(t) = self.get_track(tid) {
-                    let _ = self.services.send_love(tid, t, true);
-                }
-            }
-        }
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
-    }
-
-    pub(crate) fn is_track_loved(&self, tid: TrackId) -> bool {
-        self.services.is_track_loved(tid)
-    }
-
-    pub(crate) fn toggle_track_love(&mut self, tid: TrackId) {
-        if !self.services.lastfm.is_connected() {
-            return;
-        }
-        let Some(t) = self.get_track(tid) else {
-            return;
-        };
-        let next_loved = !self.is_track_loved(tid);
-        if let Err(msg) = self.services.send_love(tid, t, next_loved) {
-            self.log(msg);
-        }
     }
 }
 

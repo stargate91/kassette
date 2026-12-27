@@ -11,7 +11,6 @@ pub enum IconKind {
     Shuffle,
     Repeat,
     RepeatOne,
-    Queue,
     Equalizer,
     Search,
     Close,
@@ -128,25 +127,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             if icon == IconKind::RepeatOne {
                 painter.line_segment([c + Vec2::new(0.0, -s * 0.22), c + Vec2::new(0.0, s * 0.24)], stroke);
             }
-        }
-        IconKind::Queue => {
-            for (idx, dy) in [-0.38_f32, 0.0, 0.38].into_iter().enumerate() {
-                let x_end = if idx == 2 { s * 0.25 } else { s * 0.58 };
-                painter.line_segment(
-                    [c + Vec2::new(-s * 0.58, s * dy), c + Vec2::new(x_end, s * dy)],
-                    stroke,
-                );
-            }
-            let tri_c = c + Vec2::new(s * 0.48, s * 0.36);
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    tri_c + Vec2::new(-s * 0.14, -s * 0.18),
-                    tri_c + Vec2::new(s * 0.16, 0.0),
-                    tri_c + Vec2::new(-s * 0.14, s * 0.18),
-                ],
-                color,
-                Stroke::NONE,
-            ));
         }
         IconKind::Equalizer => {
             for (dx, knob_y) in [(-0.42_f32, -0.18_f32), (0.0, 0.22), (0.42, -0.05)] {

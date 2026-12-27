@@ -1,7 +1,7 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    spawn_album_rg_scan, spawn_cover_embed, spawn_lyrics_fetch, spawn_radio_search,
-    spawn_remove_picture_slot, spawn_spectrogram, spawn_tag_updates, spawn_track_rg_scan,
+    spawn_album_rg_scan, spawn_cover_embed, spawn_radio_search, spawn_remove_picture_slot,
+    spawn_spectrogram, spawn_tag_updates, spawn_track_rg_scan,
 };
 use crate::modals::PrefTab;
 use crate::panes::PaneKind;
@@ -143,18 +143,8 @@ impl ToolActions {
             ));
             spawn_remove_picture_slot(tracks, slot, app.bg_tx.clone());
         }
-        if let Some(tid) = self.fetch_lyrics
-            && app.lyrics.fetching != Some(tid)
-            && let Some(t) = app.get_track(tid).cloned()
-            && let Some(writer) = app.db.clone_writer()
-        {
-            app.lyrics.fetching = Some(tid);
-            app.lyrics.fetch_status = None;
-            app.active_bg_jobs += 1;
-            let artist = rb_titlefmt::resolve_field("artist", &t).text;
-            let title = rb_titlefmt::resolve_field("title", &t).text;
-            app.log(format!("Looking up lyrics on LRCLIB for {artist} - {title}..."));
-            spawn_lyrics_fetch(writer, tid, t, app.bg_tx.clone());
+        if let Some(tid) = self.fetch_lyrics {
+            crate::panes::lyrics::start_lyrics_fetch(app, tid);
         }
         if let Some((query, tag, countrycode)) = self.search_radio
             && !app.radio.searching

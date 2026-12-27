@@ -278,7 +278,7 @@ impl KassetteApp {
             artwork_fullscreen: crate::modals::artwork_fullscreen::ArtworkFullscreenState::new(
                 p.theater_layout_mode,
             ),
-            lyrics: LyricsState::new(p.lyrics_backdrop),
+            lyrics: LyricsState::default(),
             visualizers: VisualizerState::new(p.visualizer_mode),
             mpv,
             gl_get_proc_address,
@@ -372,7 +372,6 @@ impl KassetteApp {
             artist_grid_sort: self.browser.artist_grid_sort,
             library_view_mode: self.browser.view_mode,
             visualizer_mode: self.visualizers.mode,
-            lyrics_backdrop: self.lyrics.backdrop,
             theater_layout_mode: self.artwork_fullscreen.layout_mode,
             facet_patterns: self.facets.patterns.clone(),
             shortcuts: self.shortcuts.clone(),

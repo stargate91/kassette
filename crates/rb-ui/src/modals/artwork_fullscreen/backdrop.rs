@@ -2,7 +2,7 @@ use crate::image_focus::DEFAULT_ARTIST_FOCUS;
 use crate::panes::artwork::fit_size_preserving_aspect;
 use crate::slideshow::compute_ken_burns_uv_with_focus;
 use crate::theme::ThemeTokens;
-use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, Vec2};
+use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureId, Vec2};
 use rb_audio::SPECTRUM_BANDS;
 
 const MAX_WIDESCREEN_FILL_UPSCALE: f32 = 1.65;
@@ -11,8 +11,8 @@ const MAX_WIDESCREEN_ASPECT_MISMATCH: f32 = 1.28;
 const MAX_FILL_ASPECT_MISMATCH: f32 = 1.95;
 const MIN_SHARP_FILL_LONG_SIDE: f32 = 960.0;
 const MIN_SQUARE_FILL_LONG_SIDE: f32 = 1300.0;
-const MIN_FRAMED_CARD_LONG_SIDE: f32 = 640.0;
-const HIGH_RES_FRAMED_LONG_SIDE: f32 = 900.0;
+const MIN_EDITORIAL_LONG_SIDE: f32 = 640.0;
+const HIGH_RES_EDITORIAL_LONG_SIDE: f32 = 900.0;
 
 #[derive(Clone)]
 pub(super) struct TheaterSlide {
@@ -26,15 +26,33 @@ pub(super) enum TheaterRenderPlan {
     /// Image has enough resolution & widescreen landscape ratio to fill the viewport cleanly.
     SharpFill,
     /// Image is `>= 640px` but its ratio doesn't match widescreen `Fill` (e.g. `1:1`, `4:3`, portrait)
-    /// or viewport upscale would be too aggressive: render sharp, rounded gallery frame without
-    /// distorting or heavy ambient smearing.
-    FramedFit {
+    /// or viewport upscale would be too aggressive: render softly feathered on the right editorial
+    /// zone so it never collides with the lower-left album cover or forms a competing card.
+    EditorialSplit {
         max_scale: f32,
         ambient_strength: f32,
     },
     /// Image is too low-resolution (`< 640px`) for sharp presentation (or is an already
     /// pre-blurred fallback): render solely as a soft blurred ambient atmospheric background.
     AmbientOnly,
+}
+
+pub(super) enum BackdropMode<'a> {
+    Cinema {
+        cur: Option<&'a TheaterSlide>,
+        prev: Option<&'a TheaterSlide>,
+        crossfade_alpha: f32,
+        fallback: Option<&'a TextureHandle>,
+        time_secs: f64,
+    },
+    Ambient {
+        cur: Option<&'a TheaterSlide>,
+        prev: Option<&'a TheaterSlide>,
+        crossfade_alpha: f32,
+        fallback: Option<&'a TextureHandle>,
+        time_secs: f64,
+        strength: f32,
+    },
 }
 
 pub(super) fn classify_theater_render(
@@ -52,9 +70,7 @@ pub(super) fn classify_theater_render(
     let th = tex_size.y.max(1.0);
     let tex_max = tw.max(th);
 
-    // Low-resolution images (< 640px) drop cleanly to smooth blurred ambient fill
-    // rather than stretching pixelated blocks across the showcase.
-    if tex_max < MIN_FRAMED_CARD_LONG_SIDE {
+    if tex_max < MIN_EDITORIAL_LONG_SIDE {
         return TheaterRenderPlan::AmbientOnly;
     }
 
@@ -63,9 +79,6 @@ pub(super) fn classify_theater_render(
     let img_aspect = tw / th;
     let aspect_mismatch = (viewport_aspect / img_aspect).max(img_aspect / viewport_aspect);
 
-    // High-res landscape/1:1 images fill 16:9 crisply when upscale won't pixelate;
-    // tall portraits (> 1.95 ratio mismatch) and lower-res squares (< 1300px / > 1.45x upscale)
-    // stay crisp in FramedFit instead of stretching pixelated faces.
     let widescreen_fill = tw > th
         && tex_max >= MIN_SHARP_FILL_LONG_SIDE
         && fill_scale <= MAX_WIDESCREEN_FILL_UPSCALE
@@ -79,16 +92,13 @@ pub(super) fn classify_theater_render(
         return TheaterRenderPlan::SharpFill;
     }
 
-    if tex_max >= HIGH_RES_FRAMED_LONG_SIDE {
-        // High-res non-widescreen art (1:1 1200-1900px, 4:3, portraits): keep razor sharp with
-        // minimal scale cap and ultra-subtle dark ambient glow (no washed-out smeared sides).
-        TheaterRenderPlan::FramedFit {
-            max_scale: 1.08,
-            ambient_strength: 0.16,
+    if tex_max >= HIGH_RES_EDITORIAL_LONG_SIDE {
+        TheaterRenderPlan::EditorialSplit {
+            max_scale: 1.12,
+            ambient_strength: 0.20,
         }
     } else {
-        // Mid-res (640..899px): never upscale past native pixels (1.0x), slightly warmer ambient.
-        TheaterRenderPlan::FramedFit {
+        TheaterRenderPlan::EditorialSplit {
             max_scale: 1.0,
             ambient_strength: 0.34,
         }
@@ -105,256 +115,442 @@ fn fit_size_capped(bounds: Vec2, native: Vec2, max_scale: f32) -> Vec2 {
     Vec2::new((native.x * scale).max(1.0), (native.y * scale).max(1.0))
 }
 
-/// Paints the fullscreen canvas, resolution/aspect-aware Ken Burns artist slideshow crossfade,
-/// and smooth hardware-interpolated vignette + bottom scrim.
-#[allow(clippy::too_many_arguments)]
+/// Computes the right-side editorial photo bounds for non-widescreen artist photos in Cinema mode.
+pub(super) fn compute_editorial_split_rect(bg_rect: Rect, native: Vec2, max_scale: f32) -> Rect {
+    let zone_left = bg_rect.left() + bg_rect.width() * 0.35;
+    let zone = Rect::from_min_max(
+        Pos2::new(zone_left, bg_rect.top() + 8.0),
+        Pos2::new((bg_rect.right() - 8.0).max(zone_left + 80.0), (bg_rect.bottom() - 8.0).max(bg_rect.top() + 80.0)),
+    );
+    let fitted = fit_size_capped(zone.size(), native, max_scale);
+    let x_slack = (zone.width() - fitted.x).max(0.0);
+    let y_slack = (zone.height() - fitted.y).max(0.0);
+    Rect::from_min_size(
+        Pos2::new(zone.left() + x_slack * 0.65, zone.top() + y_slack * 0.34),
+        fitted,
+    )
+}
+
+/// Paints the fullscreen canvas, cover-color ambient wash, artist backdrop (Cinema) or calm
+/// ambient blur (Focus / Lyrics), and smooth vignette + contrast scrims.
 pub(super) fn paint_backdrop_and_atmosphere(
     ui: &mut egui::Ui,
     bg_rect: Rect,
     tokens: &ThemeTokens,
-    has_theater_bg: bool,
-    theater_cur: Option<&TheaterSlide>,
-    theater_prev: Option<&TheaterSlide>,
-    theater_alpha: f32,
-    theater_fallback: Option<&TextureHandle>,
-    time_secs: f64,
-    is_showcase: bool,
-    bottom_clearance: f32,
+    mode: BackdropMode<'_>,
+    glow_color: Color32,
 ) {
-    let solid_alpha = if has_theater_bg { 255 } else { 240 };
-    ui.painter().rect_filled(
+    ui.painter().rect_filled(bg_rect, 0.0, tokens.bg_canvas);
+
+    let (has_photo_bg, is_cinema) = match &mode {
+        BackdropMode::Cinema { cur, fallback, .. } => (cur.is_some() || fallback.is_some(), true),
+        BackdropMode::Ambient { cur, fallback, .. } => (cur.is_some() || fallback.is_some(), false),
+    };
+
+    // Rich ambient color wash so Focus, Lyrics, and tracks without artist photos never sit on a flat black void.
+    paint_ambient_color_wash(
+        ui.painter(),
         bg_rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(
-            tokens.bg_canvas.r(),
-            tokens.bg_canvas.g(),
-            tokens.bg_canvas.b(),
-            solid_alpha,
-        ),
+        glow_color,
+        tokens.bg_canvas,
+        if has_photo_bg && is_cinema { 0.35 } else { 0.85 },
     );
 
-    if has_theater_bg {
-        if let Some(cur) = theater_cur {
-            if theater_alpha < 1.0
-                && let Some(prev) = theater_prev
-            {
-                let prev_a = ((235.0 * (1.0 - theater_alpha)).round() as u8).max(1);
-                paint_theater_texture(
-                    ui,
-                    bg_rect,
-                    &prev.tex,
-                    prev.ambient.as_ref(),
-                    prev.focus,
-                    time_secs,
-                    prev_a,
-                    is_showcase,
-                    bottom_clearance,
-                    false,
-                );
+    match mode {
+        BackdropMode::Cinema {
+            cur,
+            prev,
+            crossfade_alpha,
+            fallback,
+            time_secs,
+        } => {
+            if let Some(c) = cur {
+                if crossfade_alpha < 1.0
+                    && let Some(p) = prev
+                {
+                    let prev_a = ((235.0 * (1.0 - crossfade_alpha)).round() as u8).max(1);
+                    paint_cinema_slide(ui, bg_rect, p, time_secs, prev_a);
+                }
+                let cur_a = ((235.0 * crossfade_alpha).round() as u8).max(1);
+                paint_cinema_slide(ui, bg_rect, c, time_secs, cur_a);
+            } else if let Some(fb) = fallback {
+                paint_ambient_only_texture(ui.painter(), bg_rect, fb, None, time_secs, 175, true);
             }
-            let cur_a = ((235.0 * theater_alpha).round() as u8).max(1);
-            paint_theater_texture(
-                ui,
-                bg_rect,
-                &cur.tex,
-                cur.ambient.as_ref(),
-                cur.focus,
-                time_secs,
-                cur_a,
-                is_showcase,
-                bottom_clearance,
-                false,
-            );
-        } else if let Some(fb) = theater_fallback {
-            paint_theater_texture(
-                ui,
-                bg_rect,
-                fb,
-                None,
-                DEFAULT_ARTIST_FOCUS,
-                time_secs,
-                200,
-                is_showcase,
-                bottom_clearance,
-                true,
-            );
+        }
+        BackdropMode::Ambient {
+            cur,
+            prev,
+            crossfade_alpha,
+            fallback,
+            time_secs,
+            strength,
+        } => {
+            let max_a = (255.0 * strength.clamp(0.05, 0.7)).round() as u8;
+            if let Some(c) = cur {
+                if crossfade_alpha < 1.0
+                    && let Some(p) = prev
+                {
+                    let prev_a = ((max_a as f32) * (1.0 - crossfade_alpha)).round() as u8;
+                    if prev_a > 0 {
+                        let bg = p.ambient.as_ref().unwrap_or(&p.tex);
+                        paint_ambient_only_texture(
+                            ui.painter(),
+                            bg_rect,
+                            bg,
+                            Some(p.focus),
+                            time_secs,
+                            prev_a,
+                            p.ambient.is_some(),
+                        );
+                    }
+                }
+                let cur_a = ((max_a as f32) * crossfade_alpha).round() as u8;
+                if cur_a > 0 {
+                    let bg = c.ambient.as_ref().unwrap_or(&c.tex);
+                    paint_ambient_only_texture(
+                        ui.painter(),
+                        bg_rect,
+                        bg,
+                        Some(c.focus),
+                        time_secs,
+                        cur_a,
+                        c.ambient.is_some(),
+                    );
+                }
+            } else if let Some(fb) = fallback {
+                paint_ambient_only_texture(ui.painter(), bg_rect, fb, None, time_secs, max_a, true);
+            }
         }
     }
 
-    paint_vignette_and_bottom_scrim(
+    paint_vignette_and_scrims(
         ui.painter(),
         bg_rect,
         tokens.bg_canvas,
-        has_theater_bg,
-        is_showcase,
+        has_photo_bg,
+        is_cinema,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_theater_texture(
+fn paint_cinema_slide(
     ui: &mut egui::Ui,
     bg_rect: Rect,
-    tex: &TextureHandle,
-    ambient_tex: Option<&TextureHandle>,
-    focus: [f32; 2],
+    slide: &TheaterSlide,
     time_secs: f64,
     alpha: u8,
-    is_showcase: bool,
-    bottom_clearance: f32,
-    is_blurred_fallback: bool,
 ) {
-    let cover_uv = compute_ken_burns_uv_with_focus(
-        bg_rect.size(),
-        tex.resolution(),
-        time_secs,
-        focus[0],
-        focus[1],
-    );
-    let bg_tex = ambient_tex.unwrap_or(tex);
-    let bg_uv = if ambient_tex.is_some() {
-        compute_ken_burns_uv_with_focus(
-            bg_rect.size(),
-            bg_tex.resolution(),
-            time_secs,
-            0.5,
-            0.5,
-        )
-    } else {
-        cover_uv
-    };
-    let native = tex.resolution_vec2();
-    match classify_theater_render(bg_rect.size(), native, is_blurred_fallback) {
+    let native = slide.tex.resolution_vec2();
+    match classify_theater_render(bg_rect.size(), native, false) {
         TheaterRenderPlan::SharpFill => {
+            let cover_uv = compute_ken_burns_uv_with_focus(
+                bg_rect.size(),
+                slide.tex.resolution(),
+                time_secs,
+                slide.focus[0],
+                slide.focus[1],
+            );
             ui.painter().image(
-                tex.id(),
+                slide.tex.id(),
                 bg_rect,
                 cover_uv,
                 Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
             );
         }
         TheaterRenderPlan::AmbientOnly => {
-            let ambient_a = if ambient_tex.is_some() || is_blurred_fallback {
-                ((alpha as f32) * 0.62).round().clamp(28.0, 165.0) as u8
-            } else {
-                ((alpha as f32) * 0.36).round().clamp(16.0, 100.0) as u8
-            };
-            ui.painter().image(
-                bg_tex.id(),
+            let bg = slide.ambient.as_ref().unwrap_or(&slide.tex);
+            paint_ambient_only_texture(
+                ui.painter(),
                 bg_rect,
-                bg_uv,
-                Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
+                bg,
+                Some(slide.focus),
+                time_secs,
+                alpha,
+                slide.ambient.is_some(),
             );
         }
-        TheaterRenderPlan::FramedFit {
+        TheaterRenderPlan::EditorialSplit {
             max_scale,
             ambient_strength,
         } => {
-            // Ultra-subtle ambient glow for high-res art so bright photos never smear into grey soup.
-            let scale = if ambient_tex.is_some() {
-                ambient_strength
-            } else {
-                ambient_strength * 0.6
-            };
-            let ambient_a = ((alpha as f32) * scale).round().clamp(8.0, 92.0) as u8;
-            ui.painter().image(
-                bg_tex.id(),
+            paint_editorial_split(
+                ui.painter(),
                 bg_rect,
-                bg_uv,
-                Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
-            );
-
-            let reserve_bottom = bottom_clearance + if is_showcase { 142.0 } else { 20.0 };
-            let usable = Rect::from_min_max(
-                Pos2::new(bg_rect.left() + 36.0, bg_rect.top() + 36.0),
-                Pos2::new(
-                    (bg_rect.right() - 36.0).max(bg_rect.left() + 120.0),
-                    (bg_rect.bottom() - reserve_bottom).max(bg_rect.top() + 180.0),
-                ),
-            );
-            let fitted = fit_size_capped(usable.size(), native, max_scale);
-            let top_slack = (usable.height() - fitted.y).max(0.0);
-            let left_slack = (usable.width() - fitted.x).max(0.0);
-            let dest = Rect::from_min_size(
-                Pos2::new(
-                    usable.min.x + left_slack * 0.5,
-                    usable.min.y + top_slack * 0.36,
-                ),
-                fitted,
-            );
-            let corner_r = 10.0;
-            paint_cover_drop_shadow(ui.painter(), dest, corner_r);
-            let mut img_ui = ui.new_child(egui::UiBuilder::new().max_rect(dest));
-            img_ui.add(
-                egui::Image::new((tex.id(), dest.size()))
-                    .corner_radius(corner_r)
-                    .tint(Color32::from_rgba_unmultiplied(255, 255, 255, alpha)),
-            );
-            let border_a = ((alpha as f32) * 0.12).round() as u8;
-            ui.painter().rect_stroke(
-                dest,
-                corner_r,
-                Stroke::new(1.0, Color32::from_white_alpha(border_a)),
-                egui::StrokeKind::Outside,
+                slide,
+                native,
+                time_secs,
+                alpha,
+                max_scale,
+                ambient_strength,
             );
         }
     }
 }
 
-fn paint_vignette_and_bottom_scrim(
+#[allow(clippy::too_many_arguments)]
+fn paint_editorial_split(
+    painter: &egui::Painter,
+    bg_rect: Rect,
+    slide: &TheaterSlide,
+    native: Vec2,
+    time_secs: f64,
+    alpha: u8,
+    max_scale: f32,
+    ambient_strength: f32,
+) {
+    let bg = slide.ambient.as_ref().unwrap_or(&slide.tex);
+    let scale = if slide.ambient.is_some() {
+        ambient_strength
+    } else {
+        ambient_strength * 0.55
+    };
+    let factor = if slide.ambient.is_some() { 0.65 } else { 0.34 };
+    let ambient_a = ((alpha as f32) * scale * factor).round().clamp(10.0, 96.0) as u8;
+    let bg_uv = compute_ken_burns_uv_with_focus(
+        bg_rect.size(),
+        bg.resolution(),
+        time_secs,
+        DEFAULT_ARTIST_FOCUS[0],
+        DEFAULT_ARTIST_FOCUS[1],
+    );
+    painter.image(
+        bg.id(),
+        bg_rect,
+        bg_uv,
+        Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
+    );
+
+    let dest = compute_editorial_split_rect(bg_rect, native, max_scale);
+    let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mesh = build_feathered_image_mesh(
+        slide.tex.id(),
+        dest,
+        full_uv,
+        alpha,
+        0.32,
+        0.08,
+        0.08,
+        0.18,
+    );
+    painter.add(Shape::mesh(mesh));
+}
+
+fn paint_ambient_only_texture(
+    painter: &egui::Painter,
+    bg_rect: Rect,
+    tex: &TextureHandle,
+    focus: Option<[f32; 2]>,
+    time_secs: f64,
+    alpha: u8,
+    is_preblurred: bool,
+) {
+    let [fx, fy] = focus.unwrap_or(DEFAULT_ARTIST_FOCUS);
+    let uv = compute_ken_burns_uv_with_focus(bg_rect.size(), tex.resolution(), time_secs, fx, fy);
+    let ambient_a = if is_preblurred {
+        ((alpha as f32) * 0.65).round().clamp(14.0, 170.0) as u8
+    } else {
+        ((alpha as f32) * 0.34).round().clamp(10.0, 95.0) as u8
+    };
+    painter.image(
+        tex.id(),
+        bg_rect,
+        uv,
+        Color32::from_rgba_unmultiplied(255, 255, 255, ambient_a),
+    );
+}
+
+/// Builds a 4x4 vertex-interpolated textured mesh whose outer borders softly feather to alpha 0.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_feathered_image_mesh(
+    tex_id: TextureId,
+    dest: Rect,
+    uv: Rect,
+    alpha: u8,
+    left_frac: f32,
+    right_frac: f32,
+    top_frac: f32,
+    bottom_frac: f32,
+) -> Mesh {
+    let mut mesh = Mesh::with_texture(tex_id);
+    let lf = left_frac.clamp(0.0, 0.48);
+    let rf = right_frac.clamp(0.0, 0.48);
+    let tf = top_frac.clamp(0.0, 0.48);
+    let bf = bottom_frac.clamp(0.0, 0.48);
+
+    let x0 = dest.left();
+    let x3 = dest.right().max(x0 + 1.0);
+    let w = x3 - x0;
+    let x1 = x0 + w * lf;
+    let x2 = (x3 - w * rf).max(x1);
+
+    let y0 = dest.top();
+    let y3 = dest.bottom().max(y0 + 1.0);
+    let h = y3 - y0;
+    let y1 = y0 + h * tf;
+    let y2 = (y3 - h * bf).max(y1);
+
+    let xs = [x0, x1, x2, x3];
+    let ys = [y0, y1, y2, y3];
+
+    let col_edge = [lf > 0.001, false, false, rf > 0.001];
+    let row_edge = [tf > 0.001, false, false, bf > 0.001];
+
+    for (ri, &y) in ys.iter().enumerate() {
+        let vy = ((y - y0) / h).clamp(0.0, 1.0);
+        let v = uv.top() + uv.height() * vy;
+        for (ci, &x) in xs.iter().enumerate() {
+            let ux = ((x - x0) / w).clamp(0.0, 1.0);
+            let u = uv.left() + uv.width() * ux;
+            let a = if row_edge[ri] || col_edge[ci] { 0 } else { alpha };
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y),
+                uv: Pos2::new(u, v),
+                color: Color32::from_rgba_unmultiplied(255, 255, 255, a),
+            });
+        }
+    }
+
+    for row in 0..3_u32 {
+        for col in 0..3_u32 {
+            let i0 = row * 4 + col;
+            let i1 = i0 + 1;
+            let i2 = i0 + 4;
+            let i3 = i2 + 1;
+            mesh.indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+        }
+    }
+    mesh
+}
+
+fn paint_ambient_color_wash(
+    painter: &egui::Painter,
+    rect: Rect,
+    glow: Color32,
+    canvas: Color32,
+    strength: f32,
+) {
+    let mut mesh = Mesh::default();
+    let s = strength.clamp(0.0, 1.0);
+    let mix = |t: f32| -> Color32 {
+        let a = (t * s * 76.0).round().clamp(0.0, 90.0) as u8;
+        let r = ((glow.r() as f32 * 0.78 + canvas.r() as f32 * 0.22)).round() as u8;
+        let g = ((glow.g() as f32 * 0.78 + canvas.g() as f32 * 0.22)).round() as u8;
+        let b = ((glow.b() as f32 * 0.78 + canvas.b() as f32 * 0.22)).round() as u8;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    };
+
+    let xs = [rect.left(), rect.left() + rect.width() * 0.35, rect.left() + rect.width() * 0.72, rect.right()];
+    let ys = [rect.top(), rect.top() + rect.height() * 0.38, rect.top() + rect.height() * 0.74, rect.bottom()];
+    let weights = [
+        [0.42, 0.78, 0.56, 0.24],
+        [0.64, 0.95, 0.72, 0.30],
+        [0.48, 0.68, 0.45, 0.18],
+        [0.14, 0.22, 0.14, 0.06],
+    ];
+
+    for (ri, &y) in ys.iter().enumerate() {
+        for (ci, &x) in xs.iter().enumerate() {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y),
+                uv: egui::epaint::WHITE_UV,
+                color: mix(weights[ri][ci]),
+            });
+        }
+    }
+    for row in 0..3_u32 {
+        for col in 0..3_u32 {
+            let i0 = row * 4 + col;
+            let i1 = i0 + 1;
+            let i2 = i0 + 4;
+            let i3 = i2 + 1;
+            mesh.indices.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+fn paint_vignette_and_scrims(
     painter: &egui::Painter,
     bg_rect: Rect,
     canvas: Color32,
-    has_theater_bg: bool,
-    is_showcase: bool,
+    has_photo_bg: bool,
+    is_cinema: bool,
 ) {
     let base_tint = Color32::from_rgb(
-        canvas.r().min(18),
-        canvas.g().min(20),
-        canvas.b().min(26),
+        canvas.r().min(16),
+        canvas.g().min(18),
+        canvas.b().min(24),
     );
-    let r = base_tint.r();
-    let g = base_tint.g();
-    let b = base_tint.b();
+    let rgb = [base_tint.r(), base_tint.g(), base_tint.b()];
 
-    let center_alpha: u8 = if !has_theater_bg {
+    let center_alpha: u8 = if !has_photo_bg {
         0
-    } else if is_showcase {
-        48
+    } else if is_cinema {
+        38
     } else {
-        80
+        86
     };
-    let edge_alpha: u8 = if has_theater_bg { 145 } else { 36 };
-    let corner_alpha: u8 = if has_theater_bg { 195 } else { 52 };
+    let edge_alpha: u8 = if has_photo_bg { 140 } else { 48 };
+    let corner_alpha: u8 = if has_photo_bg { 196 } else { 72 };
 
     painter.add(Shape::mesh(build_vignette_mesh(
         bg_rect,
-        [r, g, b],
+        rgb,
         center_alpha,
         edge_alpha,
         corner_alpha,
     )));
 
-    let scrim_h = if is_showcase {
-        (bg_rect.height() * 0.44).clamp(180.0, 400.0)
+    // Bottom contrast scrim for HUD + lower-left typography
+    let scrim_h = if is_cinema {
+        (bg_rect.height() * 0.48).clamp(200.0, 440.0)
     } else {
-        (bg_rect.height() * 0.34).clamp(140.0, 300.0)
+        (bg_rect.height() * 0.36).clamp(150.0, 320.0)
     };
-    let peak_bottom_alpha: u8 = if !has_theater_bg {
-        96
-    } else if is_showcase {
-        216
+    let peak_bottom_alpha: u8 = if !has_photo_bg {
+        118
+    } else if is_cinema {
+        224
     } else {
-        192
+        196
     };
     painter.add(Shape::mesh(build_bottom_scrim_mesh(
         bg_rect,
-        [r, g, b],
+        rgb,
         scrim_h,
         peak_bottom_alpha,
     )));
+
+    // Subtle left-side scrim in Cinema mode so lower-left metadata stays legible over bright artist photos
+    if is_cinema && has_photo_bg {
+        let left_w = (bg_rect.width() * 0.56).clamp(260.0, 720.0);
+        let mut mesh = Mesh::default();
+        let x0 = bg_rect.left();
+        let x1 = x0 + left_w * 0.48;
+        let x2 = (x0 + left_w).min(bg_rect.right());
+        let y0 = bg_rect.top() + bg_rect.height() * 0.32;
+        let y1 = bg_rect.bottom();
+        let stops = [(x0, 128_u8), (x1, 72_u8), (x2, 0_u8)];
+        for &(x, a) in &stops {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y0),
+                uv: egui::epaint::WHITE_UV,
+                color: Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 0),
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y1),
+                uv: egui::epaint::WHITE_UV,
+                color: Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a),
+            });
+        }
+        for col in 0..2_u32 {
+            let i0 = col * 2;
+            mesh.indices
+                .extend_from_slice(&[i0, i0 + 2, i0 + 1, i0 + 2, i0 + 3, i0 + 1]);
+        }
+        painter.add(Shape::mesh(mesh));
+    }
 }
 
-/// Builds a smooth 4x4 vertex-interpolated perimeter vignette mesh (zero rectangular step banding).
 fn build_vignette_mesh(
     rect: Rect,
     rgb: [u8; 3],
@@ -402,7 +598,6 @@ fn build_vignette_mesh(
     mesh
 }
 
-/// Builds a multi-stop smooth vertex-interpolated bottom contrast gradient mesh.
 fn build_bottom_scrim_mesh(rect: Rect, rgb: [u8; 3], scrim_h: f32, peak_alpha: u8) -> Mesh {
     let mut mesh = Mesh::default();
     let [r, g, b] = rgb;
@@ -471,14 +666,11 @@ pub(super) fn paint_bottom_spectrum_aura(
 
     let band_y = |i: usize| -> f32 {
         let v = bands[i].clamp(0.0, 1.0).powf(0.85);
-        // Gentle edge taper so the wave melts cleanly into screen borders; clamp `.sin()` >= 0
-        // because `sin(f32::consts::PI)` is slightly negative in IEEE-754 and `.powf(0.35)` would yield NaN.
         let pos = i as f32 / (n.saturating_sub(1).max(1)) as f32;
         let edge_taper = (pos * std::f32::consts::PI).sin().max(0.0).powf(0.35);
         base_y - v * max_h * edge_taper
     };
 
-    // Soft tall ambient mist wave + tighter core wave (convex baseline quads per segment)
     for &(height_mul, alpha) in &[(1.25_f32, 16_u8), (0.85_f32, 26_u8)] {
         let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha);
         for i in 0..n.saturating_sub(1) {
@@ -502,7 +694,6 @@ pub(super) fn paint_bottom_spectrum_aura(
         }
     }
 
-    // Hairline crest highlight along the smoothed wave
     let mut line_pts = Vec::with_capacity(n);
     for i in 0..n {
         let x = bg_rect.min.x + i as f32 * dx;

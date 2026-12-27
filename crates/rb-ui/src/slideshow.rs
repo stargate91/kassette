@@ -54,6 +54,23 @@ impl ArtistSlideshowTrack {
 
         self.paths.get(self.idx).map(PathBuf::as_path)
     }
+
+    pub(crate) fn slide_count(&self) -> usize {
+        self.paths.len()
+    }
+
+    pub(crate) fn current_index(&self) -> usize {
+        self.idx
+    }
+
+    pub(crate) fn advance(&mut self, interval_secs: u64) {
+        if self.paths.len() <= 1 {
+            return;
+        }
+        self.idx = (self.idx + 1) % self.paths.len();
+        self.next_slide_at = (interval_secs > 0)
+            .then(|| Instant::now() + Duration::from_secs(interval_secs));
+    }
 }
 
 /// Computes an ease-out crossfade progress in `[0.0, 1.0]`.

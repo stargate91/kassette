@@ -96,6 +96,7 @@ impl MpvPlayer {
                 ("dscale", "hermite"),
                 ("dither-depth", "no"),
                 ("video-sync", "audio"),
+                ("video-timing-offset", "0"),
             ] {
                 if let Err(e) = api.set_option(handle, k, v) {
                     debug!("mpv {k}={v} option skipped: {e}");

@@ -5,38 +5,105 @@ use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::player_bar::DockTrackMeta;
 use crate::theme::ThemeTokens;
 use crate::widgets::{draw_timed_cinema_seekbar, mute_button, volume_slider};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+/// Fixed bottom clearance reserved by stages so HUD fade-in/out never shifts artwork or titles.
+pub(super) const STAGE_BOTTOM_RESERVE: f32 = 84.0;
+const HUD_HEIGHT: f32 = 50.0;
 
 pub(super) struct HudGeometry {
     pub(super) top_bar_rect: Rect,
     pub(super) hud_rect: Rect,
-    pub(super) hud_height: f32,
 }
 
-pub(super) fn compute_hud_geometry(bg_rect: Rect, layout_mode: TheaterLayoutMode) -> HudGeometry {
+pub(super) fn compute_hud_geometry(bg_rect: Rect) -> HudGeometry {
     let top_bar_rect = Rect::from_min_max(
         Pos2::new(bg_rect.left() + 18.0, bg_rect.top() + 14.0),
-        Pos2::new(bg_rect.right() - 18.0, bg_rect.top() + 46.0),
+        Pos2::new(bg_rect.right() - 18.0, bg_rect.top() + 50.0),
     );
-    let hud_height = match layout_mode {
-        TheaterLayoutMode::Showcase => 48.0,
-        TheaterLayoutMode::Center => 74.0,
-    };
     let hud_w = 780.0_f32.min((bg_rect.width() - 32.0).max(320.0));
     let hud_rect = Rect::from_center_size(
-        Pos2::new(bg_rect.center().x, bg_rect.bottom() - hud_height * 0.5 - 12.0),
-        Vec2::new(hud_w, hud_height),
+        Pos2::new(bg_rect.center().x, bg_rect.bottom() - HUD_HEIGHT * 0.5 - 14.0),
+        Vec2::new(hud_w, HUD_HEIGHT),
     );
     HudGeometry {
         top_bar_rect,
         hud_rect,
-        hud_height,
     }
 }
 
 pub(super) enum TopBarMode<'a> {
-    Artwork,
+    Artwork {
+        slide_index: usize,
+        slide_count: usize,
+    },
     Video(Option<&'a DockTrackMeta>),
+}
+
+pub(super) struct TopBarOutcome {
+    pub(super) close: bool,
+    pub(super) advance_slide: bool,
+}
+
+fn hud_segment_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    tokens: &ThemeTokens,
+) -> egui::Response {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let text_col = if active {
+        Color32::from_rgb(248, 250, 252)
+    } else {
+        tokens.text_muted
+    };
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, text_col));
+    let desired = Vec2::new((galley.size().x + 18.0).max(48.0), 24.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let hovered = resp.hovered();
+    if active {
+        ui.painter().rect_filled(
+            rect,
+            12.0,
+            tokens.accent.gamma_multiply(if hovered { 0.36 } else { 0.28 }),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            12.0,
+            Stroke::new(1.0, tokens.accent.gamma_multiply(0.65)),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
+        ui.painter().rect_filled(
+            rect,
+            12.0,
+            if tokens.is_dark {
+                Color32::from_white_alpha(18)
+            } else {
+                Color32::from_black_alpha(14)
+            },
+        );
+    }
+    let text_pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    let draw_col = if hovered && !active {
+        tokens.text_primary
+    } else {
+        text_col
+    };
+    ui.painter().galley(text_pos, galley, draw_col);
+    resp
+}
+
+fn draw_hud_divider(ui: &mut egui::Ui, tokens: &ThemeTokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(5.0, 18.0), Sense::hover());
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom() - 2.0)],
+        Stroke::new(1.0, tokens.border_subtle.gamma_multiply(0.8)),
+    );
 }
 
 pub(super) fn draw_top_bar(
@@ -47,11 +114,14 @@ pub(super) fn draw_top_bar(
     tokens: &ThemeTokens,
     alpha: f32,
     mode: TopBarMode<'_>,
-) -> bool {
+) -> TopBarOutcome {
+    let mut outcome = TopBarOutcome {
+        close: false,
+        advance_slide: false,
+    };
     if alpha <= 0.01 {
-        return false;
+        return outcome;
     }
-    let mut request_close = false;
     let mut top_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     top_ui.set_opacity(alpha);
 
@@ -65,10 +135,10 @@ pub(super) fn draw_top_bar(
         );
         title_ui.set_clip_rect(title_rect);
         egui::Frame::new()
-            .fill(tokens.bg_surface.gamma_multiply(0.72))
+            .fill(tokens.bg_surface.gamma_multiply(0.82))
             .stroke(Stroke::new(1.0, tokens.border_subtle))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(10, 4))
+            .corner_radius(14.0)
+            .inner_margin(egui::Margin::symmetric(12, 4))
             .show(&mut title_ui, |ui| {
                 ui.add(
                     egui::Label::new(
@@ -91,101 +161,150 @@ pub(super) fn draw_top_bar(
             });
     }
 
+    let border_col = Color32::from_rgba_unmultiplied(
+        tokens.border_subtle.r(),
+        tokens.border_subtle.g(),
+        tokens.border_subtle.b(),
+        ((tokens.border_subtle.a() as f32) * 0.85).round() as u8,
+    );
+
     top_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if icon_button(
-            ui,
-            IconKind::Close,
-            Vec2::splat(26.0),
-            t("theater.exit_tip"),
-            false,
-            tokens.danger,
-        )
-        .clicked()
-        {
-            request_close = true;
-        }
-        let os_lbl = if app.artwork_fullscreen.os_fullscreen {
-            t("theater.exit_os_fs")
-        } else {
-            t("theater.os_fs")
-        };
-        if ui
-            .selectable_label(app.artwork_fullscreen.os_fullscreen, os_lbl)
-            .on_hover_text(t("theater.os_fs_tip"))
-            .clicked()
-        {
-            let next = !app.artwork_fullscreen.os_fullscreen;
-            app.artwork_fullscreen.os_fullscreen_user_toggled = true;
-            app.artwork_fullscreen.set_os(ctx, next);
-        }
-        if matches!(mode, TopBarMode::Video(_)) {
-            let lbl = if app.artwork_fullscreen.video_fill {
-                t("theater.fill")
-            } else {
-                t("theater.fit")
-            };
-            if ui
-                .selectable_label(app.artwork_fullscreen.video_fill, lbl)
-                .on_hover_text(t("theater.video_fit_tip"))
+        egui::Frame::new()
+            .fill(tokens.bg_surface.gamma_multiply(0.84))
+            .stroke(Stroke::new(1.0, border_col))
+            .corner_radius(17.0)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(
+                    ui,
+                    IconKind::Close,
+                    Vec2::splat(24.0),
+                    t("theater.exit_tip"),
+                    false,
+                    tokens.danger,
+                )
                 .clicked()
-            {
-                app.artwork_fullscreen.video_fill = !app.artwork_fullscreen.video_fill;
-            }
-            return;
-        }
-        if ui
-            .selectable_label(app.artwork_fullscreen.theater, t("theater.theater"))
-            .on_hover_text(t("theater.theater_tip"))
-            .clicked()
-        {
-            app.artwork_fullscreen.theater = !app.artwork_fullscreen.theater;
-        }
-        if ui
-            .selectable_label(
-                app.artwork_fullscreen.layout_mode == TheaterLayoutMode::Showcase,
-                app.artwork_fullscreen.layout_mode.label(),
-            )
-            .on_hover_text(t("theater.layout_tip"))
-            .clicked()
-        {
-            app.artwork_fullscreen.layout_mode = app.artwork_fullscreen.layout_mode.toggled();
-        }
+                {
+                    outcome.close = true;
+                }
+
+                let fs_icon = if app.artwork_fullscreen.os_fullscreen {
+                    IconKind::Restore
+                } else {
+                    IconKind::Maximize
+                };
+                if icon_button(
+                    ui,
+                    fs_icon,
+                    Vec2::splat(24.0),
+                    t("theater.os_fs_tip"),
+                    app.artwork_fullscreen.os_fullscreen,
+                    tokens.accent,
+                )
+                .clicked()
+                {
+                    let next = !app.artwork_fullscreen.os_fullscreen;
+                    app.artwork_fullscreen.os_fullscreen_user_toggled = true;
+                    app.artwork_fullscreen.set_os(ctx, next);
+                }
+
+                draw_hud_divider(ui, tokens);
+
+                match mode {
+                    TopBarMode::Video(_) => {
+                        let lbl = if app.artwork_fullscreen.video_fill {
+                            t("theater.fill")
+                        } else {
+                            t("theater.fit")
+                        };
+                        if hud_segment_button(ui, lbl, app.artwork_fullscreen.video_fill, tokens)
+                            .on_hover_text(t("theater.video_fit_tip"))
+                            .clicked()
+                        {
+                            app.artwork_fullscreen.video_fill = !app.artwork_fullscreen.video_fill;
+                        }
+                    }
+                    TopBarMode::Artwork {
+                        slide_index,
+                        slide_count,
+                    } => {
+                        if app.artwork_fullscreen.layout_mode == TheaterLayoutMode::Cinema
+                            && slide_count > 1
+                        {
+                            let cur_s = (slide_index + 1).to_string();
+                            let tot_s = slide_count.to_string();
+                            if icon_button(
+                                ui,
+                                IconKind::Next,
+                                Vec2::splat(24.0),
+                                &tf("theater.next_slide_tip", &[("cur", &cur_s), ("total", &tot_s)]),
+                                false,
+                                tokens.accent,
+                            )
+                            .clicked()
+                            {
+                                outcome.advance_slide = true;
+                            }
+                            draw_hud_divider(ui, tokens);
+                        }
+
+                        for mode_opt in [
+                            TheaterLayoutMode::Lyrics,
+                            TheaterLayoutMode::Focus,
+                            TheaterLayoutMode::Cinema,
+                        ] {
+                            let active = app.artwork_fullscreen.layout_mode == mode_opt;
+                            if hud_segment_button(ui, mode_opt.label(), active, tokens)
+                                .on_hover_text(mode_opt.tooltip())
+                                .clicked()
+                            {
+                                app.artwork_fullscreen.layout_mode = mode_opt;
+                            }
+                        }
+                    }
+                }
+            });
     });
-    request_close
+
+    outcome
 }
 
-pub(super) fn draw_synced_lyric_pill(
+/// Renders a clean, borderless floating synced lyric line above the transport HUD in Cinema/Focus modes.
+pub(super) fn draw_synced_lyric_line(
     ui: &mut egui::Ui,
     bg_rect: Rect,
-    tokens: &ThemeTokens,
     line_text: &str,
     y_center: f32,
 ) {
-    let lyr_w = 680.0_f32.min((bg_rect.width() - 48.0).max(260.0));
-    let lyr_rect = Rect::from_center_size(Pos2::new(bg_rect.center().x, y_center), Vec2::new(lyr_w, 28.0));
+    let lyr_w = 720.0_f32.min((bg_rect.width() - 48.0).max(260.0));
+    let lyr_rect =
+        Rect::from_center_size(Pos2::new(bg_rect.center().x, y_center), Vec2::new(lyr_w, 26.0));
     let mut lyr_ui = ui.new_child(egui::UiBuilder::new().max_rect(lyr_rect));
-    lyr_ui.vertical_centered(|ui| {
-        egui::Frame::new()
-            .fill(tokens.bg_surface.gamma_multiply(0.84))
-            .stroke(Stroke::new(1.0, tokens.border_subtle))
-            .corner_radius(14.0)
-            .inner_margin(egui::Margin::symmetric(14, 4))
-            .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(line_text)
-                            .size(13.5)
-                            .color(tokens.text_primary),
-                    )
-                    .truncate(),
-                );
-            });
+    lyr_ui.set_clip_rect(lyr_rect);
+    let font = egui::FontId::proportional(14.5);
+    let galley_fg = lyr_ui.fonts_mut(|f| {
+        f.layout(
+            line_text.to_string(),
+            font.clone(),
+            Color32::from_rgba_unmultiplied(244, 248, 255, 232),
+            lyr_w,
+        )
     });
-}
-
-pub(super) enum HudTitle<'a> {
-    Hidden,
-    Show(Option<&'a DockTrackMeta>),
+    let galley_shadow = lyr_ui.fonts_mut(|f| {
+        f.layout(
+            line_text.to_string(),
+            font,
+            Color32::from_black_alpha(180),
+            lyr_w,
+        )
+    });
+    let pos = Pos2::new(
+        (lyr_rect.center().x - galley_fg.size().x * 0.5).max(lyr_rect.left()),
+        lyr_rect.center().y - galley_fg.size().y * 0.5,
+    );
+    lyr_ui.painter().galley(pos + Vec2::new(0.0, 1.5), galley_shadow, Color32::TRANSPARENT);
+    lyr_ui.painter().galley(pos, galley_fg, Color32::TRANSPARENT);
 }
 
 pub(super) fn draw_transport_hud(
@@ -193,7 +312,6 @@ pub(super) fn draw_transport_hud(
     ui: &mut egui::Ui,
     hud_rect: Rect,
     tokens: &ThemeTokens,
-    title: HudTitle<'_>,
     is_playing: bool,
     alpha: f32,
 ) {
@@ -209,148 +327,116 @@ pub(super) fn draw_transport_hud(
         tokens.border_subtle.b(),
         ((tokens.border_subtle.a() as f32) * 0.85).round() as u8,
     );
-    let show_title = matches!(title, HudTitle::Show(_));
-    let corner_r = if show_title { 14.0 } else { 22.0 };
-    let pad_y = if show_title { 6 } else { 5 };
     egui::Frame::new()
         .fill(tokens.bg_surface.gamma_multiply(0.84))
         .stroke(Stroke::new(1.0, border_col))
-        .corner_radius(corner_r)
-        .inner_margin(egui::Margin::symmetric(14, pad_y))
+        .corner_radius(22.0)
+        .inner_margin(egui::Margin::symmetric(14, 6))
         .show(&mut hud_ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                if let HudTitle::Show(meta_opt) = title {
-                    if let Some(meta) = meta_opt {
-                        let line = if meta.sub.is_empty() {
-                            meta.title.clone()
-                        } else {
-                            format!("{}  ·  {}", meta.title, meta.sub)
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(line)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(tokens.text_primary),
-                            )
-                            .truncate(),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new(t("player.nothing_playing"))
-                                .size(13.0)
-                                .strong()
-                                .color(tokens.text_muted),
-                        );
-                    }
-                }
+            let row_w = ui.available_width().max(260.0);
+            let (row_rect, _) =
+                ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
 
-                let row_w = ui.available_width().max(260.0);
-                let (row_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
+            let (left_rect, center_rect, right_rect, vol_slider_w, pct_w, show_vol_pct) =
+                compute_transport_row_layout(row_rect);
+            let center_w = center_rect.width();
 
-                let (left_rect, center_rect, right_rect, vol_slider_w, pct_w, show_vol_pct) =
-                    compute_transport_row_layout(row_rect);
-                let center_w = center_rect.width();
+            // Left: Prev / Play-Pause / Next
+            let mut left_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            left_ui.spacing_mut().item_spacing.x = 4.0;
+            if icon_button(
+                &mut left_ui,
+                IconKind::Prev,
+                Vec2::new(24.0, 24.0),
+                t("player.previous_track"),
+                false,
+                tokens.accent,
+            )
+            .clicked()
+            {
+                app.play_prev();
+            }
+            if primary_play_button(
+                &mut left_ui,
+                is_playing,
+                tokens.accent,
+                if is_playing {
+                    t("player.pause_tip")
+                } else {
+                    t("player.play_tip")
+                },
+            )
+            .clicked()
+            {
+                app.toggle_play_pause();
+            }
+            if icon_button(
+                &mut left_ui,
+                IconKind::Next,
+                Vec2::new(24.0, 24.0),
+                t("player.next_track"),
+                false,
+                tokens.accent,
+            )
+            .clicked()
+            {
+                app.play_next();
+            }
 
-                // Left: Prev / Play-Pause / Next
-                let mut left_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(left_rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            // Center: Slim Cinema Seekbar
+            let mut center_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(center_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let dur_ms = app.active_duration_ms().max(1);
+            let live_ms = app.active_position_ms().min(dur_ms);
+            let pos_ms = app.seeking_ms.unwrap_or(live_ms);
+            if let Some((new_ms, committed)) =
+                draw_timed_cinema_seekbar(&mut center_ui, center_w, pos_ms, dur_ms, tokens)
+            {
+                app.handle_seekbar_interaction(new_ms, committed);
+            }
+
+            // Right: Mute + Volume Slider (+ % on desktop widths)
+            let mut right_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            right_ui.spacing_mut().item_spacing.x = 5.0;
+            if show_vol_pct {
+                let vol_pct = if app.playback.muted {
+                    t("player.mute_label").to_string()
+                } else {
+                    format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
+                };
+                right_ui.add_sized(
+                    [pct_w, 18.0],
+                    egui::Label::new(
+                        RichText::new(vol_pct)
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    ),
                 );
-                left_ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(
-                    &mut left_ui,
-                    IconKind::Prev,
-                    Vec2::new(24.0, 24.0),
-                    t("player.previous_track"),
-                    false,
-                    tokens.accent,
-                )
+            }
+            let mut ui_vol = app.playback.volume;
+            let vol_s = format!("{}", (app.playback.volume * 100.0).round() as u32);
+            let vol_resp = volume_slider(&mut right_ui, &mut ui_vol, vol_slider_w, 18.0)
+                .on_hover_text(tf("player.volume_pct", &[("pct", &vol_s)]));
+            if vol_resp.changed() {
+                app.apply_volume_change(ui_vol);
+            }
+            if mute_button(&mut right_ui, app.playback.muted, app.playback.volume, tokens)
                 .clicked()
-                {
-                    app.play_prev();
-                }
-                if primary_play_button(
-                    &mut left_ui,
-                    is_playing,
-                    tokens.accent,
-                    if is_playing {
-                        t("player.pause_tip")
-                    } else {
-                        t("player.play_tip")
-                    },
-                )
-                .clicked()
-                {
-                    app.toggle_play_pause();
-                }
-                if icon_button(
-                    &mut left_ui,
-                    IconKind::Next,
-                    Vec2::new(24.0, 24.0),
-                    t("player.next_track"),
-                    false,
-                    tokens.accent,
-                )
-                .clicked()
-                {
-                    app.play_next();
-                }
-
-                // Center: Slim Cinema Seekbar
-                let mut center_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(center_rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                let dur_ms = app.active_duration_ms().max(1);
-                let live_ms = app.active_position_ms().min(dur_ms);
-                let pos_ms = app.seeking_ms.unwrap_or(live_ms);
-                if let Some((new_ms, committed)) =
-                    draw_timed_cinema_seekbar(&mut center_ui, center_w, pos_ms, dur_ms, tokens)
-                {
-                    app.handle_seekbar_interaction(new_ms, committed);
-                }
-
-                // Right: Mute + Volume Slider (+ % on desktop widths)
-                let mut right_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(right_rect)
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                right_ui.spacing_mut().item_spacing.x = 5.0;
-                if show_vol_pct {
-                    let vol_pct = if app.playback.muted {
-                        t("player.mute_label").to_string()
-                    } else {
-                        format!("{:3}%", (app.playback.volume * 100.0).round() as u32)
-                    };
-                    right_ui.add_sized(
-                        [pct_w, 18.0],
-                        egui::Label::new(
-                            RichText::new(vol_pct)
-                                .monospace()
-                                .size(11.0)
-                                .color(tokens.text_muted),
-                        ),
-                    );
-                }
-                let mut ui_vol = app.playback.volume;
-                let vol_s = format!("{}", (app.playback.volume * 100.0).round() as u32);
-                let vol_resp = volume_slider(&mut right_ui, &mut ui_vol, vol_slider_w, 18.0)
-                    .on_hover_text(tf("player.volume_pct", &[("pct", &vol_s)]));
-                if vol_resp.changed() {
-                    app.apply_volume_change(ui_vol);
-                }
-                if mute_button(&mut right_ui, app.playback.muted, app.playback.volume, tokens)
-                    .clicked()
-                {
-                    app.toggle_mute();
-                }
-            });
+            {
+                app.toggle_mute();
+            }
         });
 }
 
@@ -437,4 +523,3 @@ mod tests {
         }
     }
 }
-

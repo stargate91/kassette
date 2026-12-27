@@ -258,17 +258,17 @@
   },
   "theater": {
     "exit_tip": "Exit Fullscreen (Esc / Double-click)",
-    "exit_os_fs": "Exit OS Fullscreen",
-    "os_fs": "OS Fullscreen",
-    "os_fs_tip": "Toggle monitor-wide OS fullscreen",
+    "os_fs_tip": "Toggle monitor-wide OS fullscreen (F / F11)",
     "fill": "Fill",
     "fit": "Fit",
     "video_fit_tip": "Toggle video framing: Fit (entire frame uncropped) or Fill (edge-to-edge crop)",
-    "theater": "Theater",
-    "theater_tip": "Toggle artist backdrop slideshow and Ken Burns motion",
-    "layout_tip": "Switch between floating Showcase layout and large Center artwork",
-    "showcase": "Showcase",
-    "center": "Center"
+    "cinema": "Cinema",
+    "cinema_tip": "Artist cinema backdrop with floating cover and metadata (1)",
+    "focus": "Focus",
+    "focus_tip": "Centered album cover focus with ambient color backdrop (2)",
+    "lyrics": "Lyrics",
+    "lyrics_tip": "Full-stage lyrics and companion cover (3)",
+    "next_slide_tip": "Next artist photo ({cur}/{total})"
   },
   "console": {
     "title": "Console",
@@ -289,8 +289,6 @@
   },
   "lyrics": {
     "title": "Lyrics",
-    "backdrop": "Backdrop",
-    "backdrop_tip": "Show dimmed album cover behind lyrics",
     "fetching": "Fetching...",
     "fetch_lyrics": "Fetch Lyrics",
     "fetch_tip": "Fetch synced (.lrc) or plain lyrics from LRCLIB.net",

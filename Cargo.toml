@@ -23,6 +23,7 @@ rb-library = { path = "crates/rb-library" }
 rb-audio = { path = "crates/rb-audio" }
 rb-services = { path = "crates/rb-services" }
 rb-ui = { path = "crates/rb-ui" }
+rack-ui = { path = "../rack-ui" }
 
 # Core / Utilities
 serde = { version = "1.0", features = ["derive"] }
@@ -57,7 +58,7 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls", "g
 
 # UI & OS Integration
 egui = { version = "0.38", features = ["serde"] }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "persistence", "system_fonts", "wayland", "web_screen_reader", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "persistence", "wayland", "web_screen_reader", "x11"] }
 egui_glow = "0.38"
 glow = "0.17"
 libloading = "0.8"

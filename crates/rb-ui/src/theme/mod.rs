@@ -3,7 +3,7 @@ mod scrollbar;
 
 pub use apply::{apply_theme, install_fonts};
 pub use scrollbar::{
-    KassetteScrollAreaExt, SavedScrollbarStyle, begin_kassette_scrollbar, kassette_scroll_style,
+    KassetteScrollAreaExt, SavedScrollbarStyle, begin_kassette_scrollbar,
     restore_kassette_scrollbar,
 };
 
@@ -14,6 +14,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemePreset {
     #[default]
+    GraphiteBlack,
     KassetteMidnight,
     NordicSlate,
     WarmAnalog,
@@ -23,7 +24,8 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::GraphiteBlack,
         Self::KassetteMidnight,
         Self::NordicSlate,
         Self::WarmAnalog,
@@ -32,8 +34,21 @@ impl ThemePreset {
         Self::ClassicFoobar,
     ];
 
+    pub fn to_rack(self) -> rack_ui::ThemePreset {
+        match self {
+            Self::GraphiteBlack => rack_ui::ThemePreset::GraphiteBlack,
+            Self::KassetteMidnight => rack_ui::ThemePreset::KassetteMidnight,
+            Self::NordicSlate => rack_ui::ThemePreset::NordicSlate,
+            Self::WarmAnalog => rack_ui::ThemePreset::WarmAnalog,
+            Self::CatppuccinMocha => rack_ui::ThemePreset::CatppuccinMocha,
+            Self::PaperLight => rack_ui::ThemePreset::PaperLight,
+            Self::ClassicFoobar => rack_ui::ThemePreset::ClassicFoobar,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::GraphiteBlack => crate::i18n::t("enums.theme_graphite_black"),
             Self::KassetteMidnight => crate::i18n::t("enums.theme_kassette_midnight"),
             Self::NordicSlate => crate::i18n::t("enums.theme_nordic_slate"),
             Self::WarmAnalog => crate::i18n::t("enums.theme_warm_analog"),
@@ -45,7 +60,7 @@ impl ThemePreset {
 
     pub fn default_accent(self) -> [u8; 3] {
         match self {
-            Self::KassetteMidnight => [82, 214, 145],
+            Self::GraphiteBlack | Self::KassetteMidnight => [82, 214, 145],
             Self::NordicSlate => [115, 175, 240],
             Self::WarmAnalog => [235, 148, 72],
             Self::CatppuccinMocha => [166, 227, 161],
@@ -140,10 +155,10 @@ pub struct ThemeConfig {
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
-            preset: ThemePreset::KassetteMidnight,
+            preset: ThemePreset::GraphiteBlack,
             row_height: 22.0,
             font_scale: 1.0,
-            accent_rgb: ThemePreset::KassetteMidnight.default_accent(),
+            accent_rgb: ThemePreset::GraphiteBlack.default_accent(),
             adaptive_accent: true,
             dock_position: PlayerDockPosition::Bottom,
             dock_style: PlayerDockStyle::Standard,
@@ -200,6 +215,9 @@ pub struct ThemeTokens {
     pub bg_surface: Color32,
     pub bg_elevated: Color32,
     pub bg_header: Color32,
+    pub bg_input: Color32,
+    pub bg_hover: Color32,
+    pub bg_active: Color32,
     pub bg_glass_surface: Color32,
     pub bg_glass_header: Color32,
     pub backdrop_dim_overlay: Color32,
@@ -209,6 +227,7 @@ pub struct ThemeTokens {
     pub text_primary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    pub accent_text: Color32,
     pub accent_soft: Color32,
     pub success: Color32,
     pub warn: Color32,
@@ -238,138 +257,41 @@ impl ThemeTokens {
         }
     }
 
+    pub fn to_rack(&self) -> rack_ui::ThemeTokens {
+        rack_ui::ThemeTokens {
+            is_dark: self.is_dark,
+            bg_canvas: self.bg_canvas,
+            bg_surface: self.bg_surface,
+            bg_elevated: self.bg_elevated,
+            bg_header: self.bg_header,
+            bg_input: self.bg_input,
+            bg_hover: self.bg_hover,
+            bg_active: self.bg_active,
+            row_alt: self.row_alt,
+            border_subtle: self.border_subtle,
+            text_primary: self.text_primary,
+            text_muted: self.text_muted,
+            accent: self.accent,
+            accent_text: self.accent_text,
+            accent_soft: self.accent_soft,
+            success: self.success,
+            warn: self.warn,
+            danger: self.danger,
+        }
+    }
+
     pub fn from_config(cfg: &ThemeConfig, effective_accent: Option<[u8; 3]>) -> Self {
         let rgb = effective_accent.unwrap_or(cfg.accent_rgb);
-        let accent = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-        let accent_soft = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 34);
-
-        let mut tokens = match cfg.preset {
-            ThemePreset::KassetteMidnight => Self {
-                is_dark: true,
-                bg_canvas: Color32::from_rgb(10, 12, 16),
-                bg_surface: Color32::from_rgb(16, 19, 25),
-                bg_elevated: Color32::from_rgb(24, 28, 37),
-                bg_header: Color32::from_rgb(13, 15, 21),
-                bg_glass_surface: Color32::TRANSPARENT,
-                bg_glass_header: Color32::TRANSPARENT,
-                backdrop_dim_overlay: Color32::TRANSPARENT,
-                has_backdrop: false,
-                row_alt: Color32::from_rgba_unmultiplied(255, 255, 255, 6),
-                border_subtle: Color32::from_rgb(36, 41, 52),
-                text_primary: Color32::from_rgb(232, 236, 244),
-                text_muted: Color32::from_rgb(140, 148, 166),
-                accent,
-                accent_soft,
-                success: Color32::from_rgb(76, 195, 118),
-                warn: Color32::from_rgb(240, 180, 68),
-                danger: Color32::from_rgb(232, 85, 85),
-                rating_star: Color32::from_rgb(240, 190, 55),
-            },
-            ThemePreset::NordicSlate => Self {
-                is_dark: true,
-                bg_canvas: Color32::from_rgb(20, 24, 32),
-                bg_surface: Color32::from_rgb(27, 32, 42),
-                bg_elevated: Color32::from_rgb(36, 43, 56),
-                bg_header: Color32::from_rgb(23, 28, 37),
-                bg_glass_surface: Color32::TRANSPARENT,
-                bg_glass_header: Color32::TRANSPARENT,
-                backdrop_dim_overlay: Color32::TRANSPARENT,
-                has_backdrop: false,
-                row_alt: Color32::from_rgba_unmultiplied(255, 255, 255, 7),
-                border_subtle: Color32::from_rgb(48, 56, 72),
-                text_primary: Color32::from_rgb(228, 234, 243),
-                text_muted: Color32::from_rgb(144, 156, 178),
-                accent,
-                accent_soft,
-                success: Color32::from_rgb(95, 200, 130),
-                warn: Color32::from_rgb(235, 195, 95),
-                danger: Color32::from_rgb(225, 95, 100),
-                rating_star: Color32::from_rgb(240, 190, 55),
-            },
-            ThemePreset::WarmAnalog => Self {
-                is_dark: true,
-                bg_canvas: Color32::from_rgb(18, 16, 15),
-                bg_surface: Color32::from_rgb(26, 23, 21),
-                bg_elevated: Color32::from_rgb(38, 33, 30),
-                bg_header: Color32::from_rgb(21, 18, 17),
-                bg_glass_surface: Color32::TRANSPARENT,
-                bg_glass_header: Color32::TRANSPARENT,
-                backdrop_dim_overlay: Color32::TRANSPARENT,
-                has_backdrop: false,
-                row_alt: Color32::from_rgba_unmultiplied(255, 235, 210, 6),
-                border_subtle: Color32::from_rgb(54, 46, 42),
-                text_primary: Color32::from_rgb(240, 233, 224),
-                text_muted: Color32::from_rgb(165, 150, 138),
-                accent,
-                accent_soft,
-                success: Color32::from_rgb(108, 204, 136),
-                warn: Color32::from_rgb(242, 184, 75),
-                danger: Color32::from_rgb(228, 92, 78),
-                rating_star: Color32::from_rgb(242, 184, 75),
-            },
-            ThemePreset::CatppuccinMocha => Self {
-                is_dark: true,
-                bg_canvas: Color32::from_rgb(24, 24, 37),
-                bg_surface: Color32::from_rgb(30, 30, 46),
-                bg_elevated: Color32::from_rgb(49, 50, 68),
-                bg_header: Color32::from_rgb(17, 17, 27),
-                bg_glass_surface: Color32::TRANSPARENT,
-                bg_glass_header: Color32::TRANSPARENT,
-                backdrop_dim_overlay: Color32::TRANSPARENT,
-                has_backdrop: false,
-                row_alt: Color32::from_rgba_unmultiplied(205, 214, 244, 6),
-                border_subtle: Color32::from_rgb(69, 71, 90),
-                text_primary: Color32::from_rgb(205, 214, 244),
-                text_muted: Color32::from_rgb(147, 153, 178),
-                accent,
-                accent_soft,
-                success: Color32::from_rgb(166, 227, 161),
-                warn: Color32::from_rgb(249, 226, 175),
-                danger: Color32::from_rgb(243, 139, 168),
-                rating_star: Color32::from_rgb(249, 226, 175),
-            },
-            ThemePreset::PaperLight => Self {
-                is_dark: false,
-                bg_canvas: Color32::from_rgb(240, 242, 246),
-                bg_surface: Color32::from_rgb(250, 251, 253),
-                bg_elevated: Color32::from_rgb(232, 236, 242),
-                bg_header: Color32::from_rgb(228, 232, 239),
-                bg_glass_surface: Color32::TRANSPARENT,
-                bg_glass_header: Color32::TRANSPARENT,
-                backdrop_dim_overlay: Color32::TRANSPARENT,
-                has_backdrop: false,
-                row_alt: Color32::from_rgba_unmultiplied(0, 0, 0, 7),
-                border_subtle: Color32::from_rgb(210, 216, 226),
-                text_primary: Color32::from_rgb(26, 30, 38),
-                text_muted: Color32::from_rgb(104, 114, 132),
-                accent,
-                accent_soft,
-                success: Color32::from_rgb(26, 138, 66),
-                warn: Color32::from_rgb(198, 132, 18),
-                danger: Color32::from_rgb(205, 58, 62),
-                rating_star: Color32::from_rgb(212, 148, 12),
-            },
-            ThemePreset::ClassicFoobar => Self {
-                is_dark: false,
-                bg_canvas: Color32::from_rgb(228, 229, 232),
-                bg_surface: Color32::from_rgb(244, 244, 244),
-                bg_elevated: Color32::from_rgb(220, 222, 226),
-                bg_header: Color32::from_rgb(234, 235, 238),
-                bg_glass_surface: Color32::TRANSPARENT,
-                bg_glass_header: Color32::TRANSPARENT,
-                backdrop_dim_overlay: Color32::TRANSPARENT,
-                has_backdrop: false,
-                row_alt: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
-                border_subtle: Color32::from_rgb(196, 198, 204),
-                text_primary: Color32::from_rgb(22, 22, 24),
-                text_muted: Color32::from_rgb(98, 100, 106),
-                accent,
-                accent_soft,
-                success: Color32::from_rgb(24, 132, 62),
-                warn: Color32::from_rgb(195, 130, 20),
-                danger: Color32::from_rgb(200, 55, 55),
-                rating_star: Color32::from_rgb(205, 140, 14),
-            },
+        let rack = rack_ui::ThemeTokens::from_spec(&rack_ui::ThemeSpec::new(
+            cfg.preset.to_rack(),
+            rgb,
+        ));
+        let rating_star = match cfg.preset {
+            ThemePreset::WarmAnalog => Color32::from_rgb(242, 184, 75),
+            ThemePreset::CatppuccinMocha => Color32::from_rgb(249, 226, 175),
+            ThemePreset::PaperLight => Color32::from_rgb(212, 148, 12),
+            ThemePreset::ClassicFoobar => Color32::from_rgb(205, 140, 14),
+            _ => Color32::from_rgb(240, 190, 55),
         };
 
         let backdrop_enabled = match cfg.background_mode {
@@ -380,20 +302,43 @@ impl ThemeTokens {
                 .is_some_and(|p| !p.as_os_str().is_empty()),
             WorkspaceBackdropMode::AmbientAlbumArt | WorkspaceBackdropMode::ArtistArt => true,
         };
-        tokens.has_backdrop = backdrop_enabled;
-        if backdrop_enabled {
+        let (bg_glass_surface, bg_glass_header, backdrop_dim_overlay) = if backdrop_enabled {
             let panel_alpha = cfg.panel_opacity.clamp(0.45, 1.0);
             let header_alpha = (panel_alpha + 0.06).clamp(0.55, 1.0);
-            tokens.bg_glass_surface = with_alpha(tokens.bg_surface, panel_alpha);
-            tokens.bg_glass_header = with_alpha(tokens.bg_header, header_alpha);
-            tokens.backdrop_dim_overlay =
-                with_alpha(tokens.bg_canvas, cfg.background_dim.clamp(0.0, 0.92));
+            (
+                with_alpha(rack.bg_surface, panel_alpha),
+                with_alpha(rack.bg_header, header_alpha),
+                with_alpha(rack.bg_canvas, cfg.background_dim.clamp(0.0, 0.92)),
+            )
         } else {
-            tokens.bg_glass_surface = tokens.bg_surface;
-            tokens.bg_glass_header = tokens.bg_header;
-            tokens.backdrop_dim_overlay = Color32::TRANSPARENT;
+            (rack.bg_surface, rack.bg_header, Color32::TRANSPARENT)
+        };
+
+        Self {
+            is_dark: rack.is_dark,
+            bg_canvas: rack.bg_canvas,
+            bg_surface: rack.bg_surface,
+            bg_elevated: rack.bg_elevated,
+            bg_header: rack.bg_header,
+            bg_input: rack.bg_input,
+            bg_hover: rack.bg_hover,
+            bg_active: rack.bg_active,
+            bg_glass_surface,
+            bg_glass_header,
+            backdrop_dim_overlay,
+            has_backdrop: backdrop_enabled,
+            row_alt: rack.row_alt,
+            border_subtle: rack.border_subtle,
+            text_primary: rack.text_primary,
+            text_muted: rack.text_muted,
+            accent: rack.accent,
+            accent_text: rack.accent_text,
+            accent_soft: rack.accent_soft,
+            success: rack.success,
+            warn: rack.warn,
+            danger: rack.danger,
+            rating_star,
         }
-        tokens
     }
 }
 
@@ -409,4 +354,3 @@ mod tests {
         assert_eq!(parsed, cfg);
     }
 }
-

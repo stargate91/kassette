@@ -12,6 +12,7 @@ pub enum IconKind {
     Repeat,
     RepeatOne,
     Equalizer,
+    #[allow(dead_code)]
     Search,
     Close,
     Maximize,

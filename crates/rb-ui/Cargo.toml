@@ -11,6 +11,7 @@ rb-titlefmt = { workspace = true }
 rb-library = { workspace = true }
 rb-audio = { workspace = true }
 rb-services = { workspace = true }
+rack-ui = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 egui_glow = { workspace = true }

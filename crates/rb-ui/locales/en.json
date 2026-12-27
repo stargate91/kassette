@@ -786,6 +786,7 @@
     "export_playlist": "Export Active Playlist"
   },
   "enums": {
+    "theme_graphite_black": "Graphite Black",
     "theme_kassette_midnight": "Kassette Midnight",
     "theme_nordic_slate": "Nordic Slate",
     "theme_warm_analog": "Warm Analog",

@@ -20,6 +20,8 @@ use tracing::error;
 const UI_STATE_STORAGE_KEY: &str = "kassette_ui_state";
 const CORRUPT_BACKUP_STORAGE_KEY: &str = "kassette_ui_state_corrupt_backup";
 const COLUMNS_STORAGE_KEY: &str = "kassette_playlist_columns";
+const ACCENT_V2_MIGRATED_KEY: &str = "accent_steel_cobalt_migrated_v1";
+const LEGACY_MINT_ACCENT: [u8; 3] = [82, 214, 145];
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +54,7 @@ pub(crate) struct PersistedUiState {
     pub(crate) lastfm: rb_services::lastfm::LastfmConfig,
     pub(crate) discord_rpc: rb_services::discord_rpc::DiscordRpcConfig,
     pub(crate) ytdlp: rb_services::ytdlp::YtdlpConfig,
+    pub(crate) tools: rb_core::ExternalToolsConfig,
     pub(crate) active_playlist_id: Option<i64>,
     pub(crate) playlist_sort_col: Option<(String, String, bool)>,
     pub(crate) resume_track_id: Option<i64>,
@@ -88,6 +91,7 @@ impl Default for PersistedUiState {
             lastfm: rb_services::lastfm::LastfmConfig::default(),
             discord_rpc: rb_services::discord_rpc::DiscordRpcConfig::default(),
             ytdlp: rb_services::ytdlp::YtdlpConfig::default(),
+            tools: rb_core::ExternalToolsConfig::default(),
             active_playlist_id: None,
             playlist_sort_col: None,
             resume_track_id: None,
@@ -150,6 +154,30 @@ impl PersistedUiState {
         for (act, combo) in default_shortcuts() {
             state.shortcuts.entry(act).or_insert(combo);
         }
+
+        if state.tools.ytdlp_path.trim().is_empty() && !state.ytdlp.ytdlp_path.trim().is_empty() {
+            state.tools.ytdlp_path = state.ytdlp.ytdlp_path.clone();
+        } else if state.ytdlp.ytdlp_path.trim().is_empty()
+            && !state.tools.ytdlp_path.trim().is_empty()
+        {
+            state.ytdlp.ytdlp_path = state.tools.ytdlp_path.clone();
+        }
+
+        if parsed_primary
+            && state.theme.accent_rgb == LEGACY_MINT_ACCENT
+            && matches!(
+                state.theme.preset,
+                crate::theme::ThemePreset::GraphiteBlack | crate::theme::ThemePreset::KassetteMidnight
+            )
+            && db
+                .load_setting(ACCENT_V2_MIGRATED_KEY)
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some("1")
+        {
+            state.theme.accent_rgb = state.theme.preset.default_accent();
+        }
         (state, corrupt_backup)
     }
 
@@ -171,6 +199,7 @@ impl PersistedUiState {
         }
         entries.push((COLUMNS_STORAGE_KEY, cols_json.as_str()));
         entries.push((UI_STATE_STORAGE_KEY, state_json.as_str()));
+        entries.push((ACCENT_V2_MIGRATED_KEY, "1"));
         db.save_settings_batch(&entries)
     }
 }
@@ -263,6 +292,28 @@ mod tests {
         assert_eq!(loaded.columns.len(), 2);
         assert_eq!(loaded.columns[1].title, "CustomTitle");
         assert!((loaded.columns[1].width - 333.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn migrates_legacy_green_default_once_while_preserving_subsequent_user_choice() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let mut legacy = PersistedUiState::default();
+        legacy.theme.preset = crate::theme::ThemePreset::GraphiteBlack;
+        legacy.theme.accent_rgb = LEGACY_MINT_ACCENT;
+        let json = serde_json::to_string(&legacy).unwrap();
+        db.save_settings_batch(&[(UI_STATE_STORAGE_KEY, json.as_str())])
+            .unwrap();
+
+        let mut logs = Vec::new();
+        let (mut loaded, _) = PersistedUiState::load_from_db(&db, &mut logs);
+        assert_eq!(loaded.theme.accent_rgb, [58, 102, 152]);
+
+        // Once saved, a user who explicitly picks the legacy mint color keeps their choice.
+        loaded.theme.accent_rgb = LEGACY_MINT_ACCENT;
+        let mut backup = None;
+        loaded.save_to_db(&mut db, &mut backup).unwrap();
+        let (reloaded, _) = PersistedUiState::load_from_db(&db, &mut logs);
+        assert_eq!(reloaded.theme.accent_rgb, LEGACY_MINT_ACCENT);
     }
 }
 

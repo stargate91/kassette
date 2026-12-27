@@ -28,6 +28,7 @@ pub(crate) struct BackdropState {
     loaded_generation: u64,
     active_sig: Option<BackdropSignature>,
     pub(crate) texture: Option<TextureHandle>,
+    ambient_texture: Option<TextureHandle>,
     prev_texture: Option<TextureHandle>,
     focus: [f32; 2],
     prev_focus: [f32; 2],
@@ -115,6 +116,7 @@ impl BackdropState {
             WorkspaceBackdropMode::None => {
                 self.loaded_generation = self.generation;
                 self.texture = None;
+                self.ambient_texture = None;
                 self.prev_texture = None;
                 self.crossfade_started = None;
                 self.background_accent_rgb = None;
@@ -125,6 +127,7 @@ impl BackdropState {
                 _ => {
                     self.loaded_generation = self.generation;
                     self.texture = None;
+                    self.ambient_texture = None;
                     self.prev_texture = None;
                     self.crossfade_started = None;
                     self.background_accent_rgb = None;
@@ -136,6 +139,7 @@ impl BackdropState {
                 _ => {
                     self.loaded_generation = self.generation;
                     self.texture = None;
+                    self.ambient_texture = None;
                     self.prev_texture = None;
                     self.crossfade_started = None;
                     self.background_accent_rgb = None;
@@ -155,6 +159,7 @@ impl BackdropState {
                 } else {
                     self.loaded_generation = self.generation;
                     self.texture = None;
+                    self.ambient_texture = None;
                     self.prev_texture = None;
                     self.crossfade_started = None;
                     self.background_accent_rgb = None;
@@ -171,10 +176,10 @@ impl BackdropState {
         );
     }
 
-    pub(crate) fn current_texture(&self) -> Option<&TextureHandle> {
-        (self.loaded_generation == self.generation)
-            .then_some(self.texture.as_ref())
-            .flatten()
+    /// Returns the silky pre-blurred ambient wash texture if loaded (holding the previous valid
+    /// texture during async reloads to avoid flickering).
+    pub(crate) fn current_ambient_texture(&self) -> Option<&TextureHandle> {
+        self.ambient_texture.as_ref().or(self.texture.as_ref())
     }
 
     pub(crate) fn on_loaded(
@@ -182,6 +187,7 @@ impl BackdropState {
         ctx: &egui::Context,
         generation: u64,
         image: Option<ColorImage>,
+        ambient_image: Option<ColorImage>,
         accent_rgb: Option<[u8; 3]>,
         focus: [f32; 2],
     ) {
@@ -198,12 +204,20 @@ impl BackdropState {
                 img,
                 TextureOptions::LINEAR,
             ));
+            self.ambient_texture = ambient_image.map(|amb| {
+                ctx.load_texture(
+                    format!("kassette_workspace_backdrop_ambient_{generation}"),
+                    amb,
+                    TextureOptions::LINEAR,
+                )
+            });
             self.focus = focus;
             self.crossfade_started = Some(Instant::now());
         } else {
             self.prev_texture = self.texture.take();
             self.prev_focus = self.focus;
             self.texture = None;
+            self.ambient_texture = None;
             self.focus = DEFAULT_ARTIST_FOCUS;
             self.crossfade_started = None;
         }

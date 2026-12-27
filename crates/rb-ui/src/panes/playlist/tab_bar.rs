@@ -117,6 +117,51 @@ pub(super) fn draw_playlist_tab_bar(
         let pl_count = app.playlist.playlists.len();
         for (idx, pl) in app.playlist.playlists.iter().enumerate() {
             let is_auto = pl.auto_query.is_some();
+            if !is_auto
+                && let Some((r_idx, ref mut draft, ref mut needs_focus)) = app.playlist.renaming_tab
+                && r_idx == idx
+            {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let measured = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(draft.clone(), font, tokens.text_primary)
+                        .size()
+                        .x
+                });
+                let edit_w = (measured + 18.0).clamp(64.0, 220.0);
+                let frame = egui::Frame::NONE
+                    .fill(tokens.bg_input)
+                    .stroke(Stroke::new(1.0, tokens.accent))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(6, 2));
+                let out = egui::TextEdit::singleline(draft)
+                    .id(egui::Id::unique(("playlist_inline_rename", idx)))
+                    .frame(frame)
+                    .desired_width(edit_w)
+                    .text_color(tokens.text_primary)
+                    .show(ui);
+                if *needs_focus {
+                    out.response.request_focus();
+                    let mut state = out.state;
+                    let len = draft.chars().count();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    )));
+                    state.store(ui.ctx(), out.response.id);
+                    *needs_focus = false;
+                } else {
+                    let (esc, enter) = ui.input(|i| {
+                        (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter))
+                    });
+                    if esc {
+                        action.playlist.cancel_rename_playlist = true;
+                    } else if enter || out.response.lost_focus() {
+                        action.playlist.commit_rename_playlist = Some((idx, draft.clone()));
+                    }
+                }
+                continue;
+            }
+
             let resp = draw_playlist_tab(
                 ui,
                 &pl.name,

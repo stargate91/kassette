@@ -1,93 +1,78 @@
 use rb_library::LibraryWatcher;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-pub(crate) enum WatcherAction {
-    FullRescan,
-    Incremental(Vec<PathBuf>),
+#[derive(Debug, Default)]
+pub(crate) struct WatcherSyncBatch {
+    pub(crate) upsert_paths: Vec<PathBuf>,
+    pub(crate) removed_paths: Vec<PathBuf>,
+    pub(crate) reconcile_dirs: Vec<PathBuf>,
+}
+
+impl WatcherSyncBatch {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.upsert_paths.is_empty()
+            && self.removed_paths.is_empty()
+            && self.reconcile_dirs.is_empty()
+    }
 }
 
 /// Owns the filesystem watcher handle and its debounce/suppression state.
 pub(crate) struct LibraryWatcherState {
     watcher: Option<LibraryWatcher>,
+    library_roots: Vec<PathBuf>,
     last_event: Option<Instant>,
-    pending_paths: HashSet<PathBuf>,
-    full_rescan_needed: bool,
+    pending_upsert_paths: HashSet<PathBuf>,
+    pending_remove_paths: HashSet<PathBuf>,
+    pending_reconcile_dirs: HashSet<PathBuf>,
     suppress_until: Option<Instant>,
 }
 
 impl LibraryWatcherState {
-    pub(crate) fn new(watcher: Option<LibraryWatcher>) -> Self {
+    pub(crate) fn new(watcher: Option<LibraryWatcher>, library_roots: Vec<PathBuf>) -> Self {
         Self {
             watcher,
+            library_roots,
             last_event: None,
-            pending_paths: HashSet::new(),
-            full_rescan_needed: false,
+            pending_upsert_paths: HashSet::new(),
+            pending_remove_paths: HashSet::new(),
+            pending_reconcile_dirs: HashSet::new(),
             suppress_until: None,
         }
     }
 
-    pub(crate) fn set_watcher(&mut self, watcher: Option<LibraryWatcher>) {
+    pub(crate) fn set_watcher(
+        &mut self,
+        watcher: Option<LibraryWatcher>,
+        library_roots: Vec<PathBuf>,
+    ) {
         self.watcher = watcher;
+        self.library_roots = library_roots;
     }
 
     pub(crate) fn suppress_for(&mut self, dur: Duration) {
         self.suppress_until = Some(Instant::now() + dur);
     }
 
-    pub(crate) fn poll(&mut self) -> Option<WatcherAction> {
+    fn is_library_root(&self, path: &Path) -> bool {
+        self.library_roots.iter().any(|root| same_path(path, root))
+    }
+
+    pub(crate) fn poll(&mut self, paused: bool) -> Option<WatcherSyncBatch> {
         let mut disconnected = false;
+        let suppressed = self
+            .suppress_until
+            .is_some_and(|until| Instant::now() < until);
+
+        let mut events = Vec::new();
         if let Some(ref watcher) = self.watcher {
-            let suppressed = self
-                .suppress_until
-                .is_some_and(|until| Instant::now() < until);
             loop {
                 match watcher.events.try_recv() {
                     Ok(Ok(ev)) => {
-                        if suppressed {
-                            continue;
-                        }
-                        let mut relevant = false;
-                        if rb_library::is_fs_remove_or_rename(&ev) {
-                            for p in &ev.paths {
-                                let is_cue = p
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-                                if rb_library::is_audio_file(p)
-                                    || is_cue
-                                    || p.extension().is_none()
-                                {
-                                    relevant = true;
-                                    self.full_rescan_needed = true;
-                                }
-                            }
-                        } else {
-                            for p in ev.paths {
-                                let is_cue = p
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-                                if is_cue {
-                                    relevant = true;
-                                    self.full_rescan_needed = true;
-                                } else if rb_library::is_audio_file(&p) {
-                                    relevant = true;
-                                    if self.pending_paths.len() < 32 {
-                                        self.pending_paths.insert(p);
-                                    } else {
-                                        self.full_rescan_needed = true;
-                                    }
-                                } else if p.is_dir() {
-                                    relevant = true;
-                                    self.full_rescan_needed = true;
-                                }
-                            }
-                        }
-                        if relevant {
-                            self.last_event = Some(Instant::now());
+                        if !suppressed {
+                            events.push(ev);
                         }
                     }
                     Ok(Err(e)) => {
@@ -105,18 +90,136 @@ impl LibraryWatcherState {
         if disconnected {
             self.watcher = None;
         }
-        if let Some(t0) = self.last_event
+
+        for ev in events {
+            let mut relevant = false;
+            if rb_library::is_fs_remove_or_rename(&ev) {
+                for p in ev.paths {
+                    if is_cue_file(&p) {
+                        if let Some(parent) = p.parent() {
+                            if parent.exists() && !self.is_library_root(parent) {
+                                self.pending_reconcile_dirs.insert(parent.to_path_buf());
+                                relevant = true;
+                            } else if !parent.exists() && !self.is_library_root(parent) {
+                                self.pending_remove_paths.insert(parent.to_path_buf());
+                                relevant = true;
+                            }
+                        }
+                    } else if p.exists() {
+                        if !p.is_dir() || !self.is_library_root(&p) {
+                            self.pending_upsert_paths.insert(p);
+                            relevant = true;
+                        }
+                    } else if !self.is_library_root(&p) {
+                        self.pending_remove_paths.insert(p);
+                        relevant = true;
+                    }
+                }
+            } else {
+                for p in ev.paths {
+                    if is_cue_file(&p) {
+                        if let Some(parent) = p.parent()
+                            && !self.is_library_root(parent)
+                        {
+                            self.pending_reconcile_dirs.insert(parent.to_path_buf());
+                        } else if p.exists() {
+                            self.pending_upsert_paths.insert(p);
+                        }
+                        relevant = true;
+                    } else if rb_library::is_audio_file(&p) {
+                        self.pending_upsert_paths.insert(p);
+                        relevant = true;
+                    } else if p.is_dir() && !self.is_library_root(&p) {
+                        self.pending_upsert_paths.insert(p);
+                        relevant = true;
+                    }
+                }
+            }
+            if relevant {
+                self.last_event = Some(Instant::now());
+            }
+        }
+
+        if !paused
+            && let Some(t0) = self.last_event
             && t0.elapsed() >= Duration::from_millis(1500)
         {
             self.last_event = None;
-            let need_full = std::mem::take(&mut self.full_rescan_needed);
-            let paths: Vec<PathBuf> = self.pending_paths.drain().collect();
-            if need_full || paths.is_empty() || paths.len() > 32 {
-                return Some(WatcherAction::FullRescan);
+            let mut upsert_paths: Vec<PathBuf> = self.pending_upsert_paths.drain().collect();
+            let mut removed_paths: Vec<PathBuf> = self.pending_remove_paths.drain().collect();
+            let reconcile_dirs: Vec<PathBuf> = self.pending_reconcile_dirs.drain().collect();
+
+            // Resolve paths that appeared in both create/modify and remove/rename batches.
+            upsert_paths.retain(|p| p.exists());
+            removed_paths.retain(|p| !p.exists());
+
+            let batch = WatcherSyncBatch {
+                upsert_paths,
+                removed_paths,
+                reconcile_dirs,
+            };
+            if !batch.is_empty() {
+                return Some(batch);
             }
-            return Some(WatcherAction::Incremental(paths));
         }
         None
     }
 }
 
+fn is_cue_file(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watcher_queues_many_files_and_dirs_without_32_file_cap_and_respects_paused() {
+        let tmp = std::env::temp_dir().join(format!("kassette_watcher_u_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("Music");
+        let new_album = root.join("NewAlbum");
+        std::fs::create_dir_all(&new_album).unwrap();
+
+        let mut st = LibraryWatcherState::new(None, vec![root.clone()]);
+        assert!(!st.is_library_root(&new_album));
+        assert!(st.is_library_root(&root));
+
+        // Simulate 100 new files + a new subdirectory + a deleted path arriving before debounce.
+        for i in 0..100 {
+            let f = new_album.join(format!("track_{i:03}.flac"));
+            std::fs::write(&f, b"x").unwrap();
+            st.pending_upsert_paths.insert(f);
+        }
+        st.pending_upsert_paths.insert(new_album.clone());
+        st.pending_remove_paths.insert(root.join("DeletedAlbum"));
+        st.last_event = Some(Instant::now() - Duration::from_secs(2));
+
+        // While a scan is already active, poll must retain pending events without dropping them.
+        assert!(st.poll(true).is_none());
+        assert_eq!(st.pending_upsert_paths.len(), 101);
+        assert_eq!(st.pending_remove_paths.len(), 1);
+
+        let batch = st.poll(false).expect("expected incremental WatcherSyncBatch");
+        assert_eq!(batch.upsert_paths.len(), 101);
+        assert_eq!(batch.removed_paths, vec![root.join("DeletedAlbum")]);
+        assert!(batch.reconcile_dirs.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

@@ -11,4 +11,5 @@ pub use model::{
     AudioProperties, PlaybackOrder, PlaybackState, Playlist, PlaylistId, ReplayGainInfo,
     ReplayGainMode, Track, TrackId,
 };
-pub use tags::TagMap;
+pub use tags::{TagInterner, TagMap, TagStr};
+pub use tools::ExternalToolsConfig;

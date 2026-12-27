@@ -301,13 +301,13 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             if let Some(idx_str) = args.get(1).map(|n| eval_nodes(n, track).text) {
                 let idx = idx_str.trim().parse::<usize>().unwrap_or(0);
                 match vals.get(idx) {
-                    Some(v) => EvalValue::present(v),
+                    Some(v) => EvalValue::present(v.as_str()),
                     None => EvalValue::empty(),
                 }
             } else if vals.is_empty() {
                 EvalValue::empty()
             } else {
-                EvalValue::present(vals.join(", "))
+                EvalValue::present(rb_core::TagMap::join_values(vals, ", "))
             }
         }
         "meta_sep" => {
@@ -317,7 +317,7 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             if vals.is_empty() {
                 EvalValue::empty()
             } else {
-                EvalValue::present(vals.join(&sep))
+                EvalValue::present(rb_core::TagMap::join_values(vals, &sep))
             }
         }
         "swapprefix" => {

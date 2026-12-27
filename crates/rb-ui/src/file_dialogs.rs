@@ -61,7 +61,11 @@ pub(crate) enum FileDialogTarget {
     PickBackgroundImage,
     PickArtistArtFolder,
     PickArtistPortrait,
+    PickToolsDir,
+    PickFfmpegBinary,
+    PickFfprobeBinary,
     PickYtdlpBinary,
+    PickMpvLibrary,
     PickYoutubeDownloadDir,
     SaveYoutubeClips,
 }

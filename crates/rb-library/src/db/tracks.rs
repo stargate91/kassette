@@ -1,6 +1,6 @@
 use super::{LibraryDb, decode_db_path, encode_db_path};
 use crate::{LibraryError, now_unix_secs};
-use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
+use rb_core::{AudioProperties, ReplayGainInfo, TagInterner, TagMap, Track, TrackId};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,7 @@ impl LibraryDb {
         }
 
         {
+            let mut interner = TagInterner::with_capacity(tracks.len().min(65_536));
             let mut stmt = self
                 .conn
                 .prepare("SELECT track_id, key, value FROM track_tags")?;
@@ -69,9 +70,13 @@ impl LibraryDb {
                 if let Some(&idx) = id_to_idx.get(&tid) {
                     let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
                     let val = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
-                    tracks[idx].tags.add_multi(key, val);
+                    tracks[idx].tags.add_multi_interned(key, val, &mut interner);
                 }
             }
+        }
+
+        for t in &mut tracks {
+            t.tags.compact();
         }
 
         Ok(tracks)
@@ -107,6 +112,7 @@ impl LibraryDb {
                 tracks.push(t);
             }
 
+            let mut interner = TagInterner::with_capacity(chunk.len() * 4);
             let tag_sql = format!(
                 "SELECT track_id, key, value FROM track_tags WHERE track_id IN ({placeholders})"
             );
@@ -118,9 +124,13 @@ impl LibraryDb {
                 if let Some(&idx) = id_to_idx.get(&tid) {
                     let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
                     let val = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
-                    tracks[idx].tags.add_multi(key, val);
+                    tracks[idx].tags.add_multi_interned(key, val, &mut interner);
                 }
             }
+        }
+
+        for t in &mut tracks {
+            t.tags.compact();
         }
 
         Ok(tracks)
@@ -221,9 +231,39 @@ impl LibraryDb {
             let mut stmt = tx.prepare_cached(
                 "UPDATE tracks SET rating = ?2, rating_updated_unix = ?3 WHERE id = ?1",
             )?;
+            let mut del_tag =
+                tx.prepare_cached("DELETE FROM track_tags WHERE track_id = ?1 AND key = 'RATING'")?;
+            let mut ins_tag = tx.prepare_cached(
+                "INSERT INTO track_tags (track_id, key, value) VALUES (?1, 'RATING', ?2)",
+            )?;
             let val = rating.map(|r| r as i64);
+            let tag_str = rating.map(|r| r.to_string());
             for &tid in ids {
                 stmt.execute(params![tid.0, val, now])?;
+                del_tag.execute(params![tid.0])?;
+                if let Some(ref s) = tag_str {
+                    ins_tag.execute(params![tid.0, s])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_track_file_stats_batch(
+        &mut self,
+        updates: &[(TrackId, u64, i64)],
+    ) -> Result<(), LibraryError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE tracks SET file_size = ?2, modified_unix = ?3 WHERE id = ?1",
+            )?;
+            for &(tid, size, mtime) in updates {
+                stmt.execute(params![tid.0, size as i64, mtime])?;
             }
         }
         tx.commit()?;
@@ -322,6 +362,69 @@ impl LibraryDb {
         tx.commit()?;
         Ok(to_demote.len())
     }
+
+    /// Demotes `in_library = 1` tracks matching deleted/renamed-away `removed_paths`
+    /// (exact file path or subtree prefix) when those paths no longer exist on disk.
+    pub fn demote_removed_paths(
+        &mut self,
+        removed_paths: &[PathBuf],
+    ) -> Result<Vec<TrackId>, LibraryError> {
+        let missing: Vec<&PathBuf> = removed_paths.iter().filter(|p| !p.exists()).collect();
+        if missing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut to_demote: Vec<TrackId> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, path FROM tracks WHERE in_library = 1")?;
+            let rows =
+                stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, path_str) = r?;
+                let decoded = decode_db_path(self.portable_root.as_deref(), &path_str);
+                if missing.iter().any(|rp| path_starts_with_ci(&decoded, rp)) {
+                    to_demote.push(TrackId(id));
+                }
+            }
+        }
+        if to_demote.is_empty() {
+            return Ok(to_demote);
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE tracks SET in_library = 0 WHERE id = ?1")?;
+            for tid in &to_demote {
+                stmt.execute(params![tid.0])?;
+            }
+        }
+        tx.commit()?;
+        Ok(to_demote)
+    }
+}
+
+fn path_starts_with_ci(path: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut p_it = path.components();
+        for pre in prefix.components() {
+            let Some(cur) = p_it.next() else {
+                return false;
+            };
+            if !cur
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&pre.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(prefix)
+    }
 }
 
 pub(crate) fn upsert_track_tx(
@@ -408,7 +511,7 @@ pub(crate) fn upsert_track_tx(
             tx.prepare_cached("INSERT INTO track_tags (track_id, key, value) VALUES (?1, ?2, ?3)")?;
         for (k, vals) in track.tags.iter() {
             for v in vals {
-                ins_stmt.execute(params![id, k, v])?;
+                ins_stmt.execute(params![id, k, v.as_str()])?;
             }
         }
     }

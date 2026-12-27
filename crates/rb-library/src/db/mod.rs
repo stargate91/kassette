@@ -83,7 +83,7 @@ impl LibraryDb {
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 10000;
             PRAGMA temp_store = MEMORY;
-            PRAGMA cache_size = -16384;
+            PRAGMA cache_size = -4096;
             PRAGMA foreign_keys = ON;
             ",
         )?;

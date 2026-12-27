@@ -60,7 +60,7 @@ impl ThemePreset {
 
     pub fn default_accent(self) -> [u8; 3] {
         match self {
-            Self::GraphiteBlack | Self::KassetteMidnight => [82, 214, 145],
+            Self::GraphiteBlack | Self::KassetteMidnight => [58, 102, 152],
             Self::NordicSlate => [115, 175, 240],
             Self::WarmAnalog => [235, 148, 72],
             Self::CatppuccinMocha => [166, 227, 161],
@@ -148,7 +148,6 @@ pub struct ThemeConfig {
     pub background_blur: f32,
     pub panel_opacity: f32,
     pub accent_from_background: bool,
-    pub audio_reactive_glow: bool,
     pub audio_reactive_backdrop: bool,
 }
 
@@ -173,7 +172,6 @@ impl Default for ThemeConfig {
             background_blur: default_background_blur(),
             panel_opacity: default_panel_opacity(),
             accent_from_background: true,
-            audio_reactive_glow: false,
             audio_reactive_backdrop: false,
         }
     }
@@ -185,7 +183,6 @@ impl ThemeConfig {
         self.preset = def.preset;
         self.accent_rgb = def.accent_rgb;
         self.adaptive_accent = def.adaptive_accent;
-        self.audio_reactive_glow = def.audio_reactive_glow;
         self.dock_position = def.dock_position;
         self.dock_style = def.dock_style;
         self.row_height = def.row_height;
@@ -254,6 +251,37 @@ impl ThemeTokens {
             self.bg_glass_header
         } else {
             self.bg_header
+        }
+    }
+
+    /// Alternating playlist row tint layered over the pane's glass surface (never opaque when a backdrop is active).
+    pub fn row_alt_fill(&self, backdrop_rendered: bool) -> Color32 {
+        if backdrop_rendered {
+            if self.is_dark {
+                Color32::from_white_alpha(8)
+            } else {
+                Color32::from_black_alpha(10)
+            }
+        } else {
+            self.row_alt
+        }
+    }
+
+    /// Column header overlay layered over the pane's glass surface.
+    pub fn table_header_fill(&self, backdrop_rendered: bool) -> Color32 {
+        if backdrop_rendered {
+            with_alpha(self.bg_header, 0.36)
+        } else {
+            self.bg_header
+        }
+    }
+
+    /// Album group header overlay layered over the pane's glass surface.
+    pub fn group_header_fill(&self, backdrop_rendered: bool) -> Color32 {
+        if backdrop_rendered {
+            with_alpha(self.bg_elevated, 0.48)
+        } else {
+            self.bg_elevated
         }
     }
 

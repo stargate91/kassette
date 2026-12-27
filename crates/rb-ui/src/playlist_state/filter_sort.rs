@@ -223,7 +223,7 @@ pub(super) fn sort_visible_track_ids(
     if is_rating_stars {
         let mut keyed: Vec<(TrackId, u8)> = visible_track_ids
             .iter()
-            .filter_map(|&tid| catalog.get(tid).map(|t| (tid, t.rating.unwrap_or(0))))
+            .filter_map(|&tid| catalog.get(tid).map(|t| (tid, t.effective_rating().unwrap_or(0))))
             .collect();
         keyed.sort_by(|a, b| {
             let ord = a.1.cmp(&b.1);

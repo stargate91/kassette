@@ -49,6 +49,7 @@ pub(crate) fn spawn_load_backdrop(
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: None,
+                        ambient_image: None,
                         accent_rgb: None,
                         focus: DEFAULT_ARTIST_FOCUS,
                         error: warn_on_err,
@@ -58,11 +59,12 @@ pub(crate) fn spawn_load_backdrop(
             };
 
             match decode_backdrop_bytes(&bytes, blur_px, 2560) {
-                Ok((color_img, accent_rgb, focus)) => send_bg(
+                Ok((color_img, ambient_img, accent_rgb, focus)) => send_bg(
                     &tx,
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: Some(color_img),
+                        ambient_image: Some(ambient_img),
                         accent_rgb,
                         focus,
                         error: None,
@@ -73,6 +75,7 @@ pub(crate) fn spawn_load_backdrop(
                     ArtworkJobMsg::BackdropLoaded {
                         generation,
                         image: None,
+                        ambient_image: None,
                         accent_rgb: None,
                         focus: DEFAULT_ARTIST_FOCUS,
                         error: Some(msg),
@@ -89,7 +92,7 @@ fn decode_backdrop_bytes(
     bytes: &[u8],
     blur_px: f32,
     max_side: u32,
-) -> Result<(ColorImage, Option<[u8; 3]>, [f32; 2]), String> {
+) -> Result<(ColorImage, ColorImage, Option<[u8; 3]>, [f32; 2]), String> {
     let decoded = image::load_from_memory(bytes).map_err(|e| {
         debug!("Failed to decode backdrop image: {e}");
         format!("Invalid background image format: {e}")
@@ -102,6 +105,15 @@ fn decode_backdrop_bytes(
         sample.as_raw(),
     );
     let accent_rgb = extract_dominant_accent(&sample_color);
+
+    // Precompute a silky-smooth ambient wash for fullscreen Showcase fallback so album covers never
+    // appear as blocky, stretched low-resolution thumbnails when the workspace blur setting is low.
+    let ambient_src = decoded.resize(256, 256, image::imageops::FilterType::Triangle);
+    let ambient_blurred = image::imageops::fast_blur(&ambient_src.to_rgba8(), 14.0);
+    let ambient_img = ColorImage::from_rgba_unmultiplied(
+        [ambient_blurred.width() as usize, ambient_blurred.height() as usize],
+        ambient_blurred.as_raw(),
+    );
 
     let blur = blur_px.clamp(0.0, 24.0);
     let final_rgba = if blur > 0.25 {
@@ -123,6 +135,6 @@ fn decode_backdrop_bytes(
         [final_rgba.width() as usize, final_rgba.height() as usize],
         final_rgba.as_raw(),
     );
-    Ok((color_img, accent_rgb, focus))
+    Ok((color_img, ambient_img, accent_rgb, focus))
 }
 

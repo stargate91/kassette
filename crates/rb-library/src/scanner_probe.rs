@@ -51,6 +51,12 @@ pub(crate) fn discover_scan_inputs(
         );
     }
 
+    // Deduplicate overlapping inputs (e.g. a newly created folder alongside its child file events).
+    let mut seen_audio = HashSet::with_capacity(audio_files.len());
+    audio_files.retain(|p| seen_audio.insert(p.clone()));
+    let mut seen_cues = HashSet::with_capacity(cue_files.len());
+    cue_files.retain(|p| seen_cues.insert(p.clone()));
+
     // Parse CUE sheets first so we know which companion audio files are CUE-backed (avoiding duplicate album entries).
     let mut all_cue_tracks: Vec<Track> = Vec::new();
     let mut cue_backed_paths: HashSet<PathBuf> = HashSet::new();

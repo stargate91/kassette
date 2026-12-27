@@ -106,6 +106,12 @@ impl Track {
         }
     }
 
+    /// Returns explicit `track.rating` if set, otherwise parses the track's `RATING` metadata tag.
+    pub fn effective_rating(&self) -> Option<u8> {
+        self.rating
+            .or_else(|| self.tags.get_first("RATING").and_then(parse_rating_tag))
+    }
+
     /// Effective duration of this track (respecting CUE boundaries if set).
     pub fn effective_duration_ms(&self) -> u64 {
         match (self.start_ms, self.end_ms) {
@@ -200,6 +206,86 @@ mod tests {
 
         let fallback = Track::new_stream(PathBuf::from("http://example.com/live"), Some(""));
         assert_eq!(fallback.tags.get_first("TITLE"), Some("http://example.com/live"));
+    }
+
+    #[test]
+    fn parses_rating_tag_scales_and_falls_back_in_effective_rating() {
+        assert_eq!(parse_rating_tag("4"), Some(4));
+        assert_eq!(parse_rating_tag("4.0"), Some(4));
+        assert_eq!(parse_rating_tag("4/5"), Some(4));
+        assert_eq!(parse_rating_tag("80"), Some(4));
+        assert_eq!(parse_rating_tag("196"), Some(4));
+        assert_eq!(parse_rating_tag("★★★★★"), Some(5));
+        assert_eq!(parse_rating_tag("0"), None);
+
+        let mut trk = Track::new_stream(PathBuf::from("https://example.com/a"), Some("T"));
+        trk.tags.set_single("RATING", "80");
+        assert_eq!(trk.rating, None);
+        assert_eq!(trk.effective_rating(), Some(4));
+        trk.rating = Some(2);
+        assert_eq!(trk.effective_rating(), Some(2));
+    }
+}
+
+/// Maps an ID3v2 `POPM` byte (`0..=255`) to 1..=5 stars (`0` = unrated).
+pub fn popm_byte_to_stars(byte: u8) -> Option<u8> {
+    match byte {
+        0 => None,
+        1..=31 => Some(1),
+        32..=95 => Some(2),
+        96..=159 => Some(3),
+        160..=223 => Some(4),
+        224..=255 => Some(5),
+    }
+}
+
+/// Maps 1..=5 stars to canonical Windows/foobar2000/Mp3tag ID3v2 `POPM` byte values.
+pub fn stars_to_popm_byte(stars: u8) -> u8 {
+    match stars {
+        1 => 1,
+        2 => 64,
+        3 => 128,
+        4 => 196,
+        _ => 255,
+    }
+}
+
+/// Parses common rating tag formats (`"1"`..`"5"`, `"4.0"`, `"4/5"`, `20..=100` pct, `1..=255` POPM, or `"★★★★"`)
+/// into normalized 1..=5 stars.
+pub fn parse_rating_tag(raw: &str) -> Option<u8> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stars_count = trimmed.chars().filter(|&c| c == '★').count();
+    if stars_count > 0 {
+        return Some((stars_count as u8).clamp(1, 5));
+    }
+    if let Some((num_s, den_s)) = trimmed.split_once('/')
+        && let (Ok(num), Ok(den)) = (num_s.trim().parse::<f32>(), den_s.trim().parse::<f32>())
+        && num.is_finite()
+        && den.is_finite()
+        && den > 0.0
+    {
+        if num <= 0.0 {
+            return None;
+        }
+        return Some(((num / den) * 5.0).round().clamp(1.0, 5.0) as u8);
+    }
+    let v = trimmed.parse::<f32>().ok()?;
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    if v <= 5.0 {
+        Some(v.round().clamp(1.0, 5.0) as u8)
+    } else if v <= 10.0 {
+        Some((v / 2.0).round().clamp(1.0, 5.0) as u8)
+    } else if v <= 100.0 {
+        Some((v / 20.0).round().clamp(1.0, 5.0) as u8)
+    } else if v <= 255.0 {
+        popm_byte_to_stars(v.round() as u8)
+    } else {
+        None
     }
 }
 

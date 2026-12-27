@@ -1,5 +1,6 @@
 use rb_core::tools::{
-    find_existing_shared_library, find_existing_tool_binary, managed_tools_dir, platform_exe_name,
+    ExternalToolsConfig, find_existing_shared_library, find_existing_tool_binary,
+    managed_tools_dir, platform_exe_name,
 };
 use std::path::{Path, PathBuf};
 
@@ -45,28 +46,50 @@ pub fn detect_external_tools(
     ytdlp_configured: &str,
     fallback_tools_dir: &Path,
 ) -> ExternalToolStatus {
-    let find_in_fallback = |name: &str| {
-        let cand = fallback_tools_dir.join(platform_exe_name(name));
+    let cfg = ExternalToolsConfig {
+        ytdlp_path: ytdlp_configured.to_string(),
+        ..Default::default()
+    };
+    detect_external_tools_with_config(&cfg, fallback_tools_dir)
+}
+
+pub fn detect_external_tools_with_config(
+    cfg: &ExternalToolsConfig,
+    fallback_tools_dir: &Path,
+) -> ExternalToolStatus {
+    let effective_dir = managed_tools_dir()
+        .or_else(|| {
+            let t = cfg.tools_dir.trim();
+            (!t.is_empty()).then(|| PathBuf::from(t))
+        })
+        .unwrap_or_else(|| fallback_tools_dir.to_path_buf());
+    let find_in_dir = |name: &str| {
+        let cand = effective_dir.join(platform_exe_name(name));
         cand.is_file().then_some(cand)
     };
-    let ytdlp = if ytdlp_configured.trim().is_empty() {
-        find_in_fallback("yt-dlp")
-            .or_else(|| find_existing_tool_binary("yt-dlp", Some(ytdlp_configured)))
-    } else {
-        find_existing_tool_binary("yt-dlp", Some(ytdlp_configured))
+    let resolve_bin = |name: &str, explicit: &str| {
+        if explicit.trim().is_empty() {
+            find_in_dir(name).or_else(|| find_existing_tool_binary(name, None))
+        } else {
+            find_existing_tool_binary(name, Some(explicit))
+        }
     };
-    let mpv_lib = mpv_library_filenames()
-        .iter()
-        .map(|n| fallback_tools_dir.join(n))
-        .find(|p| p.is_file())
-        .or_else(|| find_existing_shared_library(mpv_library_filenames()));
+    let mpv_lib = if cfg.mpv_path.trim().is_empty() {
+        mpv_library_filenames()
+            .iter()
+            .map(|n| effective_dir.join(n))
+            .find(|p| p.is_file())
+            .or_else(|| find_existing_shared_library(mpv_library_filenames()))
+    } else {
+        let p = PathBuf::from(cfg.mpv_path.trim());
+        p.is_file().then_some(p)
+    };
     ExternalToolStatus {
-        ffmpeg: find_in_fallback("ffmpeg").or_else(|| find_existing_tool_binary("ffmpeg", None)),
-        ffprobe: find_in_fallback("ffprobe")
-            .or_else(|| find_existing_tool_binary("ffprobe", None)),
-        ytdlp,
+        ffmpeg: resolve_bin("ffmpeg", &cfg.ffmpeg_path),
+        ffprobe: resolve_bin("ffprobe", &cfg.ffprobe_path),
+        ytdlp: resolve_bin("yt-dlp", &cfg.ytdlp_path),
         mpv_lib,
-        tools_dir: managed_tools_dir().unwrap_or_else(|| fallback_tools_dir.to_path_buf()),
+        tools_dir: effective_dir,
     }
 }
 

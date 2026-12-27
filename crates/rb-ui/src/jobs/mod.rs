@@ -50,7 +50,7 @@ pub(crate) use scrobble::{
 };
 pub(crate) use tagging::{
     spawn_cover_embed, spawn_load_properties_artwork, spawn_load_properties_tags,
-    spawn_remove_picture_slot, spawn_tag_updates,
+    spawn_rating_tag_writes, spawn_remove_picture_slot, spawn_tag_updates,
 };
 pub(crate) use tools::spawn_install_external_tools;
 pub(crate) use ui_cache::{

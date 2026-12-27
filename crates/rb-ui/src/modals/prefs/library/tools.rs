@@ -3,29 +3,61 @@ use super::super::{PreferencesState, ToolsPrefActions, YtdlpPrefActions};
 use crate::i18n::{t, ytdlp_audio_format_label, ytdlp_quality_label};
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use rb_services::tools_install::detect_external_tools;
+use rb_core::ExternalToolsConfig;
+use rb_services::tools_install::detect_external_tools_with_config;
 use rb_services::ytdlp::{YtdlpAudioFormat, YtdlpConfig, YtdlpMediaMode, YtdlpVideoQuality};
+
+fn path_override_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    changed: &mut bool,
+    pick_clicked: &mut bool,
+) {
+    ui.label(label);
+    let resp = ui.add_sized(
+        [205.0, 20.0],
+        egui::TextEdit::singleline(value).hint_text(hint),
+    );
+    if resp.changed() {
+        *changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui.button(t("common.browse")).clicked() {
+            *pick_clicked = true;
+        }
+        if !value.trim().is_empty() && ui.button(t("common.clear")).clicked() {
+            value.clear();
+            *changed = true;
+        }
+    });
+    ui.end_row();
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::modals::prefs) fn show_external_tools_tab(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     ytdlp: &mut YtdlpConfig,
+    tools: &mut ExternalToolsConfig,
     mpv_available: bool,
     tokens: &ThemeTokens,
     ytdlp_actions: &mut YtdlpPrefActions,
     tools_actions: &mut ToolsPrefActions,
 ) {
-    let (ff_ok, yt_ok, mpv_ok, missing_any) = {
-        let fallback_tools = std::path::Path::new("tools");
+    let fallback_tools = rb_core::tools::managed_tools_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("tools"));
+    let (ff_ok, yt_ok, mpv_ok, missing_any, effective_tools_dir) = {
         let tool_status = state
             .cached_tools_status
-            .get_or_insert_with(|| detect_external_tools(&ytdlp.ytdlp_path, fallback_tools));
+            .get_or_insert_with(|| detect_external_tools_with_config(tools, &fallback_tools));
         (
             tool_status.has_ffmpeg_pair(),
             tool_status.ytdlp.is_some(),
             mpv_available || tool_status.has_mpv(),
             !tool_status.has_all_media_tools(),
+            tool_status.tools_dir.display().to_string(),
         )
     };
 
@@ -66,23 +98,55 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
         });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(t("prefs.library.ytdlp_binary"));
-            let bin_resp = ui.add_sized(
-                [240.0, 20.0],
-                egui::TextEdit::singleline(&mut ytdlp.ytdlp_path)
-                    .hint_text(t("prefs.library.auto_binary_hint")),
-            );
-            if bin_resp.changed() {
-                state.cached_tools_status = None;
-            }
-            if ui.button(t("common.browse")).clicked() {
-                ytdlp_actions.pick_binary = true;
-            }
-        });
+        let auto_hint = t("prefs.library.auto_binary_hint");
+        egui::Grid::new("external_tools_paths_grid")
+            .num_columns(3)
+            .spacing([8.0, 5.0])
+            .show(ui, |ui| {
+                path_override_row(
+                    ui,
+                    t("prefs.library.tools_folder_label"),
+                    &mut tools.tools_dir,
+                    &effective_tools_dir,
+                    &mut tools_actions.tools_config_changed,
+                    &mut tools_actions.pick_tools_dir,
+                );
+                path_override_row(
+                    ui,
+                    t("prefs.library.ffmpeg_binary"),
+                    &mut tools.ffmpeg_path,
+                    auto_hint,
+                    &mut tools_actions.tools_config_changed,
+                    &mut tools_actions.pick_ffmpeg_binary,
+                );
+                path_override_row(
+                    ui,
+                    t("prefs.library.ffprobe_binary"),
+                    &mut tools.ffprobe_path,
+                    auto_hint,
+                    &mut tools_actions.tools_config_changed,
+                    &mut tools_actions.pick_ffprobe_binary,
+                );
+                path_override_row(
+                    ui,
+                    t("prefs.library.ytdlp_binary"),
+                    &mut tools.ytdlp_path,
+                    auto_hint,
+                    &mut tools_actions.tools_config_changed,
+                    &mut ytdlp_actions.pick_binary,
+                );
+                path_override_row(
+                    ui,
+                    t("prefs.library.mpv_library"),
+                    &mut tools.mpv_path,
+                    auto_hint,
+                    &mut tools_actions.tools_config_changed,
+                    &mut tools_actions.pick_mpv_library,
+                );
+            });
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let btn_label = if state.tools_installing {
                 t("prefs.library.installing_tools")
             } else if missing_any {
@@ -106,20 +170,26 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
             }
         });
         if let Some(ref status_msg) = state.tools_install_status {
-            ui.label(
-                egui::RichText::new(status_msg)
-                    .small()
-                    .color(tokens.text_muted),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(status_msg)
+                        .small()
+                        .color(tokens.text_muted),
+                )
+                .wrap(),
             );
         }
     });
 
     pref_section(ui, tokens, t("prefs.library.ytdlp_heading"), |ui| {
         if !yt_ok {
-            ui.label(
-                egui::RichText::new(t("prefs.library.ytdlp_missing_hint"))
-                    .small()
-                    .color(tokens.danger),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t("prefs.library.ytdlp_missing_hint"))
+                        .small()
+                        .color(tokens.danger),
+                )
+                .wrap(),
             );
             ui.add_space(4.0);
         } else {
@@ -162,10 +232,13 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                         }
                     });
                     if !mpv_ok {
-                        ui.label(
-                            egui::RichText::new(t("prefs.library.video_disabled_no_mpv"))
-                                .small()
-                                .color(tokens.warn),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t("prefs.library.video_disabled_no_mpv"))
+                                    .small()
+                                    .color(tokens.warn),
+                            )
+                            .wrap(),
                         );
                     } else {
                         ui.label("");
@@ -177,7 +250,7 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                             ui.label(t("prefs.library.audio_format"));
                             egui::ComboBox::from_id_salt("ytdlp_audio_format")
                                 .selected_text(ytdlp_audio_format_label(ytdlp.audio_format))
-                                .width(180.0)
+                                .width(170.0)
                                 .show_ui(ui, |ui| {
                                     for fmt in YtdlpAudioFormat::ALL {
                                         ui.selectable_value(
@@ -187,26 +260,24 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                                         );
                                     }
                                 });
-                            if !ff_ok {
-                                ui.label(
-                                    egui::RichText::new(t("prefs.library.ffmpeg_needed_for_audio"))
-                                        .small()
-                                        .color(tokens.warn),
-                                );
+                            let (note, note_col) = if !ff_ok {
+                                (t("prefs.library.ffmpeg_needed_for_audio"), tokens.warn)
                             } else {
-                                ui.label(
-                                    egui::RichText::new(t("prefs.library.audio_format_note"))
-                                        .small()
-                                        .color(tokens.text_muted),
-                                );
-                            }
+                                (t("prefs.library.audio_format_note"), tokens.text_muted)
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(note).small().color(note_col),
+                                )
+                                .wrap(),
+                            );
                             ui.end_row();
                         }
                         YtdlpMediaMode::VideoAndAudio => {
                             ui.label(t("prefs.library.preferred_quality"));
                             egui::ComboBox::from_id_salt("ytdlp_preferred_quality")
                                 .selected_text(ytdlp_quality_label(ytdlp.preferred_quality))
-                                .width(180.0)
+                                .width(170.0)
                                 .show_ui(ui, |ui| {
                                     for q in YtdlpVideoQuality::ALL {
                                         ui.selectable_value(
@@ -216,10 +287,13 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                                         );
                                     }
                                 });
-                            ui.label(
-                                egui::RichText::new(t("prefs.library.quality_fallback_note"))
-                                    .small()
-                                    .color(tokens.text_muted),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(t("prefs.library.quality_fallback_note"))
+                                        .small()
+                                        .color(tokens.text_muted),
+                                )
+                                .wrap(),
                             );
                             ui.end_row();
                         }
@@ -233,7 +307,7 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                     };
                     egui::ComboBox::from_id_salt("ytdlp_cookies_browser")
                         .selected_text(cur_label)
-                        .width(180.0)
+                        .width(170.0)
                         .show_ui(ui, |ui| {
                             for (val, lbl) in [
                                 ("", t("common.none")),
@@ -251,16 +325,19 @@ pub(in crate::modals::prefs) fn show_external_tools_tab(
                                 );
                             }
                         });
-                    ui.label(
-                        egui::RichText::new(t("prefs.library.cookies_note"))
-                            .small()
-                            .color(tokens.text_muted),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t("prefs.library.cookies_note"))
+                                .small()
+                                .color(tokens.text_muted),
+                        )
+                        .wrap(),
                     );
                     ui.end_row();
 
                     ui.label(t("prefs.library.download_folder"));
                     ui.add_sized(
-                        [240.0, 20.0],
+                        [185.0, 20.0],
                         egui::TextEdit::singleline(&mut ytdlp.download_dir)
                             .hint_text(t("prefs.library.download_folder_hint")),
                     );

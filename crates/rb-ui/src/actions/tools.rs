@@ -80,15 +80,27 @@ impl ToolActions {
             app.reset_tracks_play_count(&ids);
         }
         if let Some(draft) = self.save_tags {
-            let updated: Vec<Track> = draft
-                .track_ids
-                .iter()
-                .filter_map(|tid| {
-                    let mut t = app.get_track(*tid)?.clone();
+            let mut updated = Vec::with_capacity(draft.track_ids.len());
+            let mut rating_changes: Vec<(rb_core::TrackId, Option<u8>)> = Vec::new();
+            for &tid in &draft.track_ids {
+                if let Some(orig) = app.get_track(tid) {
+                    let mut t = orig.clone();
                     draft.apply_to_tag_map(&mut t.tags);
-                    Some(t)
-                })
-                .collect();
+                    let parsed_rating = t
+                        .tags
+                        .get_first("RATING")
+                        .and_then(rb_core::model::parse_rating_tag);
+                    if parsed_rating != orig.rating {
+                        t.rating = parsed_rating;
+                        rating_changes.push((tid, parsed_rating));
+                    }
+                    updated.push(t);
+                }
+            }
+            for (tid, r) in rating_changes {
+                app.db
+                    .enqueue(crate::jobs::DbWriteMsg::SetTracksRating(vec![tid], r));
+            }
             if let Some(ref mut d) = app.tag_draft {
                 d.dirty = false;
             }

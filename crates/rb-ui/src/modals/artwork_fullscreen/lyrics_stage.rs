@@ -66,7 +66,6 @@ pub(super) fn draw_lyrics_stage(
             10.0,
             tokens,
             cover,
-            None,
             "lyrics_art_placeholder",
         ) {
             outcome.double_clicked = true;
@@ -136,7 +135,6 @@ pub(super) fn draw_lyrics_stage(
             6.0,
             tokens,
             cover,
-            None,
             "lyrics_compact_art_placeholder",
         ) {
             outcome.double_clicked = true;

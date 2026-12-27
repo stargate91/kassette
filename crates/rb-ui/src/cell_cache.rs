@@ -15,7 +15,7 @@ pub(crate) struct CellCache {
 
 impl Default for CellCache {
     fn default() -> Self {
-        Self::new(4096)
+        Self::new(1536)
     }
 }
 

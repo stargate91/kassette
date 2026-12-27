@@ -94,11 +94,6 @@ pub(crate) fn draw_custom_titlebar(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_window_controls(ui);
-                    if app.scanning {
-                        ui.separator();
-                        ui.label(t("menu.scanning"));
-                        ui.spinner();
-                    }
                     let title_str = if app.active_playback_state() == PlaybackState::Stopped {
                         ""
                     } else {

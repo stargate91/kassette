@@ -13,13 +13,6 @@ pub struct AutoplaylistDialog {
     pub query: String,
 }
 
-#[derive(Default)]
-pub struct RenamePlaylistDialog {
-    pub open: bool,
-    pub playlist_idx: Option<usize>,
-    pub name: String,
-}
-
 const AUTOPLAYLIST_CHIPS: &[(&str, &str)] = &[
     ("modals.autoplaylist.chip_genre", "%genre% HAS Rock"),
     ("modals.autoplaylist.chip_rating_4", "%rating% GREATER 3"),
@@ -145,54 +138,5 @@ pub fn show_autoplaylist_dialog(
         dlg.open = open;
     }
     submitted
-}
-
-pub fn show_rename_playlist_dialog(
-    ctx: &egui::Context,
-    dlg: &mut RenamePlaylistDialog,
-    tokens: &ThemeTokens,
-) -> Option<(usize, String)> {
-    if !dlg.open {
-        return None;
-    }
-    let Some(idx) = dlg.playlist_idx else {
-        dlg.open = false;
-        return None;
-    };
-    let mut result = None;
-    let mut open = dlg.open;
-    super::show_themed_window(
-        ctx,
-        t("modals.rename_playlist.title"),
-        &mut open,
-        tokens,
-        [320.0, 110.0],
-        false,
-        None,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.label(t("modals.rename_playlist.name"));
-                let resp = ui.text_edit_singleline(&mut dlg.name);
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if enter && !dlg.name.trim().is_empty() {
-                    result = Some((idx, dlg.name.trim().to_string()));
-                }
-            });
-            ui.separator();
-            let valid = !dlg.name.trim().is_empty();
-            if ui
-                .add_enabled(valid, egui::Button::new(t("common.rename")))
-                .clicked()
-            {
-                result = Some((idx, dlg.name.trim().to_string()));
-            }
-        });
-    if result.is_some() || !open {
-        dlg.open = false;
-        dlg.playlist_idx = None;
-    } else {
-        dlg.open = open;
-    }
-    result
 }
 

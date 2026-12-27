@@ -144,6 +144,11 @@ pub(crate) struct YtdlpPrefActions {
 
 #[derive(Default)]
 pub(crate) struct ToolsPrefActions {
+    pub(crate) tools_config_changed: bool,
+    pub(crate) pick_tools_dir: bool,
+    pub(crate) pick_ffmpeg_binary: bool,
+    pub(crate) pick_ffprobe_binary: bool,
+    pub(crate) pick_mpv_library: bool,
     pub(crate) install_missing: bool,
     pub(crate) update_all: bool,
     pub(crate) open_folder: bool,
@@ -178,6 +183,7 @@ pub(crate) fn show_preferences_window(
     artist_art_batch: Option<(usize, usize, usize)>,
     services: &mut ExternalServices,
     ytdlp_cfg: &mut YtdlpConfig,
+    tools_cfg: &mut rb_core::ExternalToolsConfig,
     mpv_available: bool,
     tokens: &ThemeTokens,
 ) -> PrefActions {
@@ -283,6 +289,7 @@ pub(crate) fn show_preferences_window(
                         artist_art_batch,
                         services,
                         ytdlp_cfg,
+                        tools_cfg,
                         mpv_available,
                         tokens,
                         &mut actions,
@@ -494,6 +501,7 @@ fn draw_active_page(
     artist_art_batch: Option<(usize, usize, usize)>,
     services: &mut ExternalServices,
     ytdlp_cfg: &mut YtdlpConfig,
+    tools_cfg: &mut rb_core::ExternalToolsConfig,
     mpv_available: bool,
     tokens: &ThemeTokens,
     actions: &mut PrefActions,
@@ -567,6 +575,7 @@ fn draw_active_page(
                 ui,
                 state,
                 ytdlp_cfg,
+                tools_cfg,
                 mpv_available,
                 tokens,
                 &mut actions.ytdlp,
@@ -735,6 +744,7 @@ mod tests {
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
         let mut ytdlp_cfg = YtdlpConfig::default();
+        let mut tools_cfg = rb_core::ExternalToolsConfig::default();
         let tokens = ThemeTokens::from_config(&theme, None);
 
         let all_tabs = [
@@ -773,6 +783,7 @@ mod tests {
                 None,
                 &mut services,
                 &mut ytdlp_cfg,
+                &mut tools_cfg,
                 true,
                 &tokens,
             );
@@ -804,6 +815,7 @@ mod tests {
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
         let mut ytdlp_cfg = YtdlpConfig::default();
+        let mut tools_cfg = rb_core::ExternalToolsConfig::default();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {
             open: true,
@@ -836,6 +848,7 @@ mod tests {
                 None,
                 &mut services,
                 &mut ytdlp_cfg,
+                &mut tools_cfg,
                 true,
                 &tokens,
             );
@@ -883,6 +896,7 @@ mod tests {
         let artist_dir = std::env::temp_dir();
         let mut services = ExternalServices::headless_for_test();
         let mut ytdlp_cfg = YtdlpConfig::default();
+        let mut tools_cfg = rb_core::ExternalToolsConfig::default();
         let tokens = ThemeTokens::from_config(&theme, None);
         let mut state = PreferencesState {
             open: true,
@@ -924,6 +938,7 @@ mod tests {
             None,
             &mut services,
             &mut ytdlp_cfg,
+            &mut tools_cfg,
             true,
             &tokens,
         );
@@ -948,6 +963,7 @@ mod tests {
             None,
             &mut services,
             &mut ytdlp_cfg,
+            &mut tools_cfg,
             true,
             &tokens,
         );

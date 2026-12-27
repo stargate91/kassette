@@ -21,6 +21,8 @@ pub(crate) struct PlaylistActions {
     pub(crate) delete_playlist: Option<usize>,
     pub(crate) new_playlist: bool,
     pub(crate) rename_playlist: Option<usize>,
+    pub(crate) commit_rename_playlist: Option<(usize, String)>,
+    pub(crate) cancel_rename_playlist: bool,
     pub(crate) edit_autoplaylist: Option<usize>,
     pub(crate) switch_playlist: Option<usize>,
     pub(crate) send_to_playlist: Option<(usize, Vec<rb_core::TrackId>)>,
@@ -60,6 +62,7 @@ impl PlaylistActions {
             app.playlist.dragging_tab = dragging;
         }
         if let Some((from, to)) = self.reorder_playlist_tab {
+            app.playlist.renaming_tab = None;
             app.reorder_playlist_tab(from, to);
             app.playlist.dragging_tab = None;
         }
@@ -113,6 +116,7 @@ impl PlaylistActions {
             && app.playlist.playlists.len() > 1
             && idx < app.playlist.playlists.len()
         {
+            app.playlist.renaming_tab = None;
             let removed = app.playlist.playlists.remove(idx);
             if removed.id.0 > 0
                 && let Err(e) = app.write_db_sync(move |db| db.delete_playlist(removed.id))
@@ -124,15 +128,28 @@ impl PlaylistActions {
             app.rebuild_visible_rows();
         }
         if self.new_playlist {
+            app.playlist.renaming_tab = None;
             app.create_manual_playlist();
+        }
+        if self.cancel_rename_playlist {
+            app.playlist.renaming_tab = None;
+        }
+        if let Some((idx, new_name)) = self.commit_rename_playlist {
+            app.playlist.renaming_tab = None;
+            let trimmed = new_name.trim();
+            if !trimmed.is_empty()
+                && let Some(pl) = app.playlist.playlists.get_mut(idx)
+                && pl.auto_query.is_none()
+            {
+                pl.name = trimmed.to_string();
+                app.save_playlist_persist(idx);
+            }
         }
         if let Some(idx) = self.rename_playlist
             && let Some(pl) = app.playlist.playlists.get(idx)
             && pl.auto_query.is_none()
         {
-            app.modals.rename_playlist.playlist_idx = Some(idx);
-            app.modals.rename_playlist.name = pl.name.clone();
-            app.modals.rename_playlist.open = true;
+            app.playlist.renaming_tab = Some((idx, pl.name.clone(), true));
         }
         if let Some(idx) = self.switch_playlist {
             app.playlist.active_idx = idx;

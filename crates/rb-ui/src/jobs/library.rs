@@ -59,47 +59,131 @@ pub(crate) fn spawn_directory_scan(
 pub(crate) fn spawn_incremental_library_scan(
     db_path: PathBuf,
     db_writer: DbWriter,
-    paths: Vec<PathBuf>,
+    upsert_paths: Vec<PathBuf>,
+    removed_paths: Vec<PathBuf>,
+    reconcile_dirs: Vec<PathBuf>,
     progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-inc-scan", tx, |e| LibraryJobMsg::ScanError(e).into(), move |tx| {
         let pg = progress.start(2, "Updating", "Checking modified files...");
-        let prepared = match LibraryDb::open(&db_path).and_then(|db| {
-            db.prepare_scan_library_paths_with_progress(&paths, &|done, total, path| {
-                let name = short_scan_name(path);
-                if total == 0 {
-                    pg.update(name, None, Some(format!("{done} found")));
-                } else {
-                    pg.update(
-                        name,
-                        Some(done as f32 / total.max(1) as f32),
-                        Some(format!("{done}/{total}")),
+        let reconcile_dirs: Vec<PathBuf> = reconcile_dirs
+            .into_iter()
+            .filter(|d| d.is_dir())
+            .collect();
+        let upsert_paths = prune_redundant_paths(upsert_paths, &reconcile_dirs);
+
+        let read_db = if !upsert_paths.is_empty() || !reconcile_dirs.is_empty() {
+            match LibraryDb::open(&db_path) {
+                Ok(db) => Some(db),
+                Err(e) => {
+                    send_bg(
+                        tx,
+                        LibraryJobMsg::ScanError(format!("Incremental scan failed: {e}")),
                     );
+                    return;
                 }
-            })
-        }) {
-            Ok(p) => p,
-            Err(e) => {
-                send_bg(
-                    tx,
-                    LibraryJobMsg::ScanError(format!("Incremental scan failed: {e}")),
+            }
+        } else {
+            None
+        };
+
+        let on_progress = |done: usize, total: usize, path: &Path| {
+            let name = short_scan_name(path);
+            if total == 0 {
+                pg.update(name, None, Some(format!("{done} found")));
+            } else {
+                pg.update(
+                    name,
+                    Some(done as f32 / total.max(1) as f32),
+                    Some(format!("{done}/{total}")),
                 );
-                return;
             }
         };
+
+        let prepared_upsert = if let (Some(db), false) = (read_db.as_ref(), upsert_paths.is_empty()) {
+            match db.prepare_scan_library_paths_with_progress(&upsert_paths, &on_progress) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    send_bg(
+                        tx,
+                        LibraryJobMsg::ScanError(format!("Incremental scan failed: {e}")),
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
+        let prepared_reconcile = if let (Some(db), false) = (read_db.as_ref(), reconcile_dirs.is_empty()) {
+            match db.prepare_scan_library_reconcile_dirs_with_progress(&reconcile_dirs, &on_progress) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    send_bg(
+                        tx,
+                        LibraryJobMsg::ScanError(format!("Incremental reconcile failed: {e}")),
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
         pg.update("Saving updates...", Some(0.99), None);
         match db_writer.exec_sync(move |db| {
-            let (_, ids) = db.commit_prepared_scan(prepared)?;
-            db.load_tracks_by_ids(&ids)
+            let mut upserted_ids = Vec::new();
+            let mut demoted_ids = Vec::new();
+            if let Some(p) = prepared_upsert {
+                let (_, ids, dem) = db.commit_prepared_scan_with_demoted(p)?;
+                upserted_ids.extend(ids);
+                demoted_ids.extend(dem);
+            }
+            if let Some(p) = prepared_reconcile {
+                let (_, ids, dem) = db.commit_prepared_scan_with_demoted(p)?;
+                upserted_ids.extend(ids);
+                demoted_ids.extend(dem);
+            }
+            if !removed_paths.is_empty() {
+                demoted_ids.extend(db.demote_removed_paths(&removed_paths)?);
+            }
+            let tracks = if upserted_ids.is_empty() {
+                Vec::new()
+            } else {
+                db.load_tracks_by_ids(&upserted_ids)?
+            };
+            Ok((tracks, demoted_ids))
         }) {
-            Ok(tracks) => send_bg(tx, LibraryJobMsg::IncrementalLibraryPathsDone { tracks }),
+            Ok((tracks, demoted_ids)) => {
+                send_bg(tx, LibraryJobMsg::IncrementalLibraryPathsDone { tracks, demoted_ids })
+            }
             Err(e) => send_bg(
                 tx,
                 LibraryJobMsg::ScanError(format!("Incremental scan commit failed: {e}")),
             ),
         }
     });
+}
+
+/// Drops paths whose ancestor directory is already covered by `reconcile_dirs` or another
+/// directory in `paths`, so creating an album folder with hundreds of files walks it only once.
+fn prune_redundant_paths(paths: Vec<PathBuf>, reconcile_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let existing: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+    let dir_set: Vec<PathBuf> = existing
+        .iter()
+        .filter(|p| p.is_dir())
+        .chain(reconcile_dirs.iter())
+        .cloned()
+        .collect();
+    existing
+        .into_iter()
+        .filter(|p| {
+            !dir_set
+                .iter()
+                .any(|d| d != p && p.starts_with(d))
+        })
+        .collect()
 }
 
 pub(crate) fn spawn_import_paths(

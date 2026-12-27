@@ -8,6 +8,16 @@ use serde::Deserialize;
 struct DeezerSearchResp {
     #[serde(default)]
     data: Vec<DeezerArtist>,
+    #[serde(default)]
+    error: Option<DeezerApiError>,
+}
+
+#[derive(Deserialize)]
+struct DeezerApiError {
+    #[serde(default)]
+    code: u64,
+    #[serde(default)]
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +40,7 @@ pub(super) enum DeezerFetchResult {
     Xl(Vec<u8>),
     Big(Vec<u8>),
     None,
+    TransientError(String),
 }
 
 fn valid_deezer_pic_url(url: &str) -> bool {
@@ -40,40 +51,58 @@ fn valid_deezer_pic_url(url: &str) -> bool {
         && !trimmed.ends_with("/artist/d41d8cd98f00b204e9800998ecf8427e-1000x1000-000000-80-0-0.jpg")
 }
 
-fn pick_deezer_artist_image(json_body: &str, target_artist: &str) -> Option<DeezerPicPick> {
+enum DeezerParseOutcome {
+    Found(DeezerPicPick),
+    NotFound,
+    QuotaOrError(String),
+}
+
+fn parse_deezer_artist_image(json_body: &str, target_artist: &str) -> DeezerParseOutcome {
     let resp: DeezerSearchResp = match serde_json::from_str(json_body) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("Failed parsing Deezer artist search JSON for '{target_artist}': {e}");
-            return None;
+            return DeezerParseOutcome::QuotaOrError(format!("Deezer parse error: {e}"));
         }
     };
+    if let Some(err) = resp.error {
+        return DeezerParseOutcome::QuotaOrError(format!(
+            "Deezer API error {}: {}",
+            err.code, err.message
+        ));
+    }
     let target_key = normalize_artist_key(target_artist);
     if target_key.is_empty() {
-        return None;
+        return DeezerParseOutcome::NotFound;
     }
-    let matched = resp
+    let Some(matched) = resp
         .data
         .iter()
-        .find(|a| normalize_artist_key(&a.name) == target_key)?;
+        .find(|a| normalize_artist_key(&a.name) == target_key)
+    else {
+        return DeezerParseOutcome::NotFound;
+    };
 
     if valid_deezer_pic_url(&matched.picture_xl) {
-        return Some(DeezerPicPick {
+        return DeezerParseOutcome::Found(DeezerPicPick {
             url: matched.picture_xl.clone(),
             is_xl: true,
         });
     }
     if valid_deezer_pic_url(&matched.picture_big) {
-        return Some(DeezerPicPick {
+        return DeezerParseOutcome::Found(DeezerPicPick {
             url: matched.picture_big.clone(),
             is_xl: false,
         });
     }
-    None
+    DeezerParseOutcome::NotFound
 }
 
 pub fn extract_deezer_artist_image_url(json_body: &str, target_artist: &str) -> Option<String> {
-    pick_deezer_artist_image(json_body, target_artist).map(|p| p.url)
+    match parse_deezer_artist_image(json_body, target_artist) {
+        DeezerParseOutcome::Found(p) => Some(p.url),
+        _ => None,
+    }
 }
 
 fn upgrade_deezer_image_url_to(url: &str, side: u32) -> Option<String> {
@@ -118,22 +147,50 @@ pub(super) fn try_deezer_artist_photo(agent: &ureq::Agent, artist: &str) -> Deez
         "https://api.deezer.com/search/artist?q={}&limit=6",
         url_encode_component(artist)
     );
-    let mut resp = match agent.get(&url).call() {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::debug!("Deezer artist search request failed for '{artist}': {e}");
-            return DeezerFetchResult::None;
+    let mut picked: Option<DeezerPicPick> = None;
+    let mut last_transient: Option<String> = None;
+
+    for attempt in 0..2 {
+        let mut resp = match agent.get(&url).call() {
+            Ok(r) => r,
+            Err(ureq::Error::StatusCode(code @ (429 | 503))) if attempt == 0 => {
+                tracing::debug!("Deezer HTTP {code} for '{artist}'; backing off 1.5s");
+                last_transient = Some(format!("Deezer HTTP {code}"));
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                continue;
+            }
+            Err(e) => {
+                tracing::debug!("Deezer artist search request failed for '{artist}': {e}");
+                return DeezerFetchResult::TransientError(format!("Deezer request failed: {e}"));
+            }
+        };
+        let body = match resp.body_mut().read_to_string() {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("Failed reading Deezer response body for '{artist}': {e}");
+                return DeezerFetchResult::TransientError(format!("Deezer body read failed: {e}"));
+            }
+        };
+        match parse_deezer_artist_image(&body, artist) {
+            DeezerParseOutcome::Found(pick) => {
+                picked = Some(pick);
+                break;
+            }
+            DeezerParseOutcome::NotFound => return DeezerFetchResult::None,
+            DeezerParseOutcome::QuotaOrError(msg) => {
+                tracing::debug!("{msg} for '{artist}' (attempt {})", attempt + 1);
+                last_transient = Some(msg);
+                if attempt == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1600));
+                }
+            }
         }
-    };
-    let body = match resp.body_mut().read_to_string() {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!("Failed reading Deezer response body for '{artist}': {e}");
-            return DeezerFetchResult::None;
-        }
-    };
-    let Some(pick) = pick_deezer_artist_image(&body, artist) else {
-        return DeezerFetchResult::None;
+    }
+
+    let Some(pick) = picked else {
+        return DeezerFetchResult::TransientError(
+            last_transient.unwrap_or_else(|| "Deezer quota/error".to_string()),
+        );
     };
     let candidates = candidate_deezer_urls(&pick.url);
     let last_idx = candidates.len().saturating_sub(1);
@@ -211,6 +268,16 @@ mod tests {
             }]
         }"#;
         assert_eq!(extract_deezer_artist_image_url(med_only, "Daft Punk"), None);
+    }
+
+    #[test]
+    fn treats_deezer_quota_json_as_transient_error_rather_than_not_found() {
+        let quota_json =
+            r#"{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"#;
+        assert!(matches!(
+            parse_deezer_artist_image(quota_json, "Daft Punk"),
+            DeezerParseOutcome::QuotaOrError(_)
+        ));
     }
 }
 

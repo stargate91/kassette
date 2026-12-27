@@ -55,6 +55,7 @@ pub(crate) fn process_preferences_window(
         app.artist_art.batch_status(),
         &mut app.services,
         &mut app.ytdlp,
+        &mut app.tools,
         mpv_available,
         tokens,
     );
@@ -188,9 +189,27 @@ fn apply_tools_pref_actions(
     app: &mut KassetteApp,
     actions: crate::modals::prefs::ToolsPrefActions,
 ) {
+    if actions.tools_config_changed {
+        app.sync_external_tools_config();
+    }
+    if actions.pick_tools_dir {
+        spawn_pick_folder(FileDialogTarget::PickToolsDir, app.bg_tx.clone());
+    }
+    if actions.pick_ffmpeg_binary {
+        spawn_pick_executable(FileDialogTarget::PickFfmpegBinary, app);
+    }
+    if actions.pick_ffprobe_binary {
+        spawn_pick_executable(FileDialogTarget::PickFfprobeBinary, app);
+    }
+    if actions.pick_mpv_library {
+        spawn_pick_shared_lib(FileDialogTarget::PickMpvLibrary, app);
+    }
     if actions.install_missing || actions.update_all {
         let tools_dir = resolved_tools_dir(app);
-        let status = rb_services::tools_install::detect_external_tools(&app.ytdlp.ytdlp_path, &tools_dir);
+        let status = rb_services::tools_install::detect_external_tools_with_config(
+            &app.tools,
+            &tools_dir,
+        );
         let need_ffmpeg = !status.has_ffmpeg_pair() || actions.update_all;
         let need_ytdlp = status.ytdlp.is_none() || actions.update_all;
         let need_mpv = !status.has_mpv() || actions.update_all;
@@ -215,6 +234,16 @@ fn apply_tools_pref_actions(
         let tools_dir = resolved_tools_dir(app);
         open_dir_ensuring_exists(app, &tools_dir, "tools");
     }
+}
+
+fn spawn_pick_shared_lib(target: FileDialogTarget, app: &KassetteApp) {
+    #[cfg(target_os = "windows")]
+    let filter = Some(("Shared Library", &["dll"][..]));
+    #[cfg(target_os = "macos")]
+    let filter = Some(("Shared Library", &["dylib"][..]));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let filter = None;
+    spawn_pick_files(target, filter, app.bg_tx.clone());
 }
 
 fn resolved_tools_dir(app: &KassetteApp) -> PathBuf {

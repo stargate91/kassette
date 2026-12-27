@@ -87,8 +87,10 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
             codec,
         },
         replay_gain: rg,
+        rating: tags
+            .get_first("RATING")
+            .and_then(rb_core::model::parse_rating_tag),
         tags,
-        rating: None,
         play_count: 0,
         in_library: false,
     })
@@ -166,6 +168,12 @@ fn record_rg_and_tag(tags: &mut TagMap, rg: &mut ReplayGainInfo, field: &str, va
 pub(super) fn extract_tags_from_lofty_tag(tag: &Tag, tags: &mut TagMap, rg: &mut ReplayGainInfo) {
     for item in tag.items() {
         if let Some(val) = item_value_as_str(item.value()) {
+            if item.key() == ItemKey::Popularimeter {
+                if let Some(stars) = rb_core::model::parse_rating_tag(val) {
+                    tags.set_single("RATING", stars.to_string());
+                }
+                continue;
+            }
             let key_cow = item_key_to_field_name(item.key());
             record_rg_and_tag(tags, rg, key_cow.as_ref(), val);
         }
@@ -173,6 +181,12 @@ pub(super) fn extract_tags_from_lofty_tag(tag: &Tag, tags: &mut TagMap, rg: &mut
 
     if tag.has_format_specific_items() {
         extract_companion_items(tag, tags, rg);
+    }
+
+    if tags.get_all("RATING").is_empty()
+        && let Some(popm) = tag.ratings().next()
+    {
+        tags.set_single("RATING", u8::from(popm.rating).to_string());
     }
 
     if tags.get_all("TITLE").is_empty()
@@ -290,6 +304,13 @@ fn extract_companion_items(tag: &Tag, tags: &mut TagMap, rg: &mut ReplayGainInfo
                             {
                                 tags.add_multi(&r.to_ascii_uppercase(), p);
                             }
+                        }
+                    }
+                    Frame::Popularimeter(f) => {
+                        if tags.get_all("RATING").is_empty()
+                            && let Some(stars) = rb_core::model::popm_byte_to_stars(f.rating)
+                        {
+                            tags.set_single("RATING", stars.to_string());
                         }
                     }
                     _ => {}

@@ -24,27 +24,37 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
                 app.trigger_batch_fetch_missing_artist_art(true);
             }
         }
-        LibraryJobMsg::IncrementalLibraryPathsDone { tracks } => {
+        LibraryJobMsg::IncrementalLibraryPathsDone { tracks, demoted_ids } => {
             app.scanning = false;
-            if tracks.is_empty() {
+            if tracks.is_empty() && demoted_ids.is_empty() {
                 return;
             }
+            let demoted_count = if !demoted_ids.is_empty() {
+                for &tid in &demoted_ids {
+                    if let Some(t) = app.get_track(tid).cloned() {
+                        app.artwork_cache.borrow_mut().invalidate_track(&t);
+                    }
+                }
+                app.catalog.demote_track_ids(&demoted_ids)
+            } else {
+                0
+            };
             let count = tracks.len();
-            let mut added_new = false;
             for t in tracks {
                 app.artwork_cache.borrow_mut().invalidate_track(&t);
-                if app.catalog.upsert_track(t, false) {
-                    added_new = true;
-                }
+                app.catalog.upsert_track(t, false);
             }
-            if added_new {
-                app.catalog.refresh_library_ids();
-            }
+            app.catalog.refresh_library_ids();
             app.invalidate_all_library_views();
             app.refresh_autoplaylists();
             app.rebuild_visible_rows();
-            app.log(format!("Incremental scan updated {count} track(s)."));
-            if app.appearance.theme.auto_fetch_artist_art {
+            app.log(format!(
+                "Incremental scan: {count} updated, {demoted_count} removed."
+            ));
+            if app.appearance.theme.auto_fetch_artist_art
+                && count > 0
+                && app.artist_art.batch_status().is_none()
+            {
                 app.trigger_batch_fetch_missing_artist_art(true);
             }
         }

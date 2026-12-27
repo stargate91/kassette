@@ -35,14 +35,12 @@ impl KassetteApp {
         }
     }
 
-    pub(crate) fn sync_spectrum_and_reactive_glow(
+    pub(crate) fn sync_spectrum_and_reactive_backdrop(
         &mut self,
         is_playing: bool,
-        effective_accent: [u8; 3],
-    ) -> (bool, bool, f32, egui::Color32) {
-        let reactive_active = self.appearance.theme.audio_reactive_glow
-            || (self.appearance.theme.audio_reactive_backdrop
-                && self.appearance.theme.background_mode != WorkspaceBackdropMode::None);
+    ) -> (bool, bool, f32) {
+        let reactive_active = self.appearance.theme.audio_reactive_backdrop
+            && self.appearance.theme.background_mode != WorkspaceBackdropMode::None;
         let has_viz = !self.window_hidden && has_active_visualizer_pane(&self.tree);
         let needs_spectrum = !self.window_hidden
             && ((has_viz && self.visualizers.mode.is_spectrum()) || reactive_active);
@@ -53,32 +51,13 @@ impl KassetteApp {
         self.visualizers
             .sync_spectrum(&self.audio.metrics, is_playing, needs_spectrum);
 
-        let bass_glow = if self.appearance.theme.audio_reactive_glow {
-            self.visualizers.spectrum_visual.bass_energy
-        } else {
-            0.0
-        };
         let bass_backdrop = if self.appearance.theme.audio_reactive_backdrop {
             self.visualizers.spectrum_visual.bass_energy
         } else {
             0.0
         };
 
-        let boost = bass_glow * 0.25;
-        let mix = |c: u8| {
-            ((c as f32) + (255.0 - c as f32) * boost)
-                .round()
-                .clamp(0.0, 255.0) as u8
-        };
-        let alpha = (75.0 + bass_glow * 155.0).round().clamp(75.0, 230.0) as u8;
-        let border_col = egui::Color32::from_rgba_unmultiplied(
-            mix(effective_accent[0]),
-            mix(effective_accent[1]),
-            mix(effective_accent[2]),
-            alpha,
-        );
-
-        (has_viz, reactive_active, bass_backdrop, border_col)
+        (has_viz, reactive_active, bass_backdrop)
     }
 
     pub(crate) fn draw_dnd_tooltip_overlay(&self, ctx: &egui::Context, tokens: &ThemeTokens) {

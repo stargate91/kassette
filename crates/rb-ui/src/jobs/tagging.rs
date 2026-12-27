@@ -313,3 +313,64 @@ pub(crate) fn spawn_tag_updates(
     });
 }
 
+/// Writes updated `RATING` (and ID3v2 `POPM`) tags to audio files after a user rating change,
+/// keeping `file_size`/`modified_unix` synced in SQLite so incremental scans skip unchanged files.
+pub(crate) fn spawn_rating_tag_writes(
+    db_writer: DbWriter,
+    tracks: Vec<rb_core::Track>,
+    tx: Sender<BgJobMsg>,
+) {
+    let file_tracks: Vec<rb_core::Track> = tracks
+        .into_iter()
+        .filter(|t| {
+            !t.is_stream()
+                && t.subsong_index.is_none()
+                && !rb_library::metadata::is_video_file(&t.path)
+        })
+        .collect();
+    if file_tracks.is_empty() {
+        return;
+    }
+    spawn_worker("rb-rating-tag-write", tx, BgJobMsg::Warning, move |tx| {
+        let results: Vec<(Option<(TrackId, u64, i64)>, Option<String>)> = file_tracks
+            .into_par_iter()
+            .map(|t| match write_track_tags(&t.path, &t.tags) {
+                Ok(()) => {
+                    let stats = std::fs::metadata(&t.path).ok().map(|m| {
+                        let mtime = m
+                            .modified()
+                            .ok()
+                            .and_then(|mt| mt.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map_or(0, |d| d.as_secs() as i64);
+                        (t.id, m.len(), mtime)
+                    });
+                    (stats, None)
+                }
+                Err(e) => (
+                    None,
+                    Some(format!(
+                        "Failed writing RATING tag to {}: {e}",
+                        t.path.display()
+                    )),
+                ),
+            })
+            .collect();
+
+        let mut db_stats = Vec::new();
+        for (stat, warn_opt) in results {
+            if let Some(s) = stat {
+                db_stats.push(s);
+            }
+            if let Some(msg) = warn_opt {
+                warn!("{msg}");
+                send_bg(tx, BgJobMsg::Warning(msg));
+            }
+        }
+        if !db_stats.is_empty()
+            && let Err(e) = db_writer.exec_sync(move |db| db.update_track_file_stats_batch(&db_stats))
+        {
+            warn!("Failed updating track file stats after rating write: {e}");
+        }
+    });
+}
+

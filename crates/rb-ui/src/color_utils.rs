@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, ColorImage};
+use eframe::egui::ColorImage;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -58,17 +58,6 @@ pub(crate) fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
         (a[1] as f32 * inv + b[1] as f32 * t).round() as u8,
         (a[2] as f32 * inv + b[2] as f32 * t).round() as u8,
     ]
-}
-
-pub(crate) fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    Color32::from_rgba_unmultiplied(
-        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
-        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
-        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
-        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
-    )
 }
 
 fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
@@ -219,6 +208,7 @@ pub fn extract_dominant_accent(img: &ColorImage) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::Color32;
 
     #[test]
     fn dominant_accent_ignores_grayscale_and_picks_vibrant_color() {

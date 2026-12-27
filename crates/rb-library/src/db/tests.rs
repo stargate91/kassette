@@ -746,3 +746,62 @@ fn settings_playlist_tab_order_and_negative_cache_persist() {
     assert!(!db.is_negative_lookup_cached("artist_art", "burial", 100, 1050).unwrap());
 }
 
+#[test]
+fn demote_removed_paths_handles_missing_files_and_folders_without_touching_neighbors() {
+    let tmp = std::env::temp_dir().join(format!("kassette_demote_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let keep_dir = tmp.join("keep");
+    let gone_dir = tmp.join("gone_album");
+    std::fs::create_dir_all(&keep_dir).unwrap();
+    let keep_file = keep_dir.join("01.flac");
+    std::fs::write(&keep_file, b"ok").unwrap();
+
+    let mk_track = |path: PathBuf, title: &str, artist: &str| {
+        let mut tags = TagMap::new();
+        tags.add("ARTIST", artist);
+        tags.add("TITLE", title);
+        Track {
+            id: TrackId(0),
+            path,
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        }
+    };
+
+    let mut db = LibraryDb::open_in_memory().unwrap();
+    let t_keep = mk_track(keep_file.clone(), "Keep", "A");
+    let t_gone_1 = mk_track(gone_dir.join("01.flac"), "Gone 1", "B");
+    let t_gone_2 = mk_track(gone_dir.join("02.flac"), "Gone 2", "B");
+
+    let id_keep = db.upsert_single_track(&t_keep).unwrap();
+    let id_g1 = db.upsert_single_track(&t_gone_1).unwrap();
+    let id_g2 = db.upsert_single_track(&t_gone_2).unwrap();
+
+    // Passing both an existing file and a deleted directory must demote only the missing subtree.
+    let demoted = db
+        .demote_removed_paths(&[keep_file.clone(), gone_dir.clone()])
+        .unwrap();
+    assert_eq!(demoted.len(), 2);
+    assert!(demoted.contains(&id_g1));
+    assert!(demoted.contains(&id_g2));
+    assert!(!demoted.contains(&id_keep));
+
+    let all = db.load_all_tracks().unwrap();
+    assert!(all.iter().find(|t| t.id == id_keep).unwrap().in_library);
+    assert!(!all.iter().find(|t| t.id == id_g1).unwrap().in_library);
+    assert!(!all.iter().find(|t| t.id == id_g2).unwrap().in_library);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+

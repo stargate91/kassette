@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
-const MAX_ARTIST_THUMBS: usize = 512;
-const MAX_ARTIST_LARGE: usize = 24;
+const MAX_ARTIST_THUMBS: usize = 128;
+const MAX_ARTIST_LARGE: usize = 4;
 const ARTIST_THUMB_SIDE_LIMIT: u32 = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

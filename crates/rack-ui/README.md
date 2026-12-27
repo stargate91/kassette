@@ -57,7 +57,7 @@ use rack_ui::{
 
 // Startup (once):
 install_fonts(&ctx);
-let spec = ThemeSpec::new(ThemePreset::GraphiteBlack, [82, 214, 145]).with_scale(1.0);
+let spec = ThemeSpec::new(ThemePreset::GraphiteBlack, [58, 102, 152]).with_scale(1.0);
 let tokens = apply_theme(&ctx, &spec);
 
 // Per-frame undecorated window chrome:

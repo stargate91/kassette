@@ -51,7 +51,7 @@ impl KassetteApp {
 
     pub(crate) fn trigger_batch_fetch_missing_artist_art(&mut self, auto: bool) {
         self.artist_art.catalog.cancel_batch_fetch();
-        let targets = collect_missing_artist_art_targets(
+        let mut targets = collect_missing_artist_art_targets(
             &self.catalog.tracks,
             &self.artist_art.catalog.index,
             self.artist_art.catalog.pending_fetches(),
@@ -62,6 +62,12 @@ impl KassetteApp {
                 self.log("All library artists already have photos.");
             }
             return;
+        }
+        if let Some(tid) = self.playback.playing_track_id
+            && let Some(track) = self.get_track(tid)
+        {
+            let priority = resolve_track_artists(track);
+            prioritize_artist_targets(&mut targets, &priority);
         }
         let count = targets.len();
         let root = self.ensure_artist_art_folder_configured();
@@ -129,6 +135,36 @@ pub(crate) fn collect_missing_artist_art_targets(
     targets
 }
 
+/// Promotes any targets matching `priority_artists` to the front of the batch queue,
+/// preserving relative order within both the prioritized and remaining slices.
+pub(crate) fn prioritize_artist_targets(
+    targets: &mut Vec<(String, Option<PathBuf>)>,
+    priority_artists: &[String],
+) {
+    if priority_artists.is_empty() || targets.len() <= 1 {
+        return;
+    }
+    let priority_keys: HashSet<String> = priority_artists
+        .iter()
+        .map(|a| normalize_artist_key(a))
+        .filter(|k| !k.is_empty())
+        .collect();
+    if priority_keys.is_empty() {
+        return;
+    }
+    let mut front = Vec::new();
+    let mut rest = Vec::with_capacity(targets.len());
+    for entry in targets.drain(..) {
+        if priority_keys.contains(&normalize_artist_key(&entry.0)) {
+            front.push(entry);
+        } else {
+            rest.push(entry);
+        }
+    }
+    front.extend(rest);
+    *targets = front;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +200,11 @@ mod tests {
         let manual_targets = collect_missing_artist_art_targets(&tracks, &idx, &pending, None);
         let manual_names: Vec<&str> = manual_targets.iter().map(|(a, _)| a.as_str()).collect();
         assert_eq!(manual_names, vec!["Method One", "ASC"]);
+
+        let mut prioritized = manual_targets;
+        prioritize_artist_targets(&mut prioritized, &["asc".to_string()]);
+        let prioritized_names: Vec<&str> = prioritized.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(prioritized_names, vec!["ASC", "Method One"]);
     }
 }
 

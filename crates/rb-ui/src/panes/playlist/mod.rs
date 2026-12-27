@@ -126,6 +126,7 @@ pub(crate) fn show_playlist_view(
         app,
         action,
         tokens,
+        backdrop_rendered: app.appearance.backdrop_rendered,
         can_reorder,
         grouped,
         table_x_range: (table_drop_rect.left(), table_drop_rect.right()),
@@ -146,7 +147,7 @@ pub(crate) fn show_playlist_view(
         .num_rows(num_rows)
         .columns(cols)
         .headers([HeaderRow::new(24.0)])
-        .highlight_hovered_row(true);
+        .highlight_hovered_row(false);
     if let Some((row, align)) = scroll_target {
         table = table.scroll_to_row(row as u64, align);
     }

@@ -567,3 +567,39 @@ fn gherkin_23_multivalue_genre_roundtrips_into_facets() {
     assert!(vals.contains(&"Ambient"));
 }
 
+/// Feature: Library Scanning & Filesystem Watcher
+/// Rule: Adding a new library root must scan only the newly added folder rather than re-walking existing roots
+/// Scenario: Adding a second root folder scans only its own files while preserving existing roots and tracks
+#[test]
+fn gherkin_11b_adding_second_root_scans_only_new_folder() {
+    let tmp = TempDir::new("g11b");
+    let root1 = tmp.path().join("music_a");
+    let root2 = tmp.path().join("music_b");
+    write_wav_file(&root1.join("a1.wav"), 44_100, 200, 440.0);
+    write_wav_file(&root1.join("a2.wav"), 44_100, 200, 550.0);
+    write_wav_file(&root2.join("b1.wav"), 44_100, 200, 660.0);
+
+    let (mut app, ctx) = new_app(&tmp, false, None);
+    app.trigger_rescan(vec![root1.clone()]);
+    assert!(wait_until(&mut app, &ctx, Duration::from_secs(6), |a| {
+        !a.scanning && a.catalog.tracks.iter().filter(|t| t.in_library).count() == 2
+    }));
+
+    let logs_before = app.console_log.len();
+    app.trigger_rescan(vec![root2.clone()]);
+    assert!(wait_until(&mut app, &ctx, Duration::from_secs(6), |a| {
+        !a.scanning && a.catalog.tracks.iter().filter(|t| t.in_library).count() == 3
+    }));
+
+    assert_eq!(app.catalog.roots.len(), 2);
+    let new_logs = &app.console_log[logs_before..];
+    assert!(
+        new_logs.iter().any(|l| l.contains("Scanning 1 root folder(s)...")),
+        "expected only 1 root folder to be scanned, logs: {new_logs:?}"
+    );
+    assert!(
+        new_logs.iter().any(|l| l.contains("Scan done: 1 files,")),
+        "expected second scan to inspect only root2's 1 file, logs: {new_logs:?}"
+    );
+}
+

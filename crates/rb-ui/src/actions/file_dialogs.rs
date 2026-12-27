@@ -43,10 +43,34 @@ pub(crate) fn apply_file_dialog_paths(
                 app.save_artist_image_files(artist, paths);
             }
         }
+        FileDialogTarget::PickToolsDir => {
+            if let Some(dir) = paths.into_iter().next() {
+                app.tools.tools_dir = dir.to_string_lossy().into_owned();
+                app.sync_external_tools_config();
+            }
+        }
+        FileDialogTarget::PickFfmpegBinary => {
+            if let Some(path) = paths.into_iter().next() {
+                app.tools.ffmpeg_path = path.to_string_lossy().into_owned();
+                app.sync_external_tools_config();
+            }
+        }
+        FileDialogTarget::PickFfprobeBinary => {
+            if let Some(path) = paths.into_iter().next() {
+                app.tools.ffprobe_path = path.to_string_lossy().into_owned();
+                app.sync_external_tools_config();
+            }
+        }
         FileDialogTarget::PickYtdlpBinary => {
             if let Some(path) = paths.into_iter().next() {
-                app.ytdlp.ytdlp_path = path.to_string_lossy().into_owned();
-                app.modals.prefs.cached_tools_status = None;
+                app.tools.ytdlp_path = path.to_string_lossy().into_owned();
+                app.sync_external_tools_config();
+            }
+        }
+        FileDialogTarget::PickMpvLibrary => {
+            if let Some(path) = paths.into_iter().next() {
+                app.tools.mpv_path = path.to_string_lossy().into_owned();
+                app.sync_external_tools_config();
             }
         }
         FileDialogTarget::PickYoutubeDownloadDir => {

@@ -1,5 +1,4 @@
 use crate::KassetteApp;
-use crate::library_watcher::WatcherAction;
 use crate::playback_sync::TrackServiceSyncMode;
 use crate::tray::TrayAction;
 use eframe::egui;
@@ -35,11 +34,8 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     tick_sleep_timer(app, ctx, st);
     tick_filter_debounces(app, ctx);
 
-    if let Some(action) = app.watcher_state.poll() {
-        match action {
-            WatcherAction::FullRescan => app.trigger_rescan(Vec::new()),
-            WatcherAction::Incremental(paths) => app.trigger_incremental_library_scan(paths),
-        }
+    if let Some(batch) = app.watcher_state.poll(app.scanning) {
+        app.trigger_watcher_sync(batch);
     }
 }
 

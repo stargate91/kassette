@@ -101,6 +101,18 @@ impl KassetteApp {
         self.catalog.apply_rating_in_memory(&valid_ids, clamped);
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
+
+        if let Some(writer) = self.db.clone_writer() {
+            let tracks_to_tag: Vec<rb_core::Track> = valid_ids
+                .iter()
+                .filter_map(|&tid| self.catalog.get(tid).cloned())
+                .collect();
+            if !tracks_to_tag.is_empty() {
+                self.watcher_state
+                    .suppress_for(std::time::Duration::from_secs(3));
+                crate::jobs::spawn_rating_tag_writes(writer, tracks_to_tag, self.bg_tx.clone());
+            }
+        }
     }
 }
 

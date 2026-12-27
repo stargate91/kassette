@@ -17,6 +17,7 @@ pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) app: &'a KassetteApp,
     pub(super) action: &'a mut PendingAction,
     pub(super) tokens: ThemeTokens,
+    pub(super) backdrop_rendered: bool,
     pub(super) can_reorder: bool,
     pub(super) grouped: bool,
     pub(super) table_x_range: (f32, f32),
@@ -43,7 +44,8 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .map(|c| c.title.as_str())
             .unwrap_or("");
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, self.tokens.bg_header);
+        ui.painter()
+            .rect_filled(rect, 0.0, self.tokens.table_header_fill(self.backdrop_rendered));
         if self.app.playlist.dragging_col == Some(col_nr) {
             ui.painter()
                 .rect_filled(rect, 0.0, self.tokens.accent.gamma_multiply(0.18));
@@ -140,6 +142,58 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             });
     }
 
+    fn row_ui(&mut self, ui: &mut egui::Ui, row_nr: u64) {
+        let display_nr = row_nr as usize;
+        let row_idx = if self.grouped {
+            match self.app.playlist.display_rows.get(display_nr) {
+                Some(PlaylistDisplayRow::TrackRow(r)) => *r,
+                Some(PlaylistDisplayRow::GroupHeader { .. }) | None => return,
+            }
+        } else {
+            display_nr
+        };
+        let Some(&tid) = self.app.playlist.visible_track_ids.get(row_idx) else {
+            return;
+        };
+
+        let row_rect = ui.max_rect();
+        let is_playing = self.app.playback.playing_track_id == Some(tid);
+        let is_selected = self.app.playlist.selected_rows.contains(&row_idx);
+        let is_hovered =
+            ui.ctx().dragged_id().is_none() && ui.rect_contains_pointer(row_rect);
+        let is_drag_source = self.can_reorder
+            && self.app.playlist.dragging_row.is_some_and(|src| {
+                src == row_idx
+                    || (self.app.playlist.selected_rows.contains(&src)
+                        && self.app.playlist.selected_rows.contains(&row_idx))
+            });
+
+        let painter = ui.painter();
+        if display_nr % 2 == 1 && !is_selected && !is_hovered {
+            painter.rect_filled(
+                row_rect,
+                0.0,
+                self.tokens.row_alt_fill(self.backdrop_rendered),
+            );
+        }
+        if is_playing {
+            painter.rect_filled(row_rect, 0.0, self.tokens.accent_soft);
+        }
+        if is_hovered {
+            let hover_fill = if is_selected {
+                self.tokens.bg_hover.gamma_multiply(0.35)
+            } else if self.backdrop_rendered {
+                self.tokens.bg_hover.gamma_multiply(0.65)
+            } else {
+                ui.visuals().table_hovered_row_fill()
+            };
+            painter.rect_filled(row_rect, 0.0, hover_fill);
+        }
+        if is_drag_source {
+            painter.rect_filled(row_rect, 0.0, self.tokens.accent.gamma_multiply(0.14));
+        }
+    }
+
     fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &CellInfo) {
         if let Some(ref saved) = self.saved_scroll_style {
             restore_kassette_scrollbar(ui, saved);
@@ -198,6 +252,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                         self.app,
                         self.action,
                         self.tokens,
+                        self.backdrop_rendered,
                         ui,
                         display_nr,
                         cell.col_nr,
@@ -225,24 +280,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .get(cell.col_nr)
             .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
 
-        let is_drag_source = self.can_reorder
-            && self.app.playlist.dragging_row.is_some_and(|src| {
-                src == row_idx
-                    || (self.app.playlist.selected_rows.contains(&src)
-                        && self.app.playlist.selected_rows.contains(&row_idx))
-            });
         let is_playing = self.app.playback.playing_track_id == Some(tid);
-        if is_playing {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, self.tokens.accent_soft);
-        } else if display_nr % 2 == 1 {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, self.tokens.row_alt);
-        }
-        if is_drag_source {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, self.tokens.accent.gamma_multiply(0.14));
-        }
 
         let cell_rect = ui.max_rect();
         let resp = ui.interact(
@@ -390,7 +428,7 @@ fn handle_track_cell_interactions(
             let rel_x = pos.x - (cell_rect.left() + 6.0);
             if (0.0..70.0).contains(&rel_x) {
                 let star = ((rel_x / 14.0) as u8 + 1).clamp(1, 5);
-                let new_rating = if track.rating == Some(star) {
+                let new_rating = if track.effective_rating() == Some(star) {
                     None
                 } else {
                     Some(star)
@@ -498,7 +536,7 @@ fn render_track_cell_contents(
                     }
                 });
             } else if is_rating_stars_col {
-                let cur = hover_star.or(track.rating).unwrap_or(0);
+                let cur = hover_star.or_else(|| track.effective_rating()).unwrap_or(0);
                 let star_y = cell_rect.center().y;
                 let star_painter = ui.painter_at(cell_rect);
                 for star in 1..=5_u8 {

@@ -18,10 +18,7 @@ pub(crate) use lastfm_popover::draw_lastfm_popover;
 pub use open_location::{
     OpenLocationAction, OpenLocationDialog, OpenLocationOutcome, show_open_location_dialog,
 };
-pub use playlist_dialogs::{
-    AutoplaylistDialog, RenamePlaylistDialog, show_autoplaylist_dialog,
-    show_rename_playlist_dialog,
-};
+pub use playlist_dialogs::{AutoplaylistDialog, show_autoplaylist_dialog};
 pub use prefs::{PrefTab, PreferencesState};
 pub(crate) use prefs::show_preferences_window;
 pub(crate) use scheduler::{SleepTimerDialog, SleepTimerDialogAction, show_sleep_timer_dialog};
@@ -35,7 +32,6 @@ use rb_core::TrackId;
 pub(crate) struct ModalState {
     pub(crate) prefs: PreferencesState,
     pub(crate) autoplaylist: AutoplaylistDialog,
-    pub(crate) rename_playlist: RenamePlaylistDialog,
     pub(crate) open_location: OpenLocationDialog,
     pub(crate) spectrogram: SpectrogramDialog,
     pub(crate) sleep_timer: SleepTimerDialog,
@@ -57,7 +53,6 @@ impl ModalState {
     pub(crate) fn any_window_open(&self) -> bool {
         self.prefs.open
             || self.autoplaylist.open
-            || self.rename_playlist.open
             || self.open_location.open
             || self.spectrogram.open
             || self.sleep_timer.open

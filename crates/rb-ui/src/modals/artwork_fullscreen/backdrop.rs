@@ -68,7 +68,7 @@ pub(super) fn paint_backdrop_and_atmosphere(
                 let cur_a = ((235.0 * crossfade_alpha).round() as u8).max(1);
                 paint_cinema_slide(ui, bg_rect, c, time_secs, cur_a);
             } else if let Some(fb) = fallback {
-                paint_ambient_only_texture(ui.painter(), bg_rect, fb, None, time_secs, 175, true);
+                paint_ambient_only_texture(ui.painter(), bg_rect, fb, None, time_secs, 145, true);
             }
         }
         BackdropMode::Ambient {

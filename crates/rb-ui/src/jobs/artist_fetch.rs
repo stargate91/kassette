@@ -2,8 +2,8 @@ use super::runtime::send_bg;
 use super::{ArtworkJobMsg, BgJobMsg};
 use crossbeam_channel::Sender;
 use rb_library::artist_art::{
-    ArtistArtIndex, resolve_artist_art, save_artist_image_bytes, save_artist_image_file,
-    split_artist_credit_parts,
+    ArtistArtIndex, resolve_artist_art, sanitize_artist_folder_name, save_artist_image_bytes,
+    save_artist_image_file, split_artist_credit_parts,
 };
 use rb_services::artist_fetch;
 use std::path::PathBuf;
@@ -238,8 +238,10 @@ pub(crate) fn spawn_batch_fetch_artist_art(
                     sample_path.as_deref(),
                     Some(&disk_index),
                 )
-                .is_empty();
+                .is_empty()
+                    || has_saved_artist_dir_images(&root, &artist);
                 let mut saved_paths = Vec::new();
+                let mut record_negative = false;
                 if !has_local {
                     let (paths, err) = stream_save_artist_images(&root, &artist, |_| {});
                     if !paths.is_empty() {
@@ -247,6 +249,8 @@ pub(crate) fn spawn_batch_fetch_artist_art(
                         saved_paths = paths;
                     } else if let Some(e) = err {
                         debug!("Batch fetch artist photo failed for '{artist}': {e}");
+                    } else {
+                        record_negative = true;
                     }
 
                     // Polite pacing between network lookups with fast cancel checks
@@ -264,6 +268,7 @@ pub(crate) fn spawn_batch_fetch_artist_art(
                         gen_id,
                         artist,
                         saved_paths,
+                        record_negative,
                         done,
                         total,
                     },
@@ -284,5 +289,29 @@ pub(crate) fn spawn_batch_fetch_artist_art(
             );
         },
     );
+}
+
+/// Checks live on disk whether a priority per-track fetch already saved images in `<root>/<artist>/`
+/// after the batch started.
+fn has_saved_artist_dir_images(root: &std::path::Path, artist: &str) -> bool {
+    let sanitized = sanitize_artist_folder_name(artist);
+    if sanitized.is_empty() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(root.join(sanitized)) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let p = e.path();
+        p.is_file()
+            && p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp"
+                    )
+                })
+    })
 }
 

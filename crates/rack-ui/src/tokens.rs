@@ -63,7 +63,7 @@ impl Default for ThemeSpec {
     fn default() -> Self {
         Self {
             preset: ThemePreset::GraphiteBlack,
-            accent_rgb: [82, 214, 145],
+            accent_rgb: [58, 102, 152],
             ui_scale: 1.0,
         }
     }
@@ -294,8 +294,8 @@ impl ThemeTokens {
 fn compute_accent_text(accent: Color32, is_dark: bool) -> Color32 {
     let luma = relative_luma(accent);
     if is_dark {
-        if luma < 0.28 {
-            let t = ((0.30 - luma) / 0.26).clamp(0.28, 0.55);
+        if luma < 0.45 {
+            let t = ((0.52 - luma) / 0.40).clamp(0.24, 0.55);
             mix_color(accent, Color32::from_rgb(232, 238, 246), t)
         } else {
             accent

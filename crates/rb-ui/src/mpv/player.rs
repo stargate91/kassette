@@ -36,6 +36,10 @@ pub(crate) struct MpvPollOutcome {
 }
 
 pub(crate) struct MpvPlayer {
+    available: bool,
+    egui_ctx: Option<egui::Context>,
+    get_proc_address: Option<GlGetProcAddress>,
+    ytdlp_configured: String,
     api: Option<Arc<MpvApi>>,
     handle: *mut mpv_handle,
     wakeup_ctx_box: Option<Box<egui::Context>>,
@@ -50,11 +54,56 @@ pub(crate) struct MpvPlayer {
 }
 
 impl MpvPlayer {
+    /// Defers loading `libmpv` and allocating its demuxer/GL context until the first video or
+    /// stream playback, saving ~64-100 MB RAM for audio-only sessions.
     pub(crate) fn try_new(
         egui_ctx: egui::Context,
         get_proc_address: Option<GlGetProcAddress>,
         ytdlp_configured: &str,
     ) -> Self {
+        let names = mpv_library_filenames();
+        let available = if rb_core::tools::find_existing_shared_library(names).is_some() {
+            true
+        } else {
+            #[cfg(not(windows))]
+            {
+                MpvApi::load_default(names).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                false
+            }
+        };
+        Self {
+            available,
+            egui_ctx: Some(egui_ctx),
+            get_proc_address,
+            ytdlp_configured: ytdlp_configured.to_string(),
+            api: None,
+            handle: std::ptr::null_mut(),
+            wakeup_ctx_box: None,
+            renderer: None,
+            active_track_id: None,
+            state: PlaybackState::Stopped,
+            position_ms: 0,
+            duration_ms: 0,
+            video_size: [0, 0],
+            ui_frame_seq: 0,
+        }
+    }
+
+    fn ensure_initialized(&mut self) -> Result<(), String> {
+        if self.api.is_some() && !self.handle.is_null() {
+            return Ok(());
+        }
+        if !self.available {
+            return Err("libmpv unavailable".to_string());
+        }
+        let Some(egui_ctx) = self.egui_ctx.clone() else {
+            self.available = false;
+            return Err("libmpv unavailable".to_string());
+        };
+
         let names = mpv_library_filenames();
         let api_res = match rb_core::tools::find_existing_shared_library(names) {
             Some(path) => MpvApi::load_from_path(&path).map(|api| (api, Some(path))),
@@ -63,15 +112,15 @@ impl MpvPlayer {
         let (api, loaded_path) = match api_res {
             Ok(pair) => (Arc::new(pair.0), pair.1),
             Err(err) => {
-                info!("libmpv unavailable ({err}); video/YouTube will use fallback until installed");
-                return Self::unavailable();
+                self.available = false;
+                return Err(format!("libmpv unavailable ({err})"));
             }
         };
 
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
-            warn!("mpv_create returned null");
-            return Self::unavailable();
+            self.available = false;
+            return Err("mpv_create returned null".to_string());
         }
 
         let mut wakeup_box = Box::new(egui_ctx.clone());
@@ -107,7 +156,7 @@ impl MpvPlayer {
                 debug!("mpv ao=wasapi option failed: {e}");
             }
             if let Some(ytdlp_bin) =
-                rb_core::tools::find_existing_tool_binary("yt-dlp", Some(ytdlp_configured))
+                rb_core::tools::find_existing_tool_binary("yt-dlp", Some(&self.ytdlp_configured))
             {
                 let escaped = ytdlp_bin.to_string_lossy().replace('\\', "/");
                 if let Err(e) = api.set_option(
@@ -156,8 +205,9 @@ impl MpvPlayer {
 
         if let Err(err) = init_res {
             unsafe { (api.terminate_destroy)(handle) };
+            self.available = false;
             warn!("libmpv init failed ({err})");
-            return Self::unavailable();
+            return Err(err);
         }
 
         if let Some(p) = loaded_path {
@@ -169,26 +219,24 @@ impl MpvPlayer {
         let renderer = Arc::new(Mutex::new(MpvGlRenderer::new(
             Arc::clone(&api),
             handle,
-            get_proc_address,
+            self.get_proc_address.clone(),
             egui_ctx,
         )));
 
-        Self {
-            api: Some(api),
-            handle,
-            wakeup_ctx_box: Some(wakeup_box),
-            renderer: Some(renderer),
-            active_track_id: None,
-            state: PlaybackState::Stopped,
-            position_ms: 0,
-            duration_ms: 0,
-            video_size: [0, 0],
-            ui_frame_seq: 0,
-        }
+        self.api = Some(api);
+        self.handle = handle;
+        self.wakeup_ctx_box = Some(wakeup_box);
+        self.renderer = Some(renderer);
+        Ok(())
     }
 
+    #[cfg(test)]
     fn unavailable() -> Self {
         Self {
+            available: false,
+            egui_ctx: None,
+            get_proc_address: None,
+            ytdlp_configured: String::new(),
             api: None,
             handle: std::ptr::null_mut(),
             wakeup_ctx_box: None,
@@ -203,7 +251,29 @@ impl MpvPlayer {
     }
 
     pub(crate) fn is_available(&self) -> bool {
-        self.api.is_some() && !self.handle.is_null()
+        self.available
+    }
+
+    /// Re-probes shared library availability after the user updates external tool paths or installs
+    /// `libmpv` while the app is running.
+    pub(crate) fn refresh_availability(&mut self) {
+        if self.api.is_some() && !self.handle.is_null() {
+            self.available = true;
+            return;
+        }
+        let names = mpv_library_filenames();
+        self.available = if rb_core::tools::find_existing_shared_library(names).is_some() {
+            true
+        } else {
+            #[cfg(not(windows))]
+            {
+                MpvApi::load_default(names).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                false
+            }
+        };
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -242,6 +312,7 @@ impl MpvPlayer {
         ytdl_format: &str,
         cookies_from_browser: &str,
     ) -> Result<(), String> {
+        self.ensure_initialized()?;
         let Some(ref api) = self.api else {
             return Err("libmpv unavailable".to_string());
         };

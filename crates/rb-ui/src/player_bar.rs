@@ -1,5 +1,4 @@
 use crate::KassetteApp;
-use crate::color_utils::mix_color;
 use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
@@ -17,17 +16,10 @@ pub(crate) fn draw_player_dock(
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
 ) {
-    let bass_glow = if app.appearance.theme.audio_reactive_glow {
-        app.visualizers.spectrum_visual.bass_energy
-    } else {
-        0.0
-    };
     let panel = match app.appearance.theme.dock_position {
         PlayerDockPosition::Top => egui::Panel::top("player_dock"),
         PlayerDockPosition::Bottom => egui::Panel::bottom("player_dock"),
     };
-
-    let stroke_col = mix_color(tokens.border_subtle, tokens.accent, bass_glow * 0.85);
 
     let compact = app.appearance.theme.dock_style == PlayerDockStyle::Compact;
     let margin = if compact {
@@ -38,34 +30,15 @@ pub(crate) fn draw_player_dock(
     let frame = egui::Frame::new()
         .fill(tokens.header_fill(app.appearance.backdrop_rendered))
         .inner_margin(margin)
-        .stroke(Stroke::new(1.0, stroke_col));
+        .stroke(Stroke::new(1.0, tokens.border_subtle));
 
-    let resp = panel.frame(frame).show(ui, |ui| {
+    panel.frame(frame).show(ui, |ui| {
         if compact {
             draw_compact_dock(app, ui, tokens);
         } else {
             draw_standard_dock(app, ui, tokens);
         }
     });
-
-    if bass_glow > 0.005 {
-        let r = resp.response.rect;
-        let edge_y = match app.appearance.theme.dock_position {
-            PlayerDockPosition::Bottom => r.top(),
-            PlayerDockPosition::Top => r.bottom(),
-        };
-        let p = ui.painter();
-        p.hline(
-            r.left()..=r.right(),
-            edge_y,
-            Stroke::new(3.5, tokens.accent.gamma_multiply(0.08 + 0.22 * bass_glow)),
-        );
-        p.hline(
-            r.left()..=r.right(),
-            edge_y,
-            Stroke::new(1.2, tokens.accent.gamma_multiply(0.24 + 0.62 * bass_glow)),
-        );
-    }
 }
 
 fn draw_compact_dock(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {

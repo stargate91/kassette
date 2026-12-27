@@ -3,12 +3,12 @@ use rb_core::{Track, format_duration_ms_into};
 use std::fmt::Write;
 use std::path::Path;
 
-fn push_joined(vals: &[String], sep: &str, out: &mut String) {
+fn push_joined(vals: &[impl AsRef<str>], sep: &str, out: &mut String) {
     for (i, v) in vals.iter().enumerate() {
         if i > 0 {
             out.push_str(sep);
         }
-        out.push_str(v);
+        out.push_str(v.as_ref());
     }
 }
 
@@ -205,7 +205,7 @@ fn resolve_field_normalized_into(key: &str, track: &Track, out: &mut String) -> 
             let _ = write!(out, "{}", track.file_size);
             true
         }
-        "rating" => match track.rating {
+        "rating" => match track.effective_rating() {
             Some(r) => {
                 let _ = write!(out, "{r}");
                 true

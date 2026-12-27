@@ -3,7 +3,7 @@ use crate::actions::modals::{apply_autoplaylist_submit, apply_sleep_timer_action
 use crate::modals::{
     OpenLocationOutcome, PrefTab, SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover,
     show_about_window, show_autoplaylist_dialog, show_open_location_dialog,
-    show_rename_playlist_dialog, show_sleep_timer_dialog, show_spectrogram_dialog,
+    show_sleep_timer_dialog, show_spectrogram_dialog,
 };
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -17,14 +17,6 @@ pub(crate) fn handle_modals_and_dialogs(
         show_autoplaylist_dialog(ctx, &mut app.modals.autoplaylist, &app.catalog.tracks, tokens)
     {
         apply_autoplaylist_submit(app, edit_idx, name, query);
-    }
-
-    if let Some((idx, new_name)) =
-        show_rename_playlist_dialog(ctx, &mut app.modals.rename_playlist, tokens)
-        && let Some(pl) = app.playlist.playlists.get_mut(idx)
-    {
-        pl.name = new_name;
-        app.save_playlist_persist(idx);
     }
 
     if let Some(SpectrogramAction::SeekMs(ms)) = show_spectrogram_dialog(

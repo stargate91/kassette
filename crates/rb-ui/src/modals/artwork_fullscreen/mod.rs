@@ -205,7 +205,6 @@ pub(crate) fn show_artwork_fullscreen(
 
     let is_playing = app.active_playback_state() == PlaybackState::Playing;
     let spectrum_bands = app.visualizers.spectrum_visual.smoothed;
-    let bass_energy = app.visualizers.spectrum_visual.bass_energy;
     let dock_meta = target_tid.and_then(|tid| crate::player_bar::cached_dock_meta(app, tid));
 
     let geom = compute_hud_geometry(screen);
@@ -285,7 +284,7 @@ pub(crate) fn show_artwork_fullscreen(
                     0.0
                 };
                 let backdrop_fallback = if theater_cur.is_none() {
-                    app.appearance.backdrop.current_texture()
+                    app.appearance.backdrop.current_ambient_texture()
                 } else {
                     None
                 };
@@ -334,8 +333,6 @@ pub(crate) fn show_artwork_fullscreen(
                     prev: cover_prev,
                     fade_alpha: cover_alpha,
                 };
-                let reactive_glow = (app.appearance.theme.audio_reactive_glow && is_showing_playing && is_playing)
-                    .then_some((glow_color, bass_energy));
 
                 let stage_double_clicked = match effective_layout {
                     TheaterLayoutMode::Cinema => draw_cinema_stage(
@@ -354,7 +351,6 @@ pub(crate) fn show_artwork_fullscreen(
                         &cover,
                         dock_meta.as_deref(),
                         target_track.as_ref(),
-                        reactive_glow,
                         bottom_reserve,
                     ),
                     TheaterLayoutMode::Lyrics => {

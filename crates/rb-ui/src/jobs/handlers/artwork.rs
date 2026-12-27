@@ -36,12 +36,13 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
         ArtworkJobMsg::BackdropLoaded {
             generation,
             image,
+            ambient_image,
             accent_rgb,
             focus,
             error,
         } => {
             app.appearance
-                .on_backdrop_loaded(ctx, generation, image, accent_rgb, focus);
+                .on_backdrop_loaded(ctx, generation, image, ambient_image, accent_rgb, focus);
             if let Some(msg) = error {
                 warn!("{msg}");
                 app.log(msg);
@@ -64,6 +65,12 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             app.appearance.backdrop.invalidate();
             if count > 0 {
                 app.log(format!("Indexed artist artwork for {count} artist(s)."));
+            }
+            if !cfg!(test)
+                && app.appearance.theme.auto_fetch_artist_art
+                && app.artist_art.batch_status().is_none()
+            {
+                app.trigger_batch_fetch_missing_artist_art(true);
             }
         }
         ArtworkJobMsg::ArtistArtSaved {
@@ -134,19 +141,48 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJob
             gen_id,
             artist,
             saved_paths,
+            record_negative,
             done,
             total,
         } => {
             let n = saved_paths.len();
-            if app
+            let got_one = app
                 .artist_art
-                .on_batch_progress(gen_id, &artist, saved_paths, done, total)
-            {
-                app.appearance.backdrop.invalidate();
+                .on_batch_progress(gen_id, &artist, saved_paths, done, total);
+            let neg_key = rb_library::artist_art::normalize_artist_key(&artist);
+            if got_one {
+                if !neg_key.is_empty() {
+                    app.db.enqueue(crate::jobs::DbWriteMsg::ClearNegativeLookup {
+                        kind: "artist_art".into(),
+                        cache_key: neg_key.clone(),
+                    });
+                }
+                let matches_playing = app
+                    .playback
+                    .playing_track_id
+                    .and_then(|tid| app.get_track(tid))
+                    .is_some_and(|t| {
+                        rb_library::artist_art::artist_art_candidates(t)
+                            .into_iter()
+                            .any(|c| rb_library::artist_art::normalize_artist_key(&c) == neg_key)
+                    });
+                if matches_playing {
+                    app.appearance.backdrop.invalidate();
+                }
                 app.caches.hero_banner = None;
                 app.log(format!(
                     "[{done}/{total}] Fetched {n} artist photo(s) for '{artist}'."
                 ));
+            } else if record_negative && !neg_key.is_empty() {
+                app.artist_art.catalog.mark_auto_attempted(&artist);
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64);
+                app.db.enqueue(crate::jobs::DbWriteMsg::RecordNegativeLookup {
+                    kind: "artist_art".into(),
+                    cache_key: neg_key,
+                    now_unix,
+                });
             }
         }
         ArtworkJobMsg::ArtistArtBatchDone {

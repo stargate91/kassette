@@ -70,6 +70,14 @@ impl LibraryDb {
         self.prepare_scan_with_progress(paths, true, true, false, on_progress)
     }
 
+    pub fn prepare_scan_library_reconcile_dirs_with_progress(
+        &self,
+        dirs: &[PathBuf],
+        on_progress: &(dyn Fn(usize, usize, &Path) + Sync),
+    ) -> Result<PreparedScan, LibraryError> {
+        self.prepare_scan_with_progress(dirs, true, true, true, on_progress)
+    }
+
     fn load_existing_track_mtimes(
         &self,
         audio_files: &[PathBuf],
@@ -190,6 +198,15 @@ impl LibraryDb {
         &mut self,
         prepared: PreparedScan,
     ) -> Result<(ScanStats, Vec<TrackId>), LibraryError> {
+        self.commit_prepared_scan_with_demoted(prepared)
+            .map(|(stats, ids, _)| (stats, ids))
+    }
+
+    /// Commits a prepared scan batch and also returns any track IDs demoted from `in_library`.
+    pub fn commit_prepared_scan_with_demoted(
+        &mut self,
+        prepared: PreparedScan,
+    ) -> Result<(ScanStats, Vec<TrackId>, Vec<TrackId>), LibraryError> {
         let PreparedScan {
             mut stats,
             scan_items,
@@ -208,6 +225,7 @@ impl LibraryDb {
         } else {
             Vec::new()
         };
+        let mut demoted_ids: Vec<TrackId> = Vec::new();
 
         let portable_root = self.portable_root.clone();
         let tx = self.conn.transaction()?;
@@ -284,6 +302,7 @@ impl LibraryDb {
                 let mut demote = tx.prepare_cached("UPDATE tracks SET in_library = 0 WHERE id = ?1")?;
                 for id in missing_ids {
                     demote.execute(params![id])?;
+                    demoted_ids.push(TrackId(id));
                 }
             }
         }
@@ -299,7 +318,7 @@ impl LibraryDb {
         );
 
         if !collect_ids {
-            return Ok((stats, Vec::new()));
+            return Ok((stats, Vec::new(), demoted_ids));
         }
 
         matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -308,7 +327,7 @@ impl LibraryDb {
             .into_iter()
             .filter_map(|(_, _, id)| seen_ids.insert(id).then_some(id))
             .collect();
-        Ok((stats, ids))
+        Ok((stats, ids, demoted_ids))
     }
 
     /// Scans ad-hoc dropped files/folders/CUE sheets (`in_library = false`) and returns matching TrackIds.

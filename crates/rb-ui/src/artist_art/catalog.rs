@@ -25,6 +25,7 @@ pub(crate) struct ArtistArtCatalog {
     pending_fetches: HashSet<String>,
     auto_attempted_fetches: HashSet<String>,
     batch_gen: u64,
+    batch_auto: bool,
     batch_cancel: Option<Arc<AtomicBool>>,
     batch_progress: Option<(usize, usize, usize)>,
     req_tx: Option<ArtistImageSender>,
@@ -59,21 +60,24 @@ impl ArtistArtCatalog {
         self.auto_attempted_fetches.extend(keys);
     }
 
+    pub(crate) fn mark_auto_attempted(&mut self, artist: &str) {
+        let key = normalize_artist_key(artist);
+        if !key.is_empty() {
+            self.auto_attempted_fetches.insert(key);
+        }
+    }
+
     pub(crate) fn start_batch_fetch(
         &mut self,
         targets: &[(String, Option<PathBuf>)],
         auto: bool,
     ) -> (u64, Arc<AtomicBool>) {
-        if auto {
-            for (artist, _) in targets {
-                let key = normalize_artist_key(artist);
-                if !key.is_empty() {
-                    self.auto_attempted_fetches.insert(key);
-                }
-            }
-        }
+        // Record `auto_attempted_fetches` per artist as the batch actually processes them in
+        // `on_batch_progress`, so starting a background batch never blocks immediate high-priority
+        // per-track auto-fetches when playback starts.
         self.batch_gen = self.batch_gen.wrapping_add(1);
         let gen_id = self.batch_gen;
+        self.batch_auto = auto;
         let cancel = Arc::new(AtomicBool::new(false));
         self.batch_cancel = Some(Arc::clone(&cancel));
         self.batch_progress = Some((0, targets.len(), 0));
@@ -84,6 +88,7 @@ impl ArtistArtCatalog {
         if let Some(flag) = self.batch_cancel.take() {
             flag.store(true, Ordering::Relaxed);
             self.batch_progress = None;
+            self.batch_auto = false;
             true
         } else {
             false
@@ -101,6 +106,12 @@ impl ArtistArtCatalog {
         if gen_id != self.batch_gen {
             return false;
         }
+        if self.batch_auto {
+            let key = normalize_artist_key(artist);
+            if !key.is_empty() {
+                self.auto_attempted_fetches.insert(key);
+            }
+        }
         let prev_saved = self.batch_progress.map_or(0, |(_, _, s)| s);
         let got_one = !saved_paths.is_empty();
         if got_one {
@@ -117,6 +128,7 @@ impl ArtistArtCatalog {
         }
         self.batch_cancel = None;
         self.batch_progress = None;
+        self.batch_auto = false;
         true
     }
 
@@ -342,6 +354,25 @@ mod tests {
         let managed = PathBuf::from("/artist_art/Daft Punk/artist.png");
         catalog.index.upsert_saved_image("Daft Punk", managed.clone());
         assert_eq!(catalog.resolve_portrait_cached("Daft Punk", None), Some(managed));
+    }
+
+    #[test]
+    fn active_auto_batch_does_not_block_priority_playback_fetch() {
+        let mut catalog = ArtistArtCatalog::default();
+        let targets = vec![
+            ("Artist One".to_string(), None),
+            ("Now Playing Artist".to_string(), None),
+        ];
+        let (gen_id, _cancel) = catalog.start_batch_fetch(&targets, true);
+
+        // Unprocessed batch target must still be allowed for immediate auto-fetch on play.
+        assert!(catalog.begin_fetch("Now Playing Artist", true));
+
+        // Once the batch processes an artist in auto mode, mark it auto-attempted.
+        catalog.on_batch_progress(gen_id, "Artist One", Vec::new(), 1, 2);
+        assert!(!catalog.begin_fetch("Artist One", true));
+        // Manual fetch remains allowed even after auto attempt.
+        assert!(catalog.begin_fetch("Artist One", false));
     }
 }
 

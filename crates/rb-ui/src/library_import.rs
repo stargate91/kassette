@@ -2,6 +2,7 @@ use crate::KassetteApp;
 use crate::jobs::{
     DbWriteMsg, spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
+use crate::library_watcher::WatcherSyncBatch;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_library::m3u::is_playlist_file;
 use rb_library::{LibraryWatcher, read_track_metadata};
@@ -35,6 +36,13 @@ impl KassetteApp {
             }
         }
         self.catalog.rebuild_track_index();
+        let watcher = if self.catalog.roots.is_empty() {
+            None
+        } else {
+            LibraryWatcher::watch(&self.catalog.roots).ok()
+        };
+        self.watcher_state
+            .set_watcher(watcher, self.catalog.roots.clone());
         self.invalidate_all_library_views();
         self.refresh_autoplaylists();
         self.rebuild_visible_rows();
@@ -72,14 +80,19 @@ impl KassetteApp {
                 None
             }
         };
-        self.watcher_state.set_watcher(watcher);
+        self.watcher_state.set_watcher(watcher, roots.clone());
+        let scan_roots = if extra_roots.is_empty() {
+            roots
+        } else {
+            extra_roots
+        };
         if let Some(writer) = self.db.clone_writer() {
             self.scanning = true;
-            self.log(format!("Scanning {} root folder(s)...", roots.len()));
+            self.log(format!("Scanning {} root folder(s)...", scan_roots.len()));
             spawn_directory_scan(
                 self.db.path.clone(),
                 writer,
-                roots,
+                scan_roots,
                 std::sync::Arc::clone(&self.job_progress),
                 self.bg_tx.clone(),
             );
@@ -88,14 +101,13 @@ impl KassetteApp {
         }
     }
 
-    pub(crate) fn trigger_incremental_library_scan(&mut self, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
+    pub(crate) fn trigger_watcher_sync(&mut self, batch: WatcherSyncBatch) {
+        if batch.is_empty() {
             return;
         }
         if self.scanning {
             debug!(
-                "Deferring/dropping {} incremental watcher path(s) while library scan is in progress",
-                paths.len()
+                "Deferring/dropping watcher sync batch while library scan is in progress"
             );
             return;
         }
@@ -104,11 +116,21 @@ impl KassetteApp {
             spawn_incremental_library_scan(
                 self.db.path.clone(),
                 writer,
-                paths,
+                batch.upsert_paths,
+                batch.removed_paths,
+                batch.reconcile_dirs,
                 std::sync::Arc::clone(&self.job_progress),
                 self.bg_tx.clone(),
             );
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trigger_incremental_library_scan(&mut self, paths: Vec<PathBuf>) {
+        self.trigger_watcher_sync(WatcherSyncBatch {
+            upsert_paths: paths,
+            ..Default::default()
+        });
     }
 
     pub(crate) fn upsert_imported_track(

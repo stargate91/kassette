@@ -2,7 +2,7 @@ use super::keys::{canonical_identifier_key, item_key_to_field_name};
 use lofty::TextEncoding;
 use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
-use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag};
+use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag, PopularimeterFrame};
 use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
 use lofty::ogg::tag::VorbisComments;
 use lofty::prelude::{Accessor, ItemKey, TaggedFileExt};
@@ -35,7 +35,7 @@ pub fn write_track_tags(
     let set_multi_or_remove = |tag: &mut Tag, key: ItemKey, field: &str| {
         tag.remove_key(key);
         for v in tags.get_all(field) {
-            tag.push(TagItem::new(key, ItemValue::Text(v.clone())));
+            tag.push(TagItem::new(key, ItemValue::Text(v.to_string())));
         }
     };
 
@@ -106,8 +106,10 @@ pub fn write_track_tags(
         "REPLAYGAIN_TRACK_PEAK",
         "REPLAYGAIN_ALBUM_GAIN",
         "REPLAYGAIN_ALBUM_PEAK",
+        "RATING",
     ];
     let tag_type = tag.tag_type();
+    tag.remove_key(ItemKey::Popularimeter);
     let existing_extra: Vec<(ItemKey, String)> = tag
         .items()
         .filter_map(|it| {
@@ -131,7 +133,7 @@ pub fn write_track_tags(
         {
             tag.remove_key(ik);
             for v in vals {
-                tag.push(TagItem::new(ik, ItemValue::Text(v.clone())));
+                tag.push(TagItem::new(ik, ItemValue::Text(v.to_string())));
             }
         } else {
             custom_keys.insert(k.to_string());
@@ -156,12 +158,25 @@ pub(super) fn apply_custom_tags_to_concrete(
     tags: &TagMap,
     custom_keys: &BTreeSet<String>,
 ) -> Tag {
+    let rating_raw = tags
+        .get_first("RATING")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let rating_stars = rating_raw.and_then(rb_core::model::parse_rating_tag);
+
     match tag_type {
         TagType::VorbisComments => {
             let mut vc = VorbisComments::from(tag);
             let stale: Vec<String> = vc
                 .items()
                 .filter_map(|(raw_k, _)| {
+                    if raw_k.eq_ignore_ascii_case("RATING")
+                        || raw_k
+                            .get(..7)
+                            .is_some_and(|p| p.eq_ignore_ascii_case("RATING:"))
+                    {
+                        return Some(raw_k.to_string());
+                    }
                     if ItemKey::from_key(TagType::VorbisComments, raw_k).is_some() {
                         return None;
                     }
@@ -175,35 +190,63 @@ pub(super) fn apply_custom_tags_to_concrete(
             for raw_k in stale {
                 vc.remove(&raw_k).for_each(drop);
             }
+            if let Some(rv) = rating_raw {
+                vc.push("RATING".to_string(), rv.to_string());
+            }
             for k in custom_keys {
                 for v in tags.get_all(k) {
-                    vc.push(k.clone(), v.clone());
+                    vc.push(k.clone(), v.to_string());
                 }
             }
             Tag::from(vc)
         }
         TagType::Id3v2 => {
             let mut id3 = Id3v2Tag::from(tag);
+            let mut prev_popm_meta: Option<(String, u64)> = None;
             id3.retain(|frame| match frame {
-                Frame::UserText(f)
-                    if !f.description.is_empty()
-                        && ItemKey::from_key(TagType::Id3v2, f.description.trim()).is_none() =>
-                {
-                    let upper = f.description.trim().to_ascii_uppercase();
-                    let canonical = canonical_identifier_key(&upper);
-                    // Remove if deleted from TagMap OR about to be replaced from `custom_keys`
-                    !custom_keys.contains(canonical.as_ref())
-                        && !tags.get_all(canonical.as_ref()).is_empty()
+                Frame::UserText(f) => {
+                    let desc = f.description.trim();
+                    if desc.eq_ignore_ascii_case("RATING") {
+                        return false;
+                    }
+                    if !desc.is_empty() && ItemKey::from_key(TagType::Id3v2, desc).is_none() {
+                        let upper = desc.to_ascii_uppercase();
+                        let canonical = canonical_identifier_key(&upper);
+                        !custom_keys.contains(canonical.as_ref())
+                            && !tags.get_all(canonical.as_ref()).is_empty()
+                    } else {
+                        true
+                    }
+                }
+                Frame::Popularimeter(p) => {
+                    if prev_popm_meta.is_none() {
+                        prev_popm_meta = Some((p.email.as_ref().to_owned(), p.counter));
+                    }
+                    false
                 }
                 _ => true,
             });
+            if let Some(rv) = rating_raw {
+                id3.insert(Frame::UserText(ExtendedTextFrame::new(
+                    TextEncoding::UTF8,
+                    "RATING",
+                    rv.to_string(),
+                )));
+            }
+            if let Some(stars) = rating_stars {
+                let (email, counter) = prev_popm_meta.unwrap_or_default();
+                let popm_byte = rb_core::model::stars_to_popm_byte(stars);
+                id3.insert(Frame::Popularimeter(PopularimeterFrame::new(
+                    email, popm_byte, counter,
+                )));
+            }
             for k in custom_keys {
                 let vals = tags.get_all(k);
                 if !vals.is_empty() {
                     id3.insert(Frame::UserText(ExtendedTextFrame::new(
                         TextEncoding::UTF8,
                         k.clone(),
-                        vals.join("\0"),
+                        TagMap::join_values(vals, "\0"),
                     )));
                 }
             }
@@ -213,6 +256,9 @@ pub(super) fn apply_custom_tags_to_concrete(
             let mut ilst = Ilst::from(tag);
             ilst.retain(|atom| match atom.ident() {
                 AtomIdent::Freeform { mean, name } => {
+                    if name.eq_ignore_ascii_case("RATING") {
+                        return false;
+                    }
                     let full = format!("----:{mean}:{name}");
                     if ItemKey::from_key(TagType::Mp4Ilst, &full).is_some() {
                         return true;
@@ -228,6 +274,15 @@ pub(super) fn apply_custom_tags_to_concrete(
                 }
                 _ => true,
             });
+            if let Some(rv) = rating_raw {
+                ilst.insert(Atom::new(
+                    AtomIdent::Freeform {
+                        mean: std::borrow::Cow::Borrowed("com.apple.iTunes"),
+                        name: std::borrow::Cow::Borrowed("RATING"),
+                    },
+                    AtomData::UTF8(rv.to_string()),
+                ));
+            }
             for k in custom_keys {
                 let vals = tags.get_all(k);
                 if let Some((first, rest)) = vals.split_first() {
@@ -236,10 +291,10 @@ pub(super) fn apply_custom_tags_to_concrete(
                             mean: std::borrow::Cow::Borrowed("com.apple.iTunes"),
                             name: std::borrow::Cow::Owned(k.clone()),
                         },
-                        AtomData::UTF8(first.clone()),
+                        AtomData::UTF8(first.to_string()),
                     );
                     for v in rest {
-                        atom.push_data(AtomData::UTF8(v.clone()));
+                        atom.push_data(AtomData::UTF8(v.to_string()));
                     }
                     ilst.insert(atom);
                 }
@@ -252,6 +307,9 @@ pub(super) fn apply_custom_tags_to_concrete(
                 .into_iter()
                 .filter_map(|item| {
                     let raw_k = item.key();
+                    if raw_k.eq_ignore_ascii_case("RATING") {
+                        return Some(raw_k.to_string());
+                    }
                     if ItemKey::from_key(TagType::Ape, raw_k).is_some() {
                         return None;
                     }
@@ -265,11 +323,21 @@ pub(super) fn apply_custom_tags_to_concrete(
             for raw_k in stale {
                 ape.remove(&raw_k);
             }
+            if let Some(rv) = rating_raw
+                && let Ok(item) = lofty::ape::ApeItem::new(
+                    "RATING".to_string(),
+                    ItemValue::Text(rv.to_string()),
+                )
+            {
+                ape.insert(item);
+            }
             for k in custom_keys {
                 let vals = tags.get_all(k);
                 if !vals.is_empty()
-                    && let Ok(item) =
-                        lofty::ape::ApeItem::new(k.clone(), ItemValue::Text(vals.join("\0")))
+                    && let Ok(item) = lofty::ape::ApeItem::new(
+                        k.clone(),
+                        ItemValue::Text(TagMap::join_values(vals, "\0")),
+                    )
                 {
                     ape.insert(item);
                 }

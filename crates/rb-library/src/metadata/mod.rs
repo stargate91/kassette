@@ -33,7 +33,7 @@ mod tests {
     use super::write::apply_custom_tags_to_concrete;
     use super::*;
     use lofty::TextEncoding;
-    use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag};
+    use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag, PopularimeterFrame};
     use lofty::ogg::tag::VorbisComments;
     use lofty::prelude::Accessor;
     use lofty::tag::{Tag, TagType};
@@ -135,5 +135,65 @@ mod tests {
         let mut id3_map = TagMap::new();
         extract_tags_from_lofty_tag(&id3_tag, &mut id3_map, &mut rg);
         assert_eq!(id3_map.get_first("CUSTOM_LABEL_CODE"), Some("LC-9999"));
+    }
+
+    #[test]
+    fn rating_roundtrips_for_vorbis_and_id3_popm() {
+        // ID3v2 POPM (196 = 4 stars) reads into RATING tag
+        let mut id3 = Id3v2Tag::default();
+        id3.insert(Frame::Popularimeter(PopularimeterFrame::new(
+            "user@example.com",
+            196,
+            7,
+        )));
+        let id3_tag = Tag::from(id3);
+        let mut id3_map = TagMap::new();
+        let mut rg = ReplayGainInfo::default();
+        extract_tags_from_lofty_tag(&id3_tag, &mut id3_map, &mut rg);
+        assert_eq!(id3_map.get_first("RATING"), Some("4"));
+
+        // Updating RATING to 5 updates POPM byte to 255 while keeping email & play counter
+        id3_map.set_single("RATING", "5");
+        let rewritten_id3 = apply_custom_tags_to_concrete(
+            id3_tag,
+            TagType::Id3v2,
+            &id3_map,
+            &BTreeSet::new(),
+        );
+        let parsed_id3 = Id3v2Tag::from(rewritten_id3.clone());
+        let popm = parsed_id3
+            .into_iter()
+            .find_map(|f| match f {
+                Frame::Popularimeter(p) => Some((p.email.into_owned(), p.rating, p.counter)),
+                _ => None,
+            })
+            .expect("POPM frame preserved");
+        assert_eq!(popm, ("user@example.com".to_string(), 255, 7));
+
+        // Clearing RATING removes both TXXX:RATING and POPM
+        id3_map.set_single("RATING", "");
+        let cleared_id3 = apply_custom_tags_to_concrete(
+            rewritten_id3,
+            TagType::Id3v2,
+            &id3_map,
+            &BTreeSet::new(),
+        );
+        let mut cleared_map = TagMap::new();
+        extract_tags_from_lofty_tag(&cleared_id3, &mut cleared_map, &mut rg);
+        assert_eq!(cleared_map.get_first("RATING"), None);
+
+        // VorbisComments RATING=3 -> write -> read -> clear
+        let vc_tag = Tag::from(VorbisComments::new());
+        let mut vc_map = TagMap::new();
+        vc_map.set_single("RATING", "3");
+        let rewritten_vc = apply_custom_tags_to_concrete(
+            vc_tag,
+            TagType::VorbisComments,
+            &vc_map,
+            &BTreeSet::new(),
+        );
+        let mut vc_read = TagMap::new();
+        extract_tags_from_lofty_tag(&rewritten_vc, &mut vc_read, &mut rg);
+        assert_eq!(vc_read.get_first("RATING"), Some("3"));
     }
 }

@@ -260,55 +260,6 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                 }
                 ui.separator();
                 ui.label(RichText::new(count_summary).small().color(tokens.text_muted));
-                if let Some(snap) = app.job_progress.snapshot() {
-                    ui.separator();
-                    let extra = if snap.extra_tasks > 0 {
-                        format!(" (+{})", snap.extra_tasks)
-                    } else {
-                        String::new()
-                    };
-                    if let Some(frac) = snap.primary.fraction {
-                        let bar_text = snap
-                            .primary
-                            .count_text
-                            .as_deref()
-                            .map(|c| format!("{c}{extra}"))
-                            .unwrap_or_else(|| format!("{:.0}%{extra}", frac * 100.0));
-                        ui.add_sized(
-                            [96.0, 14.0],
-                            egui::ProgressBar::new(frac)
-                                .text(RichText::new(bar_text).small())
-                                .fill(accent),
-                        );
-                    } else {
-                        ui.spinner();
-                        if let Some(ref c) = snap.primary.count_text {
-                            ui.label(RichText::new(format!("{c}{extra}")).small().color(tokens.text_muted));
-                        }
-                    }
-                    let summary = if snap.primary.item.is_empty() {
-                        snap.primary.label.clone()
-                    } else {
-                        format!("{}: {}", snap.primary.label, snap.primary.item)
-                    };
-                    ui.allocate_ui(egui::Vec2::new(210.0, 18.0), |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(&summary).small().color(tokens.text_primary))
-                                .truncate(),
-                        )
-                        .on_hover_text(summary);
-                    });
-                } else if app.active_bg_jobs > 0 || app.scanning {
-                    ui.separator();
-                    ui.label(
-                        RichText::new(tf(
-                            "status_bar.working",
-                            &[("count", &app.active_bg_jobs.max(1).to_string())],
-                        ))
-                        .small(),
-                    );
-                    ui.spinner();
-                }
                 if app.playback.stop_after_current {
                     ui.separator();
                     ui.label(
@@ -350,25 +301,95 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                     ui.label(RichText::new(t("status_bar.portable")).small().color(tokens.text_muted));
                 }
 
-                // Fill remaining left space so status text truncates cleanly before colliding
+                // Fill the full remaining left/center span: track audio format first, then let
+                // background progress use all leftover horizontal space instead of cramping right.
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let status_text = cached_status_text(app);
+                    let snap = app.job_progress.snapshot();
+                    let has_progress =
+                        snap.is_some() || app.active_bg_jobs > 0 || app.scanning;
+                    let audio_max_w = if has_progress {
+                        (ui.available_width() * 0.34).clamp(90.0, 260.0)
+                    } else {
+                        ui.available_width()
+                    };
                     let status_resp = ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(status_text.as_ref())
-                                    .small()
-                                    .color(tokens.text_muted),
+                        .scope(|ui| {
+                            ui.set_max_width(audio_max_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(status_text.as_ref())
+                                        .small()
+                                        .color(tokens.text_muted),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
                             )
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text(t("status_bar.jump_tip"));
+                            .on_hover_text(t("status_bar.jump_tip"))
+                        })
+                        .inner;
                     if status_resp.double_clicked()
                         && let Some(row) = app.playback.playing_row_idx
                     {
                         app.select_single_row(row);
                         app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
+                    }
+
+                    if let Some(snap) = snap {
+                        ui.separator();
+                        let extra = if snap.extra_tasks > 0 {
+                            format!(" (+{})", snap.extra_tasks)
+                        } else {
+                            String::new()
+                        };
+                        if let Some(frac) = snap.primary.fraction {
+                            let avail = ui.available_width();
+                            let bar_w = (avail * 0.30).clamp(80.0, 220.0).min(avail.max(40.0));
+                            let bar_text = snap
+                                .primary
+                                .count_text
+                                .as_deref()
+                                .map(|c| format!("{c}{extra}"))
+                                .unwrap_or_else(|| format!("{:.0}%{extra}", frac * 100.0));
+                            ui.add_sized(
+                                [bar_w, 14.0],
+                                egui::ProgressBar::new(frac)
+                                    .text(RichText::new(bar_text).small())
+                                    .fill(accent),
+                            );
+                        } else {
+                            ui.spinner();
+                            if let Some(ref c) = snap.primary.count_text {
+                                ui.label(
+                                    RichText::new(format!("{c}{extra}"))
+                                        .small()
+                                        .strong()
+                                        .color(tokens.accent_text),
+                                );
+                            }
+                        }
+                        let summary = if snap.primary.item.is_empty() {
+                            snap.primary.label.clone()
+                        } else {
+                            format!("{}: {}", snap.primary.label, snap.primary.item)
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&summary).small().color(tokens.text_primary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(summary);
+                    } else if app.active_bg_jobs > 0 || app.scanning {
+                        ui.separator();
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(tf(
+                                "status_bar.working",
+                                &[("count", &app.active_bg_jobs.max(1).to_string())],
+                            ))
+                            .small(),
+                        );
                     }
                 });
             });

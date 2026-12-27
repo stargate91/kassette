@@ -154,7 +154,7 @@ pub(super) fn format_audio_spec(track: Option<&Track>) -> Option<String> {
     }
 }
 
-/// Renders a rounded album cover card with drop shadow, optional crossfade, and reactive aura.
+/// Renders a rounded album cover card with drop shadow and optional crossfade.
 /// Returns `true` if double-clicked.
 pub(super) fn draw_cover_card(
     ui: &mut egui::Ui,
@@ -162,22 +162,9 @@ pub(super) fn draw_cover_card(
     corner_r: f32,
     tokens: &ThemeTokens,
     cover: &CoverVisual,
-    reactive_glow: Option<(Color32, f32)>,
     placeholder_salt: &str,
 ) -> bool {
     paint_cover_drop_shadow(ui.painter(), rect, corner_r);
-
-    if let Some((glow_col, energy)) = reactive_glow
-        && energy > 0.01
-    {
-        let e = energy.clamp(0.0, 1.0);
-        ui.painter().rect_stroke(
-            rect.expand(2.0 + e * 3.5),
-            corner_r + 2.5,
-            Stroke::new(1.5 + e * 1.5, glow_col.gamma_multiply(0.14 + 0.34 * e)),
-            egui::StrokeKind::Outside,
-        );
-    }
 
     let resp = if let Some((tex_id, _)) = cover.cur {
         let alpha = cover.fade_alpha.clamp(0.0, 1.0);
@@ -245,7 +232,6 @@ pub(super) fn draw_cinema_stage(
         10.0,
         tokens,
         cover,
-        None,
         "cinema_art_placeholder",
     );
 
@@ -315,7 +301,6 @@ pub(super) fn draw_focus_stage(
     cover: &CoverVisual,
     meta: Option<&DockTrackMeta>,
     track: Option<&Track>,
-    reactive_glow: Option<(Color32, f32)>,
     bottom_reserve: f32,
 ) -> bool {
     let layout = compute_focus_layout(bg_rect, cover.native_size(320.0), bottom_reserve);
@@ -325,7 +310,6 @@ pub(super) fn draw_focus_stage(
         12.0,
         tokens,
         cover,
-        reactive_glow,
         "focus_art_placeholder",
     );
 

@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn cassette_icon_rgba_reflects_accent_and_has_transparent_background() {
-        let icon_a = build_cassette_icon_data([82, 214, 145], 32);
+        let icon_a = build_cassette_icon_data([58, 102, 152], 32);
         let icon_b = build_cassette_icon_data([235, 148, 72], 32);
         assert_eq!(icon_a.width, 32);
         assert_eq!(icon_a.height, 32);
@@ -160,7 +160,7 @@ mod tests {
                 .rgba
                 .as_chunks::<4>()
                 .0
-                .contains(&[82, 214, 145, 255])
+                .contains(&[58, 102, 152, 255])
         );
     }
 }

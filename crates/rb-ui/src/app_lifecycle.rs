@@ -136,6 +136,8 @@ impl KassetteApp {
         let (p, corrupt_ui_state_backup) =
             PersistedUiState::load_from_db(&db.conn, &mut startup_logs);
 
+        rb_core::tools::apply_external_tools_config(&p.tools);
+
         crate::i18n::set_active_locale(p.locale);
         install_fonts(egui_ctx);
         let appearance = AppearanceRuntime::new(egui_ctx, p.theme);
@@ -152,10 +154,11 @@ impl KassetteApp {
         audio.send(rb_audio::AudioCommand::SetVolume(playback.effective_volume()));
         p.audio_cfg.send_all(&audio);
 
+        let p_ytdlp_path = p.ytdlp.ytdlp_path.clone();
         let mpv = crate::mpv::MpvPlayer::try_new(
             egui_ctx.clone(),
             gl_get_proc_address.clone(),
-            &p.ytdlp.ytdlp_path,
+            &p_ytdlp_path,
         );
         let tracks = db
             .conn
@@ -234,7 +237,7 @@ impl KassetteApp {
             os_media,
             tray,
             window_hidden: false,
-            watcher_state: LibraryWatcherState::new(watcher),
+            watcher_state: LibraryWatcherState::new(watcher, roots.clone()),
             catalog: LibraryCatalog::new(tracks, roots),
             views: LibraryViewCaches::new(),
             playlist: PlaylistWorkspace::new(
@@ -301,6 +304,7 @@ impl KassetteApp {
             art_worker_joins,
             services,
             ytdlp: p.ytdlp,
+            tools: p.tools,
             yt_session: crate::youtube_session::YoutubeSessionState::default(),
             sleep_timer: crate::scheduler::SleepTimerState::default(),
             ipc_rx,
@@ -383,6 +387,7 @@ impl KassetteApp {
             lastfm: self.services.lastfm.clone(),
             discord_rpc: self.services.discord_rpc.clone(),
             ytdlp: self.ytdlp.clone(),
+            tools: self.tools.clone(),
             active_playlist_id: self.playlist.active_playlist().map(|p| p.id.0),
             playlist_sort_col,
             resume_track_id: self.playback.playing_track_id.map(|t| t.0),

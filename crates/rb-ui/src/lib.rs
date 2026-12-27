@@ -211,6 +211,7 @@ pub struct KassetteApp {
     pub(crate) art_worker_joins: Vec<JoinHandle<()>>,
     pub(crate) services: ExternalServices,
     pub(crate) ytdlp: YtdlpConfig,
+    pub(crate) tools: rb_core::ExternalToolsConfig,
     pub(crate) yt_session: YoutubeSessionState,
     pub(crate) sleep_timer: scheduler::SleepTimerState,
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
@@ -227,6 +228,13 @@ impl KassetteApp {
 
     pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
         self.appearance.resolved_effective_accent()
+    }
+
+    pub(crate) fn sync_external_tools_config(&mut self) {
+        self.ytdlp.ytdlp_path = self.tools.ytdlp_path.trim().to_string();
+        rb_core::tools::apply_external_tools_config(&self.tools);
+        self.mpv.refresh_availability();
+        self.modals.prefs.cached_tools_status = None;
     }
 
     /// Opens the standalone Properties / Tag Editor modal for the selected tracks
@@ -391,7 +399,7 @@ impl eframe::App for KassetteApp {
             .playback
             .playing_track_id
             .and_then(|tid| self.catalog.get(tid));
-        let (tokens, effective_accent) = self.appearance.sync_frame(
+        let (tokens, _effective_accent) = self.appearance.sync_frame(
             &ctx,
             playing_track_ref,
             &mut self.artist_art,
@@ -399,9 +407,9 @@ impl eframe::App for KassetteApp {
         );
 
         let is_playing = self.active_playback_state() == PlaybackState::Playing;
-        let (has_viz, reactive_active, bass_backdrop, border_col) =
-            self.sync_spectrum_and_reactive_glow(is_playing, effective_accent);
-        handle_window_resize_edges(&ctx, border_col);
+        let (has_viz, reactive_active, bass_backdrop) =
+            self.sync_spectrum_and_reactive_backdrop(is_playing);
+        handle_window_resize_edges(&ctx, tokens.border_subtle);
 
         let backdrop_rendered = self.appearance.backdrop.paint(&ctx, &tokens, bass_backdrop);
         self.appearance.backdrop_rendered = backdrop_rendered;

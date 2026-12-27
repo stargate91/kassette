@@ -162,14 +162,5 @@ pub(super) fn show_appearance_tab(
         {
             actions.theme_changed = true;
         }
-        if ui
-            .checkbox(
-                &mut theme.audio_reactive_glow,
-                t("prefs.appearance.reactive_glow"),
-            )
-            .changed()
-        {
-            actions.theme_changed = true;
-        }
     });
 }

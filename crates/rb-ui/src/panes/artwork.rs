@@ -2,7 +2,7 @@ use crate::KassetteApp;
 use crate::i18n::t;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use egui::{RichText, Sense, Stroke, Vec2};
+use egui::{RichText, Sense, Vec2};
 use rb_core::TrackId;
 
 pub(crate) fn fit_size_preserving_aspect(bounds: Vec2, native: Vec2) -> Vec2 {
@@ -25,8 +25,8 @@ pub(crate) fn resolve_artwork_target_tid(app: &KassetteApp) -> Option<TrackId> {
     })
 }
 
-pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
-    let art_top_y = ui.cursor().top();
+pub(crate) fn show_artwork(app: &mut KassetteApp, _tokens: ThemeTokens, ui: &mut egui::Ui) {
+    let _art_top_y = ui.cursor().top();
     let target_tid = resolve_artwork_target_tid(app);
     let avail = ui.available_size();
     let prefer_full = app.artwork_fullscreen.open || avail.x.max(avail.y) > 170.0;
@@ -70,18 +70,7 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
     });
 
     if let Some((tid, native_size)) = tex_info {
-        const AURA_CLEARANCE: f32 = 10.0;
-        let glow_enabled = app.appearance.theme.audio_reactive_glow && live_video.is_none();
-        let bass_aura = if glow_enabled && is_showing_playing {
-            app.visualizers.spectrum_visual.bass_energy.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        // Reserve clearance whenever glow is enabled (independent of instantaneous bass level)
-        // so the cover image never pops in size and the aura never touches Follow/Fullscreen buttons.
-        let pad = if glow_enabled { AURA_CLEARANCE * 2.0 } else { 0.0 };
-        let bounds = Vec2::new((avail.x - pad).max(32.0), (avail.y - pad).max(32.0));
-        let img_size = fit_size_preserving_aspect(bounds, native_size);
+        let img_size = fit_size_preserving_aspect(avail, native_size);
         if let Some(mut cb) = mpv_cb {
             cb.rect = egui::Rect::from_min_size(ui.clip_rect().min, Vec2::splat(1.0));
             ui.painter().add(cb);
@@ -99,20 +88,6 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
         if resp.double_clicked() {
             app.artwork_fullscreen.open = true;
         }
-        if glow_enabled && is_showing_playing {
-            let mut clip_rect = ui.clip_rect();
-            clip_rect.min.y = clip_rect.min.y.max(art_top_y);
-            let p = ui.painter_at(clip_rect);
-            let r = resp.rect;
-            if let Some((outer_rect, outer_stroke, inner_rect, inner_stroke)) =
-                compute_cover_aura_strokes(r, bass_aura, tokens.accent)
-            {
-                if outer_stroke.width > 0.0 && outer_stroke.color.a() > 0 {
-                    p.rect_stroke(outer_rect, 8.0, outer_stroke, egui::StrokeKind::Outside);
-                }
-                p.rect_stroke(inner_rect, 6.5, inner_stroke, egui::StrokeKind::Outside);
-            }
-        }
     } else {
         let resp = ui
             .centered_and_justified(|ui| {
@@ -128,43 +103,9 @@ pub(crate) fn show_artwork(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut 
     }
 }
 
-fn compute_cover_aura_strokes(
-    cover_rect: egui::Rect,
-    bass_aura: f32,
-    accent: egui::Color32,
-) -> Option<(egui::Rect, Stroke, egui::Rect, Stroke)> {
-    let b = bass_aura.clamp(0.0, 1.0);
-    // Keep maximum outer expansion (4.0) + stroke (3.0) = 7.0 px strictly inside 10 px clearance.
-    let outer_rect = cover_rect.expand(1.5 + b * 2.5);
-    let outer_stroke = Stroke::new(1.5 + b * 1.5, accent.gamma_multiply(0.36 * b));
-    let inner_rect = cover_rect.expand(0.5);
-    let inner_stroke = Stroke::new(1.0 + 0.75 * b, accent.gamma_multiply(0.14 + 0.68 * b));
-    Some((outer_rect, outer_stroke, inner_rect, inner_stroke))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reactive_cover_aura_stays_inside_clearance_and_scales_continuously() {
-        let cover = egui::Rect::from_min_size(egui::pos2(20.0, 50.0), egui::vec2(180.0, 180.0));
-        let clearance = cover.expand(10.0);
-
-        let (o0, os0, _, is0) =
-            compute_cover_aura_strokes(cover, 0.0, egui::Color32::from_rgb(80, 200, 140)).unwrap();
-        let (o1, os1, _, is1) =
-            compute_cover_aura_strokes(cover, 1.0, egui::Color32::from_rgb(80, 200, 140)).unwrap();
-
-        assert_eq!(os0.color.a(), 0);
-        assert!(os1.color.a() > 0);
-        assert!(is1.color.a() > is0.color.a());
-        assert!(o0.top() >= clearance.top() && o0.bottom() <= clearance.bottom());
-        assert!(o1.top() - os1.width >= clearance.top());
-        assert!(o1.bottom() + os1.width <= clearance.bottom());
-        assert!(o1.left() - os1.width >= clearance.left());
-        assert!(o1.right() + os1.width <= clearance.right());
-    }
 
     #[test]
     fn fit_size_preserving_aspect_scales_without_distortion() {

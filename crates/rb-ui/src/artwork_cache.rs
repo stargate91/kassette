@@ -69,20 +69,20 @@ impl ArtworkCache {
 
     pub(crate) fn new(req_tx: Option<ArtworkSender>) -> Self {
         Self {
-            thumbs: HashMap::with_capacity(256),
-            thumb_order: VecDeque::with_capacity(256),
-            track_keys: HashMap::with_capacity(1024),
-            track_key_order: VecDeque::with_capacity(1024),
+            thumbs: HashMap::with_capacity(64),
+            thumb_order: VecDeque::with_capacity(64),
+            track_keys: HashMap::with_capacity(256),
+            track_key_order: VecDeque::with_capacity(256),
             pending_thumbs: HashSet::new(),
             failed_thumbs: HashSet::new(),
-            full: HashMap::with_capacity(16),
-            full_order: VecDeque::with_capacity(16),
+            full: HashMap::with_capacity(4),
+            full_order: VecDeque::with_capacity(4),
             pending_full: HashSet::new(),
             failed_full: HashSet::new(),
             tick: 1,
             loaded_rev: 1,
-            max_thumbs: 1024,
-            max_full: 8,
+            max_thumbs: 256,
+            max_full: 2,
             req_tx,
         }
     }

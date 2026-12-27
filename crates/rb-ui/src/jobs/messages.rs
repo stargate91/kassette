@@ -21,6 +21,7 @@ pub(crate) enum LibraryJobMsg {
     },
     IncrementalLibraryPathsDone {
         tracks: Vec<Track>,
+        demoted_ids: Vec<TrackId>,
     },
     ImportPathsDone {
         target_playlist_idx: Option<usize>,
@@ -52,6 +53,7 @@ pub(crate) enum ArtworkJobMsg {
     BackdropLoaded {
         generation: u64,
         image: Option<ColorImage>,
+        ambient_image: Option<ColorImage>,
         accent_rgb: Option<[u8; 3]>,
         focus: [f32; 2],
         error: Option<String>,
@@ -85,6 +87,7 @@ pub(crate) enum ArtworkJobMsg {
         gen_id: u64,
         artist: String,
         saved_paths: Vec<PathBuf>,
+        record_negative: bool,
         done: usize,
         total: usize,
     },

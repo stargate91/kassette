@@ -77,7 +77,7 @@ fn combine_fetched_artist_images(
                 }
             }
         }
-        DeezerFetchResult::None => {
+        DeezerFetchResult::None | DeezerFetchResult::TransientError(_) => {
             for wd in wikidata_imgs {
                 push_unique(wd);
             }
@@ -107,6 +107,7 @@ pub fn fetch_artist_images_streaming(
     let mut emitted: Vec<Vec<u8>> = Vec::new();
     let mut pending_big: Option<Vec<u8>> = None;
     let mut mb_err: Option<String> = None;
+    let mut dz_err: Option<String> = None;
 
     std::thread::scope(|s| {
         let tx_dz = tx.clone();
@@ -140,6 +141,9 @@ pub fn fetch_artist_images_streaming(
                     pending_big = Some(big_bytes);
                 }
                 FetchSourceMsg::Deezer(DeezerFetchResult::None) => {}
+                FetchSourceMsg::Deezer(DeezerFetchResult::TransientError(e)) => {
+                    dz_err = Some(e);
+                }
                 FetchSourceMsg::Wikidata(Ok(wd_imgs)) => {
                     let mut fresh = Vec::new();
                     for bytes in wd_imgs {
@@ -167,7 +171,7 @@ pub fn fetch_artist_images_streaming(
     }
 
     if emitted.is_empty()
-        && let Some(err) = mb_err
+        && let Some(err) = mb_err.or(dz_err)
     {
         return Err(err);
     }

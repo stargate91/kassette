@@ -124,6 +124,23 @@ impl LibraryCatalog {
         }
     }
 
+    pub(crate) fn demote_track_ids(&mut self, ids: &[TrackId]) -> usize {
+        let mut demoted = 0_usize;
+        for &tid in ids {
+            if let Some(&idx) = self.track_index.get(&tid)
+                && self.tracks[idx].in_library
+            {
+                Arc::make_mut(&mut self.tracks[idx]).in_library = false;
+                self.invalidate_cell_cache_for(tid);
+                demoted += 1;
+            }
+        }
+        if demoted > 0 {
+            self.cached_lib_snapshot = None;
+        }
+        demoted
+    }
+
     pub(crate) fn library_snapshot(&mut self) -> Arc<Vec<Arc<Track>>> {
         if let Some(ref snap) = self.cached_lib_snapshot {
             return Arc::clone(snap);
@@ -181,9 +198,12 @@ impl LibraryCatalog {
     }
 
     pub(crate) fn apply_rating_in_memory(&mut self, ids: &[TrackId], rating: Option<u8>) {
+        let tag_val = rating.map(|r| r.to_string()).unwrap_or_default();
         for &tid in ids {
             if let Some(&idx) = self.track_index.get(&tid) {
-                Arc::make_mut(&mut self.tracks[idx]).rating = rating;
+                let trk = Arc::make_mut(&mut self.tracks[idx]);
+                trk.rating = rating;
+                trk.tags.set_single("RATING", tag_val.clone());
             }
             self.invalidate_cell_cache_for(tid);
         }

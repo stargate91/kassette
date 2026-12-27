@@ -12,6 +12,7 @@ pub(super) fn draw_group_header_cell(
     app: &KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
+    backdrop_rendered: bool,
     ui: &mut egui::Ui,
     display_nr: usize,
     col_nr: usize,
@@ -34,7 +35,8 @@ pub(super) fn draw_group_header_cell(
 
     let rect = ui.max_rect();
     let accent = tokens.accent;
-    ui.painter().rect_filled(rect, 0.0, tokens.bg_elevated);
+    ui.painter()
+        .rect_filled(rect, 0.0, tokens.group_header_fill(backdrop_rendered));
     ui.painter().hline(
         rect.left()..=rect.right(),
         rect.top(),

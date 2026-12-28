@@ -86,10 +86,15 @@ pub fn clean_artist_name(artist: &str) -> String {
     }
     let lower = trimmed.to_ascii_lowercase();
     let mut cut = trimmed.len();
-    for sep in [" feat. ", " ft. ", " featuring ", " feat ", " ft ", ",", ";"] {
+    for sep in [" feat. ", " ft. ", " featuring ", " feat ", " ft ", ";"] {
         if let Some(idx) = lower.find(sep) {
             cut = cut.min(idx);
         }
+    }
+    if let Some(idx) = lower.find(',')
+        && !lower[idx..].starts_with(", the ")
+    {
+        cut = cut.min(idx);
     }
     let out = trimmed[..cut].trim();
     if out.is_empty() {

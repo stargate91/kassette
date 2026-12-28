@@ -25,18 +25,41 @@ pub fn resolve_cue_audio_path(base_dir: &Path, file_ref: &str) -> PathBuf {
     direct
 }
 
+/// Decodes legacy single-byte Windows-1252 text when a `.cue` sheet is not valid UTF-8.
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const CP1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}',
+        '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => CP1252_80_9F[(b - 0x80) as usize],
+            _ => b as char,
+        })
+        .collect()
+}
+
 /// Parses a `.cue` sheet into virtual sub-tracks pointing at the resolved audio file(s).
 pub fn parse_cue_file(cue_path: &Path) -> std::io::Result<Vec<Track>> {
     let raw = std::fs::read(cue_path)?;
-    // Strip UTF-8 BOM if present; warn if legacy non-UTF-8 bytes required lossy replacement.
-    let text = String::from_utf8_lossy(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw));
-    if matches!(text, std::borrow::Cow::Owned(_)) {
-        warn!(
-            "CUE '{}' is not valid UTF-8; non-UTF-8 bytes were replaced lossily",
-            cue_path.display()
-        );
-    }
-    let mut tracks = parse_cue_str(&text, cue_path);
+    let trimmed = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+    let owned;
+    let text = match std::str::from_utf8(trimmed) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(
+                "CUE '{}' is not valid UTF-8 ({e}); decoding as Windows-1252",
+                cue_path.display()
+            );
+            owned = decode_windows_1252(trimmed);
+            &owned
+        }
+    };
+    let mut tracks = parse_cue_str(text, cue_path)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     let base_dir = cue_path.parent().unwrap_or_else(|| Path::new(""));
     let cue_stem = cue_path.file_stem().and_then(|s| s.to_str());
@@ -71,7 +94,7 @@ pub fn parse_cue_file(cue_path: &Path) -> std::io::Result<Vec<Track>> {
     Ok(tracks)
 }
 
-pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
+pub fn parse_cue_str(text: &str, cue_path: &Path) -> Result<Vec<Track>, String> {
     let base_dir = cue_path.parent().unwrap_or_else(|| Path::new(""));
     let mut album_title: Option<String> = None;
     let mut album_artist: Option<String> = None;
@@ -121,27 +144,25 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
                 }
                 let (num_str, kind) = split_first_token(rest);
                 if kind.to_ascii_uppercase().contains("AUDIO") {
-                    match num_str.parse::<u32>() {
-                        Ok(num) => match current_file {
-                            Some(ref f) => {
-                                current = Some(RawCueTrack {
-                                    file: f.clone(),
-                                    num,
-                                    title: None,
-                                    performer: None,
-                                    index01_ms: None,
-                                });
-                            }
-                            None => warn!(
-                                "Ignoring TRACK {num} before any FILE directive in CUE '{}'",
-                                cue_path.display()
-                            ),
-                        },
-                        Err(e) => warn!(
-                            "Ignoring invalid TRACK number '{num_str}' in CUE '{}': {e}",
+                    let num = num_str.parse::<u32>().map_err(|e| {
+                        format!(
+                            "Invalid TRACK number '{num_str}' in CUE '{}': {e}",
                             cue_path.display()
-                        ),
-                    }
+                        )
+                    })?;
+                    let f = current_file.as_ref().ok_or_else(|| {
+                        format!(
+                            "TRACK {num} appears before any FILE directive in CUE '{}'",
+                            cue_path.display()
+                        )
+                    })?;
+                    current = Some(RawCueTrack {
+                        file: f.clone(),
+                        num,
+                        title: None,
+                        performer: None,
+                        index01_ms: None,
+                    });
                 }
             }
             "TITLE" => {
@@ -165,14 +186,14 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
                 if idx_str == "01"
                     && let Some(ref mut t) = current
                 {
-                    match parse_cue_timestamp_ms(ts_str) {
-                        Some(ms) => t.index01_ms = Some(ms),
-                        None => warn!(
+                    let ms = parse_cue_timestamp_ms(ts_str).ok_or_else(|| {
+                        format!(
                             "Invalid INDEX 01 timestamp '{ts_str}' for track {} in CUE '{}'",
                             t.num,
                             cue_path.display()
-                        ),
-                    }
+                        )
+                    })?;
+                    t.index01_ms = Some(ms);
                 }
             }
             _ => {}
@@ -189,17 +210,13 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
     let mut out = Vec::with_capacity(entries.len());
     for i in 0..entries.len() {
         let entry = &entries[i];
-        let start_ms = match entry.index01_ms {
-            Some(ms) => ms,
-            None => {
-                warn!(
-                    "CUE '{}' track {} missing INDEX 01; defaulting start position to 0 ms",
-                    cue_path.display(),
-                    entry.num
-                );
-                0
-            }
-        };
+        let start_ms = entry.index01_ms.ok_or_else(|| {
+            format!(
+                "CUE '{}' track {} missing INDEX 01",
+                cue_path.display(),
+                entry.num
+            )
+        })?;
         let raw_next_ms = entries
             .get(i + 1)
             .filter(|next| next.file == entry.file)
@@ -255,7 +272,7 @@ pub fn parse_cue_str(text: &str, cue_path: &Path) -> Vec<Track> {
             in_library: false,
         });
     }
-    out
+    Ok(out)
 }
 
 /// Parses `MM:SS:FF` where `FF` is CD frames (75 frames = 1 second).
@@ -313,7 +330,7 @@ FILE "album.flac" WAVE
     TITLE "An Eagle in Your Mind"
     INDEX 01 01:15:00
 "#;
-        let tracks = parse_cue_str(cue, Path::new("/music/boc/album.cue"));
+        let tracks = parse_cue_str(cue, Path::new("/music/boc/album.cue")).unwrap();
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0].subsong_index, Some(1));
         assert_eq!(tracks[0].start_ms, Some(0));

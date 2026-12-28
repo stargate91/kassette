@@ -132,7 +132,16 @@ pub(crate) fn t(key: &str) -> &'static str {
         return en;
     }
     error!("Missing i18n key '{key}'");
-    Box::leak(key.to_string().into_boxed_str())
+    debug_assert!(false, "Missing i18n key '{key}'");
+    static MISSING_CACHE: LazyLock<std::sync::Mutex<HashMap<String, &'static str>>> =
+        LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    let mut cache = MISSING_CACHE.lock().expect("i18n missing cache poisoned");
+    if let Some(&cached) = cache.get(key) {
+        return cached;
+    }
+    let leaked: &'static str = Box::leak(key.to_string().into_boxed_str());
+    cache.insert(key.to_string(), leaked);
+    leaked
 }
 
 /// Looks up a localized UI template string and interpolates `{name}` placeholders in one pass.

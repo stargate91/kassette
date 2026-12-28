@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
-const DEFAULT_CLIENT_ID: &str = "1316000000000000000";
+const LEGACY_PLACEHOLDER_CLIENT_ID: &str = "1316000000000000000";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,7 +23,7 @@ impl Default for DiscordRpcConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            client_id: DEFAULT_CLIENT_ID.to_string(),
+            client_id: String::new(),
             show_youtube: true,
             show_timestamps: true,
         }
@@ -33,7 +33,19 @@ impl Default for DiscordRpcConfig {
 impl DiscordRpcConfig {
     pub fn effective_client_id(&self) -> &str {
         let t = self.client_id.trim();
-        if t.is_empty() { DEFAULT_CLIENT_ID } else { t }
+        if t == LEGACY_PLACEHOLDER_CLIENT_ID {
+            ""
+        } else {
+            t
+        }
+    }
+
+    pub fn validated_client_id(&self) -> Result<&str, String> {
+        let t = self.effective_client_id();
+        if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit()) {
+            return Err("Configure a valid Discord Application Client ID first".to_string());
+        }
+        Ok(t)
     }
 }
 
@@ -193,11 +205,18 @@ impl DiscordIpcClient {
     }
 
     pub fn connect(&mut self, client_id: &str) -> Result<(), String> {
+        let clean_id = client_id.trim();
+        if clean_id.is_empty()
+            || clean_id == LEGACY_PLACEHOLDER_CLIENT_ID
+            || !clean_id.chars().all(|c| c.is_ascii_digit())
+        {
+            return Err("Discord RPC requires a configured numeric Application Client ID".into());
+        }
         self.stream = None;
         let mut pipe = open_discord_pipe()?;
         let hs = json!({
             "v": 1,
-            "client_id": client_id
+            "client_id": clean_id
         })
         .to_string();
         pipe.write_all(&encode_ipc_frame(OP_HANDSHAKE, &hs))
@@ -207,9 +226,9 @@ impl DiscordIpcClient {
             tracing::warn!("Discord RPC closed handshake (op={op}): {reply}");
             return Err(format!("Discord closed IPC handshake: {reply}"));
         }
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&reply)
-            && v.get("evt").and_then(|e| e.as_str()) == Some("ERROR")
-        {
+        let v: serde_json::Value = serde_json::from_str(&reply)
+            .map_err(|e| format!("Invalid Discord handshake reply JSON: {e}"))?;
+        if v.get("evt").and_then(|e| e.as_str()) == Some("ERROR") {
             let msg = v
                 .get("data")
                 .and_then(|d| d.get("message"))
@@ -218,7 +237,14 @@ impl DiscordIpcClient {
             tracing::warn!("Discord RPC handshake returned error: {msg}");
             return Err(format!("Discord handshake error: {msg}"));
         }
-        tracing::debug!("Discord RPC IPC connected (client_id={client_id}, reply_op={op})");
+        let cmd = v.get("cmd").and_then(|c| c.as_str());
+        let evt = v.get("evt").and_then(|e| e.as_str());
+        if cmd != Some("DISPATCH") || evt != Some("READY") {
+            return Err(format!(
+                "Discord IPC handshake did not return DISPATCH/READY (got cmd={cmd:?}, evt={evt:?})"
+            ));
+        }
+        tracing::debug!("Discord RPC IPC connected (client_id={clean_id}, reply_op={op})");
         self.stream = Some(pipe);
         Ok(())
     }

@@ -23,6 +23,10 @@ pub enum TitleFmtError {
     UnterminatedQuote(usize),
     #[error("unterminated function call '${0}' at byte {1}")]
     UnterminatedFunction(String, usize),
+    #[error("unknown titlefmt function '${0}'")]
+    UnknownFunction(String),
+    #[error("invalid arguments for '${name}': {reason}")]
+    InvalidFunctionArgs { name: String, reason: String },
     #[error("invalid query syntax: {0}")]
     InvalidQuery(String),
 }
@@ -126,9 +130,9 @@ impl EvalValue {
 impl TitleFormat {
     /// Compiles a foobar2000 title formatting pattern into an AST.
     pub fn compile(input: &str) -> Result<Self, TitleFmtError> {
-        Ok(Self {
-            nodes: parse_pattern(input)?,
-        })
+        let nodes = parse_pattern(input)?;
+        eval::validate_nodes(&nodes)?;
+        Ok(Self { nodes })
     }
 
     /// Evaluates the compiled pattern into `out` (stripping any `$rgb(...)` markers), reusing `out`'s allocation.

@@ -341,6 +341,10 @@ pub(super) fn draw_playlist_tab_bar(
 
             let req_focus = app.browser.focus_search_requested;
             app.browser.focus_search_requested = false;
+            if let Some(ref qerr) = app.playlist.search_query_error {
+                ui.label(egui::RichText::new("!").small().color(tokens.danger))
+                    .on_hover_text(qerr);
+            }
             let filter_w = (ui.available_width() * 0.48).clamp(130.0, 250.0);
             let filter_sr = search_filter_input(
                 ui,

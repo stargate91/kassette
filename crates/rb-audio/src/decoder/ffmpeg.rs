@@ -115,7 +115,16 @@ impl FfmpegDecoder {
                     .map(|v| v.join(" | "))
                     .unwrap_or_default();
                 let trimmed = err_detail.trim();
-                let child_status = self.proc.child.try_wait();
+                let mut child_status = self.proc.child.try_wait();
+                if matches!(child_status, Ok(None)) {
+                    for _ in 0..50 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        child_status = self.proc.child.try_wait();
+                        if !matches!(child_status, Ok(None)) {
+                            break;
+                        }
+                    }
+                }
 
                 if !self.produced_any {
                     let msg = if trimmed.is_empty() {
@@ -143,8 +152,14 @@ impl FfmpegDecoder {
                         return Err(AudioError::Decode(msg));
                     }
                     Err(e) => {
+                        return Err(AudioError::Decode(format!(
+                            "Failed to inspect FFmpeg exit status at EOF for {}: {e} ({trimmed})",
+                            self.path.display()
+                        )));
+                    }
+                    Ok(None) => {
                         warn!(
-                            "Failed to inspect FFmpeg exit status at EOF for {}: {e} (stderr: {trimmed})",
+                            "FFmpeg child did not exit within 500 ms after EOF on {}",
                             self.path.display()
                         );
                     }
@@ -217,12 +232,77 @@ pub(crate) fn parse_icy_stream_title(line: &str) -> Option<String> {
     }
 }
 
+pub(super) fn probe_audio_stream(path: &Path) -> Result<(u32, u64), AudioError> {
+    let ffprobe_bin = rb_core::tools::resolve_tool_binary_checked("ffprobe", None)
+        .map_err(AudioError::Decode)?;
+    let mut cmd = Command::new(&ffprobe_bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=sample_rate,duration",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| AudioError::Decode(format!("Failed to execute ffprobe for {}: {e}", path.display())))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AudioError::Decode(format!(
+            "ffprobe failed for {}: {}",
+            path.display(),
+            stderr.trim()
+        )));
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut sample_rate: Option<u32> = None;
+    let mut duration_secs: Option<f64> = None;
+    for line in text.lines() {
+        if let Some(val) = line.strip_prefix("sample_rate=") {
+            if let Ok(sr) = val.trim().parse::<u32>()
+                && sr >= 8000
+            {
+                sample_rate = Some(sr);
+            }
+        } else if let Some(val) = line.strip_prefix("duration=")
+            && let Ok(secs) = val.trim().parse::<f64>()
+            && secs.is_finite()
+            && secs > 0.0
+        {
+            duration_secs = Some(secs);
+        }
+    }
+
+    let sr = sample_rate.ok_or_else(|| {
+        AudioError::Decode(format!(
+            "ffprobe could not determine valid audio sample_rate for {}",
+            path.display()
+        ))
+    })?;
+    let total_frames = duration_secs.map_or(0, |secs| (secs * sr as f64).round() as u64);
+    Ok((sr, total_frames))
+}
+
 fn spawn_ffmpeg_stream(
     path: &Path,
     start_ms: u64,
     sample_rate: u32,
 ) -> Result<FfmpegSpawnOutput, AudioError> {
-    let ffmpeg_bin = rb_core::tools::resolve_tool_binary("ffmpeg", None);
+    let ffmpeg_bin = rb_core::tools::resolve_tool_binary_checked("ffmpeg", None)
+        .map_err(AudioError::Decode)?;
     let mut cmd = Command::new(&ffmpeg_bin);
     #[cfg(windows)]
     {

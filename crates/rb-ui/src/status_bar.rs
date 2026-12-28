@@ -300,6 +300,21 @@ pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: 
                     ui.separator();
                     ui.label(RichText::new(t("status_bar.portable")).small().color(tokens.text_muted));
                 }
+                if let Some(ref werr) = app.watcher_error {
+                    ui.separator();
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Watcher !").small().color(tokens.danger),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text(werr)
+                        .clicked()
+                    {
+                        app.trigger_rescan(Vec::new());
+                    }
+                }
 
                 // Fill the full remaining left/center span: track audio format first, then let
                 // background progress use all leftover horizontal space instead of cramping right.

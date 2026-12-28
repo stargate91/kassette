@@ -101,24 +101,16 @@ impl Default for PersistedUiState {
 }
 
 impl PersistedUiState {
-    /// Loads persisted UI state from SQLite `app_settings`.
-    pub(crate) fn load_from_db(
+    /// Loads persisted UI state from SQLite `app_settings`, failing cleanly on SQLite read errors
+    /// so transient DB read failures never overwrite persisted settings with defaults.
+    pub(crate) fn load_from_db_checked(
         db: &LibraryDb,
         startup_logs: &mut Vec<String>,
-    ) -> (Self, Option<String>) {
+    ) -> Result<(Self, Option<String>), LibraryError> {
         let mut corrupt_backup = None;
         let mut parsed_primary = false;
 
-        let db_raw = match db.load_setting(UI_STATE_STORAGE_KEY) {
-            Ok(v) => v,
-            Err(e) => {
-                error!("Failed reading '{UI_STATE_STORAGE_KEY}' from SQLite: {e}");
-                startup_logs.push(format!(
-                    "Warning: failed to load persisted UI state from database ({e}); using defaults."
-                ));
-                None
-            }
-        };
+        let db_raw = db.load_setting(UI_STATE_STORAGE_KEY)?;
 
         let mut state: Self = if let Some(raw) = db_raw {
             match serde_json::from_str::<Self>(&raw) {
@@ -195,7 +187,24 @@ impl PersistedUiState {
                 }
             }
         }
-        (state, corrupt_backup)
+        Ok((state, corrupt_backup))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_from_db(
+        db: &LibraryDb,
+        startup_logs: &mut Vec<String>,
+    ) -> (Self, Option<String>) {
+        match Self::load_from_db_checked(db, startup_logs) {
+            Ok(pair) => pair,
+            Err(e) => {
+                error!("Failed reading '{UI_STATE_STORAGE_KEY}' from SQLite: {e}");
+                startup_logs.push(format!(
+                    "Warning: failed to load persisted UI state from database ({e}); using defaults."
+                ));
+                (Self::default(), None)
+            }
+        }
     }
 
     pub(crate) fn save_to_db(
@@ -209,15 +218,16 @@ impl PersistedUiState {
         let cols_json = serde_json::to_string(&self.columns).map_err(|e| {
             LibraryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         })?;
-        let backup_owned = corrupt_backup.take();
-        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(3);
-        if let Some(ref bak) = backup_owned {
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(4);
+        if let Some(ref bak) = *corrupt_backup {
             entries.push((CORRUPT_BACKUP_STORAGE_KEY, bak.as_str()));
         }
         entries.push((COLUMNS_STORAGE_KEY, cols_json.as_str()));
         entries.push((UI_STATE_STORAGE_KEY, state_json.as_str()));
         entries.push((ACCENT_V2_MIGRATED_KEY, "1"));
-        db.save_settings_batch(&entries)
+        db.save_settings_batch(&entries)?;
+        *corrupt_backup = None;
+        Ok(())
     }
 }
 

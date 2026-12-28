@@ -320,17 +320,12 @@
   "visualizer": {
     "cat_spectrum": "Spectrum",
     "cat_meters": "Meters",
-    "cat_phase": "Phase",
     "spectrum_segmented": "Segmented Bars",
     "spectrum_smooth": "Smooth Curve",
     "spectrum_mirrored": "Mirrored Bars",
     "spectrum_glow": "Glow Bars",
-    "spectrum_radial": "Radial Ring",
     "spectrum_waterfall": "Waterfall",
     "digital_scope": "Digital + Scope",
-    "analog_vu": "Analog VU",
-    "phase_scope": "Phase Scope",
-    "correlation": "Correlation: {val}",
     "peak_rms": "{ch}  Peak {peak} dB | RMS {rms} dB"
   },
   "modals": {

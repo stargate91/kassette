@@ -407,19 +407,24 @@ fn run_wasapi_thread(
     let mut ditherer = crate::dither::Pcm16Ditherer::new();
     let mut float_buf = vec![0.0_f32; buffer_frames * out_channels];
     let mut byte_buf = vec![0_u8; buffer_frames * blockalign];
-    let mut logged_wait_err = false;
 
     while !stop_flag.load(Ordering::Relaxed) {
         if let Err(e) = h_event.wait_for_event(250) {
             let msg = e.to_string();
-            if !msg.to_ascii_lowercase().contains("timeout") && !logged_wait_err {
-                warn!("WASAPI Exclusive event wait error: {msg}");
-                logged_wait_err = true;
+            if msg.to_ascii_lowercase().contains("timeout") {
+                if !metrics.paused_gate.load(Ordering::Relaxed) {
+                    metrics.record_wasapi_timeout();
+                }
+                continue;
             }
-            if !metrics.paused_gate.load(Ordering::Relaxed) {
-                metrics.record_wasapi_timeout();
+            error!("WASAPI Exclusive event wait failed: {msg}");
+            if !stop_flag.load(Ordering::Relaxed)
+                && let Some((ref tx, gen_id)) = err_notify
+                && let Err(send_err) = tx.send((gen_id, format!("WASAPI Exclusive event wait failed: {msg}")))
+            {
+                debug!("Failed to notify output manager of WASAPI wait failure: {send_err}");
             }
-            continue;
+            break;
         }
         if stop_flag.load(Ordering::Relaxed) {
             break;

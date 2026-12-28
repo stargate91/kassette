@@ -3,17 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 fn read_lock<'a, T>(lock: &'a RwLock<T>, name: &str) -> RwLockReadGuard<'a, T> {
-    lock.read().unwrap_or_else(|poisoned| {
-        tracing::error!("Tools RwLock '{name}' poisoned on read: {poisoned}");
-        poisoned.into_inner()
-    })
+    lock.read()
+        .unwrap_or_else(|poisoned| panic!("Tools RwLock '{name}' poisoned on read: {poisoned}"))
 }
 
 fn write_lock<'a, T>(lock: &'a RwLock<T>, name: &str) -> RwLockWriteGuard<'a, T> {
-    lock.write().unwrap_or_else(|poisoned| {
-        tracing::error!("Tools RwLock '{name}' poisoned on write: {poisoned}");
-        poisoned.into_inner()
-    })
+    lock.write()
+        .unwrap_or_else(|poisoned| panic!("Tools RwLock '{name}' poisoned on write: {poisoned}"))
 }
 
 fn resolve_exe_path() -> Option<PathBuf> {
@@ -162,6 +158,42 @@ pub fn resolve_tool_binary(tool_name: &str, configured_path: Option<&str>) -> Pa
     }
     tracing::debug!("Resolved tool '{tool_name}' via PATH lookup ({bin_name})");
     PathBuf::from(bin_name)
+}
+
+/// Strictly resolves an external CLI binary, failing fast if an explicit override is missing
+/// on disk or if the binary cannot be found in managed, executable, or `PATH` directories.
+pub fn resolve_tool_binary_checked(
+    tool_name: &str,
+    configured_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(raw) = configured_path {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Ok(p);
+            }
+            return Err(format!(
+                "Configured binary for '{tool_name}' does not exist on disk: {}",
+                p.display()
+            ));
+        }
+    }
+    if let Some(custom) = configured_override_for_tool(tool_name) {
+        let p = PathBuf::from(&custom);
+        if p.is_file() {
+            return Ok(p);
+        }
+        return Err(format!(
+            "Configured '{tool_name}' path does not exist on disk: {}",
+            p.display()
+        ));
+    }
+    find_existing_tool_binary(tool_name, None).ok_or_else(|| {
+        format!(
+            "Required external tool '{tool_name}' not found in managed tools, application folder, or PATH"
+        )
+    })
 }
 
 /// Returns the on-disk path of an existing binary if found in config, local folders, or `PATH`.

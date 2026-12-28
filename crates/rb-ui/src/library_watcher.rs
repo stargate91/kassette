@@ -19,6 +19,13 @@ impl WatcherSyncBatch {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct WatcherPollOutcome {
+    pub(crate) batch: Option<WatcherSyncBatch>,
+    pub(crate) overflow_rescan: bool,
+    pub(crate) error: Option<String>,
+}
+
 /// Owns the filesystem watcher handle and its debounce/suppression state.
 pub(crate) struct LibraryWatcherState {
     watcher: Option<LibraryWatcher>,
@@ -60,8 +67,10 @@ impl LibraryWatcherState {
         self.library_roots.iter().any(|root| same_path(path, root))
     }
 
-    pub(crate) fn poll(&mut self, paused: bool) -> Option<WatcherSyncBatch> {
+    pub(crate) fn poll(&mut self, paused: bool) -> WatcherPollOutcome {
         let mut disconnected = false;
+        let mut overflow_rescan = false;
+        let mut poll_error: Option<String> = None;
         let suppressed = self
             .suppress_until
             .is_some_and(|until| Instant::now() < until);
@@ -76,11 +85,24 @@ impl LibraryWatcherState {
                         }
                     }
                     Ok(Err(e)) => {
-                        warn!("Filesystem watcher reported an error: {e}");
+                        let msg = e.to_string();
+                        warn!("Filesystem watcher reported an error: {msg}");
+                        let lower = msg.to_ascii_lowercase();
+                        if lower.contains("overflow")
+                            || lower.contains("rescan")
+                            || lower.contains("too many")
+                        {
+                            overflow_rescan = true;
+                        }
+                        poll_error = Some(format!("Library watcher error: {msg}"));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        warn!("Filesystem watcher channel disconnected; live watching disabled");
+                        let msg =
+                            "Filesystem watcher disconnected; live folder monitoring stopped."
+                                .to_string();
+                        warn!("{msg}");
+                        poll_error = Some(msg);
                         disconnected = true;
                         break;
                     }
@@ -140,7 +162,7 @@ impl LibraryWatcherState {
             }
         }
 
-        if !paused
+        let batch = if !paused
             && let Some(t0) = self.last_event
             && t0.elapsed() >= Duration::from_millis(1500)
         {
@@ -158,11 +180,16 @@ impl LibraryWatcherState {
                 removed_paths,
                 reconcile_dirs,
             };
-            if !batch.is_empty() {
-                return Some(batch);
-            }
+            (!batch.is_empty()).then_some(batch)
+        } else {
+            None
+        };
+
+        WatcherPollOutcome {
+            batch,
+            overflow_rescan,
+            error: poll_error,
         }
-        None
     }
 }
 
@@ -211,11 +238,14 @@ mod tests {
         st.last_event = Some(Instant::now() - Duration::from_secs(2));
 
         // While a scan is already active, poll must retain pending events without dropping them.
-        assert!(st.poll(true).is_none());
+        assert!(st.poll(true).batch.is_none());
         assert_eq!(st.pending_upsert_paths.len(), 101);
         assert_eq!(st.pending_remove_paths.len(), 1);
 
-        let batch = st.poll(false).expect("expected incremental WatcherSyncBatch");
+        let batch = st
+            .poll(false)
+            .batch
+            .expect("expected incremental WatcherSyncBatch");
         assert_eq!(batch.upsert_paths.len(), 101);
         assert_eq!(batch.removed_paths, vec![root.join("DeletedAlbum")]);
         assert!(batch.reconcile_dirs.is_empty());

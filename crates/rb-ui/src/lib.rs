@@ -216,6 +216,10 @@ pub struct KassetteApp {
     pub(crate) sleep_timer: scheduler::SleepTimerState,
     pub(crate) ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     pub(crate) corrupt_ui_state_backup: Option<String>,
+    pub(crate) ui_state_load_failed: bool,
+    pub(crate) queued_watcher_batches: Vec<crate::library_watcher::WatcherSyncBatch>,
+    pub(crate) watcher_error: Option<String>,
+    pub(crate) needs_full_reconcile: bool,
 }
 
 impl KassetteApp {

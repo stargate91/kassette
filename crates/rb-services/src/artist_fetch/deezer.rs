@@ -194,6 +194,7 @@ pub(super) fn try_deezer_artist_photo(agent: &ureq::Agent, artist: &str) -> Deez
     };
     let candidates = candidate_deezer_urls(&pick.url);
     let last_idx = candidates.len().saturating_sub(1);
+    let mut last_cdn_err: Option<String> = None;
     for (idx, candidate_url) in candidates.into_iter().enumerate() {
         match download_image_bytes(agent, &candidate_url) {
             Ok(bytes) => return classify_deezer_bytes(bytes, pick.is_xl),
@@ -207,10 +208,16 @@ pub(super) fn try_deezer_artist_photo(agent: &ureq::Agent, artist: &str) -> Deez
                         "Deezer high-res download failed for '{artist}' ({candidate_url}): {e}; trying smaller tier"
                     );
                 }
+                last_cdn_err = Some(e);
             }
         }
     }
-    DeezerFetchResult::None
+    match last_cdn_err {
+        Some(err) => DeezerFetchResult::TransientError(format!(
+            "Deezer CDN download failed for '{artist}': {err}"
+        )),
+        None => DeezerFetchResult::None,
+    }
 }
 
 #[cfg(test)]

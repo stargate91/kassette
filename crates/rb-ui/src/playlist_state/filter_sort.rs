@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct PlaylistQueryCache {
     pub(super) stale_autoplaylists: HashSet<PlaylistId>,
     cached_search_query: Option<(String, Option<QueryExpr>)>,
+    last_search_error: Option<String>,
     cached_autoplaylist_queries: HashMap<PlaylistId, (String, Option<QueryExpr>)>,
 }
 
@@ -89,24 +90,32 @@ impl PlaylistQueryCache {
         }
     }
 
-    pub(super) fn parse_search_query(&mut self, raw: &str) -> Option<&QueryExpr> {
+    pub(super) fn parse_search_query(&mut self, raw: &str) -> Result<Option<&QueryExpr>, String> {
         let cache_hit = self
             .cached_search_query
             .as_ref()
             .is_some_and(|(cached_raw, _)| cached_raw == raw);
         if !cache_hit {
-            let parsed = match QueryExpr::parse(raw) {
-                Ok(q) => q,
+            match QueryExpr::parse(raw) {
+                Ok(q) => {
+                    self.cached_search_query = Some((raw.to_string(), q));
+                    self.last_search_error = None;
+                }
                 Err(e) => {
                     tracing::debug!("Invalid playlist filter query '{raw}': {e}");
-                    None
+                    let err_msg = e.to_string();
+                    self.cached_search_query = Some((raw.to_string(), None));
+                    self.last_search_error = Some(err_msg);
                 }
-            };
-            self.cached_search_query = Some((raw.to_string(), parsed));
+            }
         }
-        self.cached_search_query
+        if let Some(ref err) = self.last_search_error {
+            return Err(err.clone());
+        }
+        Ok(self
+            .cached_search_query
             .as_ref()
-            .and_then(|(_, expr)| expr.as_ref())
+            .and_then(|(_, expr)| expr.as_ref()))
     }
 }
 

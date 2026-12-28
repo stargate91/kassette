@@ -2,7 +2,7 @@ use super::crossfade::CrossfadeMixer;
 use crate::decoder::OpenedDecoder;
 use crate::dsp::DspRack;
 use crate::emit_audio_event as emit_event;
-use crate::{AudioEvent, OutputMode, OutputRequest, RING_CAPACITY, SharedPlaybackMetrics};
+use crate::{AudioError, AudioEvent, OutputMode, OutputRequest, RING_CAPACITY, SharedPlaybackMetrics};
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -196,9 +196,9 @@ impl OutputBridge {
         cur: &mut OpenedDecoder,
         dsp: &mut DspRack,
         target_ms: usize,
-    ) {
+    ) -> Result<(), AudioError> {
         let Some(ref mut producer) = self.producer else {
-            return;
+            return Ok(());
         };
         let ch = self.out_channels.max(1);
         let target_frames = (self.out_rate as usize * target_ms) / 1000;
@@ -215,8 +215,7 @@ impl OutputBridge {
                             "Decode error during prefill for {}: {e}",
                             cur.track.path.display()
                         );
-                        emit_event(&self.evt_tx, AudioEvent::Error(e.to_string()));
-                        break;
+                        return Err(e);
                     }
                 }
             }
@@ -239,6 +238,7 @@ impl OutputBridge {
                 break;
             }
         }
+        Ok(())
     }
 
     pub(super) fn write_decoder_pending(
@@ -281,7 +281,7 @@ impl OutputBridge {
         preloaded_next: Option<&mut OpenedDecoder>,
         crossfade: &mut CrossfadeMixer,
         dsp: &mut DspRack,
-    ) {
+    ) -> Result<(), String> {
         let cur_pos = self.metrics.position_ms();
         self.output_mode = mode;
         self.producer = Some(new_prod);
@@ -290,20 +290,15 @@ impl OutputBridge {
         dsp.set_sample_rate(self.out_rate);
         if let Some(cur) = current {
             self.metrics.reset_clock(cur_pos);
-            match cur.reconfigure_output_rate(self.out_rate) {
-                Ok(()) => {
-                    self.metrics
-                        .resampler_active
-                        .store(cur.src_rate != self.out_rate, Ordering::Relaxed);
-                }
-                Err(e) => {
-                    error!("Failed to reconfigure current resampler to {new_rate} Hz: {e}");
-                    emit_event(
-                        &self.evt_tx,
-                        AudioEvent::Error(format!("Audio resampler failed after output swap: {e}")),
-                    );
-                }
+            if let Err(e) = cur.reconfigure_output_rate(self.out_rate) {
+                let msg = format!("Audio resampler failed after output swap to {new_rate} Hz: {e}");
+                error!("{msg}");
+                emit_event(&self.evt_tx, AudioEvent::Error(msg.clone()));
+                return Err(msg);
             }
+            self.metrics
+                .resampler_active
+                .store(cur.src_rate != self.out_rate, Ordering::Relaxed);
         }
         if let Some(nxt) = preloaded_next
             && let Err(e) = nxt.reconfigure_output_rate(self.out_rate)
@@ -320,6 +315,7 @@ impl OutputBridge {
             tr.due_played_frames = tr.due_played_frames.min(now_due);
         }
         self.flush_due_transitions();
+        Ok(())
     }
 
     pub(super) fn record_gapless_transition(

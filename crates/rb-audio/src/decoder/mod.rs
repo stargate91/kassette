@@ -19,7 +19,7 @@ use resampler::StereoResampler;
 use ::symphonia::core::io::MediaSourceStream;
 #[cfg(test)]
 use symphonia::SymphoniaDecoder;
-use tracing::{info, warn};
+use tracing::info;
 
 pub(crate) struct OpenedDecoder {
     pub(crate) track: Track,
@@ -64,11 +64,12 @@ impl OpenedDecoder {
                     start_offset_ms,
                 });
             }
-            Err(e) => e,
+            Err(e @ AudioError::UnsupportedNative(_)) => e,
+            Err(e) => return Err(e),
         };
 
         info!(
-            "Using FFmpeg fallback for {} ({native_err})",
+            "Using FFmpeg backend for {} ({native_err})",
             track.path.display()
         );
         Self::open_ffmpeg(track, rg_linear, out_rate, native_err)
@@ -82,14 +83,10 @@ impl OpenedDecoder {
     ) -> Result<Self, AudioError> {
         let (src_rate, reported_src_rate) = if track.audio.sample_rate >= 8000 {
             (track.audio.sample_rate, track.audio.sample_rate)
+        } else if !track.is_stream() {
+            let (probed_rate, _) = ffmpeg::probe_audio_stream(&track.path)?;
+            (probed_rate, probed_rate)
         } else {
-            if !track.is_stream() {
-                warn!(
-                    "Track {} has unknown sample rate ({} Hz); decoding via FFmpeg at {out_rate} Hz",
-                    track.path.display(),
-                    track.audio.sample_rate
-                );
-            }
             (out_rate, 0)
         };
         let start_offset_ms = track.start_ms.unwrap_or(0);
@@ -237,6 +234,80 @@ impl OpenedDecoder {
             self.frames_decoded += frames;
             if self.push_decoded_stereo(out_channels, gain, dsp, false)? {
                 return Ok(true);
+            }
+        }
+    }
+}
+
+pub(super) fn fold_multichannel_to_stereo(
+    samples: &[f32],
+    src_channels: usize,
+    dst: &mut Vec<f32>,
+) {
+    if src_channels == 0 {
+        return;
+    }
+    if src_channels == 2 {
+        dst.extend_from_slice(samples);
+        return;
+    }
+    if src_channels == 1 {
+        dst.reserve(samples.len() * 2);
+        for &s in samples {
+            dst.push(s);
+            dst.push(s);
+        }
+        return;
+    }
+    let frames = samples.len() / src_channels;
+    dst.reserve(frames * 2);
+    const SQRT1_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    match src_channels {
+        4 => {
+            // Quad: FL, FR, RL, RR
+            for frame in samples.chunks_exact(4) {
+                let l = (frame[0] + SQRT1_2 * frame[2]) * 0.707;
+                let r = (frame[1] + SQRT1_2 * frame[3]) * 0.707;
+                dst.push(l);
+                dst.push(r);
+            }
+        }
+        6 => {
+            // 5.1: FL, FR, FC, LFE, BL, BR
+            for frame in samples.chunks_exact(6) {
+                let center = SQRT1_2 * frame[2];
+                let l = (frame[0] + center + SQRT1_2 * frame[4]) * 0.5;
+                let r = (frame[1] + center + SQRT1_2 * frame[5]) * 0.5;
+                dst.push(l);
+                dst.push(r);
+            }
+        }
+        8 => {
+            // 7.1: FL, FR, FC, LFE, BL, BR, SL, SR
+            for frame in samples.chunks_exact(8) {
+                let center = SQRT1_2 * frame[2];
+                let l = (frame[0] + center + 0.5 * (frame[4] + frame[6])) * 0.45;
+                let r = (frame[1] + center + 0.5 * (frame[5] + frame[7])) * 0.45;
+                dst.push(l);
+                dst.push(r);
+            }
+        }
+        _ => {
+            // Even/odd generic folddown preserving energy across all channels
+            let side_count = (src_channels.div_ceil(2)) as f32;
+            let norm = 1.0 / side_count.max(1.0);
+            for frame in samples.chunks_exact(src_channels) {
+                let mut l = 0.0_f32;
+                let mut r = 0.0_f32;
+                for (ch_idx, &val) in frame.iter().enumerate() {
+                    if ch_idx % 2 == 0 {
+                        l += val;
+                    } else {
+                        r += val;
+                    }
+                }
+                dst.push(l * norm);
+                dst.push(r * norm);
             }
         }
     }

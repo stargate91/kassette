@@ -62,9 +62,8 @@ pub fn utc_year_start_unix(unix_secs: i64) -> i64 {
 
 /// Formats a Unix timestamp (seconds) as `YYYY-MM-DD HH:MM:SS UTC`.
 pub fn format_utc_datetime(unix_secs: i64) -> String {
-    let secs = unix_secs.max(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
+    let days = unix_secs.div_euclid(86_400);
+    let rem = unix_secs.rem_euclid(86_400);
     let hh = rem / 3600;
     let mm = (rem % 3600) / 60;
     let ss = rem % 60;

@@ -23,10 +23,12 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
             if app.appearance.theme.auto_fetch_artist_art {
                 app.trigger_batch_fetch_missing_artist_art(true);
             }
+            app.flush_queued_watcher_sync();
         }
         LibraryJobMsg::IncrementalLibraryPathsDone { tracks, demoted_ids } => {
             app.scanning = false;
             if tracks.is_empty() && demoted_ids.is_empty() {
+                app.flush_queued_watcher_sync();
                 return;
             }
             let demoted_count = if !demoted_ids.is_empty() {
@@ -57,6 +59,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
             {
                 app.trigger_batch_fetch_missing_artist_art(true);
             }
+            app.flush_queued_watcher_sync();
         }
         LibraryJobMsg::ImportPathsDone {
             target_playlist_idx,
@@ -90,6 +93,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
             app.scanning = false;
             error!("Library scan error: {e}");
             app.log(format!("Library scan error: {e}"));
+            app.flush_queued_watcher_sync();
         }
     }
 }

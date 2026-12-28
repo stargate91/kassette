@@ -320,36 +320,39 @@ fn extract_libmpv_7z(archive: &Path, tools_dir: &Path) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     if let Some(seven_z) = find_7z_binary() {
-        match Command::new(&seven_z)
+        let out = Command::new(&seven_z)
             .creation_flags(CREATE_NO_WINDOW)
             .arg("e")
             .arg(archive)
             .arg(format!("-o{}", tools_dir.display()))
             .args(["libmpv-2.dll", "-r", "-y"])
             .output()
-        {
-            Ok(out) if out.status.success() && tools_dir.join("libmpv-2.dll").is_file() => {
-                info!("Extracted libmpv-2.dll via {}", seven_z.display());
-                return Ok(());
-            }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                warn!(
-                    "7z extractor '{}' did not produce libmpv-2.dll (status={}): stderr={:?}, stdout={:?}; falling back to tar",
-                    seven_z.display(),
-                    out.status,
-                    stderr.trim(),
-                    stdout.trim()
-                );
-            }
-            Err(e) => {
-                warn!("Failed launching 7z.exe '{}': {e}; falling back to tar", seven_z.display());
-            }
+            .map_err(|e| {
+                format!(
+                    "Failed launching 7-Zip extractor '{}': {e}",
+                    seven_z.display()
+                )
+            })?;
+        if out.status.success() && tools_dir.join("libmpv-2.dll").is_file() {
+            info!("Extracted libmpv-2.dll via {}", seven_z.display());
+            return Ok(());
         }
-    } else {
-        debug!("No 7z binary found; attempting libmpv .7z extraction via tar");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else if !stdout.trim().is_empty() {
+            stdout.trim().to_string()
+        } else {
+            format!("exit {}", out.status)
+        };
+        return Err(format!(
+            "7-Zip ('{}') failed extracting libmpv-2.dll from '{}': {detail}",
+            seven_z.display(),
+            archive.display()
+        ));
     }
+    debug!("No 7z binary found; attempting libmpv .7z extraction via tar");
 
     let out = Command::new("tar")
         .creation_flags(CREATE_NO_WINDOW)

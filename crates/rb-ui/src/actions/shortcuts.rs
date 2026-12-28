@@ -84,9 +84,11 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
     }
     if seek_delta_ms != 0 && app.active_playback_state() != PlaybackState::Stopped {
         let dur = app.active_duration_ms();
-        let cur = app.active_position_ms() as i64;
-        let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
-        app.seek_to_ms(target);
+        if dur > 0 {
+            let cur = app.active_position_ms() as i64;
+            let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
+            app.seek_to_ms(target);
+        }
     }
     if reorder_delta != 0 {
         app.move_selected_rows(reorder_delta);

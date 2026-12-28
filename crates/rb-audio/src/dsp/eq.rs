@@ -77,17 +77,40 @@ impl BiquadCoeffs {
     }
 
     fn normalize(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
-        Self {
+        if !a0.is_finite() || a0.abs() <= 1e-12 {
+            tracing::warn!("Biquad filter denominator a0 invalid ({a0}); resetting band to identity");
+            return Self::identity();
+        }
+        let c = Self {
             b0: b0 / a0,
             b1: b1 / a0,
             b2: b2 / a0,
             a1: a1 / a0,
             a2: a2 / a0,
+        };
+        if c.b0.is_finite()
+            && c.b1.is_finite()
+            && c.b2.is_finite()
+            && c.a1.is_finite()
+            && c.a2.is_finite()
+        {
+            c
+        } else {
+            tracing::warn!("Biquad filter produced non-finite coefficients; resetting band to identity");
+            Self::identity()
         }
     }
 
     fn peaking(sample_rate: f32, freq: f32, q: f32, gain_db: f32) -> Self {
-        if gain_db.abs() < 0.01 || freq <= 1.0 || freq >= sample_rate * 0.45 {
+        if !sample_rate.is_finite()
+            || !freq.is_finite()
+            || !q.is_finite()
+            || !gain_db.is_finite()
+            || q <= 0.0
+            || gain_db.abs() < 0.01
+            || freq <= 1.0
+            || freq >= sample_rate * 0.45
+        {
             return Self::identity();
         }
         let a = 10.0_f32.powf(gain_db / 40.0);
@@ -107,7 +130,15 @@ impl BiquadCoeffs {
     }
 
     fn low_shelf(sample_rate: f32, freq: f32, q: f32, gain_db: f32) -> Self {
-        if gain_db.abs() < 0.01 || freq <= 1.0 || freq >= sample_rate * 0.45 {
+        if !sample_rate.is_finite()
+            || !freq.is_finite()
+            || !q.is_finite()
+            || !gain_db.is_finite()
+            || q <= 0.0
+            || gain_db.abs() < 0.01
+            || freq <= 1.0
+            || freq >= sample_rate * 0.45
+        {
             return Self::identity();
         }
         let a = 10.0_f32.powf(gain_db / 40.0);
@@ -128,7 +159,15 @@ impl BiquadCoeffs {
     }
 
     fn high_shelf(sample_rate: f32, freq: f32, q: f32, gain_db: f32) -> Self {
-        if gain_db.abs() < 0.01 || freq <= 1.0 || freq >= sample_rate * 0.45 {
+        if !sample_rate.is_finite()
+            || !freq.is_finite()
+            || !q.is_finite()
+            || !gain_db.is_finite()
+            || q <= 0.0
+            || gain_db.abs() < 0.01
+            || freq <= 1.0
+            || freq >= sample_rate * 0.45
+        {
             return Self::identity();
         }
         let a = 10.0_f32.powf(gain_db / 40.0);
@@ -336,7 +375,13 @@ impl ParametricEqDsp {
 
     pub fn recompute(&mut self, config: ParametricEqConfig) {
         let sr = self.sample_rate as f32;
-        self.preamp_linear = 10.0_f32.powf(config.preamp_db.clamp(-24.0, 24.0) / 20.0);
+        let preamp_db = if config.preamp_db.is_finite() {
+            config.preamp_db.clamp(-24.0, 24.0)
+        } else {
+            tracing::warn!("Non-finite parametric EQ preamp_db; defaulting to 0.0 dB");
+            0.0
+        };
+        self.preamp_linear = 10.0_f32.powf(preamp_db / 20.0);
         self.coeffs.clear();
         self.coeffs.reserve(config.bands.len());
         self.active_indices.clear();

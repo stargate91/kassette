@@ -17,6 +17,7 @@ pub(crate) fn spawn_album_rg_scan(
         match scan_album_replay_gain(&album_tracks) {
             Ok(updates) => {
                 let mut updated_tracks = Vec::with_capacity(updates.len());
+                let mut write_failures = Vec::new();
                 for u in &updates {
                     if let Some(orig) = album_tracks.iter().find(|t| t.id == u.track_id) {
                         let mut updated = orig.clone();
@@ -34,24 +35,38 @@ pub(crate) fn spawn_album_rg_scan(
                                 "Failed to write ReplayGain tags to {}: {e}",
                                 updated.path.display()
                             );
-                            send_bg(
-                                tx,
-                                BgJobMsg::Warning(format!(
-                                    "ReplayGain tag write failed for {}: {e}",
-                                    updated.path.display()
-                                )),
-                            );
+                            write_failures.push(format!("{}: {e}", updated.path.display()));
+                            continue;
                         }
                         updated_tracks.push(updated);
                     }
                 }
-                let batch = updated_tracks.clone();
-                if let Err(e) = db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
-                    warn!("Failed to persist Album ReplayGain batch in DB: {e}");
+                if !write_failures.is_empty() {
                     send_bg(
                         tx,
-                        BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                        BgJobMsg::Warning(format!(
+                            "ReplayGain file tag write failed for {} file(s); skipping DB update for failed file(s): {}",
+                            write_failures.len(),
+                            write_failures.join("; ")
+                        )),
                     );
+                }
+                if updated_tracks.is_empty() {
+                    send_bg(
+                        tx,
+                        BgJobMsg::TrackedJobError(
+                            "Album ReplayGain aborted: failed writing tags to all files.".into(),
+                        ),
+                    );
+                    return;
+                }
+                let batch = updated_tracks.clone();
+                if let Err(e) = db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
+                    send_bg(
+                        tx,
+                        BgJobMsg::TrackedJobError(format!("DB error saving Album ReplayGain: {e}")),
+                    );
+                    return;
                 }
                 send_bg(
                     tx,
@@ -75,27 +90,24 @@ pub(crate) fn spawn_track_rg_scan(db_writer: DbWriter, mut track: Track, tx: Sen
                 if track.subsong_index.is_none()
                     && let Err(e) = write_track_tags(&track.path, &track.tags)
                 {
-                    warn!(
-                        "Failed to write ReplayGain tag to {}: {e}",
-                        track.path.display()
-                    );
                     send_bg(
                         tx,
-                        BgJobMsg::Warning(format!(
+                        BgJobMsg::TrackedJobError(format!(
                             "ReplayGain tag write failed for {}: {e}",
                             track.path.display()
                         )),
                     );
+                    return;
                 }
                 let trk_clone = track.clone();
                 match db_writer.exec_sync(move |db| db.upsert_single_track(&trk_clone)) {
                     Ok(tid) => track.id = tid,
                     Err(e) => {
-                        warn!("Failed to persist ReplayGain in DB: {e}");
                         send_bg(
                             tx,
-                            BgJobMsg::Warning(format!("DB error saving ReplayGain: {e}")),
+                            BgJobMsg::TrackedJobError(format!("DB error saving ReplayGain: {e}")),
                         );
+                        return;
                     }
                 }
                 send_bg(tx, TaggingJobMsg::ReplayGain { track });

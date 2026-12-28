@@ -118,32 +118,26 @@ struct MbRelationUrl {
     resource: String,
 }
 
-pub fn extract_mb_artist_id(json_body: &str, target_artist: &str) -> Option<String> {
-    let resp: MbArtistSearchResp = match serde_json::from_str(json_body) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("Failed parsing MusicBrainz artist search JSON for '{target_artist}': {e}");
-            return None;
-        }
-    };
+pub fn extract_mb_artist_id(
+    json_body: &str,
+    target_artist: &str,
+) -> Result<Option<String>, String> {
+    let resp: MbArtistSearchResp = serde_json::from_str(json_body)
+        .map_err(|e| format!("Failed parsing MusicBrainz artist search JSON for '{target_artist}': {e}"))?;
     let target_key = normalize_artist_key(target_artist);
     if target_key.is_empty() {
-        return None;
+        return Ok(None);
     }
-    resp.artists
+    Ok(resp
+        .artists
         .into_iter()
         .find(|a| !a.id.trim().is_empty() && normalize_artist_key(&a.name) == target_key)
-        .map(|a| a.id)
+        .map(|a| a.id))
 }
 
-pub fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
-    let resp: MbArtistDetailResp = match serde_json::from_str(json_body) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("Failed parsing MusicBrainz artist relations JSON: {e}");
-            return None;
-        }
-    };
+pub fn extract_wikidata_qid_from_mb(json_body: &str) -> Result<Option<String>, String> {
+    let resp: MbArtistDetailResp = serde_json::from_str(json_body)
+        .map_err(|e| format!("Failed parsing MusicBrainz artist relations JSON: {e}"))?;
     for rel in resp.relations {
         if rel.rel_type.eq_ignore_ascii_case("wikidata")
             && let Some(url) = rel.url
@@ -151,26 +145,27 @@ pub fn extract_wikidata_qid_from_mb(json_body: &str) -> Option<String> {
             && qid.starts_with('Q')
             && qid[1..].chars().all(|c| c.is_ascii_digit())
         {
-            return Some(qid.to_string());
+            return Ok(Some(qid.to_string()));
         }
     }
-    None
+    Ok(None)
 }
 
-pub fn extract_p18_filename_from_wikidata(json_body: &str, qid: &str) -> Option<String> {
-    extract_p18_filenames_from_wikidata(json_body, qid)
+pub fn extract_p18_filename_from_wikidata(
+    json_body: &str,
+    qid: &str,
+) -> Result<Option<String>, String> {
+    Ok(extract_p18_filenames_from_wikidata(json_body, qid)?
         .into_iter()
-        .next()
+        .next())
 }
 
-pub fn extract_p18_filenames_from_wikidata(json_body: &str, qid: &str) -> Vec<String> {
-    let root: serde_json::Value = match serde_json::from_str(json_body) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("Failed parsing Wikidata entity JSON for {qid}: {e}");
-            return Vec::new();
-        }
-    };
+pub fn extract_p18_filenames_from_wikidata(
+    json_body: &str,
+    qid: &str,
+) -> Result<Vec<String>, String> {
+    let root: serde_json::Value = serde_json::from_str(json_body)
+        .map_err(|e| format!("Failed parsing Wikidata entity JSON for {qid}: {e}"))?;
     let Some(claims) = root
         .get("entities")
         .and_then(|e| e.get(qid))
@@ -178,9 +173,9 @@ pub fn extract_p18_filenames_from_wikidata(json_body: &str, qid: &str) -> Vec<St
         .and_then(|c| c.get("P18"))
         .and_then(|a| a.as_array())
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    claims
+    Ok(claims
         .iter()
         .filter_map(|c| {
             c.get("mainsnak")?
@@ -191,7 +186,7 @@ pub fn extract_p18_filenames_from_wikidata(json_body: &str, qid: &str) -> Vec<St
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         })
-        .collect()
+        .collect())
 }
 
 fn image_quality_score(bytes: &[u8]) -> (bool, u32) {
@@ -209,7 +204,7 @@ pub(super) fn try_mb_wikidata_artist_photos(artist: &str) -> Result<Vec<Vec<u8>>
         url_encode_component(&format!("\"{artist}\""))
     );
     let search_body = fetch_mb_json(&agent, &search_url, "MusicBrainz artist search failed")?;
-    let Some(mbid) = extract_mb_artist_id(&search_body, artist) else {
+    let Some(mbid) = extract_mb_artist_id(&search_body, artist)? else {
         tracing::debug!("MusicBrainz search found no exact artist match for '{artist}'");
         return Ok(Vec::new());
     };
@@ -218,7 +213,7 @@ pub(super) fn try_mb_wikidata_artist_photos(artist: &str) -> Result<Vec<Vec<u8>>
         url_encode_component(&mbid)
     );
     let rels_body = fetch_mb_json(&agent, &rels_url, "MusicBrainz artist lookup failed")?;
-    let Some(qid) = extract_wikidata_qid_from_mb(&rels_body) else {
+    let Some(qid) = extract_wikidata_qid_from_mb(&rels_body)? else {
         tracing::debug!("MusicBrainz artist {mbid} ('{artist}') has no Wikidata QID link");
         return Ok(Vec::new());
     };
@@ -235,7 +230,7 @@ pub(super) fn try_mb_wikidata_artist_photos(artist: &str) -> Result<Vec<Vec<u8>>
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("Failed reading Wikidata response: {e}"))?;
-    let filenames = extract_p18_filenames_from_wikidata(&wd_body, &qid);
+    let filenames = extract_p18_filenames_from_wikidata(&wd_body, &qid)?;
     if filenames.is_empty() {
         tracing::debug!("Wikidata entity {qid} ('{artist}') has no P18 image claims");
         return Ok(Vec::new());
@@ -280,7 +275,9 @@ mod tests {
     fn extracts_wikidata_qid_and_p18_filename() {
         let mb_search = r#"{"artists":[{"id":"abc-123","name":"Boards of Canada"}]}"#;
         assert_eq!(
-            extract_mb_artist_id(mb_search, "Boards of Canada").as_deref(),
+            extract_mb_artist_id(mb_search, "Boards of Canada")
+                .unwrap()
+                .as_deref(),
             Some("abc-123")
         );
         let mb_detail = r#"{
@@ -289,7 +286,7 @@ mod tests {
                 {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q207407"}}
             ]
         }"#;
-        let qid = extract_wikidata_qid_from_mb(mb_detail).unwrap();
+        let qid = extract_wikidata_qid_from_mb(mb_detail).unwrap().unwrap();
         assert_eq!(qid, "Q207407");
 
         let wd = r#"{
@@ -308,7 +305,9 @@ mod tests {
             }
         }"#;
         assert_eq!(
-            extract_p18_filename_from_wikidata(wd, &qid).as_deref(),
+            extract_p18_filename_from_wikidata(wd, &qid)
+                .unwrap()
+                .as_deref(),
             Some("Boards of Canada promo.jpg")
         );
     }

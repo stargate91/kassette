@@ -6,15 +6,26 @@ use std::path::{Path, PathBuf};
 /// Computes the target path for a File Operations rename/move using a compiled `TitleFormat` pattern.
 pub fn preview_target_path(track: &Track, base_dir: &Path, pattern: &TitleFormat) -> PathBuf {
     let raw = pattern.evaluate(track);
+    let mut segments: Vec<String> = raw
+        .split(['/', '\\'])
+        .map(sanitize_filename)
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut out = base_dir.to_path_buf();
-    for segment in raw.split(['/', '\\']) {
-        let clean = sanitize_filename(segment);
-        if !clean.is_empty() {
-            out.push(clean);
+    if let Some(last) = segments.pop() {
+        for seg in segments {
+            out.push(seg);
         }
-    }
-    if let Some(ext) = track.path.extension().and_then(|e| e.to_str()) {
-        out.set_extension(ext);
+        let mut final_name = last;
+        if let Some(ext) = track.path.extension().and_then(|e| e.to_str())
+            && !final_name
+                .to_ascii_lowercase()
+                .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
+        {
+            final_name.push('.');
+            final_name.push_str(ext);
+        }
+        out.push(final_name);
     }
     out
 }
@@ -95,21 +106,24 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     match std::fs::rename(src, dest) {
         Ok(()) => Ok(()),
         Err(err) if is_cross_device_error(&err) => {
-            // Fallback across filesystems: copy then remove; clean up copy if removal/copy fails.
-            if let Err(copy_err) = std::fs::copy(src, dest) {
+            // Stage copy into a sibling temporary file, sync_all, and atomically rename onto dest.
+            let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+            let tmp_name = format!(".kassette_move_{}_{}.tmp", std::process::id(), crate::now_unix_secs());
+            let tmp_dest = parent.join(tmp_name);
+            let copy_res = (|| -> std::io::Result<()> {
+                let mut reader = std::fs::File::open(src)?;
+                let mut writer = std::fs::File::create(&tmp_dest)?;
+                std::io::copy(&mut reader, &mut writer)?;
+                writer.sync_all()?;
+                Ok(())
+            })();
+            if let Err(copy_err) = copy_res {
                 tracing::warn!(
                     "Failed cross-device copy from '{}' to '{}': {copy_err}",
                     src.display(),
-                    dest.display()
+                    tmp_dest.display()
                 );
-                if dest.exists()
-                    && let Err(cleanup_err) = std::fs::remove_file(dest)
-                {
-                    tracing::warn!(
-                        "Failed to clean up partial copied file '{}': {cleanup_err}",
-                        dest.display()
-                    );
-                }
+                let _ = std::fs::remove_file(&tmp_dest);
                 return Err(std::io::Error::new(
                     copy_err.kind(),
                     format!(
@@ -119,10 +133,20 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
                     ),
                 ));
             }
+            if let Err(rename_err) = std::fs::rename(&tmp_dest, dest) {
+                let _ = std::fs::remove_file(&tmp_dest);
+                return Err(std::io::Error::new(
+                    rename_err.kind(),
+                    format!(
+                        "failed finalizing moved file '{}': {rename_err}",
+                        dest.display()
+                    ),
+                ));
+            }
             if let Err(rm_err) = std::fs::remove_file(src) {
                 if let Err(cleanup_err) = std::fs::remove_file(dest) {
                     tracing::warn!(
-                        "Failed to roll back copied file '{}' after source delete failure ({rm_err}): {cleanup_err}",
+                        "Failed to roll back moved file '{}' after source delete failure ({rm_err}): {cleanup_err}",
                         dest.display()
                     );
                 }

@@ -45,7 +45,11 @@ fn handle_tag_updates_done(
         app.rebuild_visible_rows();
     }
     app.lyrics.track_id = None;
-    app.tag_draft = None;
+    if errors == 0 {
+        app.tag_draft = None;
+    } else if let Some(ref mut d) = app.tag_draft {
+        d.dirty = true;
+    }
     app.log(format!(
         "{context_label} updated {saved} file(s){}.",
         if errors > 0 {

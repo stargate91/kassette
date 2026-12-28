@@ -304,10 +304,32 @@ pub(crate) fn show_lyrics_pane(
                 } else {
                     rt = rt.size(13.5).color(tokens.text_primary);
                 }
-                let resp = ui.add_sized(
-                    [row_w, row_h],
-                    egui::Label::new(rt).truncate().sense(Sense::click()),
+                let (row_rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(row_w, row_h),
+                    if is_active_playing && line.timestamp_ms.is_some() {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
                 );
+                if is_active_playing && line.timestamp_ms.is_some() && resp.hovered() {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        4.0,
+                        tokens.bg_hover.gamma_multiply(0.55),
+                    );
+                }
+                let galley = egui::WidgetText::from(rt).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    row_w,
+                    egui::TextStyle::Body,
+                );
+                let text_pos = Pos2::new(
+                    row_rect.left(),
+                    row_rect.center().y - galley.size().y * 0.5,
+                );
+                ui.painter_at(row_rect).galley(text_pos, galley, tokens.text_primary);
                 if is_cur && app.lyrics.last_scrolled != Some(i) {
                     app.lyrics.last_scrolled = Some(i);
                     resp.scroll_to_me(Some(egui::Align::Center));

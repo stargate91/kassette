@@ -35,8 +35,19 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     tick_sleep_timer(app, ctx, st);
     tick_filter_debounces(app, ctx);
 
-    if let Some(batch) = app.watcher_state.poll(app.scanning) {
+    let w_out = app.watcher_state.poll(app.scanning);
+    if let Some(err) = w_out.error {
+        app.log(err.clone());
+        app.watcher_error = Some(err);
+    }
+    if w_out.overflow_rescan {
+        app.needs_full_reconcile = true;
+    }
+    if let Some(batch) = w_out.batch {
         app.trigger_watcher_sync(batch);
+    }
+    if !app.scanning {
+        app.flush_queued_watcher_sync();
     }
 }
 

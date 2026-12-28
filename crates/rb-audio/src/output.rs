@@ -50,6 +50,8 @@ pub(crate) fn output_manager_loop(
     let mut requested_mode: OutputMode = OutputMode::Shared;
     #[cfg(target_os = "windows")]
     let mut preferred_rate: Option<u32> = None;
+    #[cfg(target_os = "windows")]
+    let mut last_tried_exclusive: Option<(Option<String>, u32)> = None;
     let mut stream_gen: u64 = 0;
     let mut last_fail: Option<(Instant, u32)> = None;
     let mut force_disable_once = false;
@@ -68,50 +70,60 @@ pub(crate) fn output_manager_loop(
 
         let attempt_open = !std::mem::take(&mut force_disable_once);
 
-        #[cfg(target_os = "windows")]
-        let exclusive_attempt = if attempt_open && requested_mode == OutputMode::WasapiExclusive {
-            match wasapi_out::start_wasapi_exclusive_notified(
-                requested_device.as_deref(),
-                preferred_rate,
-                consumer,
-                Arc::clone(&metrics),
-                Some((stream_err_tx.clone(), cur_gen)),
-            ) {
-                Ok(out) => {
-                    wasapi_handle = Some(out.handle);
-                    Ok((
-                        out.rate,
-                        out.channels,
-                        out.bits_per_sample,
-                        out.label,
-                        OutputMode::WasapiExclusive,
-                    ))
-                }
-                Err(boxed) => {
-                    let (e, returned_consumer) = *boxed;
-                    warn!("WASAPI Exclusive failed ({e}); attempting Shared output");
-                    crate::emit_audio_event(
-                        &evt_tx,
-                        AudioEvent::Error(format!("WASAPI Exclusive unavailable: {e}")),
-                    );
-                    Err(returned_consumer)
-                }
-            }
+        let opened = if !attempt_open {
+            drop(consumer);
+            None
         } else {
-            Err(consumer)
-        };
-
-        #[cfg(not(target_os = "windows"))]
-        let exclusive_attempt: Result<(u32, usize, u8, String, OutputMode), rtrb::Consumer<f32>> =
-            Err(consumer);
-
-        let opened = match exclusive_attempt {
-            Ok(ok) => Some(ok),
-            Err(consumer) if !attempt_open => {
-                drop(consumer);
-                None
-            }
-            Err(consumer) => match open_cpal_device(requested_device.as_deref()) {
+            match requested_mode {
+                OutputMode::WasapiExclusive => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        if let Some(pref) = preferred_rate {
+                            last_tried_exclusive = Some((requested_device.clone(), pref));
+                        }
+                        match wasapi_out::start_wasapi_exclusive_notified(
+                            requested_device.as_deref(),
+                            preferred_rate,
+                            consumer,
+                            Arc::clone(&metrics),
+                            Some((stream_err_tx.clone(), cur_gen)),
+                        ) {
+                            Ok(out) => {
+                                wasapi_handle = Some(out.handle);
+                                Some((
+                                    out.rate,
+                                    out.channels,
+                                    out.bits_per_sample,
+                                    out.label,
+                                    OutputMode::WasapiExclusive,
+                                ))
+                            }
+                            Err(boxed) => {
+                                let (e, returned_consumer) = *boxed;
+                                drop(returned_consumer);
+                                error!("WASAPI Exclusive unavailable ({e}); staying disabled instead of falling back to Shared");
+                                crate::emit_audio_event(
+                                    &evt_tx,
+                                    AudioEvent::Error(format!("WASAPI Exclusive failed: {e}")),
+                                );
+                                None
+                            }
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        drop(consumer);
+                        error!("WASAPI Exclusive output mode is only supported on Windows");
+                        crate::emit_audio_event(
+                            &evt_tx,
+                            AudioEvent::Error(
+                                "WASAPI Exclusive output mode is only supported on Windows".into(),
+                            ),
+                        );
+                        None
+                    }
+                }
+                OutputMode::Shared => match open_cpal_device(requested_device.as_deref()) {
                 Ok((device, config, sample_format, label)) => {
                     let r = config.sample_rate;
                     let ch = config.channels as usize;
@@ -173,6 +185,7 @@ pub(crate) fn output_manager_loop(
                     None
                 }
             },
+            }
         };
 
         let active_rate = match opened {
@@ -208,7 +221,7 @@ pub(crate) fn output_manager_loop(
                 metrics.output_sample_rate.store(0, Ordering::Relaxed);
                 metrics.output_channels.store(0, Ordering::Relaxed);
                 metrics.output_bits_per_sample.store(0, Ordering::Relaxed);
-                metrics.set_effective_output_mode(OutputMode::Shared);
+                metrics.set_effective_output_mode(requested_mode);
 
                 if let Some(tx) = init_done_tx.take() {
                     if let Err(e) = tx.send(None) {
@@ -233,17 +246,36 @@ pub(crate) fn output_manager_loop(
                     Ok(OutputRequest::UserConfig { device, mode }) => {
                         requested_device = device;
                         requested_mode = mode;
+                        last_fail = None;
+                        #[cfg(target_os = "windows")]
+                        {
+                            last_tried_exclusive = None;
+                        }
                         break;
                     }
                     Ok(OutputRequest::PreferredRate(new_pref)) => {
                         #[cfg(target_os = "windows")]
                         {
                             preferred_rate = Some(new_pref);
+                            if requested_mode == OutputMode::WasapiExclusive
+                                && active_rate > 0
+                                && active_rate != new_pref
+                                && last_tried_exclusive.as_ref()
+                                    != Some(&(requested_device.clone(), new_pref))
+                            {
+                                break;
+                            }
                         }
-                        if requested_mode == OutputMode::WasapiExclusive
-                            && active_rate > 0
-                            && active_rate != new_pref
-                        {
+                        #[cfg(not(target_os = "windows"))]
+                        let _ = new_pref;
+                    }
+                    Ok(OutputRequest::Reopen) => {
+                        if active_rate == 0 {
+                            last_fail = None;
+                            #[cfg(target_os = "windows")]
+                            {
+                                last_tried_exclusive = None;
+                            }
                             break;
                         }
                     }

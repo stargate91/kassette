@@ -11,17 +11,15 @@ pub(crate) const WATERFALL_COLS: usize = 180;
 pub enum VisualizerCategory {
     Spectrum,
     Meters,
-    Phase,
 }
 
 impl VisualizerCategory {
-    pub const ALL: [Self; 3] = [Self::Spectrum, Self::Meters, Self::Phase];
+    pub const ALL: [Self; 2] = [Self::Spectrum, Self::Meters];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Spectrum => crate::i18n::t("visualizer.cat_spectrum"),
             Self::Meters => crate::i18n::t("visualizer.cat_meters"),
-            Self::Phase => crate::i18n::t("visualizer.cat_phase"),
         }
     }
 
@@ -29,7 +27,6 @@ impl VisualizerCategory {
         match self {
             Self::Spectrum => &VisualizerMode::SPECTRUM_MODES,
             Self::Meters => &VisualizerMode::METER_MODES,
-            Self::Phase => &VisualizerMode::PHASE_MODES,
         }
     }
 }
@@ -37,30 +34,26 @@ impl VisualizerCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VisualizerMode {
     #[default]
+    #[serde(alias = "RadialRing", alias = "PhaseScope")]
     SegmentedBars,
     SmoothCurve,
     MirroredBars,
     GlowBars,
-    RadialRing,
     Waterfall,
+    #[serde(alias = "AnalogNeedles")]
     DigitalAndScope,
-    AnalogNeedles,
-    PhaseScope,
 }
 
 impl VisualizerMode {
-    pub const SPECTRUM_MODES: [Self; 6] = [
+    pub const SPECTRUM_MODES: [Self; 5] = [
         Self::SegmentedBars,
         Self::SmoothCurve,
         Self::MirroredBars,
         Self::GlowBars,
-        Self::RadialRing,
         Self::Waterfall,
     ];
 
-    pub const METER_MODES: [Self; 2] = [Self::AnalogNeedles, Self::DigitalAndScope];
-
-    pub const PHASE_MODES: [Self; 1] = [Self::PhaseScope];
+    pub const METER_MODES: [Self; 1] = [Self::DigitalAndScope];
 
     pub fn category(self) -> VisualizerCategory {
         match self {
@@ -68,10 +61,8 @@ impl VisualizerMode {
             | Self::SmoothCurve
             | Self::MirroredBars
             | Self::GlowBars
-            | Self::RadialRing
             | Self::Waterfall => VisualizerCategory::Spectrum,
-            Self::DigitalAndScope | Self::AnalogNeedles => VisualizerCategory::Meters,
-            Self::PhaseScope => VisualizerCategory::Phase,
+            Self::DigitalAndScope => VisualizerCategory::Meters,
         }
     }
 
@@ -81,11 +72,8 @@ impl VisualizerMode {
             Self::SmoothCurve => crate::i18n::t("visualizer.spectrum_smooth"),
             Self::MirroredBars => crate::i18n::t("visualizer.spectrum_mirrored"),
             Self::GlowBars => crate::i18n::t("visualizer.spectrum_glow"),
-            Self::RadialRing => crate::i18n::t("visualizer.spectrum_radial"),
             Self::Waterfall => crate::i18n::t("visualizer.spectrum_waterfall"),
             Self::DigitalAndScope => crate::i18n::t("visualizer.digital_scope"),
-            Self::AnalogNeedles => crate::i18n::t("visualizer.analog_vu"),
-            Self::PhaseScope => crate::i18n::t("visualizer.phase_scope"),
         }
     }
 
@@ -94,11 +82,7 @@ impl VisualizerMode {
     }
 
     pub(crate) fn needs_scope(self) -> bool {
-        matches!(self, Self::DigitalAndScope | Self::PhaseScope)
-    }
-
-    pub(crate) fn is_radial(self) -> bool {
-        matches!(self, Self::RadialRing)
+        matches!(self, Self::DigitalAndScope)
     }
 
     pub(crate) fn is_waterfall(self) -> bool {
@@ -221,13 +205,22 @@ impl WaterfallState {
         }
         let w = WATERFALL_COLS;
         let h = WATERFALL_BINS;
-        let mut pixels = vec![Color32::from_rgb(4, 4, 12); w * h];
+        let mut pixels = vec![Color32::TRANSPARENT; w * h];
         let pad = w.saturating_sub(self.columns.len());
         for (col_idx, col) in self.columns.iter().enumerate() {
             let x = pad + col_idx;
             for (bin_idx, &val) in col.iter().enumerate() {
                 let y = h - 1 - bin_idx;
-                pixels[y * w + x] = SpectrogramPalette::SpekClassic.map_norm(val, accent);
+                let norm = val.clamp(0.0, 1.0);
+                // Fade out the noise floor so the backdrop/canvas shows cleanly behind the waterfall.
+                if norm <= 0.025 {
+                    pixels[y * w + x] = Color32::TRANSPARENT;
+                } else {
+                    let c = SpectrogramPalette::SpekClassic.map_norm(norm, accent);
+                    let alpha = (((norm - 0.025) / 0.36).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    pixels[y * w + x] =
+                        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+                }
             }
         }
         let img = ColorImage::new([w, h], pixels);
@@ -246,70 +239,6 @@ impl WaterfallState {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct PhaseScopeState {
-    pub(crate) trail: VecDeque<Vec<(f32, f32)>>,
-    pub(crate) correlation: f32,
-}
-
-impl PhaseScopeState {
-    pub(crate) fn push_frame(&mut self, left: &[f32], right: &[f32]) {
-        if self.trail.len() >= 4 {
-            self.trail.pop_front();
-        }
-        let pts: Vec<(f32, f32)> = left.iter().copied().zip(right.iter().copied()).collect();
-        let inst_corr = stereo_correlation(left, right);
-        self.correlation = self.correlation * 0.78 + inst_corr * 0.22;
-        self.trail.push_back(pts);
-    }
-}
-
-/// Computes normalized stereo phase correlation in `[-1.0, +1.0]` (`+1` = mono/in-phase, `-1` = out of phase).
-pub(crate) fn stereo_correlation(left: &[f32], right: &[f32]) -> f32 {
-    let mut sum_lr = 0.0_f64;
-    let mut sum_ll = 0.0_f64;
-    let mut sum_rr = 0.0_f64;
-    for (&l, &r) in left.iter().zip(right.iter()) {
-        let lf = l as f64;
-        let rf = r as f64;
-        sum_lr += lf * rf;
-        sum_ll += lf * lf;
-        sum_rr += rf * rf;
-    }
-    let denom = (sum_ll * sum_rr).sqrt();
-    if denom <= 1e-12 {
-        1.0
-    } else {
-        (sum_lr / denom).clamp(-1.0, 1.0) as f32
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct VuBallistics {
-    pub(crate) needle_l: f32,
-    pub(crate) needle_r: f32,
-    pub(crate) last_update: Option<Instant>,
-}
-
-impl VuBallistics {
-    pub(crate) fn step(&mut self, rms_l: f32, rms_r: f32, dt: f32) {
-        let dt = dt.clamp(0.001, 0.1);
-        let to_vu_norm = |rms: f32| -> f32 {
-            let db = if rms <= 1e-5 { -40.0 } else { 20.0 * rms.log10() };
-            // VU scale: -20 dB..+3 dB mapped onto 0.0..1.0 (with 0 dBFS near 0.87)
-            ((db + 23.0) / 23.0).clamp(0.0, 1.0)
-        };
-        let target_l = to_vu_norm(rms_l);
-        let target_r = to_vu_norm(rms_r);
-        let alpha_up = 1.0 - (-dt * 16.0).exp();
-        let alpha_dn = 1.0 - (-dt * 7.5).exp();
-        self.needle_l +=
-            (target_l - self.needle_l) * if target_l >= self.needle_l { alpha_up } else { alpha_dn };
-        self.needle_r +=
-            (target_r - self.needle_r) * if target_r >= self.needle_r { alpha_up } else { alpha_dn };
-    }
-}
-
 /// Owns unified visualizer settings, DSP analysis buffers, and animation ballistics.
 pub(crate) struct VisualizerState {
     pub(crate) mode: VisualizerMode,
@@ -318,8 +247,6 @@ pub(crate) struct VisualizerState {
     pub(crate) spectrum_cursor: u64,
     pub(crate) spectrum_scratch: Vec<f32>,
     pub(crate) waterfall: WaterfallState,
-    pub(crate) vu_ballistics: VuBallistics,
-    pub(crate) phase_scope: PhaseScopeState,
 }
 
 impl VisualizerState {
@@ -331,8 +258,6 @@ impl VisualizerState {
             spectrum_cursor: 0,
             spectrum_scratch: Vec::with_capacity(2048),
             waterfall: WaterfallState::default(),
-            vu_ballistics: VuBallistics::default(),
-            phase_scope: PhaseScopeState::default(),
         }
     }
 
@@ -412,12 +337,20 @@ mod tests {
     }
 
     #[test]
-    fn stereo_correlation_distinguishes_mono_from_inverted_phase() {
-        let mono_l = [0.5_f32, -0.3, 0.8, -0.4];
-        let mono_r = [0.5_f32, -0.3, 0.8, -0.4];
-        let inv_r = [-0.5_f32, 0.3, -0.8, 0.4];
-        assert!((stereo_correlation(&mono_l, &mono_r) - 1.0).abs() < 1e-4);
-        assert!((stereo_correlation(&mono_l, &inv_r) + 1.0).abs() < 1e-4);
+    fn legacy_removed_visualizer_modes_deserialize_cleanly() {
+        assert_eq!(
+            serde_json::from_str::<VisualizerMode>("\"RadialRing\"").unwrap(),
+            VisualizerMode::SegmentedBars
+        );
+        assert_eq!(
+            serde_json::from_str::<VisualizerMode>("\"PhaseScope\"").unwrap(),
+            VisualizerMode::SegmentedBars
+        );
+        assert_eq!(
+            serde_json::from_str::<VisualizerMode>("\"AnalogNeedles\"").unwrap(),
+            VisualizerMode::DigitalAndScope
+        );
+        assert!(serde_json::from_str::<VisualizerMode>("\"UnknownMode\"").is_err());
     }
 }
 

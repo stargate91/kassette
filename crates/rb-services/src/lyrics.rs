@@ -60,7 +60,12 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
             0 => 0,
             1 => frac.parse::<u64>().ok()? * 100,
             2 => frac.parse::<u64>().ok()? * 10,
-            _ => frac[..3].parse::<u64>().ok()?,
+            _ => {
+                if !frac.is_ascii() {
+                    return None;
+                }
+                frac[..3].parse::<u64>().ok()?
+            }
         };
         (s_val, ms)
     } else {
@@ -76,17 +81,16 @@ pub fn load_lyrics_for_track(track: &Track) -> (Vec<LyricLine>, bool) {
             if candidate.is_file() {
                 match std::fs::read(&candidate) {
                     Ok(bytes) => {
-                        let text = match std::str::from_utf8(&bytes) {
-                            Ok(s) => std::borrow::Cow::Borrowed(s),
-                            Err(_) => {
+                        let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                        match std::str::from_utf8(stripped) {
+                            Ok(s) => return parse_lyrics(s),
+                            Err(e) => {
                                 warn!(
-                                    "Lyrics file {} contains non-UTF-8 bytes; decoding lossily",
+                                    "Lyrics file {} is not valid UTF-8 ({e}); skipping",
                                     candidate.display()
                                 );
-                                String::from_utf8_lossy(&bytes)
                             }
-                        };
-                        return parse_lyrics(&text);
+                        }
                     }
                     Err(e) => {
                         warn!("Failed to read lyrics file {}: {e}", candidate.display());

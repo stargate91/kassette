@@ -60,32 +60,25 @@ impl WavPackFileDecoder {
 
         let wvc_path = path.with_extension("wvc");
         let (corr_file, corr_entries) = if wvc_path.is_file() {
-            match File::open(&wvc_path) {
-                Ok(mut cf) => match scan_wv_entries(&mut cf) {
-                    Ok(ce) if !ce.is_empty() => (Some(cf), ce),
-                    Ok(_) => {
-                        tracing::warn!(
-                            "WavPack correction file '{}' contained no audio blocks; decoding lossy layer only",
-                            wvc_path.display()
-                        );
-                        (None, Vec::new())
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed to scan WavPack correction file '{}': {e}; decoding lossy layer only",
-                            wvc_path.display()
-                        );
-                        (None, Vec::new())
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to open WavPack correction file '{}': {e}; decoding lossy layer only",
-                        wvc_path.display()
-                    );
-                    (None, Vec::new())
-                }
+            let mut cf = File::open(&wvc_path).map_err(|e| {
+                AudioError::Decode(format!(
+                    "Failed to open WavPack correction file '{}': {e}",
+                    wvc_path.display()
+                ))
+            })?;
+            let ce = scan_wv_entries(&mut cf).map_err(|e| {
+                AudioError::Decode(format!(
+                    "Failed to scan WavPack correction file '{}': {e}",
+                    wvc_path.display()
+                ))
+            })?;
+            if ce.is_empty() {
+                return Err(AudioError::Decode(format!(
+                    "WavPack correction file '{}' contains no audio blocks",
+                    wvc_path.display()
+                )));
             }
+            (Some(cf), ce)
         } else {
             (None, Vec::new())
         };
@@ -273,32 +266,39 @@ fn scan_wv_entries(file: &mut File) -> Result<Vec<WvBlockEntry>, AudioError> {
 
     while offset + HEADER_LEN as u64 <= file_len {
         file.seek(SeekFrom::Start(offset))?;
-        if let Err(e) = file.read_exact(&mut hdr_buf) {
-            tracing::warn!("WavPack scan stopped at offset {offset}/{file_len}: {e}");
-            break;
-        }
+        file.read_exact(&mut hdr_buf).map_err(|e| {
+            AudioError::Decode(format!(
+                "WavPack truncated block header at offset {offset}/{file_len}: {e}"
+            ))
+        })?;
         if &hdr_buf[..4] != MAGIC {
-            tracing::debug!("WavPack scan stopped at non-wvpk block offset {offset}/{file_len}");
+            // Trailing APEv2/ID3 tags after valid WavPack blocks start cleanly here;
+            // fail fast if no valid WavPack blocks preceded it.
+            if entries.is_empty() {
+                return Err(AudioError::Decode(format!(
+                    "Missing WavPack 'wvpk' magic header at offset {offset}"
+                )));
+            }
+            tracing::debug!("WavPack scan stopped at trailing tag/block offset {offset}/{file_len}");
             break;
         }
         let (hdr, _) = parse_block_header(&hdr_buf)
             .map_err(|e| AudioError::Decode(format!("WavPack header parse error: {e}")))?;
         let total_block_len = 8_u64 + hdr.ck_size as u64;
         if total_block_len < HEADER_LEN as u64 || offset + total_block_len > file_len {
-            tracing::warn!(
-                "WavPack scan encountered invalid block length {total_block_len} at offset {offset} (file len {file_len})"
-            );
-            break;
+            return Err(AudioError::Decode(format!(
+                "WavPack invalid block length {total_block_len} at offset {offset} (file len {file_len})"
+            )));
         }
         if hdr.is_audio_block() {
             // Multichannel (>2ch) streams split one frame range across multiple linked blocks;
-            // fall back cleanly to FFmpeg for multichannel .wv while handling 1ch/2ch natively.
+            // route cleanly to FFmpeg for multichannel .wv while handling 1ch/2ch natively.
             let single_set_bits = (1_u32 << 11) | (1_u32 << 12);
             if (hdr.flags.raw & single_set_bits) != single_set_bits
                 || prev_block_index == Some(hdr.block_index as u64)
             {
-                return Err(AudioError::Decode(
-                    "Multichannel WavPack stream uses FFmpeg fallback".into(),
+                return Err(AudioError::UnsupportedNative(
+                    "Multichannel WavPack stream uses FFmpeg backend".into(),
                 ));
             }
             prev_block_index = Some(hdr.block_index as u64);

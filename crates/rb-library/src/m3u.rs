@@ -20,16 +20,12 @@ pub fn load_playlist_file(path: &Path) -> Result<Vec<PlaylistEntry>, LibraryErro
         tracing::warn!("Failed to read playlist '{}': {e}", path.display());
         std::io::Error::new(e.kind(), format!("failed to read '{}': {e}", path.display()))
     })?;
-    let raw = match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!(
-                "Playlist '{}' contains non-UTF-8 bytes; decoding lossily",
-                path.display()
-            );
-            String::from_utf8_lossy(e.as_bytes()).into_owned()
-        }
-    };
+    let raw = String::from_utf8(bytes).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Playlist '{}' is not valid UTF-8: {e}", path.display()),
+        )
+    })?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

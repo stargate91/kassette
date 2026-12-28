@@ -135,8 +135,36 @@ fn map_http_status_error(code: u16, detail: Option<&str>) -> Result<String, Last
 
 #[derive(Deserialize)]
 struct LastfmErrPayload {
+    #[serde(default, deserialize_with = "deserialize_opt_u32")]
     error: Option<u32>,
     message: Option<String>,
+}
+
+fn deserialize_opt_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        Num(u32),
+        Str(String),
+    }
+    match Option::<NumOrStr>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(NumOrStr::Num(n)) => Ok(Some(n)),
+        Some(NumOrStr::Str(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<u32>()
+                    .map(Some)
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+    }
 }
 
 fn check_lastfm_api_error(body: &str) -> Result<(), (u32, String)> {

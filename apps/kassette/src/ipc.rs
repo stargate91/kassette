@@ -118,13 +118,18 @@ pub fn decode_ipc_payload(payload: &str) -> Option<Vec<PathBuf>> {
     Some(paths)
 }
 
-pub fn try_send_to_existing_instance(port_file: &Path, paths: &[PathBuf]) -> bool {
+pub fn try_send_to_existing_instance(
+    port_file: &Path,
+    paths: &[PathBuf],
+) -> Result<bool, String> {
     let raw_port = match std::fs::read_to_string(port_file) {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
-            warn!("Failed to read IPC port file {}: {e}", port_file.display());
-            return false;
+            return Err(format!(
+                "Failed to read IPC port file {}: {e}",
+                port_file.display()
+            ));
         }
     };
     let port = match raw_port.trim().parse::<u16>() {
@@ -135,10 +140,13 @@ pub fn try_send_to_existing_instance(port_file: &Path, paths: &[PathBuf]) -> boo
                 port_file.display(),
                 raw_port.trim()
             );
-            if let Err(rm_err) = std::fs::remove_file(port_file) {
-                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
-            }
-            return false;
+            std::fs::remove_file(port_file).map_err(|rm_err| {
+                format!(
+                    "Failed to remove corrupt IPC port file {}: {rm_err}",
+                    port_file.display()
+                )
+            })?;
+            return Ok(false);
         }
     };
 
@@ -148,55 +156,44 @@ pub fn try_send_to_existing_instance(port_file: &Path, paths: &[PathBuf]) -> boo
         Err(e) => {
             debug!("Existing IPC instance at {addr} unreachable ({e}); removing stale port file");
             if let Err(rm_err) = std::fs::remove_file(port_file) {
-                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
+                warn!(
+                    "Failed to remove stale IPC port file {}: {rm_err}",
+                    port_file.display()
+                );
             }
-            return false;
+            return Ok(false);
         }
     };
-    if let Err(e) = stream.set_read_timeout(Some(Duration::from_millis(500))) {
-        debug!("IPC set_read_timeout failed: {e}");
-    }
-    if let Err(e) = stream.set_write_timeout(Some(Duration::from_millis(500))) {
-        debug!("IPC set_write_timeout failed: {e}");
-    }
+    stream
+        .set_read_timeout(Some(Duration::from_millis(2000)))
+        .map_err(|e| format!("Failed setting IPC read timeout: {e}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(2000)))
+        .map_err(|e| format!("Failed setting IPC write timeout: {e}"))?;
 
     let payload = encode_ipc_payload(paths);
-    if let Err(e) = stream.write_all(payload.as_bytes()).and_then(|()| stream.flush()) {
-        warn!("Failed writing IPC payload to existing instance: {e}");
-        if matches!(
-            e.kind(),
-            std::io::ErrorKind::BrokenPipe
-                | std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::TimedOut
-        ) && let Err(rm_err) = std::fs::remove_file(port_file)
-        {
-            warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
-        }
-        return false;
-    }
+    stream
+        .write_all(payload.as_bytes())
+        .and_then(|()| stream.flush())
+        .map_err(|e| {
+            format!(
+                "Connected to existing Kassette IPC instance at {addr}, but failed writing payload: {e}"
+            )
+        })?;
 
-    let mut ack_buf = [0_u8; 32];
-    match stream.read(&mut ack_buf) {
-        Ok(n) if &ack_buf[..n] == IPC_ACK => true,
-        Ok(n) => {
-            warn!(
-                "Unexpected IPC ack ({} bytes) from existing instance; removing stale port file",
-                n
-            );
-            if let Err(rm_err) = std::fs::remove_file(port_file) {
-                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
-            }
-            false
-        }
-        Err(e) => {
-            warn!("Failed reading IPC ack from existing instance: {e}");
-            if let Err(rm_err) = std::fs::remove_file(port_file) {
-                warn!("Failed to remove stale IPC port file {}: {rm_err}", port_file.display());
-            }
-            false
-        }
+    let mut ack_buf = [0_u8; IPC_ACK.len()];
+    stream.read_exact(&mut ack_buf).map_err(|e| {
+        format!(
+            "Existing Kassette IPC instance at {addr} accepted connection, but failed awaiting ACK: {e}"
+        )
+    })?;
+    if ack_buf != IPC_ACK {
+        return Err(format!(
+            "Unexpected IPC ACK {:?} from existing Kassette instance at {addr}",
+            ack_buf
+        ));
     }
+    Ok(true)
 }
 
 fn handle_client(
@@ -243,13 +240,7 @@ fn handle_client(
         warn!("Failed to deliver IPC startup paths to UI thread: {e}");
         return;
     }
-    let ctx_opt = match wake.lock() {
-        Ok(guard) => guard.clone(),
-        Err(e) => {
-            warn!("IPC wake mutex poisoned: {e}");
-            e.into_inner().clone()
-        }
-    };
+    let ctx_opt = wake.lock().expect("IPC wake mutex poisoned").clone();
     if let Some(ctx) = ctx_opt {
         ctx.request_repaint();
     }
@@ -261,37 +252,21 @@ fn handle_client(
 pub fn start_ipc_listener(
     port_file: PathBuf,
     wake: Arc<Mutex<Option<egui::Context>>>,
-) -> Option<(IpcGuard, Receiver<Vec<PathBuf>>)> {
-    let listener = match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))) {
-        Ok(l) => l,
-        Err(e) => {
-            warn!("Failed to bind single-instance IPC listener: {e}");
-            return None;
-        }
-    };
-    let port = match listener.local_addr() {
-        Ok(addr) => addr.port(),
-        Err(e) => {
-            warn!("Failed to inspect IPC listener address: {e}");
-            return None;
-        }
-    };
-    if let Some(parent) = port_file.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        warn!(
-            "Failed to create IPC directory {}: {e}",
-            parent.display()
-        );
-        return None;
+) -> Result<(IpcGuard, Receiver<Vec<PathBuf>>), String> {
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .map_err(|e| format!("Failed to bind single-instance IPC listener: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to inspect IPC listener address: {e}"))?
+        .port();
+    if let Some(parent) = port_file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!("Failed to create IPC directory {}: {e}", parent.display())
+        })?;
     }
-    if let Err(e) = std::fs::write(&port_file, port.to_string()) {
-        warn!(
-            "Failed to write IPC port file {}: {e}",
-            port_file.display()
-        );
-        return None;
-    }
+    std::fs::write(&port_file, port.to_string()).map_err(|e| {
+        format!("Failed to write IPC port file {}: {e}", port_file.display())
+    })?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop);
@@ -312,17 +287,16 @@ pub fn start_ipc_listener(
             }
         })
     {
-        warn!("Failed to spawn IPC listener thread: {e}");
         if let Err(rm_err) = std::fs::remove_file(&port_file) {
             warn!(
                 "Failed to clean up IPC port file {} after spawn failure: {rm_err}",
                 port_file.display()
             );
         }
-        return None;
+        return Err(format!("Failed to spawn IPC listener thread: {e}"));
     }
 
-    Some((
+    Ok((
         IpcGuard {
             port_file,
             port,
@@ -358,7 +332,7 @@ mod tests {
         let (guard, rx) = start_ipc_listener(port_file.clone(), wake).expect("listener");
 
         let sent = vec![PathBuf::from(r"C:\Audio\Album\01.flac")];
-        assert!(try_send_to_existing_instance(&port_file, &sent));
+        assert!(try_send_to_existing_instance(&port_file, &sent).unwrap());
         let received = rx.recv_timeout(Duration::from_secs(2)).expect("ipc msg");
         assert_eq!(received, sent);
 

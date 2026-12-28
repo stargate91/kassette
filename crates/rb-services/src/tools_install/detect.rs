@@ -57,11 +57,12 @@ pub fn detect_external_tools_with_config(
     cfg: &ExternalToolsConfig,
     fallback_tools_dir: &Path,
 ) -> ExternalToolStatus {
-    let effective_dir = managed_tools_dir()
-        .or_else(|| {
-            let t = cfg.tools_dir.trim();
-            (!t.is_empty()).then(|| PathBuf::from(t))
-        })
+    let configured_dir = {
+        let t = cfg.tools_dir.trim();
+        (!t.is_empty()).then(|| PathBuf::from(t))
+    };
+    let effective_dir = configured_dir
+        .or_else(managed_tools_dir)
         .unwrap_or_else(|| fallback_tools_dir.to_path_buf());
     let find_in_dir = |name: &str| {
         let cand = effective_dir.join(platform_exe_name(name));

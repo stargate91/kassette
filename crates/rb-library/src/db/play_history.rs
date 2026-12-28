@@ -17,7 +17,7 @@ pub const PLAY_OUTCOME_PARTIAL: &str = "partial";
 pub const PLAY_OUTCOME_SKIPPED: &str = "skipped";
 
 /// Event payload recorded into the persistent `play_history` table (and optionally `tracks.play_count`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayHistoryRecord {
     pub event_uid: Option<String>,
     pub track_id: Option<TrackId>,
@@ -40,6 +40,34 @@ pub struct PlayHistoryRecord {
     pub played_at_unix: i64,
     pub source: String,
     pub increment_track: bool,
+}
+
+impl Default for PlayHistoryRecord {
+    fn default() -> Self {
+        Self {
+            event_uid: None,
+            track_id: None,
+            artist: String::new(),
+            album_artist: None,
+            title: String::new(),
+            album: None,
+            genre: None,
+            recording_mbid: None,
+            release_mbid: None,
+            artist_mbids: None,
+            isrc: None,
+            duration_ms: 0,
+            listened_ms: 0,
+            track_duration_ms: 0,
+            outcome: PLAY_OUTCOME_COMPLETED.to_string(),
+            codec: None,
+            sample_rate: None,
+            bit_depth: None,
+            played_at_unix: 0,
+            source: String::new(),
+            increment_track: false,
+        }
+    }
 }
 
 /// Persisted row returned from `play_history`.
@@ -73,18 +101,18 @@ pub struct PlayHistoryEntry {
 
 impl LibraryDb {
     pub fn record_play_event(&mut self, event: &PlayHistoryRecord) -> Result<(), LibraryError> {
-        let tx = self.conn.transaction()?;
-        fn normalize_outcome(raw: &str) -> &'static str {
+        fn normalize_outcome(raw: &str) -> Result<&'static str, LibraryError> {
             match raw.trim().to_ascii_lowercase().as_str() {
-                PLAY_OUTCOME_PARTIAL => PLAY_OUTCOME_PARTIAL,
-                PLAY_OUTCOME_SKIPPED => PLAY_OUTCOME_SKIPPED,
-                PLAY_OUTCOME_COMPLETED => PLAY_OUTCOME_COMPLETED,
-                other => {
-                    tracing::warn!("Unexpected play history outcome '{other}'; defaulting to '{PLAY_OUTCOME_COMPLETED}'");
-                    PLAY_OUTCOME_COMPLETED
-                }
+                PLAY_OUTCOME_PARTIAL => Ok(PLAY_OUTCOME_PARTIAL),
+                PLAY_OUTCOME_SKIPPED => Ok(PLAY_OUTCOME_SKIPPED),
+                PLAY_OUTCOME_COMPLETED => Ok(PLAY_OUTCOME_COMPLETED),
+                other => Err(LibraryError::Validation(format!(
+                    "Unsupported play history outcome '{other}'"
+                ))),
             }
         }
+        let outcome = normalize_outcome(&event.outcome)?;
+        let tx = self.conn.transaction()?;
         let linked: Option<TrackEntityLink> = if let Some(tid) = event.track_id {
             tx.query_row(
                 "SELECT track_id, canonical_recording_id, canonical_artist_ids,
@@ -107,7 +135,6 @@ impl LibraryDb {
         let explicit_uid = clean_opt(&event.event_uid).map(str::to_string);
         let event_uid = explicit_uid.clone().unwrap_or_else(new_event_uid);
         let updated_at = now_unix_secs().max(event.played_at_unix);
-        let outcome = normalize_outcome(&event.outcome);
         let listened_ms = if event.listened_ms > 0 {
             event.listened_ms
         } else {
@@ -318,6 +345,41 @@ impl LibraryDb {
     }
 }
 
+fn row_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
+    let v: i64 = r.get(idx)?;
+    u64::try_from(v).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Integer, Box::new(e))
+    })
+}
+
+fn row_opt_u32(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<u32>> {
+    r.get::<_, Option<i64>>(idx)?
+        .map(|v| {
+            u32::try_from(v).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    idx,
+                    rusqlite::types::Type::Integer,
+                    Box::new(e),
+                )
+            })
+        })
+        .transpose()
+}
+
+fn row_opt_u8(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<u8>> {
+    r.get::<_, Option<i64>>(idx)?
+        .map(|v| {
+            u8::try_from(v).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    idx,
+                    rusqlite::types::Type::Integer,
+                    Box::new(e),
+                )
+            })
+        })
+        .transpose()
+}
+
 fn play_history_entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlayHistoryEntry> {
     Ok(PlayHistoryEntry {
         id: r.get(0)?,
@@ -332,13 +394,13 @@ fn play_history_entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlayHi
         release_mbid: r.get(9)?,
         artist_mbids: r.get(10)?,
         isrc: r.get(11)?,
-        duration_ms: r.get::<_, i64>(12)?.max(0) as u64,
-        listened_ms: r.get::<_, i64>(13)?.max(0) as u64,
-        track_duration_ms: r.get::<_, i64>(14)?.max(0) as u64,
+        duration_ms: row_u64(r, 12)?,
+        listened_ms: row_u64(r, 13)?,
+        track_duration_ms: row_u64(r, 14)?,
         outcome: r.get(15)?,
         codec: r.get(16)?,
-        sample_rate: r.get::<_, Option<i64>>(17)?.map(|v| v.max(0) as u32),
-        bit_depth: r.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as u8),
+        sample_rate: row_opt_u32(r, 17)?,
+        bit_depth: row_opt_u8(r, 18)?,
         played_at_unix: r.get(19)?,
         source: r.get(20)?,
         sync_state: r.get(21)?,

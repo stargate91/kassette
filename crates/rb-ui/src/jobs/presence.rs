@@ -55,7 +55,8 @@ pub(crate) fn spawn_discord_worker(
                         if !cfg.enabled {
                             if was_enabled
                                 && client.is_connected()
-                                && let Err(e) = client.set_activity(cfg.effective_client_id(), None)
+                                && let Ok(cid) = cfg.validated_client_id()
+                                && let Err(e) = client.set_activity(cid, None)
                             {
                                 debug!("Discord RPC clear on disable failed: {e}");
                             }
@@ -68,14 +69,17 @@ pub(crate) fn spawn_discord_worker(
                     }
                     DiscordCmd::SetActivity(act) => {
                         if cfg.enabled {
-                            let res = client.set_activity(cfg.effective_client_id(), act.as_ref());
+                            let res = cfg
+                                .validated_client_id()
+                                .and_then(|cid| client.set_activity(cid, act.as_ref()));
                             record_rpc_res(&mut last_err, res, "set_activity");
                         }
                     }
                     DiscordCmd::Shutdown => {
                         if cfg.enabled
                             && client.is_connected()
-                            && let Err(e) = client.set_activity(cfg.effective_client_id(), None)
+                            && let Ok(cid) = cfg.validated_client_id()
+                            && let Err(e) = client.set_activity(cid, None)
                         {
                             debug!("Discord RPC clear on shutdown failed: {e}");
                         }

@@ -51,6 +51,7 @@ pub(crate) struct MpvGlRenderer {
     pub(crate) tex_id: Option<egui::TextureId>,
     fbo_size: [i32; 2],
     last_rendered_ui_seq: u64,
+    pub(crate) last_render_error: Option<String>,
     diag_window_start: Instant,
     diag_ui_frames: u32,
     diag_mpv_renders: u32,
@@ -79,6 +80,7 @@ impl MpvGlRenderer {
             tex_id: None,
             fbo_size: [0, 0],
             last_rendered_ui_seq: u64::MAX,
+            last_render_error: None,
             diag_window_start: Instant::now(),
             diag_ui_frames: 0,
             diag_mpv_renders: 0,
@@ -183,12 +185,15 @@ impl MpvGlRenderer {
             (self.api.render_context_create)(&mut ctx, self.mpv_handle, params.as_mut_ptr())
         };
         if rc < 0 || ctx.is_null() {
-            error!(
+            let msg = format!(
                 "mpv_render_context_create failed: {}",
                 self.api.error_text(rc)
             );
+            error!("{msg}");
+            self.last_render_error = Some(msg);
             return false;
         }
+        self.last_render_error = None;
         let mut update_box = Box::new(RenderUpdateCtx {
             needs_redraw: Arc::clone(&self.needs_redraw),
             egui_ctx: self.egui_ctx.clone(),
@@ -283,7 +288,9 @@ impl MpvGlRenderer {
                 );
                 let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
                 if status != glow::FRAMEBUFFER_COMPLETE {
-                    warn!("libmpv FBO incomplete (0x{status:x}); skipping video render frame");
+                    let msg = format!("libmpv FBO incomplete (0x{status:x})");
+                    error!("{msg}");
+                    self.last_render_error = Some(msg);
                     gl.bind_framebuffer(glow::FRAMEBUFFER, None);
                     return;
                 }
@@ -322,7 +329,11 @@ impl MpvGlRenderer {
             gl.disable(glow::SCISSOR_TEST);
             let rc = (self.api.render_context_render)(self.render_ctx, params.as_mut_ptr());
             if rc < 0 {
-                warn!("mpv_render_context_render failed: {}", self.api.error_text(rc));
+                let msg = format!("mpv_render_context_render failed: {}", self.api.error_text(rc));
+                error!("{msg}");
+                self.last_render_error = Some(msg);
+            } else {
+                self.last_render_error = None;
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }

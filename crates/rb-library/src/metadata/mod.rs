@@ -118,7 +118,8 @@ mod tests {
             TagType::VorbisComments,
             &vc_map,
             &custom_keys,
-        );
+        )
+        .unwrap();
         let mut vc_map2 = TagMap::new();
         extract_tags_from_lofty_tag(&rewritten_vc, &mut vc_map2, &mut rg);
         assert_eq!(vc_map2.get_first("CUSTOM_STYLE"), None);
@@ -159,7 +160,8 @@ mod tests {
             TagType::Id3v2,
             &id3_map,
             &BTreeSet::new(),
-        );
+        )
+        .unwrap();
         let parsed_id3 = Id3v2Tag::from(rewritten_id3.clone());
         let popm = parsed_id3
             .into_iter()
@@ -177,7 +179,8 @@ mod tests {
             TagType::Id3v2,
             &id3_map,
             &BTreeSet::new(),
-        );
+        )
+        .unwrap();
         let mut cleared_map = TagMap::new();
         extract_tags_from_lofty_tag(&cleared_id3, &mut cleared_map, &mut rg);
         assert_eq!(cleared_map.get_first("RATING"), None);
@@ -191,7 +194,8 @@ mod tests {
             TagType::VorbisComments,
             &vc_map,
             &BTreeSet::new(),
-        );
+        )
+        .unwrap();
         let mut vc_read = TagMap::new();
         extract_tags_from_lofty_tag(&rewritten_vc, &mut vc_read, &mut rg);
         assert_eq!(vc_read.get_first("RATING"), Some("3"));

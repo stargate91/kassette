@@ -31,7 +31,7 @@ impl LibraryDb {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(decode_db_path(self.portable_root.as_deref(), &r?));
+            out.push(decode_db_path(self.portable_root.as_deref(), &r?)?);
         }
         Ok(out)
     }
@@ -174,7 +174,10 @@ impl LibraryDb {
             params![track_id.0, played_at_unix],
         )?;
         if changed == 0 {
-            tracing::warn!("increment_play_count_at matched 0 rows for track_id={}", track_id.0);
+            return Err(LibraryError::Validation(format!(
+                "increment_play_count_at matched 0 rows for track_id={}",
+                track_id.0
+            )));
         }
         Ok(())
     }
@@ -186,7 +189,10 @@ impl LibraryDb {
             params![track_id.0, rating.map(|r| r as i64), now],
         )?;
         if changed == 0 {
-            tracing::warn!("set_track_rating matched 0 rows for track_id={}", track_id.0);
+            return Err(LibraryError::Validation(format!(
+                "set_track_rating matched 0 rows for track_id={}",
+                track_id.0
+            )));
         }
         Ok(())
     }
@@ -255,10 +261,10 @@ impl LibraryDb {
                 }
             }
             if missing > 0 {
-                tracing::warn!(
+                return Err(LibraryError::Validation(format!(
                     "set_tracks_rating_batch could not find {missing}/{} track row(s)",
                     ids.len()
-                );
+                )));
             }
         }
         tx.commit()?;
@@ -310,7 +316,10 @@ impl LibraryDb {
             params![track_id.0, cleaned],
         )?;
         if changed == 0 {
-            tracing::warn!("save_track_fingerprint matched 0 rows for track_id={}", track_id.0);
+            return Err(LibraryError::Validation(format!(
+                "save_track_fingerprint matched 0 rows for track_id={}",
+                track_id.0
+            )));
         }
         Ok(())
     }
@@ -322,11 +331,11 @@ impl LibraryDb {
             params![stored, track_id.0],
         )?;
         if changed == 0 {
-            tracing::warn!(
+            return Err(LibraryError::Validation(format!(
                 "update_track_path matched 0 rows for track_id={} (new_path={})",
                 track_id.0,
                 new_path.display()
-            );
+            )));
         }
         Ok(())
     }
@@ -355,11 +364,11 @@ impl LibraryDb {
             ],
         )?;
         if changed == 0 {
-            tracing::warn!(
+            return Err(LibraryError::Validation(format!(
                 "promote_saved_clip matched 0 rows for track_id={} ({})",
                 track.id.0,
                 track.path.display()
-            );
+            )));
         }
         Ok(())
     }
@@ -378,7 +387,7 @@ impl LibraryDb {
                 stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
             for r in rows {
                 let (id, path_str) = r?;
-                let p = decode_db_path(self.portable_root.as_deref(), &path_str);
+                let p = decode_db_path(self.portable_root.as_deref(), &path_str)?;
                 if !remaining_roots.iter().any(|root| p.starts_with(root)) {
                     to_demote.push(id);
                 }
@@ -417,7 +426,7 @@ impl LibraryDb {
                 stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
             for r in rows {
                 let (id, path_str) = r?;
-                let decoded = decode_db_path(self.portable_root.as_deref(), &path_str);
+                let decoded = decode_db_path(self.portable_root.as_deref(), &path_str)?;
                 if missing.iter().any(|rp| path_starts_with_ci(&decoded, rp)) {
                     to_demote.push(TrackId(id));
                 }
@@ -498,12 +507,12 @@ pub(crate) fn upsert_track_tx(
             bitrate_kbps = excluded.bitrate_kbps,
             duration_ms = excluded.duration_ms,
             codec = excluded.codec,
-            rg_track_gain = COALESCE(excluded.rg_track_gain, tracks.rg_track_gain),
-            rg_track_peak = COALESCE(excluded.rg_track_peak, tracks.rg_track_peak),
-            rg_album_gain = COALESCE(excluded.rg_album_gain, tracks.rg_album_gain),
-            rg_album_peak = COALESCE(excluded.rg_album_peak, tracks.rg_album_peak),
-            rating = COALESCE(tracks.rating, excluded.rating),
-            rating_updated_unix = COALESCE(tracks.rating_updated_unix, excluded.rating_updated_unix),
+            rg_track_gain = excluded.rg_track_gain,
+            rg_track_peak = excluded.rg_track_peak,
+            rg_album_gain = excluded.rg_album_gain,
+            rg_album_peak = excluded.rg_album_peak,
+            rating = COALESCE(excluded.rating, tracks.rating),
+            rating_updated_unix = CASE WHEN excluded.rating IS NOT NULL THEN excluded.rating_updated_unix ELSE tracks.rating_updated_unix END,
             added_unix = CASE WHEN tracks.added_unix > 0 THEN tracks.added_unix ELSE excluded.added_unix END,
             last_played_unix = COALESCE(tracks.last_played_unix, excluded.last_played_unix),
             in_library = CASE WHEN tracks.in_library = 1 OR excluded.in_library = 1 THEN 1 ELSE 0 END,
@@ -553,26 +562,59 @@ pub(crate) fn upsert_track_tx(
     Ok(TrackId(id))
 }
 
+fn row_int<T: TryFrom<i64>>(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<T>
+where
+    T::Error: std::error::Error + Send + Sync + 'static,
+{
+    let v: i64 = row.get(idx)?;
+    T::try_from(v).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Integer, Box::new(e))
+    })
+}
+
+fn row_opt_int<T: TryFrom<i64>>(
+    row: &rusqlite::Row<'_>,
+    idx: usize,
+) -> rusqlite::Result<Option<T>>
+where
+    T::Error: std::error::Error + Send + Sync + 'static,
+{
+    row.get::<_, Option<i64>>(idx)?
+        .map(|v| {
+            T::try_from(v).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    idx,
+                    rusqlite::types::Type::Integer,
+                    Box::new(e),
+                )
+            })
+        })
+        .transpose()
+}
+
 fn track_from_row(row: &rusqlite::Row<'_>, portable_root: Option<&Path>) -> rusqlite::Result<Track> {
-    let id = row.get::<_, i64>(0)?;
-    let sub_idx = row.get::<_, i64>(2)?;
+    let id: i64 = row.get(0)?;
+    let sub_idx = row_int::<u32>(row, 2)?;
+    let decoded_path = decode_db_path(portable_root, row.get_ref(1)?.as_str()?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+    })?;
     Ok(Track {
         id: TrackId(id),
-        path: decode_db_path(portable_root, row.get_ref(1)?.as_str()?),
-        subsong_index: if sub_idx > 0 { Some(sub_idx as u32) } else { None },
-        start_ms: row.get::<_, Option<i64>>(3)?.map(|v| v as u64),
-        end_ms: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
-        file_size: row.get::<_, i64>(5)? as u64,
-        modified_unix_secs: row.get::<_, i64>(6)?,
-        added_unix_secs: row.get::<_, i64>(19)?,
-        last_played_unix_secs: row.get::<_, Option<i64>>(20)?,
+        path: decoded_path,
+        subsong_index: (sub_idx > 0).then_some(sub_idx),
+        start_ms: row_opt_int(row, 3)?,
+        end_ms: row_opt_int(row, 4)?,
+        file_size: row_int(row, 5)?,
+        modified_unix_secs: row.get(6)?,
+        added_unix_secs: row.get(19)?,
+        last_played_unix_secs: row.get(20)?,
         in_library: row.get::<_, i64>(21)? != 0,
         audio: AudioProperties {
-            sample_rate: row.get::<_, i64>(7)? as u32,
-            channels: row.get::<_, i64>(8)? as u16,
-            bit_depth: row.get::<_, Option<i64>>(9)?.map(|v| v as u8),
-            bitrate_kbps: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
-            duration_ms: row.get::<_, i64>(11)? as u64,
+            sample_rate: row_int(row, 7)?,
+            channels: row_int(row, 8)?,
+            bit_depth: row_opt_int(row, 9)?,
+            bitrate_kbps: row_opt_int(row, 10)?,
+            duration_ms: row_int(row, 11)?,
             codec: row.get(12)?,
         },
         replay_gain: ReplayGainInfo {
@@ -582,8 +624,8 @@ fn track_from_row(row: &rusqlite::Row<'_>, portable_root: Option<&Path>) -> rusq
             album_peak: row.get::<_, Option<f64>>(16)?.map(|v| v as f32),
         },
         tags: TagMap::new(),
-        rating: row.get::<_, Option<i64>>(17)?.map(|v| v as u8),
-        play_count: row.get::<_, i64>(18)? as u32,
+        rating: row_opt_int(row, 17)?,
+        play_count: row_int(row, 18)?,
     })
 }
 

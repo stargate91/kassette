@@ -31,10 +31,15 @@ pub(crate) fn spawn_rebuild_album_tree(
     roots: Vec<PathBuf>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-album-tree", tx, BgJobMsg::Error, move |tx| {
-        let nodes = Arc::new(build_library_tree(&tracks, mode, &roots));
-        send_bg(tx, UiCacheJobMsg::AlbumTree { gen_id, nodes });
-    });
+    spawn_worker(
+        "rb-album-tree",
+        tx,
+        move |err| UiCacheJobMsg::AlbumTreeFailed { gen_id, err }.into(),
+        move |tx| {
+            let nodes = Arc::new(build_library_tree(&tracks, mode, &roots));
+            send_bg(tx, UiCacheJobMsg::AlbumTree { gen_id, nodes });
+        },
+    );
 }
 
 pub(crate) fn spawn_rebuild_album_cards(
@@ -42,18 +47,23 @@ pub(crate) fn spawn_rebuild_album_cards(
     tracks: Arc<Vec<Arc<Track>>>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-album-cards", tx, BgJobMsg::Error, move |tx| {
-        let cards = Arc::new(build_album_cards(&tracks));
-        let track_artists = Arc::new(build_track_artist_cards(&tracks));
-        send_bg(
-            tx,
-            UiCacheJobMsg::AlbumCards {
-                gen_id,
-                cards,
-                track_artists,
-            },
-        );
-    });
+    spawn_worker(
+        "rb-album-cards",
+        tx,
+        move |err| UiCacheJobMsg::AlbumCardsFailed { gen_id, err }.into(),
+        move |tx| {
+            let cards = Arc::new(build_album_cards(&tracks));
+            let track_artists = Arc::new(build_track_artist_cards(&tracks));
+            send_bg(
+                tx,
+                UiCacheJobMsg::AlbumCards {
+                    gen_id,
+                    cards,
+                    track_artists,
+                },
+            );
+        },
+    );
 }
 
 pub(crate) fn spawn_rebuild_facets(
@@ -63,16 +73,21 @@ pub(crate) fn spawn_rebuild_facets(
     selected: Vec<Option<String>>,
     tx: Sender<BgJobMsg>,
 ) {
-    spawn_worker("rb-facets", tx, BgJobMsg::Error, move |tx| {
-        let (cols, matching_ids) = compute_facets_for_patterns(&tracks, &patterns, &selected);
-        send_bg(
-            tx,
-            UiCacheJobMsg::Facets {
-                gen_id,
-                cols,
-                matching_ids,
-            },
-        );
-    });
+    spawn_worker(
+        "rb-facets",
+        tx,
+        move |err| UiCacheJobMsg::FacetsFailed { gen_id, err }.into(),
+        move |tx| {
+            let (cols, matching_ids) = compute_facets_for_patterns(&tracks, &patterns, &selected);
+            send_bg(
+                tx,
+                UiCacheJobMsg::Facets {
+                    gen_id,
+                    cols,
+                    matching_ids,
+                },
+            );
+        },
+    );
 }
 

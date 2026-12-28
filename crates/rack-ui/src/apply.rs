@@ -32,8 +32,13 @@ pub fn apply_theme_preference(
     let dark_tokens = configure_theme_variant(ctx, dark_spec);
     let light_tokens = configure_theme_variant(ctx, light_spec);
     ctx.set_theme(preference);
-    apply_zoom(ctx, dark_spec.ui_scale);
-    match ctx.theme() {
+    let active = ctx.theme();
+    let active_scale = match active {
+        egui::Theme::Dark => dark_spec.ui_scale,
+        egui::Theme::Light => light_spec.ui_scale,
+    };
+    apply_zoom(ctx, active_scale);
+    match active {
         egui::Theme::Dark => dark_tokens,
         egui::Theme::Light => light_tokens,
     }
@@ -119,14 +124,14 @@ fn configure_theme_variant(ctx: &egui::Context, spec: &ThemeSpec) -> ThemeTokens
 }
 
 /// Returns the most recently applied [`ThemeTokens`] for the active theme, or defaults if unset.
+/// Reads cached theme tokens installed by [`apply_theme`] or [`apply_theme_preference`].
 pub fn theme_tokens(ctx: &egui::Context) -> ThemeTokens {
     let active = ctx.theme();
     ctx.data(|d| d.get_temp::<ThemeTokens>(tokens_cache_id(active)))
         .unwrap_or_else(|| {
-            if active == egui::Theme::Light {
-                ThemeTokens::from_spec(&ThemeSpec::light([56, 118, 194]))
-            } else {
-                ThemeTokens::default()
-            }
+            panic!(
+                "rack_ui::theme_tokens called for {:?} before apply_theme/apply_theme_preference initialized tokens",
+                active
+            )
         })
 }

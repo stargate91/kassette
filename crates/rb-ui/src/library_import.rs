@@ -1,6 +1,6 @@
 use crate::KassetteApp;
 use crate::jobs::{
-    DbWriteMsg, spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
+    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
 use crate::library_watcher::WatcherSyncBatch;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
@@ -17,33 +17,41 @@ impl KassetteApp {
     }
 
     pub(crate) fn remove_library_root(&mut self, root: PathBuf) {
-        self.catalog.roots.retain(|r| r != &root);
-        self.catalog.demote_outside_roots();
-        let dispatched = self.db.enqueue(DbWriteMsg::RemoveLibraryRoot {
-            root: root.clone(),
-            remaining_roots: self.catalog.roots.clone(),
-        });
-        if !dispatched {
-            if let Err(e) = self.db.conn.remove_root(&root) {
-                warn!("Failed to remove root {}: {e}", root.display());
-                self.log(format!("DB error removing root {}: {e}", root.display()));
-            }
-            if let Err(e) = self.db.conn.demote_tracks_outside_roots(&self.catalog.roots) {
-                warn!("Failed to update library membership after root removal: {e}");
-                self.log(format!(
-                    "DB error updating library membership after root removal: {e}"
-                ));
-            }
+        let remaining_roots: Vec<PathBuf> = self
+            .catalog
+            .roots
+            .iter()
+            .filter(|r| *r != &root)
+            .cloned()
+            .collect();
+        let root_db = root.clone();
+        let remaining_db = remaining_roots.clone();
+        if let Err(e) = self.write_db_sync(move |db| {
+            db.remove_root(&root_db)?;
+            db.demote_tracks_outside_roots(&remaining_db)?;
+            Ok(())
+        }) {
+            error!("Failed to remove root {} from DB: {e}", root.display());
+            self.log(format!("DB error removing root {}: {e}", root.display()));
+            return;
         }
+        self.catalog.roots = remaining_roots;
+        self.catalog.demote_outside_roots();
         self.catalog.rebuild_track_index();
         let watcher = if self.catalog.roots.is_empty() {
+            self.watcher_error = None;
             None
         } else {
             match LibraryWatcher::watch(&self.catalog.roots) {
-                Ok(w) => Some(w),
+                Ok(w) => {
+                    self.watcher_error = None;
+                    Some(w)
+                }
                 Err(e) => {
-                    warn!("Failed to restart library watcher after root removal: {e}");
-                    self.log(format!("Filesystem watcher unavailable: {e}"));
+                    let msg = format!("Filesystem watcher unavailable: {e}");
+                    warn!("{msg}");
+                    self.log(msg.clone());
+                    self.watcher_error = Some(msg);
                     None
                 }
             }
@@ -80,10 +88,15 @@ impl KassetteApp {
             return;
         }
         let watcher = match LibraryWatcher::watch(&roots) {
-            Ok(w) => Some(w),
+            Ok(w) => {
+                self.watcher_error = None;
+                Some(w)
+            }
             Err(e) => {
-                warn!("Failed to start library watcher: {e}");
-                self.log(format!("Filesystem watcher unavailable: {e}"));
+                let msg = format!("Filesystem watcher unavailable: {e}");
+                warn!("{msg}");
+                self.log(msg.clone());
+                self.watcher_error = Some(msg);
                 None
             }
         };
@@ -113,16 +126,12 @@ impl KassetteApp {
             return;
         }
         if self.scanning {
-            warn!(
-                "Dropping watcher sync batch ({} upsert, {} removed, {} reconcile dirs) while scan is already active",
-                batch.upsert_paths.len(),
-                batch.removed_paths.len(),
-                batch.reconcile_dirs.len()
-            );
+            self.queued_watcher_batches.push(batch);
             return;
         }
         let Some(writer) = self.db.clone_writer() else {
-            warn!("Dropping watcher sync batch: DB writer unavailable");
+            error!("Cannot apply watcher sync batch: DB writer unavailable");
+            self.log("DB writer unavailable; pending filesystem changes were not synced.".to_string());
             return;
         };
         self.scanning = true;
@@ -135,6 +144,23 @@ impl KassetteApp {
             std::sync::Arc::clone(&self.job_progress),
             self.bg_tx.clone(),
         );
+    }
+
+    pub(crate) fn flush_queued_watcher_sync(&mut self) {
+        if self.scanning {
+            return;
+        }
+        if !self.queued_watcher_batches.is_empty() {
+            let mut merged = WatcherSyncBatch::default();
+            for b in self.queued_watcher_batches.drain(..) {
+                merged.upsert_paths.extend(b.upsert_paths);
+                merged.removed_paths.extend(b.removed_paths);
+                merged.reconcile_dirs.extend(b.reconcile_dirs);
+            }
+            self.trigger_watcher_sync(merged);
+        } else if std::mem::take(&mut self.needs_full_reconcile) && !self.catalog.roots.is_empty() {
+            self.trigger_rescan(Vec::new());
+        }
     }
 
     #[cfg(test)]

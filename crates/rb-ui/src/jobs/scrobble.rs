@@ -129,23 +129,32 @@ pub(crate) fn spawn_scrobble_worker(
                 None
             };
 
-            let init_count = match store.read_db.pending_scrobble_count() {
-                Ok(n) => n,
-                Err(e) => {
-                    warn!("Failed to read initial pending scrobble count: {e}");
-                    0
+            match store.read_db.pending_scrobble_count() {
+                Ok(n) if n > 0 => {
+                    send_bg(
+                        &bg_tx,
+                        LastfmJobMsg::Status {
+                            pending_count: n,
+                            last_scrobbled: None,
+                            last_error: None,
+                            auth_invalid: false,
+                        },
+                    );
                 }
-            };
-            if init_count > 0 {
-                send_bg(
-                    &bg_tx,
-                    LastfmJobMsg::Status {
-                        pending_count: init_count,
-                        last_scrobbled: None,
-                        last_error: None,
-                        auth_invalid: false,
-                    },
-                );
+                Ok(_) => {}
+                Err(e) => {
+                    let msg = format!("Failed reading pending scrobbles from DB: {e}");
+                    warn!("{msg}");
+                    send_bg(
+                        &bg_tx,
+                        LastfmJobMsg::Status {
+                            pending_count: 0,
+                            last_scrobbled: None,
+                            last_error: Some(msg),
+                            auth_invalid: false,
+                        },
+                    );
+                }
             }
 
             loop {

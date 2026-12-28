@@ -74,6 +74,9 @@ pub(crate) fn show_properties_window(
         app.modals.properties_ids.clear();
         app.modals.properties_artwork.clear();
         app.modals.properties_tags_target_ids.clear();
+        if action.tools.save_tags.is_none() {
+            app.tag_draft = None;
+        }
     }
     action.apply(app, ctx);
 }

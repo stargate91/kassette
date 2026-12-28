@@ -2,7 +2,8 @@ pub use rb_core::utc_year_start_unix;
 
 use rb_core::{TagMap, Track, TrackId};
 use rb_library::{
-    LibraryDb, LibraryError, PLAY_OUTCOME_PARTIAL, PLAY_OUTCOME_SKIPPED, PlayHistoryEntry,
+    LibraryDb, LibraryError, PLAY_OUTCOME_COMPLETED, PLAY_OUTCOME_PARTIAL, PLAY_OUTCOME_SKIPPED,
+    PlayHistoryEntry,
 };
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
@@ -152,10 +153,12 @@ impl PlayHistoryAccumulator {
             return;
         }
         self.summary.total_plays += 1;
-        if entry.outcome == PLAY_OUTCOME_PARTIAL {
-            self.summary.partial_plays += 1;
-        } else {
-            self.summary.completed_plays += 1;
+        match entry.outcome.as_str() {
+            PLAY_OUTCOME_PARTIAL => self.summary.partial_plays += 1,
+            PLAY_OUTCOME_COMPLETED => self.summary.completed_plays += 1,
+            other => {
+                tracing::error!("Unexpected play_history.outcome '{other}' encountered in Insights accumulator");
+            }
         }
         if entry.recording_mbid.is_some() || entry.isrc.is_some() {
             self.summary.identified_plays += 1;
@@ -328,26 +331,19 @@ pub fn compute_listening_insights_from_db(
     tracks: &[impl Borrow<Track>],
     db: &LibraryDb,
     range: InsightRange,
-) -> ListeningInsights {
+) -> Result<ListeningInsights, LibraryError> {
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let hist = match summarize_play_history(db, range.since_unix(now_unix), 35) {
-        Ok(h) => Some(h),
-        Err(e) => {
-            tracing::warn!("Failed loading play history summary for Insights: {e}");
-            None
-        }
-    };
-    let linked_ids = match db.load_linked_track_ids() {
-        Ok(ids) => Some(ids),
-        Err(e) => {
-            tracing::warn!("Failed loading linked track IDs for Insights: {e}");
-            None
-        }
-    };
-    compute_listening_insights(tracks, hist.as_ref(), linked_ids.as_ref(), range)
+    let hist = summarize_play_history(db, range.since_unix(now_unix), 35)?;
+    let linked_ids = db.load_linked_track_ids()?;
+    Ok(compute_listening_insights(
+        tracks,
+        Some(&hist),
+        Some(&linked_ids),
+        range,
+    ))
 }
 
 #[derive(Debug, Clone, Default)]

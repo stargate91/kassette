@@ -4,7 +4,6 @@ use ebur128::{EbuR128, Mode};
 use rayon::prelude::*;
 use rb_core::{Track, TrackId};
 use std::path::Path;
-use tracing::warn;
 
 #[derive(Debug, Clone)]
 pub struct TrackReplayGainUpdate {
@@ -25,11 +24,20 @@ fn analyze_track_ebu(
     let mut ebu = EbuR128::new(channels_u32, opened.rate, Mode::I | Mode::TRUE_PEAK)
         .map_err(|e| AudioError::Decode(e.to_string()))?;
 
+    let mut feed_err: Option<AudioError> = None;
     opened.decode_range(start_ms, end_ms, "ReplayGain", |pcm| {
-        if let Err(e) = ebu.add_frames_f32(pcm) {
-            warn!("EBU R128 frame accumulation error for {}: {e}", path.display());
+        if feed_err.is_none()
+            && let Err(e) = ebu.add_frames_f32(pcm)
+        {
+            feed_err = Some(AudioError::Decode(format!(
+                "EBU R128 frame accumulation error for {}: {e}",
+                path.display()
+            )));
         }
     })?;
+    if let Some(err) = feed_err {
+        return Err(err);
+    }
 
     let lufs = ebu
         .loudness_global()
@@ -37,13 +45,13 @@ fn analyze_track_ebu(
     let gain_db = (-18.0 - lufs) as f32;
     let mut peak = 0.0_f32;
     for ch in 0..channels_u32 {
-        match ebu.true_peak(ch) {
-            Ok(p) => peak = peak.max(p as f32),
-            Err(e) => warn!(
+        let p = ebu.true_peak(ch).map_err(|e| {
+            AudioError::Decode(format!(
                 "EBU R128 true_peak failed on channel {ch} for {}: {e}",
                 path.display()
-            ),
-        }
+            ))
+        })?;
+        peak = peak.max(p as f32);
     }
     Ok((ebu, gain_db, peak))
 }

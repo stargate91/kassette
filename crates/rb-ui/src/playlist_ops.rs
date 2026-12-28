@@ -14,16 +14,16 @@ impl KassetteApp {
             .rebuild_display_rows(&self.catalog, self.appearance.theme.row_height);
     }
 
-    pub(crate) fn save_playlist_persist(&mut self, pl_idx: usize) {
+    pub(crate) fn save_playlist_persist(&mut self, pl_idx: usize) -> bool {
         let Some(pl_snapshot) = self.playlist.playlists.get(pl_idx).cloned() else {
-            return;
+            return false;
         };
         if pl_snapshot.id.0 > 0
             && self
                 .db
                 .enqueue(crate::jobs::DbWriteMsg::SavePlaylist(pl_snapshot.clone()))
         {
-            return;
+            return true;
         }
         if pl_snapshot.id.0 > 0 && self.db.writer.is_some() {
             warn!(
@@ -39,11 +39,13 @@ impl KassetteApp {
                 if let Some(pl) = self.playlist.playlists.get_mut(pl_idx) {
                     pl.id = pid;
                 }
+                true
             }
             Err(e) => {
                 error!("Failed to save playlist '{}': {e}", pl_snapshot.name);
                 self.console_log
                     .push(format!("Failed to save playlist '{}': {e}", pl_snapshot.name));
+                false
             }
         }
     }

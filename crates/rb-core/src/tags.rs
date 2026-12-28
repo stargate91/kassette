@@ -609,6 +609,12 @@ impl<'de> Deserialize<'de> for TagMap {
                 let mut out = TagMap::new();
                 while let Some((raw_k, raw_vals)) = access.next_entry::<String, Vec<String>>()? {
                     let k = intern_tag_key(&raw_k);
+                    if !out.get_all(k.as_str()).is_empty() {
+                        return Err(serde::de::Error::custom(format!(
+                            "duplicate normalized tag key '{}' in TagMap",
+                            k.as_str()
+                        )));
+                    }
                     let mut vals: Vec<TagStr> = raw_vals
                         .into_iter()
                         .filter(|v| !v.is_empty())

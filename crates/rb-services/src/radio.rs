@@ -48,24 +48,33 @@ pub fn parse_radio_stations_json(raw: &str) -> Result<Vec<RadioStation>, String>
     Ok(stations)
 }
 
-pub fn normalize_country_code(raw: &str) -> Option<String> {
-    let letters: String = raw
-        .trim()
+pub fn normalize_country_code(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let letters: String = trimmed
         .chars()
         .filter(|c| c.is_ascii_alphabetic())
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if letters.len() != 2 {
-        return None;
+    if letters.len() != 2 || letters.len() != trimmed.len() {
+        return Err(format!(
+            "Invalid country code '{trimmed}' (expected a 2-letter ISO code like US, GB, DE)"
+        ));
     }
     if letters == "UK" {
-        Some("GB".to_string())
+        Ok(Some("GB".to_string()))
     } else {
-        Some(letters)
+        Ok(Some(letters))
     }
 }
 
-pub fn build_search_query_string(query: &str, tag: &str, countrycode: &str) -> String {
+pub fn build_search_query_string(
+    query: &str,
+    tag: &str,
+    countrycode: &str,
+) -> Result<String, String> {
     let mut params = vec![
         "hidebroken=true".to_string(),
         "order=votes".to_string(),
@@ -80,10 +89,10 @@ pub fn build_search_query_string(query: &str, tag: &str, countrycode: &str) -> S
     if !t.is_empty() {
         params.push(format!("tag={}", url_encode_component(t)));
     }
-    if let Some(cc) = normalize_country_code(countrycode) {
+    if let Some(cc) = normalize_country_code(countrycode)? {
         params.push(format!("countrycode={}", url_encode_component(&cc)));
     }
-    params.join("&")
+    Ok(params.join("&"))
 }
 
 pub fn search_radio_stations(
@@ -95,7 +104,7 @@ pub fn search_radio_stations(
         Duration::from_secs(8),
         "Kassette/0.1 (Desktop Audio Player)",
     );
-    let qs = build_search_query_string(query, tag, countrycode);
+    let qs = build_search_query_string(query, tag, countrycode)?;
 
     let mut last_err = String::from("No Radio Browser mirrors reachable");
     for host in [
@@ -161,17 +170,18 @@ mod tests {
     #[test]
     fn builds_radio_search_query_with_normalized_countrycode() {
         assert_eq!(
-            build_search_query_string("Record", "electronic", "ru"),
+            build_search_query_string("Record", "electronic", "ru").unwrap(),
             "hidebroken=true&order=votes&reverse=true&limit=60&name=Record&tag=electronic&countrycode=RU"
         );
         assert_eq!(
-            build_search_query_string("", "", "uk"),
+            build_search_query_string("", "", "uk").unwrap(),
             "hidebroken=true&order=votes&reverse=true&limit=60&countrycode=GB"
         );
         assert_eq!(
-            build_search_query_string("", "jazz", "  "),
+            build_search_query_string("", "jazz", "  ").unwrap(),
             "hidebroken=true&order=votes&reverse=true&limit=60&tag=jazz"
         );
+        assert!(build_search_query_string("", "", "123").is_err());
     }
 }
 

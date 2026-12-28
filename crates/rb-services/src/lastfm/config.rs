@@ -43,8 +43,8 @@ impl LastfmConfig {
     pub fn resolve_api_pair(&self) -> Option<(String, String)> {
         let k = self.custom_api_key.trim();
         let s = self.custom_api_secret.trim();
-        if !k.is_empty() && !s.is_empty() {
-            return Some((k.to_string(), s.to_string()));
+        if !k.is_empty() || !s.is_empty() {
+            return (!k.is_empty() && !s.is_empty()).then(|| (k.to_string(), s.to_string()));
         }
         let ck = COMPILE_TIME_API_KEY?.trim();
         let cs = COMPILE_TIME_API_SECRET?.trim();

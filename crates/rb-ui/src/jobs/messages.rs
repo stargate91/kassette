@@ -183,15 +183,27 @@ pub(crate) enum UiCacheJobMsg {
         gen_id: u64,
         nodes: Arc<Vec<LibraryTreeNode>>,
     },
+    AlbumTreeFailed {
+        gen_id: u64,
+        err: String,
+    },
     AlbumCards {
         gen_id: u64,
         cards: Arc<Vec<AlbumCard>>,
         track_artists: Arc<Vec<ArtistCard>>,
     },
+    AlbumCardsFailed {
+        gen_id: u64,
+        err: String,
+    },
     Facets {
         gen_id: u64,
         cols: Vec<Vec<(String, usize)>>,
         matching_ids: Option<HashSet<TrackId>>,
+    },
+    FacetsFailed {
+        gen_id: u64,
+        err: String,
     },
 }
 

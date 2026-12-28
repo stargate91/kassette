@@ -297,7 +297,7 @@ fn e2e_40_insights_skip_vs_completed_and_empty_window() {
 
     let catalog = db.load_all_tracks().unwrap();
     let insights_7d =
-        compute_listening_insights_from_db(&catalog, &db, InsightRange::Last7Days);
+        compute_listening_insights_from_db(&catalog, &db, InsightRange::Last7Days).unwrap();
     assert_eq!(insights_7d.total_plays, 1);
     assert_eq!(insights_7d.completed_plays, 1);
     assert_eq!(insights_7d.total_skips, 1);

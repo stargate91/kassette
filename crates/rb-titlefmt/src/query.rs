@@ -198,6 +198,11 @@ fn parse_primary(tokens: &[String], idx: &mut usize) -> Result<QueryExpr, TitleF
         *idx += 1;
         return Ok(expr);
     }
+    if matches!(tok.as_str(), ")" | "AND" | "OR") {
+        return Err(TitleFmtError::InvalidQuery(format!(
+            "unexpected query token '{tok}'"
+        )));
+    }
 
     let field = tok.clone();
     *idx += 1;
@@ -270,11 +275,15 @@ fn parse_primary(tokens: &[String], idx: &mut usize) -> Result<QueryExpr, TitleF
                 }
                 _ => {}
             }
-        } else if is_field_token && matches!(op, ">" | "<" | "=" | "==" | "!=") {
+        } else if is_field_token {
             return Err(TitleFmtError::InvalidQuery(format!(
-                "unsupported comparison symbol '{op}' after {field}; use GREATER, LESS, or EQUAL"
+                "unknown or invalid query operator '{op}' after {field}; expected PRESENT, MISSING, IS, HAS, GREATER, LESS, or EQUAL"
             )));
         }
+    } else if is_field_token {
+        return Err(TitleFmtError::InvalidQuery(format!(
+            "missing query operator after field {field}"
+        )));
     }
 
     Ok(QueryExpr::FreeText(field.to_lowercase()))

@@ -171,13 +171,20 @@ pub fn flush_pending_scrobbles_with<S: ScrobbleStore>(
             if !to_delete.is_empty()
                 && let Err(e) = db.delete_scrobbles(&to_delete)
             {
-                warn!("Failed to remove sent scrobbles from DB: {e}");
+                let msg = format!(
+                    "Scrobbles were sent to Last.fm but failed deleting from local queue (stopping retry to avoid duplicate scrobbles): {e}"
+                );
+                warn!("{msg}");
+                state.last_error = Some(msg);
+                return None;
             }
             let remaining = match db.pending_scrobble_count() {
                 Ok(n) => n,
                 Err(e) => {
-                    warn!("Failed to count remaining pending scrobbles: {e}");
-                    0
+                    let msg = format!("Failed to count remaining pending scrobbles: {e}");
+                    warn!("{msg}");
+                    state.last_error = Some(msg);
+                    return None;
                 }
             };
             info!(

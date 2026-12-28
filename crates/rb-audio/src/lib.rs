@@ -51,6 +51,8 @@ pub enum AudioError {
     Cpal(String),
     #[error("decode error: {0}")]
     Decode(String),
+    #[error("unsupported native format: {0}")]
+    UnsupportedNative(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -104,6 +106,7 @@ pub(crate) enum OutputRequest {
         mode: OutputMode,
     },
     PreferredRate(u32),
+    Reopen,
 }
 
 #[derive(Debug, Clone)]

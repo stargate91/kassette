@@ -39,9 +39,20 @@ pub(crate) fn show_visualizer_pane(
 
     match active_cat {
         VisualizerCategory::Spectrum => spectrum_view::draw_spectrum_view(app, tokens, ui),
-        VisualizerCategory::Meters | VisualizerCategory::Phase => {
-            meters_view::draw_meters_view(app, tokens, ui);
-        }
+        VisualizerCategory::Meters => meters_view::draw_meters_view(app, tokens, ui),
+    }
+}
+
+pub(super) fn visualizer_canvas_bg(app: &KassetteApp, tokens: ThemeTokens) -> egui::Color32 {
+    if app.appearance.backdrop_rendered {
+        egui::Color32::from_rgba_unmultiplied(
+            tokens.bg_canvas.r(),
+            tokens.bg_canvas.g(),
+            tokens.bg_canvas.b(),
+            72,
+        )
+    } else {
+        tokens.bg_canvas
     }
 }
 

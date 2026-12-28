@@ -54,8 +54,8 @@ impl DecoderBackend {
                 let total = dec.total_frames();
                 Ok((Self::Musepack(dec), rate, ch, total))
             }
-            _ if prefers_ffmpeg_container(path) => Err(AudioError::Decode(
-                "prefer FFmpeg decoder for Matroska/WebM/Opus container".into(),
+            _ if prefers_ffmpeg_container(path) => Err(AudioError::UnsupportedNative(
+                "Matroska/WebM/Opus container uses FFmpeg backend".into(),
             )),
             _ => {
                 let (sym, rate, ch) = SymphoniaDecoder::open_path(path, start_offset_ms)?;

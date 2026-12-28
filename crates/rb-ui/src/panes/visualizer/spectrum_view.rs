@@ -1,4 +1,4 @@
-use super::draw_mode_context_menu;
+use super::{draw_mode_context_menu, visualizer_canvas_bg};
 use crate::KassetteApp;
 use crate::theme::ThemeTokens;
 use crate::visualizers::VisualizerMode;
@@ -16,16 +16,7 @@ pub(super) fn draw_spectrum_view(
     resp.context_menu(|ui| draw_mode_context_menu(ui, &mut app.visualizers.mode));
 
     let painter = ui.painter_at(rect);
-    let bg_col = if app.appearance.backdrop_rendered {
-        Color32::from_rgba_unmultiplied(
-            tokens.bg_canvas.r(),
-            tokens.bg_canvas.g(),
-            tokens.bg_canvas.b(),
-            72,
-        )
-    } else {
-        tokens.bg_canvas
-    };
+    let bg_col = visualizer_canvas_bg(app, tokens);
     painter.rect_filled(rect, 4.0, bg_col);
 
     let plot_rect = if mode.is_waterfall() {
@@ -40,7 +31,7 @@ pub(super) fn draw_spectrum_view(
         )
     };
 
-    if !mode.is_radial() && !mode.is_waterfall() {
+    if !mode.is_waterfall() {
         for frac in [0.25_f32, 0.5, 0.75] {
             let y = plot_rect.bottom() - plot_rect.height() * frac;
             painter.hline(
@@ -127,12 +118,13 @@ pub(super) fn draw_spectrum_view(
                 pk_pts.push(Pos2::new(x, py));
             }
             if pts.len() >= 2 {
-                let fill_col = tokens.accent.gamma_multiply(0.24);
+                let top_col = tokens.accent.gamma_multiply(0.42);
+                let bot_col = tokens.accent.gamma_multiply(0.04);
                 let mut mesh = egui::Mesh::default();
                 let base_y = plot_rect.bottom();
                 for &pt in &pts {
-                    mesh.colored_vertex(pt, fill_col);
-                    mesh.colored_vertex(Pos2::new(pt.x, base_y), fill_col);
+                    mesh.colored_vertex(pt, top_col);
+                    mesh.colored_vertex(Pos2::new(pt.x, base_y), bot_col);
                 }
                 for i in 0..pts.len() - 1 {
                     let idx = (i * 2) as u32;
@@ -140,31 +132,56 @@ pub(super) fn draw_spectrum_view(
                     mesh.add_triangle(idx + 1, idx + 3, idx + 2);
                 }
                 painter.add(egui::Shape::mesh(mesh));
-                painter.add(egui::Shape::line(pts, Stroke::new(2.0, tokens.accent)));
+                painter.add(egui::Shape::line(
+                    pts,
+                    Stroke::new(2.0, tokens.accent.gamma_multiply(0.95)),
+                ));
                 painter.add(egui::Shape::line(
                     pk_pts,
-                    Stroke::new(1.0, tokens.warn.gamma_multiply(0.7)),
+                    Stroke::new(1.0, tokens.warn.gamma_multiply(0.65)),
                 ));
             }
         }
         VisualizerMode::MirroredBars => {
             let mid_y = plot_rect.center().y;
-            let half_max = plot_rect.height() * 0.48;
-            let cap_col = tokens.text_primary.gamma_multiply(0.85);
+            let half_max = plot_rect.height() * 0.46;
+            let seg_h = 3.0_f32;
+            let seg_gap = 1.5_f32;
+            let step_h = seg_h + seg_gap;
+            let cap_col = tokens.text_primary.gamma_multiply(0.82);
+            painter.hline(
+                plot_rect.left()..=plot_rect.right(),
+                mid_y,
+                Stroke::new(1.0, tokens.border_subtle.gamma_multiply(0.55)),
+            );
             let mut mesh = egui::Mesh::default();
             for i in 0..n {
                 let val = bands[i];
                 let pk = peaks[i];
                 let x = plot_rect.left() + gap + i as f32 * (bar_w + gap);
-                let hh = (half_max * val).max(1.0);
-                let color = band_color(val, tokens);
-                let bar = Rect::from_min_max(
-                    Pos2::new(x, mid_y - hh),
-                    Pos2::new(x + bar_w, mid_y + hh),
-                );
-                mesh.add_colored_rect(bar, color);
+                let half_h = half_max * val;
+                let mut off = 1.0_f32;
+                while off + seg_h <= half_h + 1.0 {
+                    let frac = (off / half_max.max(1.0)).clamp(0.0, 1.0);
+                    let color = band_color(frac, tokens);
+                    mesh.add_colored_rect(
+                        Rect::from_min_max(
+                            Pos2::new(x, mid_y - off - seg_h),
+                            Pos2::new(x + bar_w, mid_y - off),
+                        ),
+                        color,
+                    );
+                    mesh.add_colored_rect(
+                        Rect::from_min_max(
+                            Pos2::new(x, mid_y + off),
+                            Pos2::new(x + bar_w, mid_y + off + seg_h),
+                        ),
+                        color,
+                    );
+                    off += step_h;
+                }
                 if pk > 0.03 {
-                    let ph = half_max * pk;
+                    let ph = (half_max * pk).clamp(2.0, half_max);
                     mesh.add_colored_rect(
                         Rect::from_min_max(
                             Pos2::new(x, mid_y - ph - 1.5),
@@ -184,103 +201,38 @@ pub(super) fn draw_spectrum_view(
             painter.add(egui::Shape::mesh(mesh));
         }
         VisualizerMode::GlowBars => {
-            let mut glow_mesh = egui::Mesh::default();
-            let mut core_mesh = egui::Mesh::default();
             for i in 0..n {
                 let val = bands[i];
                 let pk = peaks[i];
                 let x = plot_rect.left() + gap + i as f32 * (bar_w + gap);
-                let fill_h = (plot_rect.height() * val).max(1.5);
+                let fill_h = (plot_rect.height() * val).max(2.0);
                 let color = band_color(val, tokens);
                 let bar = Rect::from_min_max(
                     Pos2::new(x, plot_rect.bottom() - fill_h),
                     Pos2::new(x + bar_w, plot_rect.bottom()),
                 );
                 if val > 0.02 {
-                    glow_mesh.add_colored_rect(
-                        bar.expand2(Vec2::new(2.5, 3.0)),
+                    painter.rect_filled(
+                        bar.expand2(Vec2::new(2.0, 2.5)),
+                        3.5,
                         color.gamma_multiply(0.14 + 0.14 * val),
                     );
-                    glow_mesh.add_colored_rect(
-                        bar.expand2(Vec2::new(1.2, 1.5)),
-                        color.gamma_multiply(0.28 + 0.18 * val),
+                    painter.rect_filled(
+                        bar.expand2(Vec2::new(0.8, 1.2)),
+                        2.5,
+                        color.gamma_multiply(0.28 + 0.16 * val),
                     );
                 }
-                core_mesh.add_colored_rect(bar, color);
+                painter.rect_filled(bar, 2.0, color);
                 if pk > 0.02 {
                     let pk_y = (plot_rect.bottom() - plot_rect.height() * pk)
                         .clamp(plot_rect.top(), plot_rect.bottom() - 2.0);
                     let cap =
                         Rect::from_min_max(Pos2::new(x, pk_y), Pos2::new(x + bar_w, pk_y + 2.0));
-                    glow_mesh.add_colored_rect(cap.expand(1.5), color.gamma_multiply(0.35));
-                    core_mesh.add_colored_rect(cap, tokens.text_primary);
+                    painter.rect_filled(cap.expand(1.2), 2.0, color.gamma_multiply(0.32));
+                    painter.rect_filled(cap, 1.0, tokens.text_primary.gamma_multiply(0.9));
                 }
             }
-            painter.add(egui::Shape::mesh(glow_mesh));
-            painter.add(egui::Shape::mesh(core_mesh));
-        }
-        VisualizerMode::RadialRing => {
-            let ring_rect = rect.shrink(8.0);
-            let center = ring_rect.center();
-            let max_r = (ring_rect.width().min(ring_rect.height()) * 0.46).max(20.0);
-            let bass = app.visualizers.spectrum_visual.bass_energy;
-            let inner_r = max_r * 0.42 + bass * (max_r * 0.07);
-            let bar_span = (max_r - inner_r).max(8.0);
-
-            if bass > 0.02 {
-                painter.circle_stroke(
-                    center,
-                    inner_r,
-                    Stroke::new(5.0, tokens.accent.gamma_multiply(0.12 + 0.22 * bass)),
-                );
-            }
-            painter.circle_stroke(
-                center,
-                inner_r,
-                Stroke::new(1.5, tokens.border_subtle.gamma_multiply(0.9)),
-            );
-
-            let stroke_w = ((std::f32::consts::TAU * inner_r / n as f32) * 0.56).clamp(2.5, 7.5);
-            let half_core = stroke_w * 0.5;
-            let half_glow = (stroke_w + 3.0) * 0.5;
-            let peak_r = (stroke_w * 0.42).max(1.3);
-            let peak_col = tokens.text_primary.gamma_multiply(0.85);
-            let mut glow_mesh = egui::Mesh::default();
-            let mut core_mesh = egui::Mesh::default();
-
-            for i in 0..n {
-                let val = bands[i];
-                let pk = peaks[i];
-                let angle = -std::f32::consts::FRAC_PI_2
-                    + (i as f32 / n as f32) * std::f32::consts::TAU;
-                let dir = Vec2::new(angle.cos(), angle.sin());
-                let perp = Vec2::new(-dir.y, dir.x);
-                let p0 = center + dir * (inner_r + 2.0);
-                let len = (bar_span * val).max(2.0);
-                let p1 = center + dir * (inner_r + 2.0 + len);
-                let col = band_color(val, tokens);
-
-                if val > 0.04 {
-                    push_oriented_quad(
-                        &mut glow_mesh,
-                        p0,
-                        p1,
-                        perp * half_glow,
-                        col.gamma_multiply(0.18 + 0.14 * val),
-                    );
-                }
-                push_oriented_quad(&mut core_mesh, p0, p1, perp * half_core, col);
-
-                if pk > 0.03 {
-                    let pk_pos = center + dir * (inner_r + 2.0 + bar_span * pk);
-                    core_mesh.add_colored_rect(
-                        Rect::from_center_size(pk_pos, Vec2::splat(peak_r * 2.0)),
-                        peak_col,
-                    );
-                }
-            }
-            painter.add(egui::Shape::mesh(glow_mesh));
-            painter.add(egui::Shape::mesh(core_mesh));
         }
         VisualizerMode::Waterfall => {
             if let Some(tex) = app.visualizers.waterfall.ensure_texture(ui.ctx(), tokens.accent) {
@@ -324,26 +276,8 @@ pub(super) fn draw_spectrum_view(
                 );
             }
         }
-        VisualizerMode::DigitalAndScope
-        | VisualizerMode::AnalogNeedles
-        | VisualizerMode::PhaseScope => {}
+        VisualizerMode::DigitalAndScope => {}
     }
-}
-
-fn push_oriented_quad(
-    mesh: &mut egui::Mesh,
-    p0: Pos2,
-    p1: Pos2,
-    offset: Vec2,
-    color: Color32,
-) {
-    let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(p0 - offset, color);
-    mesh.colored_vertex(p0 + offset, color);
-    mesh.colored_vertex(p1 + offset, color);
-    mesh.colored_vertex(p1 - offset, color);
-    mesh.add_triangle(base, base + 1, base + 2);
-    mesh.add_triangle(base, base + 2, base + 3);
 }
 
 fn band_color(level: f32, tokens: ThemeTokens) -> Color32 {

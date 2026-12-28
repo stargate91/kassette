@@ -118,10 +118,7 @@ impl ApeFileDecoder {
                         dst.push(s);
                     }
                 } else {
-                    for frame in scratch.chunks_exact(ch) {
-                        dst.push(frame[0]);
-                        dst.push(frame[1]);
-                    }
+                    super::fold_multichannel_to_stereo(&scratch, ch, dst);
                 }
                 self.native_scratch = scratch;
                 Ok(Some(frames))

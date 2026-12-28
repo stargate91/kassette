@@ -11,12 +11,24 @@ pub(crate) fn apply_autoplaylist_submit(
     query: String,
 ) {
     if let Some(idx) = edit_idx
-        && let Some(pl) = app.playlist.playlists.get_mut(idx)
+        && let Some(existing) = app.playlist.playlists.get(idx).cloned()
     {
-        pl.name = name;
-        pl.auto_query = Some(query);
-        app.save_playlist_persist(idx);
-        app.playlist.active_idx = idx;
+        let mut updated = existing;
+        updated.name = name;
+        updated.auto_query = Some(query);
+        let for_db = updated.clone();
+        match app.write_db_sync(move |db| db.save_playlist(&for_db)) {
+            Ok(pid) => {
+                updated.id = pid;
+                app.playlist.playlists[idx] = updated;
+                app.playlist.active_idx = idx;
+            }
+            Err(e) => {
+                tracing::error!("Failed to update autoplaylist '{}': {e}", updated.name);
+                app.log(format!("DB error saving autoplaylist '{}': {e}", updated.name));
+                return;
+            }
+        }
     } else {
         let mut pl = Playlist {
             id: PlaylistId(0),
@@ -31,6 +43,7 @@ pub(crate) fn apply_autoplaylist_submit(
             Err(e) => {
                 tracing::error!("Failed to persist autoplaylist '{}': {e}", pl.name);
                 app.log(format!("DB error saving autoplaylist '{}': {e}", pl.name));
+                return;
             }
         }
         app.playlist.playlists.push(pl);

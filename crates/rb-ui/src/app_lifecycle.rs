@@ -133,8 +133,17 @@ impl KassetteApp {
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
 
         let mut startup_logs = vec!["Kassette initialized.".to_string()];
-        let (p, corrupt_ui_state_backup) =
-            PersistedUiState::load_from_db(&db.conn, &mut startup_logs);
+        let (p, corrupt_ui_state_backup, ui_state_load_failed) =
+            match PersistedUiState::load_from_db_checked(&db.conn, &mut startup_logs) {
+                Ok((s, bak)) => (s, bak, false),
+                Err(e) => {
+                    error!("Failed loading persisted UI state from SQLite: {e}");
+                    startup_logs.push(format!(
+                        "Error reading persisted UI state from DB ({e}); auto-save disabled to protect stored settings."
+                    ));
+                    (PersistedUiState::default(), None, true)
+                }
+            };
 
         rb_core::tools::apply_external_tools_config(&p.tools);
 
@@ -187,14 +196,17 @@ impl KassetteApp {
             .conn
             .roots()
             .expect("failed to load library roots from SQLite database");
+        let mut startup_watcher_err: Option<String> = None;
         let watcher = if roots.is_empty() {
             None
         } else {
             match LibraryWatcher::watch(&roots) {
                 Ok(w) => Some(w),
                 Err(e) => {
-                    warn!("Filesystem watcher unavailable: {e}");
-                    startup_logs.push(format!("Filesystem watcher unavailable: {e}"));
+                    let msg = format!("Filesystem watcher unavailable: {e}");
+                    warn!("{msg}");
+                    startup_logs.push(msg.clone());
+                    startup_watcher_err = Some(msg);
                     None
                 }
             }
@@ -323,6 +335,10 @@ impl KassetteApp {
             sleep_timer: crate::scheduler::SleepTimerState::default(),
             ipc_rx,
             corrupt_ui_state_backup,
+            ui_state_load_failed,
+            queued_watcher_batches: Vec::new(),
+            watcher_error: startup_watcher_err,
+            needs_full_reconcile: false,
         };
         app.artist_art.catalog.seed_auto_attempted(neg_artist_art);
         app.lyrics.seed_auto_attempted(neg_lrclib);
@@ -368,6 +384,10 @@ impl KassetteApp {
     }
 
     pub(crate) fn save_persisted_state(&mut self) {
+        if self.ui_state_load_failed {
+            warn!("Skipping save_persisted_state because initial UI state DB load failed");
+            return;
+        }
         let playlist_sort_col = self.playlist.sort_col.and_then(|(idx, asc)| {
             self.columns
                 .get(idx)
@@ -407,9 +427,14 @@ impl KassetteApp {
             resume_track_id: self.playback.playing_track_id.map(|t| t.0),
             resume_position_ms: self.active_position_ms(),
         };
-        let mut backup = self.corrupt_ui_state_backup.take();
-        if let Err(e) = self.write_db_sync(move |db| state.save_to_db(db, &mut backup)) {
-            warn!("Failed to persist UI state to SQLite: {e}");
+        let mut backup = self.corrupt_ui_state_backup.clone();
+        match self.write_db_sync(move |db| state.save_to_db(db, &mut backup)) {
+            Ok(()) => {
+                self.corrupt_ui_state_backup = None;
+            }
+            Err(e) => {
+                warn!("Failed to persist UI state to SQLite: {e}");
+            }
         }
     }
 }

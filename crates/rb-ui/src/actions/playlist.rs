@@ -117,13 +117,15 @@ impl PlaylistActions {
             && idx < app.playlist.playlists.len()
         {
             app.playlist.renaming_tab = None;
-            let removed = app.playlist.playlists.remove(idx);
-            if removed.id.0 > 0
-                && let Err(e) = app.write_db_sync(move |db| db.delete_playlist(removed.id))
+            let pl_id = app.playlist.playlists[idx].id;
+            if pl_id.0 > 0
+                && let Err(e) = app.write_db_sync(move |db| db.delete_playlist(pl_id))
             {
-                error!("Failed to delete playlist {}: {e}", removed.id.0);
+                error!("Failed to delete playlist {}: {e}", pl_id.0);
                 app.log(format!("DB error deleting playlist: {e}"));
+                return;
             }
+            app.playlist.playlists.remove(idx);
             app.playlist.active_idx = app.playlist.active_idx.min(app.playlist.playlists.len() - 1);
             app.rebuild_visible_rows();
         }
@@ -138,11 +140,17 @@ impl PlaylistActions {
             app.playlist.renaming_tab = None;
             let trimmed = new_name.trim();
             if !trimmed.is_empty()
-                && let Some(pl) = app.playlist.playlists.get_mut(idx)
-                && pl.auto_query.is_none()
+                && let Some(prev_name) = app
+                    .playlist
+                    .playlists
+                    .get(idx)
+                    .filter(|pl| pl.auto_query.is_none())
+                    .map(|pl| pl.name.clone())
             {
-                pl.name = trimmed.to_string();
-                app.save_playlist_persist(idx);
+                app.playlist.playlists[idx].name = trimmed.to_string();
+                if !app.save_playlist_persist(idx) {
+                    app.playlist.playlists[idx].name = prev_name;
+                }
             }
         }
         if let Some(idx) = self.rename_playlist

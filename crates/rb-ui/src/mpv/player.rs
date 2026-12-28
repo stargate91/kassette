@@ -37,6 +37,7 @@ pub(crate) struct MpvPollOutcome {
 
 pub(crate) struct MpvPlayer {
     available: bool,
+    last_init_error: Option<String>,
     egui_ctx: Option<egui::Context>,
     get_proc_address: Option<GlGetProcAddress>,
     ytdlp_configured: String,
@@ -82,6 +83,7 @@ impl MpvPlayer {
         };
         Self {
             available,
+            last_init_error: None,
             egui_ctx: Some(egui_ctx),
             get_proc_address,
             ytdlp_configured: ytdlp_configured.to_string(),
@@ -106,7 +108,6 @@ impl MpvPlayer {
             return Err("libmpv unavailable".to_string());
         }
         let Some(egui_ctx) = self.egui_ctx.clone() else {
-            self.available = false;
             return Err("libmpv unavailable".to_string());
         };
 
@@ -118,15 +119,17 @@ impl MpvPlayer {
         let (api, loaded_path) = match api_res {
             Ok(pair) => (Arc::new(pair.0), pair.1),
             Err(err) => {
-                self.available = false;
-                return Err(format!("libmpv unavailable ({err})"));
+                let msg = format!("libmpv load failed ({err})");
+                self.last_init_error = Some(msg.clone());
+                return Err(msg);
             }
         };
 
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
-            self.available = false;
-            return Err("mpv_create returned null".to_string());
+            let msg = "mpv_create returned null".to_string();
+            self.last_init_error = Some(msg.clone());
+            return Err(msg);
         }
 
         let mut wakeup_box = Box::new(egui_ctx.clone());
@@ -217,10 +220,11 @@ impl MpvPlayer {
 
         if let Err(err) = init_res {
             unsafe { (api.terminate_destroy)(handle) };
-            self.available = false;
+            self.last_init_error = Some(err.clone());
             warn!("libmpv init failed ({err})");
             return Err(err);
         }
+        self.last_init_error = None;
 
         if let Some(p) = loaded_path {
             info!("libmpv initialized from {}", p.display());
@@ -246,6 +250,7 @@ impl MpvPlayer {
     fn unavailable() -> Self {
         Self {
             available: false,
+            last_init_error: None,
             egui_ctx: None,
             get_proc_address: None,
             ytdlp_configured: String::new(),
@@ -355,18 +360,16 @@ impl MpvPlayer {
         }
         let audio_items: Vec<&str> = external_audio.into_iter().collect();
         if let Err(e) = api.set_prop_str_list(self.handle, "audio-files", &audio_items) {
-            warn!("mpv audio-files set failed: {e}");
+            if external_audio.is_some() {
+                return Err(format!("Failed attaching external YouTube audio track in libmpv: {e}"));
+            }
+            warn!("mpv audio-files clear failed: {e}");
         }
         self.set_volume(volume, muted);
         if let Err(e) = api.set_prop_flag(self.handle, "pause", false) {
             warn!("mpv unpause before loadfile failed: {e}");
         }
 
-        self.active_track_id = Some(tid);
-        self.state = PlaybackState::Playing;
-        self.position_ms = 0;
-        self.duration_ms = duration_hint_ms;
-        self.video_size = [0, 0];
         if let Some(ref r) = self.renderer
             && let Ok(guard) = r.lock()
         {
@@ -374,6 +377,11 @@ impl MpvPlayer {
         }
 
         api.command_args(self.handle, &["loadfile", source, "replace"])?;
+        self.active_track_id = Some(tid);
+        self.state = PlaybackState::Playing;
+        self.position_ms = 0;
+        self.duration_ms = duration_hint_ms;
+        self.video_size = [0, 0];
         info!("libmpv loading track #{}: {}", tid.0, source);
         Ok(())
     }
@@ -720,16 +728,21 @@ impl MpvPlayer {
             }
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             let api_for_thread = Arc::clone(&api);
+            let wakeup_slot = Arc::new(Mutex::new(self.wakeup_ctx_box.take()));
+            let wakeup_for_thread = Arc::clone(&wakeup_slot);
             match std::thread::Builder::new()
                 .name("rb-mpv-shutdown".into())
                 .spawn(move || {
                     unsafe {
                         (api_for_thread.terminate_destroy)(handle_addr as *mut mpv_handle);
                     }
+                    if let Ok(mut g) = wakeup_for_thread.lock() {
+                        g.take();
+                    }
                     let _ = done_tx.send(());
                 }) {
                 Ok(_) => {
-                    if let Err(e) = done_rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                    if let Err(e) = done_rx.recv_timeout(std::time::Duration::from_millis(1500)) {
                         warn!("libmpv terminate_destroy timed out/disconnected during shutdown: {e}");
                     }
                 }
@@ -737,6 +750,9 @@ impl MpvPlayer {
                     warn!("Failed to spawn rb-mpv-shutdown thread ({e}); running terminate_destroy inline");
                     unsafe {
                         (api.terminate_destroy)(handle_addr as *mut mpv_handle);
+                    }
+                    if let Ok(mut g) = wakeup_slot.lock() {
+                        g.take();
                     }
                 }
             }

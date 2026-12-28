@@ -17,6 +17,7 @@ pub struct PreparedScan {
     in_library: bool,
     collect_ids: bool,
     reconcile_live_roots: Vec<PathBuf>,
+    unreadable_dirs: Vec<PathBuf>,
     seen_audio_keys: HashSet<String>,
     seen_cue_keys: HashSet<(String, i64)>,
 }
@@ -125,7 +126,7 @@ impl LibraryDb {
             })?;
             for r in rows {
                 let (id, p, sz, mtime) = r?;
-                let decoded = decode_db_path(self.portable_root.as_deref(), &p);
+                let decoded = decode_db_path(self.portable_root.as_deref(), &p)?;
                 existing.insert(decoded.to_string_lossy().into_owned(), (id, sz, mtime));
             }
         }
@@ -143,7 +144,7 @@ impl LibraryDb {
         let discovered = discover_scan_inputs(roots, reconcile_missing, on_progress);
         let mut stats = ScanStats {
             files_seen: discovered.audio_files.len(),
-            errors: discovered.cue_errors,
+            errors: discovered.cue_errors + discovered.dir_errors,
             ..Default::default()
         };
 
@@ -188,6 +189,7 @@ impl LibraryDb {
             in_library,
             collect_ids,
             reconcile_live_roots: discovered.reconcile_live_roots,
+            unreadable_dirs: discovered.unreadable_dirs,
             seen_audio_keys,
             seen_cue_keys,
         })
@@ -216,6 +218,7 @@ impl LibraryDb {
             in_library,
             collect_ids,
             reconcile_live_roots,
+            unreadable_dirs,
             seen_audio_keys,
             seen_cue_keys,
         } = prepared;
@@ -252,8 +255,15 @@ impl LibraryDb {
             }
         }
 
-        // Remove any raw subsong_index=0 entries now superseded by CUE sheets, then upsert CUE sub-tracks.
+        // Remove any raw subsong_index=0 entries now superseded by valid CUE sheets, then upsert CUE sub-tracks.
         for path in &cue_backed_paths {
+            if !cue_audio_props.contains_key(path) {
+                warn!(
+                    "Skipping CUE replacement for '{}' because companion audio probe failed",
+                    path.display()
+                );
+                continue;
+            }
             let db_path = encode_db_path(portable_root.as_deref(), path);
             tx.execute(
                 "DELETE FROM tracks WHERE path = ?1 AND subsong_index = 0",
@@ -261,16 +271,16 @@ impl LibraryDb {
             )?;
         }
         for mut ct in all_cue_tracks {
-            ct.in_library = in_library;
-            if let Some(audio) = cue_audio_props.get(&ct.path) {
-                ct.audio = audio.clone();
-            } else {
+            let Some(audio) = cue_audio_props.get(&ct.path) else {
                 warn!(
-                    "Committing CUE subtrack #{} for '{}' with zeroed audio properties (companion file probe failed)",
+                    "Skipping CUE subtrack #{} for '{}' because companion audio probe failed",
                     ct.subsong_index.unwrap_or(0),
                     ct.path.display()
                 );
-            }
+                continue;
+            };
+            ct.in_library = in_library;
+            ct.audio = audio.clone();
             let sub_idx = ct.subsong_index.unwrap_or(0) as i64;
             let tid = upsert_track_tx(&tx, &ct, portable_root.as_deref())?;
             if collect_ids {
@@ -279,7 +289,7 @@ impl LibraryDb {
             stats.cue_tracks_added += 1;
         }
 
-        // Reconcile files removed/renamed under live, reachable roots without touching disconnected drives.
+        // Reconcile files removed/renamed under live, reachable roots without touching disconnected drives or unreadable subtrees.
         if !reconcile_live_roots.is_empty() {
             let mut missing_ids: Vec<i64> = Vec::new();
             {
@@ -290,8 +300,10 @@ impl LibraryDb {
                 })?;
                 for r in rows {
                     let (id, stored_path, sub_idx) = r?;
-                    let decoded = decode_db_path(portable_root.as_deref(), &stored_path);
-                    if reconcile_live_roots.iter().any(|root| decoded.starts_with(root)) {
+                    let decoded = decode_db_path(portable_root.as_deref(), &stored_path)?;
+                    if reconcile_live_roots.iter().any(|root| decoded.starts_with(root))
+                        && !unreadable_dirs.iter().any(|u| decoded.starts_with(u))
+                    {
                         let path_key = decoded.to_string_lossy().into_owned();
                         let still_present = if sub_idx > 0 {
                             seen_cue_keys.contains(&(path_key, sub_idx))

@@ -21,6 +21,49 @@ pub fn write_track_tags(
         format!("failed to read {}: {e}", path.display())
     })?;
     let primary_type = tagged_file.primary_tag_type();
+
+    // Validate integer and container capabilities before mutating any existing tag items.
+    let parsed_track_num = match tags
+        .get_first("TRACKNUMBER")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let num = raw
+                .split('/')
+                .next()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .ok_or_else(|| {
+                    format!(
+                        "Non-numeric TRACKNUMBER {raw:?} cannot be written cleanly to {}",
+                        path.display()
+                    )
+                })?;
+            Some(num)
+        }
+        None => None,
+    };
+    let parsed_disc_num = match tags
+        .get_first("DISCNUMBER")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let num = raw
+                .split('/')
+                .next()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .ok_or_else(|| {
+                    format!(
+                        "Non-numeric DISCNUMBER {raw:?} cannot be written cleanly to {}",
+                        path.display()
+                    )
+                })?;
+            Some(num)
+        }
+        None => None,
+    };
+
     if tagged_file.primary_tag().is_none() {
         tagged_file.insert_tag(Tag::new(primary_type));
     }
@@ -54,40 +97,30 @@ pub fn write_track_tags(
         tag.remove_album();
     }
     set_multi_or_remove(tag, ItemKey::Genre, "GENRE");
-    if let Some(raw) = tags.get_first("TRACKNUMBER").map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(t) = raw.split('/').next().and_then(|s| s.trim().parse::<u32>().ok()) {
-            tag.set_track(t);
-        } else {
-            tracing::warn!(
-                "Non-numeric TRACKNUMBER {raw:?} cannot be written cleanly to {}; clearing numeric track frame",
-                path.display()
-            );
-            tag.remove_track();
-        }
+    if let Some(t) = parsed_track_num {
+        tag.set_track(t);
     } else {
         tag.remove_track();
     }
-    if let Some(raw) = tags.get_first("DISCNUMBER").map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(d) = raw.split('/').next().and_then(|s| s.trim().parse::<u32>().ok()) {
-            tag.set_disk(d);
-        } else {
-            tracing::warn!(
-                "Non-numeric DISCNUMBER {raw:?} cannot be written cleanly to {}; clearing numeric disc frame",
-                path.display()
-            );
-            tag.remove_disk();
-        }
+    if let Some(d) = parsed_disc_num {
+        tag.set_disk(d);
     } else {
         tag.remove_disk();
     }
 
     set_multi_or_remove(tag, ItemKey::AlbumArtist, "ALBUM ARTIST");
     set_or_remove(tag, ItemKey::RecordingDate, "DATE");
+    if tags.get_first("DATE").is_none() {
+        tag.remove_key(ItemKey::Year);
+    }
     set_multi_or_remove(tag, ItemKey::Composer, "COMPOSER");
     set_or_remove(tag, ItemKey::Comment, "COMMENT");
     set_or_remove(tag, ItemKey::Label, "PUBLISHER");
     set_multi_or_remove(tag, ItemKey::Conductor, "CONDUCTOR");
     set_or_remove(tag, ItemKey::Lyrics, "LYRICS");
+    if tags.get_first("LYRICS").is_none() {
+        tag.remove_key(ItemKey::UnsyncLyrics);
+    }
     set_or_remove(tag, ItemKey::ReplayGainTrackGain, "REPLAYGAIN_TRACK_GAIN");
     set_or_remove(tag, ItemKey::ReplayGainTrackPeak, "REPLAYGAIN_TRACK_PEAK");
     set_or_remove(tag, ItemKey::ReplayGainAlbumGain, "REPLAYGAIN_ALBUM_GAIN");
@@ -156,7 +189,8 @@ pub fn write_track_tags(
         .into_iter()
         .next()
         .ok_or_else(|| format!("missing primary tag after update in {}", path.display()))?;
-    let updated_tag = apply_custom_tags_to_concrete(prev_tag, tag_type, tags, &custom_keys);
+    let updated_tag = apply_custom_tags_to_concrete(prev_tag, tag_type, tags, &custom_keys)
+        .map_err(|e| format!("cannot write tags to {}: {e}", path.display()))?;
     tagged_file.insert_tag(updated_tag);
 
     tagged_file
@@ -173,7 +207,7 @@ pub(super) fn apply_custom_tags_to_concrete(
     tag_type: TagType,
     tags: &TagMap,
     custom_keys: &BTreeSet<String>,
-) -> Tag {
+) -> Result<Tag, String> {
     let rating_raw = tags
         .get_first("RATING")
         .map(str::trim)
@@ -214,7 +248,7 @@ pub(super) fn apply_custom_tags_to_concrete(
                     vc.push(k.clone(), v.to_string());
                 }
             }
-            Tag::from(vc)
+            Ok(Tag::from(vc))
         }
         TagType::Id3v2 => {
             let mut id3 = Id3v2Tag::from(tag);
@@ -266,7 +300,7 @@ pub(super) fn apply_custom_tags_to_concrete(
                     )));
                 }
             }
-            Tag::from(id3)
+            Ok(Tag::from(id3))
         }
         TagType::Mp4Ilst => {
             let mut ilst = Ilst::from(tag);
@@ -315,7 +349,7 @@ pub(super) fn apply_custom_tags_to_concrete(
                     ilst.insert(atom);
                 }
             }
-            Tag::from(ilst)
+            Ok(Tag::from(ilst))
         }
         TagType::Ape => {
             let mut ape = lofty::ape::ApeTag::from(tag);
@@ -340,42 +374,34 @@ pub(super) fn apply_custom_tags_to_concrete(
                 ape.remove(&raw_k);
             }
             if let Some(rv) = rating_raw {
-                match lofty::ape::ApeItem::new("RATING".to_string(), ItemValue::Text(rv.to_string()))
-                {
-                    Ok(item) => {
-                        ape.insert(item);
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to create APE RATING item ({rv:?}): {e}");
-                    }
-                }
+                let item = lofty::ape::ApeItem::new(
+                    "RATING".to_string(),
+                    ItemValue::Text(rv.to_string()),
+                )
+                .map_err(|e| format!("Invalid APE RATING item ({rv:?}): {e}"))?;
+                ape.insert(item);
             }
             for k in custom_keys {
                 let vals = tags.get_all(k);
                 if !vals.is_empty() {
-                    match lofty::ape::ApeItem::new(
+                    let item = lofty::ape::ApeItem::new(
                         k.clone(),
                         ItemValue::Text(TagMap::join_values(vals, "\0")),
-                    ) {
-                        Ok(item) => {
-                            ape.insert(item);
-                        }
-                        Err(e) => {
-                            tracing::warn!("Failed to create APE item '{k}': {e}");
-                        }
-                    }
+                    )
+                    .map_err(|e| format!("Invalid APE item '{k}': {e}"))?;
+                    ape.insert(item);
                 }
             }
-            Tag::from(ape)
+            Ok(Tag::from(ape))
         }
         other => {
             if rating_raw.is_some() || !custom_keys.is_empty() {
-                tracing::warn!(
-                    "TagType {other:?} does not support concrete RATING or custom keys ({:?}); those fields were not written",
+                return Err(format!(
+                    "TagType {other:?} does not support concrete RATING or custom keys ({:?})",
                     custom_keys
-                );
+                ));
             }
-            tag
+            Ok(tag)
         }
     }
 }

@@ -19,6 +19,10 @@ pub fn resolve_ytdlp_binary(configured: &str) -> PathBuf {
     rb_core::tools::resolve_tool_binary("yt-dlp", Some(configured))
 }
 
+fn resolve_ytdlp_binary_checked(configured: &str) -> Result<PathBuf, String> {
+    rb_core::tools::resolve_tool_binary_checked("yt-dlp", Some(configured))
+}
+
 /// Detects an installed JS runtime (`deno`, `node`, `bun`, `quickjs`) for `yt-dlp` YouTube EJS solving.
 pub fn detect_ytdlp_js_runtime() -> Option<&'static str> {
     let found = if rb_core::tools::find_existing_tool_binary("deno", None).is_some() {
@@ -40,8 +44,8 @@ pub fn detect_ytdlp_js_runtime() -> Option<&'static str> {
     found
 }
 
-fn build_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Command {
-    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
+fn build_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<(PathBuf, Command), String> {
+    let bin = resolve_ytdlp_binary_checked(&cfg.ytdlp_path)?;
     let mut cmd = Command::new(&bin);
     #[cfg(windows)]
     {
@@ -57,12 +61,12 @@ fn build_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Command {
         cmd.args(["--cookies-from-browser", browser]);
     }
     cmd.args(args).stdin(Stdio::null());
-    cmd
+    Ok((bin, cmd))
 }
 
 fn run_ytdlp_command(cfg: &YtdlpConfig, args: &[&str]) -> Result<String, String> {
-    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
-    let out = build_ytdlp_command(cfg, args).output().map_err(|e| {
+    let (bin, mut cmd) = build_ytdlp_command(cfg, args)?;
+    let out = cmd.output().map_err(|e| {
         format!(
             "Failed to launch '{}' (install yt-dlp or set path in Preferences -> External Tools): {e}",
             bin.display()
@@ -96,8 +100,7 @@ fn run_ytdlp_download_with_progress(
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
         return Err("Download cancelled".to_string());
     }
-    let bin = resolve_ytdlp_binary(&cfg.ytdlp_path);
-    let mut cmd = build_ytdlp_command(cfg, args);
+    let (bin, mut cmd) = build_ytdlp_command(cfg, args)?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         format!(
@@ -218,23 +221,26 @@ pub fn fetch_ytdlp_metadata(
     Ok(entries)
 }
 
-fn unique_dest_path(dest_dir: &Path, stem: &str, ext: &str) -> PathBuf {
+fn unique_dest_path(dest_dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
     let first = dest_dir.join(format!("{stem}.{ext}"));
     if !first.exists() {
-        return first;
+        return Ok(first);
     }
     for idx in 2..=9999_u32 {
         let cand = dest_dir.join(format!("{stem} ({idx}).{ext}"));
         if !cand.exists() {
-            return cand;
+            return Ok(cand);
         }
     }
-    dest_dir.join(format!("{stem}_{}.{ext}", std::process::id()))
+    Err(format!(
+        "Could not allocate unique filename for '{stem}.{ext}' in '{}' after 9999 suffixes",
+        dest_dir.display()
+    ))
 }
 
 fn download_ytdlp_clip_atomically(
     cfg: &YtdlpConfig,
-    mpv_available: bool,
+    _mpv_available: bool,
     url: &str,
     dest_dir: &Path,
     dest_stem: &str,
@@ -242,6 +248,10 @@ fn download_ytdlp_clip_atomically(
     cancel: Option<&AtomicBool>,
     on_progress: &mut dyn FnMut(Option<f32>, &str),
 ) -> Result<PathBuf, String> {
+    let ffmpeg_bin = rb_core::tools::resolve_tool_binary_checked("ffmpeg", None)
+        .map_err(|e| format!("FFmpeg is required for yt-dlp media download/muxing: {e}"))?;
+    let ffmpeg_loc = ffmpeg_bin.to_string_lossy().into_owned();
+
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
 
@@ -264,10 +274,8 @@ fn download_ytdlp_clip_atomically(
     }
     let _cleanup = TmpCleanup(tmp_dir.clone());
 
-    let effective_mode = cfg.effective_media_mode(mpv_available);
+    let effective_mode = cfg.media_mode;
     let out_tmpl = tmp_dir.join("clip.%(ext)s").to_string_lossy().into_owned();
-    let ffmpeg_loc = rb_core::tools::find_existing_tool_binary("ffmpeg", None)
-        .map(|p| p.to_string_lossy().into_owned());
     let video_fmt = cfg.preferred_quality.download_format_selector();
     let audio_fmt = cfg.audio_format.ytdlp_audio_format();
 
@@ -305,14 +313,12 @@ fn download_ytdlp_clip_atomically(
         "3",
         "--fragment-retries",
         "3",
+        "--ffmpeg-location",
+        &ffmpeg_loc,
+        "-o",
+        &out_tmpl,
+        url,
     ]);
-    if let Some(ref ff) = ffmpeg_loc {
-        args.push("--ffmpeg-location");
-        args.push(ff);
-    }
-    args.push("-o");
-    args.push(&out_tmpl);
-    args.push(url);
 
     run_ytdlp_download_with_progress(cfg, &args, cancel, on_progress)?;
 
@@ -349,24 +355,30 @@ fn download_ytdlp_clip_atomically(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(expected_ext))
         })
-        .or_else(|| candidates.first())
         .cloned()
-        .ok_or_else(|| "yt-dlp produced no output media file".to_string())?;
+        .ok_or_else(|| {
+            if candidates.is_empty() {
+                "yt-dlp produced no output media file".to_string()
+            } else {
+                let found: Vec<String> = candidates
+                    .iter()
+                    .filter_map(|p| p.extension().and_then(|e| e.to_str()).map(str::to_string))
+                    .collect();
+                format!(
+                    "yt-dlp produced unexpected extension {:?} instead of expected .{expected_ext}",
+                    found
+                )
+            }
+        })?;
 
-    let ext = produced
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or(expected_ext);
-    let final_path = unique_dest_path(dest_dir, dest_stem, ext);
-    if let Err(rename_err) = std::fs::rename(&produced, &final_path) {
-        debug!(
-            "Could not atomically rename '{}' to '{}' ({rename_err}); copying instead",
+    let final_path = unique_dest_path(dest_dir, dest_stem, expected_ext)?;
+    std::fs::rename(&produced, &final_path).map_err(|rename_err| {
+        format!(
+            "Failed moving downloaded file '{}' into place at '{}': {rename_err}",
             produced.display(),
             final_path.display()
-        );
-        std::fs::copy(&produced, &final_path)
-            .map_err(|e| format!("Failed to store downloaded file: {e}"))?;
-    }
+        )
+    })?;
     Ok(final_path)
 }
 
@@ -519,11 +531,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        let p1 = unique_dest_path(&tmp, "Artist - Track", "mp3");
+        let p1 = unique_dest_path(&tmp, "Artist - Track", "mp3").unwrap();
         assert_eq!(p1, tmp.join("Artist - Track.mp3"));
         std::fs::write(&p1, b"x").unwrap();
 
-        let p2 = unique_dest_path(&tmp, "Artist - Track", "mp3");
+        let p2 = unique_dest_path(&tmp, "Artist - Track", "mp3").unwrap();
         assert_eq!(p2, tmp.join("Artist - Track (2).mp3"));
 
         let _ = std::fs::remove_dir_all(&tmp);

@@ -19,6 +19,8 @@ pub(crate) struct DiscoveredScanInputs {
     pub(crate) cue_backed_paths: HashSet<PathBuf>,
     pub(crate) all_cue_tracks: Vec<Track>,
     pub(crate) reconcile_live_roots: Vec<PathBuf>,
+    pub(crate) unreadable_dirs: Vec<PathBuf>,
+    pub(crate) dir_errors: usize,
     pub(crate) cue_errors: usize,
 }
 
@@ -31,6 +33,8 @@ pub(crate) fn discover_scan_inputs(
     let mut audio_files = Vec::new();
     let mut cue_files = Vec::new();
     let mut reconcile_live_roots = Vec::new();
+    let mut unreadable_dirs = Vec::new();
+    let mut dir_errors = 0_usize;
     let mut last_discover_emit = Instant::now() - Duration::from_secs(1);
 
     for root in roots {
@@ -42,6 +46,8 @@ pub(crate) fn discover_scan_inputs(
             root,
             &mut audio_files,
             &mut cue_files,
+            &mut unreadable_dirs,
+            &mut dir_errors,
             &mut |count, cur_path| {
                 if last_discover_emit.elapsed() >= Duration::from_millis(60) {
                     last_discover_emit = Instant::now();
@@ -99,6 +105,8 @@ pub(crate) fn discover_scan_inputs(
         cue_backed_paths,
         all_cue_tracks,
         reconcile_live_roots,
+        unreadable_dirs,
+        dir_errors,
         cue_errors,
     }
 }
@@ -200,6 +208,8 @@ fn collect_files_with_progress(
     dir: &Path,
     audio: &mut Vec<PathBuf>,
     cues: &mut Vec<PathBuf>,
+    unreadable_dirs: &mut Vec<PathBuf>,
+    dir_errors: &mut usize,
     on_found: &mut dyn FnMut(usize, &Path),
 ) {
     if dir.is_file() {
@@ -219,6 +229,8 @@ fn collect_files_with_progress(
         Ok(e) => e,
         Err(e) => {
             warn!("Failed to read directory {}: {e}", dir.display());
+            unreadable_dirs.push(dir.to_path_buf());
+            *dir_errors += 1;
             return;
         }
     };
@@ -227,6 +239,8 @@ fn collect_files_with_progress(
             Ok(e) => e,
             Err(e) => {
                 warn!("Failed reading directory entry in {}: {e}", dir.display());
+                unreadable_dirs.push(dir.to_path_buf());
+                *dir_errors += 1;
                 continue;
             }
         };
@@ -239,7 +253,7 @@ fn collect_files_with_progress(
             }
         };
         if is_dir {
-            collect_files_with_progress(&path, audio, cues, on_found);
+            collect_files_with_progress(&path, audio, cues, unreadable_dirs, dir_errors, on_found);
         } else if path
             .extension()
             .and_then(|e| e.to_str())

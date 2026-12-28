@@ -46,6 +46,7 @@ pub(crate) struct PlaylistWorkspace {
     pub(crate) renaming_tab: Option<(usize, String, bool)>,
     pub(crate) dragging_col: Option<usize>,
     pub(crate) search_query: String,
+    pub(crate) search_query_error: Option<String>,
     pub(crate) pending_filter_at: Option<Instant>,
     pub(crate) album_filter: Option<(String, Option<String>)>,
     pub(crate) album_filter_by_track_artist: bool,
@@ -81,6 +82,7 @@ impl PlaylistWorkspace {
             renaming_tab: None,
             dragging_col: None,
             search_query: String::new(),
+            search_query_error: None,
             pending_filter_at: None,
             album_filter: None,
             album_filter_by_track_artist: false,
@@ -159,12 +161,20 @@ impl PlaylistWorkspace {
         }
         let slots = self.visible_slot_indices(pl_idx);
         let vis = &self.visible_track_ids;
-        if let Some(pl) = self.playlists.get_mut(pl_idx)
-            && slots.len() == vis.len()
-        {
-            for (&slot_idx, &tid) in slots.iter().zip(vis.iter()) {
-                pl.tracks[slot_idx] = tid;
-            }
+        let Some(pl) = self.playlists.get_mut(pl_idx) else {
+            return false;
+        };
+        if slots.len() != vis.len() || slots.iter().any(|&s| s >= pl.tracks.len()) {
+            tracing::warn!(
+                "Cannot materialize sorted playlist view: slot count {} != visible count {} (tracks={})",
+                slots.len(),
+                vis.len(),
+                pl.tracks.len()
+            );
+            return false;
+        }
+        for (&slot_idx, &tid) in slots.iter().zip(vis.iter()) {
+            pl.tracks[slot_idx] = tid;
         }
         self.sort_col = None;
         true
@@ -265,7 +275,20 @@ impl PlaylistWorkspace {
             .library_node_filter
             .as_ref()
             .map(|(_, ids)| ids.as_ref());
-        let query = self.query_cache.parse_search_query(&self.search_query);
+        let query = match self.query_cache.parse_search_query(&self.search_query) {
+            Ok(q) => {
+                self.search_query_error = None;
+                q
+            }
+            Err(err) => {
+                self.search_query_error = Some(err);
+                self.visible_track_ids.clear();
+                self.display_rows.clear();
+                self.display_row_offsets.clear();
+                catalog.bump_metadata_rev();
+                return;
+            }
+        };
         let criteria = TrackFilterCriteria {
             node_filter_set,
             facet_allow: facets.matching_ids.as_ref(),

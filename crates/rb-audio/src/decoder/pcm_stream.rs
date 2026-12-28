@@ -1,5 +1,5 @@
 use super::backend::DecoderBackend;
-use super::ffmpeg::FfmpegDecoder;
+use super::ffmpeg::{self, FfmpegDecoder};
 use crate::AudioError;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
@@ -23,10 +23,11 @@ impl TrackPcmStream {
                 channels,
                 total_frames,
             }),
-            Err(native_err) => {
-                let rate = 44_100;
+            Err(native_err @ AudioError::UnsupportedNative(_)) => {
+                let (rate, total_frames) = ffmpeg::probe_audio_stream(path)
+                    .map_err(|probe_err| AudioError::Decode(format!("{native_err}; {probe_err}")))?;
                 info!(
-                    "Using FFmpeg fallback at forced {rate} Hz stereo for {} analysis/conversion ({native_err})",
+                    "Using FFmpeg backend at {rate} Hz stereo for {} analysis/conversion ({native_err})",
                     path.display()
                 );
                 let ff = FfmpegDecoder::open(path, start_offset_ms, rate)
@@ -36,9 +37,10 @@ impl TrackPcmStream {
                     backend: DecoderBackend::Ffmpeg(ff),
                     rate,
                     channels: 2,
-                    total_frames: 0,
+                    total_frames,
                 })
             }
+            Err(e) => Err(e),
         }
     }
 

@@ -133,20 +133,23 @@ pub(crate) fn encode_db_path(portable_root: Option<&Path>, path: &Path) -> Strin
     path.to_string_lossy().into_owned()
 }
 
-pub(crate) fn decode_db_path(portable_root: Option<&Path>, stored: &str) -> PathBuf {
+pub(crate) fn decode_db_path(
+    portable_root: Option<&Path>,
+    stored: &str,
+) -> Result<PathBuf, LibraryError> {
     if let Some(rel) = stored.strip_prefix(PORTABLE_PATH_PREFIX) {
-        if let Some(base) = portable_root {
-            let mut out = base.to_path_buf();
-            for seg in rel.split('/').filter(|s| !s.is_empty()) {
-                out.push(seg);
-            }
-            return out;
+        let Some(base) = portable_root else {
+            return Err(LibraryError::Validation(format!(
+                "Cannot resolve portable DB path '{stored}' without an active portable root"
+            )));
+        };
+        let mut out = base.to_path_buf();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            out.push(seg);
         }
-        tracing::warn!(
-            "Cannot resolve portable DB path '{stored}' without an active portable root"
-        );
+        return Ok(out);
     }
-    PathBuf::from(stored)
+    Ok(PathBuf::from(stored))
 }
 
 pub(super) fn clean_opt(opt: &Option<String>) -> Option<&str> {

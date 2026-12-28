@@ -77,17 +77,17 @@ pub fn is_youtube_url(raw: &str) -> bool {
     )
 }
 
-fn canonical_watch_url(id: Option<&str>, candidates: &[Option<&str>], fallback: &str) -> String {
+fn canonical_watch_url(id: Option<&str>, candidates: &[Option<&str>]) -> Option<String> {
     for c in candidates.iter().flatten() {
         let t = c.trim();
         if t.starts_with("http://") || t.starts_with("https://") {
-            return t.to_string();
+            return Some(t.to_string());
         }
     }
     if let Some(vid) = id.map(str::trim).filter(|s| !s.is_empty()) {
-        return format!("https://www.youtube.com/watch?v={vid}");
+        return Some(format!("https://www.youtube.com/watch?v={vid}"));
     }
-    fallback.to_string()
+    None
 }
 
 fn entry_from_parts(
@@ -135,11 +135,16 @@ pub fn parse_ytdlp_metadata_json(
             if entry_title == "[Private video]" || entry_title == "[Deleted video]" {
                 continue;
             }
-            let url = canonical_watch_url(
+            let Some(url) = canonical_watch_url(
                 entry.id.as_deref(),
                 &[entry.webpage_url.as_deref(), entry.url.as_deref()],
-                source_url,
-            );
+            ) else {
+                tracing::warn!(
+                    "Skipping YouTube playlist entry {:?} with no resolvable video id or URL",
+                    entry.title
+                );
+                continue;
+            };
             let thumb = entry
                 .thumbnail
                 .or_else(|| entry.thumbnails.last().map(|t| t.url.clone()));
@@ -166,8 +171,8 @@ pub fn parse_ytdlp_metadata_json(
             payload.original_url.as_deref(),
             payload.url.as_deref(),
         ],
-        source_url,
-    );
+    )
+    .ok_or_else(|| format!("yt-dlp metadata for '{source_url}' contained no video id or URL"))?;
     Ok(vec![entry_from_parts(
         url,
         payload.title,

@@ -24,7 +24,7 @@ use rb_core::PlaybackState;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 struct DecoderLoopState {
     cmd_rx: Receiver<AudioCommand>,
@@ -39,6 +39,7 @@ struct DecoderLoopState {
     scrub_active_until: Option<Instant>,
     last_seek_at: Option<Instant>,
     pending_cmd: Option<AudioCommand>,
+    swap_seq: u64,
     diag: PlaybackDiagTracker,
 }
 
@@ -65,6 +66,7 @@ impl DecoderLoopState {
             scrub_active_until: None,
             last_seek_at: None,
             pending_cmd: None,
+            swap_seq: 0,
             diag: PlaybackDiagTracker::default(),
         }
     }
@@ -84,11 +86,13 @@ impl DecoderLoopState {
         }
     }
 
-    fn prefill_current(&mut self, target_ms: usize) {
+    fn prefill_current(&mut self, target_ms: usize) -> Result<(), AudioError> {
         if let Some(mut cur) = self.current.take() {
-            self.out.prefill_decoder(&mut cur, &mut self.dsp, target_ms);
+            let res = self.out.prefill_decoder(&mut cur, &mut self.dsp, target_ms);
             self.current = Some(cur);
+            return res;
         }
+        Ok(())
     }
 
     fn apply_swap_output(
@@ -97,17 +101,26 @@ impl DecoderLoopState {
         new_rate: u32,
         new_ch: usize,
         mode: OutputMode,
-    ) {
-        self.out.apply_swap_output(
-            new_prod,
-            new_rate,
-            new_ch,
-            mode,
-            self.current.as_mut(),
-            self.preloaded_next.as_mut(),
-            &mut self.crossfade,
-            &mut self.dsp,
-        );
+    ) -> bool {
+        if self
+            .out
+            .apply_swap_output(
+                new_prod,
+                new_rate,
+                new_ch,
+                mode,
+                self.current.as_mut(),
+                self.preloaded_next.as_mut(),
+                &mut self.crossfade,
+                &mut self.dsp,
+            )
+            .is_err()
+        {
+            self.stop_playback();
+            return false;
+        }
+        self.swap_seq = self.swap_seq.wrapping_add(1);
+        true
     }
 
     fn disable_output(&mut self) {
@@ -120,14 +133,18 @@ impl DecoderLoopState {
     /// initial 60 ms prefill writes directly to the new sample-rate stream without dropping samples.
     fn wait_for_swap_output(&mut self, expected_rate: Option<u32>) -> bool {
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(350);
+        let deadline = started + Duration::from_millis(1500);
+        let seq_before = self.swap_seq;
         loop {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                warn!(
-                    "Timed out waiting 350 ms for audio output swap; continuing with {} Hz",
-                    self.out.out_rate
+                let msg = format!(
+                    "Timed out waiting 1500 ms for audio output swap to {} Hz; stopping playback",
+                    expected_rate.unwrap_or(self.out.out_rate)
                 );
-                return true;
+                error!("{msg}");
+                emit_event(&self.out.evt_tx, AudioEvent::Error(msg));
+                self.disable_output();
+                return false;
             };
             match self.cmd_rx.recv_timeout(rem) {
                 Ok(AudioCommand::SwapOutput {
@@ -143,7 +160,9 @@ impl DecoderLoopState {
                             self.out.out_rate
                         );
                     }
-                    self.apply_swap_output(producer, out_rate, out_channels, mode);
+                    if !self.apply_swap_output(producer, out_rate, out_channels, mode) {
+                        return false;
+                    }
                     // If UserConfig's initial exclusive stream arrived right before our PreferredRate
                     // swap completed, wait briefly for the second SwapOutput carrying the requested rate.
                     if let Some(exp) = expected_rate
@@ -158,7 +177,9 @@ impl DecoderLoopState {
                                 out_channels: c2,
                                 mode: m2,
                             })) => {
-                                self.apply_swap_output(p2, r2, c2, m2);
+                                if !self.apply_swap_output(p2, r2, c2, m2) {
+                                    return false;
+                                }
                             }
                             Ok(_) => {}
                             Err(()) => return false,
@@ -189,13 +210,23 @@ impl DecoderLoopState {
                     if self.handle_commands(other) {
                         return false;
                     }
+                    // `handle_commands` coalesces queued commands via `try_iter()` and may consume
+                    // the expected `SwapOutput` directly if another command sat ahead of it.
+                    if self.swap_seq != seq_before
+                        && expected_rate.is_none_or(|exp| self.out.out_rate == exp)
+                    {
+                        return true;
+                    }
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    warn!(
-                        "Timed out waiting 350 ms for audio output swap; continuing with {} Hz",
-                        self.out.out_rate
+                    let msg = format!(
+                        "Timed out waiting 1500 ms for audio output swap to {} Hz; stopping playback",
+                        expected_rate.unwrap_or(self.out.out_rate)
                     );
-                    return true;
+                    error!("{msg}");
+                    emit_event(&self.out.evt_tx, AudioEvent::Error(msg));
+                    self.disable_output();
+                    return false;
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                     warn!("Audio command channel closed while waiting for SwapOutput");
@@ -244,8 +275,20 @@ impl DecoderLoopState {
                 }
                 if let Some(ms) = self.opener.pending_seek_ms.take()
                     && ms > 0
+                    && !opened.seek_relative_ms(ms)
                 {
-                    opened.seek_relative_ms(ms);
+                    let msg = format!(
+                        "Failed initial seek to {ms} ms for {}",
+                        opened.track.path.display()
+                    );
+                    error!("{msg}");
+                    emit_event(&self.out.evt_tx, AudioEvent::Error(msg));
+                    self.current = None;
+                    self.opener.pending_paused = false;
+                    self.out.metrics.playing_uses_ffmpeg.store(false, Ordering::Relaxed);
+                    self.out.metrics.set_state(PlaybackState::Stopped);
+                    self.out.metrics.clear_meters();
+                    return false;
                 }
                 if opened_rate != self.out.out_rate
                     && let Err(e) = opened.reconfigure_output_rate(self.out.out_rate)
@@ -271,7 +314,12 @@ impl DecoderLoopState {
                 self.out.publish_track_metrics(&opened);
                 self.out.metrics.reset_clock(start_ms);
                 self.current = Some(opened);
-                self.prefill_current(60);
+                if let Err(e) = self.prefill_current(60) {
+                    error!("Failed to prefill opened track: {e}");
+                    emit_event(&self.out.evt_tx, AudioEvent::Error(e.to_string()));
+                    self.stop_playback();
+                    return false;
+                }
                 let buffered = self.out.current_buffered_samples();
                 let diag_ctx = self.diag_context(buffered);
                 if let Some(ref cur) = self.current {
@@ -459,10 +507,15 @@ impl DecoderLoopState {
                         if cur.seek_relative_ms(ms) {
                             self.out.metrics.reset_clock(ms);
                         } else {
-                            warn!(
-                                "Seek to {ms} ms unsupported or failed for {}",
+                            let msg = format!(
+                                "Seek to {ms} ms failed for {}",
                                 cur.track.path.display()
                             );
+                            error!("{msg}");
+                            emit_event(&self.out.evt_tx, AudioEvent::Error(msg));
+                            self.stop_playback();
+                            self.out.metrics.set_output_muted_gate(false);
+                            continue;
                         }
                         let now = Instant::now();
                         let rapid_scrub = self
@@ -471,7 +524,13 @@ impl DecoderLoopState {
                         self.last_seek_at = Some(now);
                         self.scrub_active_until =
                             rapid_scrub.then(|| now + Duration::from_millis(240));
-                        self.prefill_current(60);
+                        if let Err(e) = self.prefill_current(60) {
+                            error!("Decode error during seek prefill: {e}");
+                            emit_event(&self.out.evt_tx, AudioEvent::Error(e.to_string()));
+                            self.stop_playback();
+                            self.out.metrics.set_output_muted_gate(false);
+                            continue;
+                        }
                         self.out.metrics.set_output_muted_gate(false);
                     } else if self.opener.open_in_flight {
                         self.opener.pending_seek_ms = Some(ms);
@@ -489,13 +548,23 @@ impl DecoderLoopState {
                     replay_gain_linear,
                 } => {
                     if !self.out.has_active_output() {
-                        error!("Cannot start playback: no active audio output device");
-                        emit_event(
-                            &self.out.evt_tx,
-                            AudioEvent::Error("Playback aborted: no audio output device active".into()),
-                        );
-                        self.stop_playback();
-                        continue;
+                        info!("No active audio output device; attempting reopen before starting playback");
+                        if let Err(e) = self.out.out_tx.send(OutputRequest::Reopen) {
+                            error!("Failed to send OutputRequest::Reopen: {e}");
+                        } else {
+                            let _ = self.wait_for_swap_output(None);
+                        }
+                        if !self.out.has_active_output() {
+                            error!("Cannot start playback: no active audio output device");
+                            emit_event(
+                                &self.out.evt_tx,
+                                AudioEvent::Error(
+                                    "Playback aborted: no audio output device active".into(),
+                                ),
+                            );
+                            self.stop_playback();
+                            continue;
+                        }
                     }
                     self.out.metrics.set_output_muted_gate(true);
                     self.out.trigger_flush();
@@ -635,18 +704,29 @@ impl DecoderLoopState {
                     Err(TryRecvError::Disconnected) => Some(AudioCommand::Shutdown),
                 }
             } else if let Some((fin_id, due_frame, started_at)) = self.out.draining_eof {
-                if self.out.metrics.state() == PlaybackState::Playing && self.next_queued.is_some() {
+                self.opener.drain_preload(
+                    self.out.out_rate,
+                    &mut self.preloaded_next,
+                    &self.out.evt_tx,
+                );
+                if self.out.metrics.state() == PlaybackState::Playing
+                    && (self.preloaded_next.is_some() || self.next_queued.is_some())
+                {
                     self.out.draining_eof = None;
-                    match open_gapless_fallback(&mut self.next_queued, self.out.out_rate) {
-                        Ok(Some(opened)) => {
-                            self.activate_next_track(Some(fin_id), opened);
+                    let next_opened = self.preloaded_next.take().or_else(|| {
+                        match open_gapless_fallback(&mut self.next_queued, self.out.out_rate) {
+                            Ok(opt) => opt,
+                            Err(e) => {
+                                error!("Failed to open late-queued gapless track: {e}");
+                                emit_event(&self.out.evt_tx, AudioEvent::Error(e.to_string()));
+                                None
+                            }
                         }
-                        Ok(None) => self.finalize_eof(fin_id),
-                        Err(e) => {
-                            error!("Failed to open late-queued gapless track: {e}");
-                            emit_event(&self.out.evt_tx, AudioEvent::Error(e.to_string()));
-                            self.finalize_eof(fin_id);
-                        }
+                    });
+                    if let Some(opened) = next_opened {
+                        self.activate_next_track(Some(fin_id), opened);
+                    } else {
+                        self.finalize_eof(fin_id);
                     }
                     continue;
                 }

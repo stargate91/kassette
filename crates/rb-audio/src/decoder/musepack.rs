@@ -42,8 +42,8 @@ impl MpcWorkerDecoder {
             f.read_exact(&mut magic)?;
         }
         if &magic != b"MPCK" {
-            return Err(AudioError::Decode(
-                "Legacy Musepack stream (non-SV8) uses FFmpeg fallback".into(),
+            return Err(AudioError::UnsupportedNative(
+                "Legacy Musepack stream (non-SV8) uses FFmpeg backend".into(),
             ));
         }
 
@@ -153,10 +153,7 @@ impl MpcWorkerDecoder {
                         dst.push(s);
                     }
                 } else {
-                    for frame in scratch.chunks_exact(self.channels) {
-                        dst.push(frame[0]);
-                        dst.push(frame[1]);
-                    }
+                    super::fold_multichannel_to_stereo(&scratch, self.channels, dst);
                 }
                 self.native_scratch = scratch;
                 Ok(Some(frames))

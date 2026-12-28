@@ -120,16 +120,15 @@ pub(super) fn resolve_play_entity_ids<'a>(
     }
 }
 
-fn normalize_entity_match_by(raw: &str) -> &'static str {
+fn normalize_entity_match_by(raw: &str) -> Result<&'static str, LibraryError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        ENTITY_MATCH_TAG_MBID => ENTITY_MATCH_TAG_MBID,
-        ENTITY_MATCH_ISRC => ENTITY_MATCH_ISRC,
-        ENTITY_MATCH_FINGERPRINT => ENTITY_MATCH_FINGERPRINT,
-        ENTITY_MATCH_MANUAL => ENTITY_MATCH_MANUAL,
-        other => {
-            tracing::warn!("Unexpected entity_links.matched_by '{other}'; defaulting to '{ENTITY_MATCH_MANUAL}'");
-            ENTITY_MATCH_MANUAL
-        }
+        ENTITY_MATCH_TAG_MBID => Ok(ENTITY_MATCH_TAG_MBID),
+        ENTITY_MATCH_ISRC => Ok(ENTITY_MATCH_ISRC),
+        ENTITY_MATCH_FINGERPRINT => Ok(ENTITY_MATCH_FINGERPRINT),
+        ENTITY_MATCH_MANUAL => Ok(ENTITY_MATCH_MANUAL),
+        other => Err(LibraryError::Validation(format!(
+            "Unsupported track_entity_links.matched_by value '{other}'"
+        ))),
     }
 }
 
@@ -137,6 +136,7 @@ fn upsert_track_entity_link_with(
     conn: &Connection,
     link: &TrackEntityLink,
 ) -> Result<(), LibraryError> {
+    let matched_by = normalize_entity_match_by(&link.matched_by)?;
     let verified = if link.verified_at_unix > 0 {
         link.verified_at_unix
     } else {
@@ -159,7 +159,7 @@ fn upsert_track_entity_link_with(
         clean_opt(&link.canonical_recording_id),
         clean_opt(&link.canonical_artist_ids),
         clean_opt(&link.canonical_release_id),
-        normalize_entity_match_by(&link.matched_by),
+        matched_by,
         verified,
     ])?;
     Ok(())

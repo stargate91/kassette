@@ -45,7 +45,10 @@ pub fn parse_autoeq_txt(raw: &str) -> Result<ParametricEqConfig, String> {
                     idx += 1;
                     false
                 }
-                _ => true,
+                other => {
+                    tracing::debug!("Ignoring AutoEQ filter with invalid state '{other}' in line: {trimmed}");
+                    continue;
+                }
             };
             if idx >= tokens.len() {
                 tracing::debug!("Ignoring incomplete AutoEQ filter line: {trimmed}");
@@ -72,7 +75,8 @@ pub fn parse_autoeq_txt(raw: &str) -> Result<ParametricEqConfig, String> {
 
             let mut freq_hz = None;
             let mut gain_db = None;
-            let mut q = 1.41_f32;
+            let mut q = None;
+            let mut invalid_param = false;
             while idx < tokens.len() {
                 let key = tokens[idx].to_ascii_uppercase();
                 match key.as_str() {
@@ -82,8 +86,11 @@ pub fn parse_autoeq_txt(raw: &str) -> Result<ParametricEqConfig, String> {
                             .trim_end_matches("hz")
                             .parse::<f32>()
                         {
-                            Ok(v) if v.is_finite() => freq_hz = Some(v),
-                            _ => tracing::warn!("Invalid AutoEQ Fc token '{}' in line: {trimmed}", tokens[idx + 1]),
+                            Ok(v) if v.is_finite() && v > 0.0 => freq_hz = Some(v),
+                            _ => {
+                                tracing::warn!("Invalid AutoEQ Fc token '{}' in line: {trimmed}", tokens[idx + 1]);
+                                invalid_param = true;
+                            }
                         }
                         idx += 2;
                     }
@@ -94,14 +101,20 @@ pub fn parse_autoeq_txt(raw: &str) -> Result<ParametricEqConfig, String> {
                             .parse::<f32>()
                         {
                             Ok(v) if v.is_finite() => gain_db = Some(v),
-                            _ => tracing::warn!("Invalid AutoEQ Gain token '{}' in line: {trimmed}", tokens[idx + 1]),
+                            _ => {
+                                tracing::warn!("Invalid AutoEQ Gain token '{}' in line: {trimmed}", tokens[idx + 1]);
+                                invalid_param = true;
+                            }
                         }
                         idx += 2;
                     }
                     "Q" if idx + 1 < tokens.len() => {
                         match tokens[idx + 1].parse::<f32>() {
-                            Ok(parsed_q) if parsed_q.is_finite() => q = parsed_q,
-                            _ => tracing::warn!("Invalid AutoEQ Q token '{}' in line: {trimmed}", tokens[idx + 1]),
+                            Ok(parsed_q) if parsed_q.is_finite() && parsed_q > 0.0 => q = Some(parsed_q),
+                            _ => {
+                                tracing::warn!("Invalid AutoEQ Q token '{}' in line: {trimmed}", tokens[idx + 1]);
+                                invalid_param = true;
+                            }
                         }
                         idx += 2;
                     }
@@ -109,16 +122,18 @@ pub fn parse_autoeq_txt(raw: &str) -> Result<ParametricEqConfig, String> {
                 }
             }
 
-            if let (Some(f), Some(g)) = (freq_hz, gain_db) {
+            if !invalid_param
+                && let (Some(f), Some(g), Some(parsed_q)) = (freq_hz, gain_db, q)
+            {
                 cfg.bands.push(ParametricBand {
                     enabled,
                     kind,
                     freq_hz: f.clamp(10.0, 22_000.0),
-                    q: q.clamp(0.1, 20.0),
+                    q: parsed_q.clamp(0.1, 20.0),
                     gain_db: g.clamp(-24.0, 24.0),
                 });
             } else {
-                tracing::warn!("Skipping incomplete AutoEQ filter band: {trimmed}");
+                tracing::warn!("Skipping malformed/incomplete AutoEQ filter band: {trimmed}");
             }
         }
     }

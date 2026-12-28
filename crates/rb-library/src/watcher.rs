@@ -40,6 +40,12 @@ impl LibraryWatcher {
                 Err(e) => warn!("Failed to watch {}: {e}", root.display()),
             }
         }
+        if !roots.is_empty() && watched_count == 0 {
+            return Err(LibraryError::Validation(format!(
+                "LibraryWatcher failed to watch any of {} configured root(s)",
+                roots.len()
+            )));
+        }
         tracing::info!("LibraryWatcher active for {watched_count}/{} root(s)", roots.len());
         Ok(Self {
             _watcher: watcher,

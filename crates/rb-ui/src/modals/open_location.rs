@@ -1,7 +1,6 @@
 use crate::i18n::{t, tf, ytdlp_quality_label};
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use rb_services::tools_install::detect_external_tools;
 use rb_services::ytdlp::{YtdlpConfig, YtdlpMediaMode};
 
 #[derive(Default)]
@@ -52,9 +51,7 @@ pub fn show_open_location_dialog(
         return None;
     }
     let ytdlp_ready = *dlg.cached_ytdlp_ready.get_or_insert_with(|| {
-        detect_external_tools(&ytdlp_cfg.ytdlp_path, std::path::Path::new("tools"))
-            .ytdlp
-            .is_some()
+        rb_core::tools::find_existing_tool_binary("yt-dlp", Some(&ytdlp_cfg.ytdlp_path)).is_some()
     });
     let mut outcome = None;
     let mut open = dlg.open;

@@ -42,9 +42,8 @@ impl KassetteApp {
             source: play.source.to_string(),
             increment_track: play.increment_track,
         };
-        let queued = self.enqueue_db_write(DbWriteMsg::RecordPlay(Box::new(event.clone())));
-        if !queued && let Err(e) = self.db.conn.record_play_event(&event) {
-            tracing::warn!("Failed to record play event: {e}");
+        if !self.enqueue_db_write(DbWriteMsg::RecordPlay(Box::new(event))) {
+            tracing::error!("Failed to queue play event: DB writer thread unavailable");
             return;
         }
         if let Some(tid) = inc_tid {
@@ -63,13 +62,12 @@ impl KassetteApp {
         if valid_ids.is_empty() {
             return;
         }
-        let queued = self.enqueue_db_write(DbWriteMsg::ResetTracksPlayCount(valid_ids.clone()));
-        if !queued && let Err(e) = self.db.conn.reset_tracks_play_count_batch(&valid_ids) {
+        if !self.enqueue_db_write(DbWriteMsg::ResetTracksPlayCount(valid_ids.clone())) {
             tracing::error!(
-                "Failed to reset play_count for {} track(s): {e}",
+                "Failed to queue play_count reset for {} track(s): DB writer unavailable",
                 valid_ids.len()
             );
-            self.log(format!("DB error resetting play count: {e}"));
+            self.log("DB error resetting play count: database writer unavailable.".to_string());
             return;
         }
         self.catalog.reset_play_count_in_memory(&valid_ids);
@@ -88,14 +86,12 @@ impl KassetteApp {
         if valid_ids.is_empty() {
             return;
         }
-        let queued =
-            self.enqueue_db_write(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped));
-        if !queued && let Err(e) = self.db.conn.set_tracks_rating_batch(&valid_ids, clamped) {
+        if !self.enqueue_db_write(DbWriteMsg::SetTracksRating(valid_ids.clone(), clamped)) {
             tracing::error!(
-                "Failed to update rating for {} track(s): {e}",
+                "Failed to queue rating update for {} track(s): DB writer unavailable",
                 valid_ids.len()
             );
-            self.log(format!("DB error updating rating: {e}"));
+            self.log("DB error updating rating: database writer unavailable.".to_string());
             return;
         }
         self.catalog.apply_rating_in_memory(&valid_ids, clamped);

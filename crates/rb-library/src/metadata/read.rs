@@ -33,11 +33,8 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     {
         Ok(tf) => tf,
         Err(err) if is_video_file(path) && file_size > 0 => {
-            tracing::warn!(
-                "Lofty failed to parse video container '{}' ({err}); using video fallback metadata",
-                path.display()
-            );
-            return Ok(build_video_fallback_track(path, file_size, modified_unix_secs));
+            return probe_video_track_with_ffprobe(path, file_size, modified_unix_secs)
+                .map_err(|probe_err| format!("failed to read {}: {err}; {probe_err}", path.display()).into());
         }
         Err(err) => return Err(format!("failed to read tags from {}: {err}", path.display()).into()),
     };
@@ -45,21 +42,21 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     let sample_rate = match props.sample_rate() {
         Some(sr) if sr > 0 => sr,
         other => {
-            tracing::warn!(
-                "Missing/zero audio sample rate ({other:?}) in metadata for {}",
+            return Err(format!(
+                "missing or zero audio sample rate ({other:?}) in {}",
                 path.display()
-            );
-            0
+            )
+            .into());
         }
     };
     let channels = match props.channels() {
         Some(ch) if ch > 0 => ch as u16,
         other => {
-            tracing::warn!(
-                "Missing/zero audio channels ({other:?}) in metadata for {}",
+            return Err(format!(
+                "missing or zero audio channels ({other:?}) in {}",
                 path.display()
-            );
-            0
+            )
+            .into());
         }
     };
     let codec = format!("{:?}", tagged_file.file_type()).to_uppercase();
@@ -99,7 +96,71 @@ pub fn read_track_metadata(path: &Path) -> Result<Track, Box<dyn std::error::Err
     })
 }
 
-fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i64) -> Track {
+fn probe_video_track_with_ffprobe(
+    path: &Path,
+    file_size: u64,
+    modified_unix_secs: i64,
+) -> Result<Track, String> {
+    let ffprobe_bin = rb_core::tools::resolve_tool_binary_checked("ffprobe", None)?;
+    let mut cmd = std::process::Command::new(&ffprobe_bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name,sample_rate,channels,duration:format=duration",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to spawn ffprobe: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffprobe failed: {}", stderr.trim()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut sample_rate = 0_u32;
+    let mut channels = 0_u16;
+    let mut duration_ms = 0_u64;
+    let mut codec_name: Option<String> = None;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("sample_rate=") {
+            if let Ok(sr) = v.trim().parse::<u32>() {
+                sample_rate = sr;
+            }
+        } else if let Some(v) = line.strip_prefix("channels=") {
+            if let Ok(ch) = v.trim().parse::<u16>() {
+                channels = ch;
+            }
+        } else if let Some(v) = line.strip_prefix("duration=") {
+            if let Ok(secs) = v.trim().parse::<f64>()
+                && secs.is_finite()
+                && secs > 0.0
+            {
+                duration_ms = (secs * 1000.0).round() as u64;
+            }
+        } else if let Some(v) = line.strip_prefix("codec_name=") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                codec_name = Some(trimmed.to_ascii_uppercase());
+            }
+        }
+    }
+    if sample_rate == 0 || channels == 0 {
+        return Err(format!(
+            "ffprobe reported missing/zero audio stream (rate={sample_rate}, ch={channels})"
+        ));
+    }
     let mut tags = TagMap::new();
     let title = path
         .file_stem()
@@ -107,12 +168,13 @@ fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i
         .unwrap_or("Video Clip")
         .to_string();
     tags.set_single("TITLE", title);
-    let codec = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("VIDEO")
-        .to_ascii_uppercase();
-    Track {
+    let codec = codec_name.unwrap_or_else(|| {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("VIDEO")
+            .to_ascii_uppercase()
+    });
+    Ok(Track {
         id: TrackId(0),
         path: path.to_path_buf(),
         subsong_index: None,
@@ -123,11 +185,11 @@ fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i
         added_unix_secs: now_unix_secs(),
         last_played_unix_secs: None,
         audio: AudioProperties {
-            sample_rate: 0,
-            channels: 2,
+            sample_rate,
+            channels,
             bit_depth: None,
             bitrate_kbps: None,
-            duration_ms: 0,
+            duration_ms,
             codec,
         },
         replay_gain: ReplayGainInfo::default(),
@@ -135,7 +197,7 @@ fn build_video_fallback_track(path: &Path, file_size: u64, modified_unix_secs: i
         rating: None,
         play_count: 0,
         in_library: false,
-    }
+    })
 }
 
 /// Reads the complete `TagMap` (including format-specific custom fields) from an audio file without loading artwork or audio properties.

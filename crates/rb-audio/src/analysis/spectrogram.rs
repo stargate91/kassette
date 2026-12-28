@@ -174,17 +174,13 @@ impl StreamingSpectrogram {
         }
     }
 
-    fn process_window(&mut self, samples: &[f32]) -> bool {
+    fn process_window(&mut self, samples: &[f32]) -> Result<(), String> {
         for (i, dst) in self.time_buf.iter_mut().enumerate() {
             *dst = samples[i] * self.window[i];
         }
-        if let Err(e) = self
-            .r2c
+        self.r2c
             .process_with_scratch(&mut self.time_buf, &mut self.spec_buf, &mut self.scratch)
-        {
-            tracing::warn!("Spectrogram FFT process_window failed: {e}");
-            return false;
-        }
+            .map_err(|e| format!("Spectrogram FFT process_window failed: {e}"))?;
         map_spectrum_to_rows(
             &self.spec_buf,
             self.max_bin,
@@ -193,10 +189,10 @@ impl StreamingSpectrogram {
             &mut self.col_scratch,
         );
         self.collector.push_column(&self.col_scratch);
-        true
+        Ok(())
     }
 
-    fn push_interleaved(&mut self, pcm: &[f32], channels: usize) {
+    fn push_interleaved(&mut self, pcm: &[f32], channels: usize) -> Result<(), String> {
         let ch = channels.max(1);
         if ch == 1 {
             self.ring.extend_from_slice(pcm);
@@ -214,37 +210,32 @@ impl StreamingSpectrogram {
             for (i, dst) in self.time_buf.iter_mut().enumerate() {
                 *dst = self.ring[consumed + i] * self.window[i];
             }
-            match self
-                .r2c
+            self.r2c
                 .process_with_scratch(&mut self.time_buf, &mut self.spec_buf, &mut self.scratch)
-            {
-                Ok(()) => {
-                    map_spectrum_to_rows(
-                        &self.spec_buf,
-                        self.max_bin,
-                        self.inv_norm,
-                        self.height,
-                        &mut self.col_scratch,
-                    );
-                    self.collector.push_column(&self.col_scratch);
-                }
-                Err(e) => {
-                    tracing::warn!("Spectrogram FFT push_interleaved window failed: {e}");
-                }
-            }
+                .map_err(|e| format!("Spectrogram FFT push_interleaved failed: {e}"))?;
+            map_spectrum_to_rows(
+                &self.spec_buf,
+                self.max_bin,
+                self.inv_norm,
+                self.height,
+                &mut self.col_scratch,
+            );
+            self.collector.push_column(&self.col_scratch);
             consumed += self.hop.min(self.ring.len());
         }
         if consumed > 0 {
             self.ring.drain(..consumed);
         }
+        Ok(())
     }
 
-    fn pad_short_tail_if_needed(&mut self) {
+    fn pad_short_tail_if_needed(&mut self) -> Result<(), String> {
         if self.decoded_frames < FFT_SIZE as u64 && self.ring.len() >= 256 {
             self.ring.resize(FFT_SIZE, 0.0);
             let tail = std::mem::take(&mut self.ring);
-            self.process_window(&tail);
+            self.process_window(&tail)?;
         }
+        Ok(())
     }
 
     fn finish(self, sample_rate: u32) -> (Vec<f32>, Option<u32>) {
@@ -275,7 +266,7 @@ pub fn compute_spectrogram_from_mono(
     let mut stft = StreamingSpectrogram::new(width, height, hop);
     let mut pos = 0_usize;
     while pos + FFT_SIZE <= mono.len() {
-        if !stft.process_window(&mono[pos..pos + FFT_SIZE]) {
+        if stft.process_window(&mono[pos..pos + FFT_SIZE]).is_err() {
             return None;
         }
         pos += hop;
@@ -363,16 +354,26 @@ pub fn compute_spectrogram(
     };
 
     let mut stft = StreamingSpectrogram::new(width, height, hop);
+    let mut fft_err: Option<String> = None;
     opened.decode_range(track.start_ms, track.end_ms, "Spectrogram", |pcm| {
-        stft.push_interleaved(pcm, channels);
+        if fft_err.is_none()
+            && let Err(e) = stft.push_interleaved(pcm, channels)
+        {
+            fft_err = Some(e);
+        }
     })?;
-    stft.pad_short_tail_if_needed();
+    if let Some(e) = fft_err {
+        return Err(AudioError::Decode(e));
+    }
+    stft.pad_short_tail_if_needed().map_err(AudioError::Decode)?;
+    if stft.decoded_frames == 0 {
+        return Err(AudioError::Decode(format!(
+            "No audio frames decoded for spectrogram of {}",
+            track.path.display()
+        )));
+    }
 
-    let duration_ms = if rate > 0 && stft.decoded_frames > 0 {
-        (stft.decoded_frames * 1000) / rate as u64
-    } else {
-        track.effective_duration_ms()
-    };
+    let duration_ms = (stft.decoded_frames * 1000) / rate.max(1) as u64;
     let (bins_db, estimated_cutoff_hz) = stft.finish(rate);
     let assessment = assess_transcode_from_grid(&bins_db, width, height, rate, &track.audio.codec);
 

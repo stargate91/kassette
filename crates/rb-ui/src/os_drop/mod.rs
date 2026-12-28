@@ -170,14 +170,24 @@ fn split_paths_and_shortcut_urls(
             && p.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("url"));
-        if is_url_file && let Some(url) = parse_internet_shortcut_file(&p) {
-            let title = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            push_unique_url(out_urls, OsDroppedUrl { url, title });
+        if is_url_file {
+            match parse_internet_shortcut_file(&p) {
+                Some(url) => {
+                    let title = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    push_unique_url(out_urls, OsDroppedUrl { url, title });
+                }
+                None => {
+                    tracing::warn!(
+                        "Dropped .url internet shortcut '{}' did not contain a valid URL; ignoring",
+                        p.display()
+                    );
+                }
+            }
         } else if !out_paths.contains(&p) {
             out_paths.push(p);
         }

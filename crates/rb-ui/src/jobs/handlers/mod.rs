@@ -51,12 +51,26 @@ fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
         UiCacheJobMsg::AlbumTree { gen_id, nodes } => {
             app.views.on_album_tree_ready(gen_id, nodes);
         }
+        UiCacheJobMsg::AlbumTreeFailed { gen_id, err } => {
+            if app.views.album_tree.gen_id == gen_id {
+                app.views.album_tree.building = false;
+            }
+            error!("Album tree rebuild failed: {err}");
+            app.log(format!("Library tree rebuild failed: {err}"));
+        }
         UiCacheJobMsg::AlbumCards {
             gen_id,
             cards,
             track_artists,
         } => {
             app.views.on_album_cards_ready(gen_id, cards, track_artists);
+        }
+        UiCacheJobMsg::AlbumCardsFailed { gen_id, err } => {
+            if app.views.album_cards.gen_id == gen_id {
+                app.views.album_cards.building = false;
+            }
+            error!("Album grid rebuild failed: {err}");
+            app.log(format!("Library grid rebuild failed: {err}"));
         }
         UiCacheJobMsg::Facets {
             gen_id,
@@ -69,6 +83,13 @@ fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
                     app.rebuild_visible_rows();
                 }
             }
+        }
+        UiCacheJobMsg::FacetsFailed { gen_id, err } => {
+            if app.facets.facets_gen == gen_id {
+                app.facets.building = false;
+            }
+            error!("Facets rebuild failed: {err}");
+            app.log(format!("Facets rebuild failed: {err}"));
         }
     }
 }

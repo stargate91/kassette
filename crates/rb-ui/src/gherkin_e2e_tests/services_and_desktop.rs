@@ -273,7 +273,7 @@ fn gherkin_42_clicking_synced_lrc_line_seeks_playback() {
     });
 
     // Click near the center of the second lyric row inside CentralPanel.
-    let click_pos = egui::pos2(120.0, 82.0);
+    let click_pos = egui::pos2(120.0, 100.0);
     for pressed in [true, false] {
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::PointerMoved(click_pos));

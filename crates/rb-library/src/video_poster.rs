@@ -3,7 +3,16 @@ use std::path::Path;
 
 /// Extracts a poster JPEG frame from a video file using `ffmpeg`.
 pub fn extract_video_poster_frame(path: &Path) -> Option<Vec<u8>> {
-    let ffmpeg_bin = rb_core::tools::resolve_tool_binary("ffmpeg", None);
+    let ffmpeg_bin = match rb_core::tools::resolve_tool_binary_checked("ffmpeg", None) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(
+                "Cannot extract video poster frame for '{}': {e}",
+                path.display()
+            );
+            return None;
+        }
+    };
     let mut cmd = std::process::Command::new(&ffmpeg_bin);
     #[cfg(windows)]
     {

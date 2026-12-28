@@ -13,10 +13,15 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-fn init_logging(log_dir: &Path) -> Option<WorkerGuard> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("info,kassette=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug")
-    });
+fn init_logging(log_dir: &Path) -> Result<Option<WorkerGuard>, String> {
+    let filter = if std::env::var_os("RUST_LOG").is_some() {
+        EnvFilter::try_from_default_env()
+            .map_err(|e| format!("Invalid RUST_LOG filter syntax: {e}"))?
+    } else {
+        EnvFilter::new(
+            "info,kassette=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug",
+        )
+    };
 
     let appender_res = std::fs::create_dir_all(log_dir)
         .map_err(|e| e.to_string())
@@ -43,12 +48,18 @@ fn init_logging(log_dir: &Path) -> Option<WorkerGuard> {
                 )
                 .init();
             tracing::info!("File logging active in {}", log_dir.display());
-            Some(guard)
+            Ok(Some(guard))
         }
         Err(e) => {
+            if cfg!(all(not(debug_assertions), target_os = "windows")) {
+                return Err(format!(
+                    "File logging initialization failed in GUI release build ({}): {e}",
+                    log_dir.display()
+                ));
+            }
             tracing_subscriber::fmt().with_env_filter(filter).init();
             tracing::warn!("File logging unavailable ({e}); using stdout only");
-            None
+            Ok(None)
         }
     }
 }
@@ -85,61 +96,56 @@ fn install_panic_hook(log_dir: PathBuf) {
 
 struct StartupResolution {
     portable_dir: Option<PathBuf>,
-    exe_err: Option<String>,
     startup_paths: Vec<PathBuf>,
     ignored_args: Vec<String>,
 }
 
-fn resolve_portable_dir_with_diag() -> (Option<PathBuf>, Option<String>) {
+fn resolve_portable_dir() -> Result<Option<PathBuf>, String> {
     let flag = std::env::args_os().skip(1).any(|a| a == "--portable");
-    let exe_dir = match std::env::current_exe() {
-        Ok(exe) => exe.parent().map(Path::to_path_buf),
-        Err(e) => {
-            assert!(
-                !flag,
-                "--portable mode requires resolving executable path: {e}"
-            );
-            return (None, Some(format!("current_exe() failed: {e}")));
-        }
-    };
-    let Some(dir) = exe_dir else {
-        assert!(!flag, "--portable mode requires a valid executable parent directory");
-        return (None, Some("current_exe() returned path without parent directory".into()));
-    };
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to resolve current executable path: {e}"))?;
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "current_exe() returned path without parent directory".to_string())?;
     let marker = dir.join("portable").exists() || dir.join("portable.txt").exists();
-    ((flag || marker).then_some(dir), None)
+    Ok((flag || marker).then_some(dir))
 }
 
-fn collect_startup_paths_with_diag() -> (Vec<PathBuf>, Vec<String>) {
+fn collect_startup_paths_with_diag() -> Result<(Vec<PathBuf>, Vec<String>), String> {
     let mut valid = Vec::new();
     let mut ignored = Vec::new();
     for arg in std::env::args_os().skip(1) {
         if arg == "--portable" {
             continue;
         }
+        let lossy = arg.to_string_lossy();
+        if lossy.starts_with("--") {
+            return Err(format!("Unknown CLI flag: {lossy}"));
+        }
         let p = PathBuf::from(&arg);
         if p.exists() {
             valid.push(p);
         } else {
-            ignored.push(arg.to_string_lossy().into_owned());
+            ignored.push(lossy.into_owned());
         }
     }
-    (valid, ignored)
+    Ok((valid, ignored))
 }
 
-fn gather_startup_resolution() -> StartupResolution {
-    let (portable_dir, exe_err) = resolve_portable_dir_with_diag();
-    let (startup_paths, ignored_args) = collect_startup_paths_with_diag();
-    StartupResolution {
+fn gather_startup_resolution() -> Result<StartupResolution, String> {
+    let portable_dir = resolve_portable_dir()?;
+    let (startup_paths, ignored_args) = collect_startup_paths_with_diag()?;
+    Ok(StartupResolution {
         portable_dir,
-        exe_err,
         startup_paths,
         ignored_args,
-    }
+    })
 }
 
 fn main() -> eframe::Result {
-    let startup = gather_startup_resolution();
+    let startup = gather_startup_resolution()
+        .unwrap_or_else(|e| panic!("Startup argument/path resolution failed: {e}"));
     let portable_dir = startup.portable_dir;
     let portable_mode = portable_dir.is_some();
     rb_core::tools::set_portable_root(portable_dir.clone());
@@ -151,27 +157,35 @@ fn main() -> eframe::Result {
             .to_path_buf()
     });
     let log_dir = data_dir.join("logs");
-    let _log_guard = init_logging(&log_dir);
+    let _log_guard = init_logging(&log_dir)
+        .unwrap_or_else(|e| panic!("Logging initialization failed: {e}"));
     install_panic_hook(log_dir.clone());
-    if let Some(ref err) = startup.exe_err {
-        tracing::warn!("Could not probe portable marker ({err})");
-    }
     for arg in &startup.ignored_args {
         tracing::debug!("Ignoring non-existent startup argument: {arg}");
     }
     let db_path = data_dir.join("library.db");
 
     let ipc_port_file = data_dir.join("instance.port");
-    if ipc::try_send_to_existing_instance(&ipc_port_file, &startup_paths) {
-        tracing::info!("Forwarded startup arguments to running Kassette instance.");
-        return Ok(());
+    match ipc::try_send_to_existing_instance(&ipc_port_file, &startup_paths) {
+        Ok(true) => {
+            tracing::info!("Forwarded startup arguments to running Kassette instance.");
+            return Ok(());
+        }
+        Ok(false) => {}
+        Err(e) => {
+            tracing::error!("Single-instance IPC handoff failed: {e}");
+            panic!("Single-instance IPC handoff failed (refusing to launch competing instance): {e}");
+        }
     }
     let wake_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
-    let ipc_res = ipc::start_ipc_listener(ipc_port_file, Arc::clone(&wake_slot));
-    let (_ipc_guard, ipc_rx) = match ipc_res {
-        Some((g, rx)) => (Some(g), Some(rx)),
-        None => (None, None),
+    let (ipc_guard, ipc_rx) = match ipc::start_ipc_listener(ipc_port_file, Arc::clone(&wake_slot)) {
+        Ok((g, rx)) => (Some(g), Some(rx)),
+        Err(e) => {
+            tracing::error!("Single-instance IPC listener failed to start: {e}");
+            panic!("Single-instance IPC listener failed to start: {e}");
+        }
     };
+    let _ipc_guard = ipc_guard;
 
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -193,13 +207,7 @@ fn main() -> eframe::Result {
         "Kassette",
         native_options,
         Box::new(move |cc| {
-            match wake_slot.lock() {
-                Ok(mut guard) => *guard = Some(cc.egui_ctx.clone()),
-                Err(e) => {
-                    tracing::error!("IPC wake mutex poisoned during UI init: {e}");
-                    *e.into_inner() = Some(cc.egui_ctx.clone());
-                }
-            }
+            *wake_slot.lock().expect("IPC wake mutex poisoned") = Some(cc.egui_ctx.clone());
             Ok(Box::new(KassetteApp::new_with_ipc(
                 cc,
                 db_path,
@@ -337,7 +345,7 @@ mod e2e_ipc_portable {
         write_min_wav(&files[0]);
         std::fs::write(&files[1], "#EXTM3U\n").unwrap();
 
-        assert!(ipc::try_send_to_existing_instance(&port_file, &files));
+        assert!(ipc::try_send_to_existing_instance(&port_file, &files).unwrap());
         let got = rx.recv_timeout(Duration::from_secs(2)).expect("received forwarded paths");
         assert_eq!(got, files);
 
@@ -346,7 +354,7 @@ mod e2e_ipc_portable {
 
         // Stale port file pointing to closed port must fail gracefully and clean itself up
         std::fs::write(&port_file, "1").unwrap();
-        assert!(!ipc::try_send_to_existing_instance(&port_file, &files));
+        assert!(!ipc::try_send_to_existing_instance(&port_file, &files).unwrap());
         assert!(!port_file.exists(), "stale port file must be removed");
     }
 }

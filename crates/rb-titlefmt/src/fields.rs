@@ -42,12 +42,11 @@ fn resolve_field_normalized_into(key: &str, track: &Track, out: &mut String) -> 
                 out.push_str(v);
                 true
             } else {
-                let fname = track
-                    .path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Unknown");
-                out.push_str(fname);
+                if let Some(stem) = track.path.file_stem() {
+                    out.push_str(&stem.to_string_lossy());
+                } else {
+                    out.push_str("Unknown");
+                }
                 false
             }
         }
@@ -121,12 +120,22 @@ fn resolve_field_normalized_into(key: &str, track: &Track, out: &mut String) -> 
             None => false,
         },
         "length" => {
-            format_duration_ms_into(track.effective_duration_ms(), out);
-            true
+            let dur = track.effective_duration_ms();
+            if dur > 0 {
+                format_duration_ms_into(dur, out);
+                true
+            } else {
+                false
+            }
         }
         "length_seconds" => {
-            let _ = write!(out, "{}", track.effective_duration_ms() / 1000);
-            true
+            let dur = track.effective_duration_ms();
+            if dur > 0 {
+                let _ = write!(out, "{}", dur / 1000);
+                true
+            } else {
+                false
+            }
         }
         "codec" => {
             if track.audio.codec.is_empty() {

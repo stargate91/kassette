@@ -14,6 +14,14 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 use tracing::{debug, warn};
 
+fn map_symphonia_err(e: SymphoniaError) -> AudioError {
+    match e {
+        SymphoniaError::Unsupported(msg) => AudioError::UnsupportedNative(msg.to_string()),
+        SymphoniaError::IoError(io) => AudioError::Io(io),
+        other => AudioError::Decode(other.to_string()),
+    }
+}
+
 fn open_reader_and_audio_params(
     mss: MediaSourceStream<'static>,
     path: &Path,
@@ -30,7 +38,7 @@ fn open_reader_and_audio_params(
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|e| AudioError::Decode(e.to_string()))?;
+        .map_err(map_symphonia_err)?;
 
     let (track_idx, audio_params, total_frames) = {
         let st = reader
@@ -104,14 +112,14 @@ impl SymphoniaDecoder {
             && audio_params.codec == CODEC_ID_OPUS
             && rb_core::tools::find_existing_tool_binary("ffmpeg", None).is_some()
         {
-            return Err(AudioError::Decode(
+            return Err(AudioError::UnsupportedNative(
                 "prefer FFmpeg libopus decoder for Opus stream".into(),
             ));
         }
 
         let decoder = opus_codec::get_codecs()
             .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
-            .map_err(|e| AudioError::Decode(e.to_string()))?;
+            .map_err(map_symphonia_err)?;
 
         if start_offset_ms > 0 {
             let time = Time::try_from_secs_f64(start_offset_ms as f64 / 1000.0).ok_or_else(|| {
@@ -300,12 +308,7 @@ fn adapt_to_stereo(samples: &[f32], src_channels: usize, dst: &mut Vec<f32>) {
             dst.push(s);
         }
     } else {
-        let frames = samples.len() / src_channels.max(1);
-        dst.reserve(frames * 2);
-        for frame in samples.chunks_exact(src_channels) {
-            dst.push(frame[0]);
-            dst.push(frame[1]);
-        }
+        super::fold_multichannel_to_stereo(samples, src_channels, dst);
     }
 }
 

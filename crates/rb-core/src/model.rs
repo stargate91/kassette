@@ -42,10 +42,15 @@ impl ReplayGainInfo {
         let Some(db) = gain_db else {
             return 1.0;
         };
+        assert!(
+            db.is_finite() && preamp_db.is_finite(),
+            "Non-finite ReplayGain values: gain_db={db}, preamp_db={preamp_db}"
+        );
 
         let mut linear = 10.0_f32.powf((db + preamp_db) / 20.0);
         if prevent_clipping
             && let Some(p) = peak
+            && p.is_finite()
             && p > 0.0
             && linear * p > 1.0
         {
@@ -112,27 +117,36 @@ impl Track {
             .or_else(|| self.tags.get_first("RATING").and_then(parse_rating_tag))
     }
 
-    /// Effective duration of this track (respecting CUE boundaries if set).
-    pub fn effective_duration_ms(&self) -> u64 {
+    /// Validates and computes effective duration of this track (failing fast on corrupt CUE bounds).
+    pub fn checked_duration_ms(&self) -> Result<u64, String> {
         match (self.start_ms, self.end_ms) {
-            (Some(s), Some(e)) if e >= s => e - s,
-            (Some(s), Some(e)) => {
-                tracing::warn!(
-                    "Invalid CUE bounds (end_ms {e} < start_ms {s}) for {}; falling back to audio duration",
-                    self.path.display()
-                );
-                self.audio.duration_ms
+            (Some(s), Some(e)) if e >= s => Ok(e - s),
+            (Some(s), Some(e)) => Err(format!(
+                "Invalid CUE bounds (end_ms {e} < start_ms {s}) for {}",
+                self.path.display()
+            )),
+            (Some(s), None) if self.audio.duration_ms >= s => Ok(self.audio.duration_ms - s),
+            (Some(s), None) => Err(format!(
+                "CUE start_ms {s} exceeds audio duration {} ms for {}",
+                self.audio.duration_ms,
+                self.path.display()
+            )),
+            (None, Some(e)) => Err(format!(
+                "Invalid CUE bounds: end_ms={e} set without start_ms for {}",
+                self.path.display()
+            )),
+            (None, None) => Ok(self.audio.duration_ms),
+        }
+    }
+
+    /// Effective duration of this track (respecting CUE boundaries if valid; `0` on invalid bounds).
+    pub fn effective_duration_ms(&self) -> u64 {
+        match self.checked_duration_ms() {
+            Ok(d) => d,
+            Err(err) => {
+                tracing::error!("{err}");
+                0
             }
-            (Some(s), None) if self.audio.duration_ms >= s => self.audio.duration_ms - s,
-            (Some(s), None) => {
-                tracing::warn!(
-                    "CUE start_ms {s} exceeds audio duration {} ms for {}; falling back to audio duration",
-                    self.audio.duration_ms,
-                    self.path.display()
-                );
-                self.audio.duration_ms
-            }
-            _ => self.audio.duration_ms,
         }
     }
 
@@ -254,65 +268,90 @@ pub fn popm_byte_to_stars(byte: u8) -> Option<u8> {
     }
 }
 
-/// Maps 1..=5 stars to canonical Windows/foobar2000/Mp3tag ID3v2 `POPM` byte values.
-pub fn stars_to_popm_byte(stars: u8) -> u8 {
+/// Checked mapping of 0..=5 stars to canonical ID3v2 `POPM` byte values.
+pub fn try_stars_to_popm_byte(stars: u8) -> Result<u8, String> {
     match stars {
-        0 => 0,
-        1 => 1,
-        2 => 64,
-        3 => 128,
-        4 => 196,
-        _ => 255,
+        0 => Ok(0),
+        1 => Ok(1),
+        2 => Ok(64),
+        3 => Ok(128),
+        4 => Ok(196),
+        5 => Ok(255),
+        _ => Err(format!("invalid star rating {stars} (expected 0..=5)")),
+    }
+}
+
+/// Maps 0..=5 stars to canonical Windows/foobar2000/Mp3tag ID3v2 `POPM` byte values.
+pub fn stars_to_popm_byte(stars: u8) -> u8 {
+    try_stars_to_popm_byte(stars)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Strictly parses common rating tag formats into `Ok(Some(1..=5))` or `Ok(None)` (`""`/`"0"`),
+/// returning `Err` on malformed non-empty strings instead of silently returning unrated.
+pub fn try_parse_rating_tag(raw: &str) -> Result<Option<u8>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().all(|c| c == '★') {
+        let count = trimmed.chars().count();
+        if count > 5 {
+            return Err(format!("star rating {trimmed:?} exceeds 5 stars"));
+        }
+        return Ok(Some(count as u8));
+    }
+    if trimmed.contains('★') {
+        return Err(format!("invalid star rating characters in {trimmed:?}"));
+    }
+    if let Some((num_s, den_s)) = trimmed.split_once('/') {
+        let num = num_s
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| format!("unparseable rating numerator in {trimmed:?}"))?;
+        let den = den_s
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| format!("unparseable rating denominator in {trimmed:?}"))?;
+        if !num.is_finite() || !den.is_finite() || den <= 0.0 || num < 0.0 || num > den {
+            return Err(format!("out-of-range fractional rating {trimmed:?}"));
+        }
+        if num == 0.0 {
+            return Ok(None);
+        }
+        return Ok(Some(((num / den) * 5.0).round().clamp(1.0, 5.0) as u8));
+    }
+    let v = trimmed
+        .parse::<f32>()
+        .map_err(|_| format!("non-numeric rating tag {trimmed:?}"))?;
+    if !v.is_finite() || v < 0.0 {
+        return Err(format!("invalid negative/non-finite rating {trimmed:?}"));
+    }
+    if v == 0.0 {
+        return Ok(None);
+    }
+    if v <= 5.0 {
+        Ok(Some(v.round().clamp(1.0, 5.0) as u8))
+    } else if v <= 10.0 {
+        Ok(Some((v / 2.0).round().clamp(1.0, 5.0) as u8))
+    } else if v <= 100.0 {
+        Ok(Some((v / 20.0).round().clamp(1.0, 5.0) as u8))
+    } else if v <= 255.0 {
+        Ok(popm_byte_to_stars(v.round() as u8))
+    } else {
+        Err(format!("out-of-range rating value {trimmed:?}"))
     }
 }
 
 /// Parses common rating tag formats (`"1"`..`"5"`, `"4.0"`, `"4/5"`, `20..=100` pct, `1..=255` POPM, or `"★★★★"`)
-/// into normalized 1..=5 stars.
+/// into normalized 1..=5 stars, logging warnings on malformed non-empty strings.
 pub fn parse_rating_tag(raw: &str) -> Option<u8> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let stars_count = trimmed.chars().filter(|&c| c == '★').count();
-    if stars_count > 0 {
-        return Some((stars_count as u8).clamp(1, 5));
-    }
-    if let Some((num_s, den_s)) = trimmed.split_once('/') {
-        if let (Ok(num), Ok(den)) = (num_s.trim().parse::<f32>(), den_s.trim().parse::<f32>())
-            && num.is_finite()
-            && den.is_finite()
-            && den > 0.0
-        {
-            if num <= 0.0 {
-                return None;
-            }
-            return Some(((num / den) * 5.0).round().clamp(1.0, 5.0) as u8);
+    match try_parse_rating_tag(raw) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("Ignoring malformed RATING tag: {e}");
+            None
         }
-        tracing::debug!("Ignoring unparseable fractional RATING tag: {trimmed:?}");
-        return None;
-    }
-    let Ok(v) = trimmed.parse::<f32>() else {
-        tracing::debug!("Ignoring non-numeric RATING tag: {trimmed:?}");
-        return None;
-    };
-    if !v.is_finite() || v < 0.0 {
-        tracing::debug!("Ignoring invalid negative/non-finite RATING tag: {trimmed:?}");
-        return None;
-    }
-    if v == 0.0 {
-        return None;
-    }
-    if v <= 5.0 {
-        Some(v.round().clamp(1.0, 5.0) as u8)
-    } else if v <= 10.0 {
-        Some((v / 2.0).round().clamp(1.0, 5.0) as u8)
-    } else if v <= 100.0 {
-        Some((v / 20.0).round().clamp(1.0, 5.0) as u8)
-    } else if v <= 255.0 {
-        popm_byte_to_stars(v.round() as u8)
-    } else {
-        tracing::debug!("Ignoring out-of-range RATING tag value: {trimmed:?}");
-        None
     }
 }
 

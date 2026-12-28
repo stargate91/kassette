@@ -50,8 +50,8 @@ impl OpusSymphoniaDecoder {
         }
         let raw_ch = params.channels.as_ref().map(|c| c.count()).unwrap_or(2);
         if raw_ch > 2 {
-            tracing::warn!(
-                "Opus stream has {raw_ch} channels; clamping native decoder output to stereo"
+            return unsupported_error(
+                "opus: multichannel (>2ch) stream requires FFmpeg backend",
             );
         }
         let ch_count = raw_ch.clamp(1, 2);

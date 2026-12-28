@@ -1,7 +1,64 @@
 use crate::fields::resolve_field_into;
 use crate::parser::Node;
-use crate::{EvalValue, RGB_SENTINEL_RESET, RGB_SENTINEL_START};
+use crate::{EvalValue, RGB_SENTINEL_RESET, RGB_SENTINEL_START, TitleFmtError};
 use rb_core::Track;
+
+const KNOWN_FUNCS: &[&str] = &[
+    "if",
+    "if2",
+    "if3",
+    "and",
+    "or",
+    "not",
+    "lower",
+    "upper",
+    "trim",
+    "num",
+    "rgb",
+    "ifequal",
+    "ifgreater",
+    "iflonger",
+    "pad",
+    "pad_right",
+    "left",
+    "right",
+    "len",
+    "replace",
+    "strcmp",
+    "stricmp",
+    "strstr",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "meta",
+    "meta_sep",
+    "swapprefix",
+];
+
+pub(crate) fn validate_nodes(nodes: &[Node]) -> Result<(), TitleFmtError> {
+    for node in nodes {
+        match node {
+            Node::Conditional(inner) => validate_nodes(inner)?,
+            Node::Func { name, args } => {
+                if !KNOWN_FUNCS.contains(&name.as_str()) {
+                    return Err(TitleFmtError::UnknownFunction(name.clone()));
+                }
+                if name == "rgb" && !(args.is_empty() || args.len() == 3) {
+                    return Err(TitleFmtError::InvalidFunctionArgs {
+                        name: name.clone(),
+                        reason: format!("expected 0 or 3 arguments, got {}", args.len()),
+                    });
+                }
+                for arg in args {
+                    validate_nodes(arg)?;
+                }
+            }
+            Node::Literal(_) | Node::Field(_) => {}
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn eval_nodes(nodes: &[Node], track: &Track) -> EvalValue {
     let mut out = String::new();
@@ -16,7 +73,14 @@ pub(crate) fn eval_nodes_into(nodes: &[Node], track: &Track, out: &mut String) -
         match node {
             Node::Literal(s) => out.push_str(s),
             Node::Field(name) => {
-                any_present |= resolve_field_into(name, track, out);
+                let start = out.len();
+                let present = resolve_field_into(name, track, out);
+                if out[start..].contains(RGB_SENTINEL_START) {
+                    let sanitized = out[start..].replace('\x1b', "");
+                    out.truncate(start);
+                    out.push_str(&sanitized);
+                }
+                any_present |= present;
             }
             Node::Conditional(inner) => {
                 let start_len = out.len();
@@ -143,56 +207,54 @@ fn eval_func_into(name: &str, args: &[Vec<Node>], track: &Track, out: &mut Strin
         "num" => {
             use std::fmt::Write;
             let start = out.len();
-            let (n, valid_num) = if let Some(arg0) = args.first() {
-                let arg_present = eval_nodes_into(arg0, track, out);
-                let trimmed = out[start..].trim();
-                match trimmed.parse::<i64>() {
-                    Ok(v) => (v, arg_present),
-                    Err(_) => {
-                        if !trimmed.is_empty() {
-                            tracing::debug!("$num() received non-integer value {trimmed:?}, coercing to 0");
-                        }
-                        (0, false)
-                    }
+            let Some(arg0) = args.first() else {
+                return false;
+            };
+            let arg_present = eval_nodes_into(arg0, track, out);
+            let trimmed = out[start..].trim();
+            let Ok(n) = trimmed.parse::<i64>() else {
+                if !trimmed.is_empty() {
+                    tracing::debug!("$num() received non-integer value {trimmed:?}");
                 }
-            } else {
-                (0, false)
+                out.truncate(start);
+                return false;
             };
             out.truncate(start);
             let width = if let Some(arg1) = args.get(1) {
                 eval_nodes_into(arg1, track, out);
-                let trimmed = out[start..].trim();
-                match trimmed.parse::<usize>() {
-                    Ok(w) => w.min(32),
-                    Err(_) => {
-                        if !trimmed.is_empty() {
-                            tracing::debug!("$num() received invalid width {trimmed:?}, defaulting to 1");
-                        }
-                        1
-                    }
-                }
+                let w_trimmed = out[start..].trim();
+                let Ok(w) = w_trimmed.parse::<usize>() else {
+                    tracing::debug!("$num() received invalid width {w_trimmed:?}");
+                    out.truncate(start);
+                    return false;
+                };
+                w.min(32)
             } else {
                 1
             };
             out.truncate(start);
             let _ = write!(out, "{n:0width$}");
-            valid_num
+            arg_present
         }
         "rgb" => {
             use std::fmt::Write;
-            if args.len() >= 3 {
+            if args.len() == 3 {
                 let start = out.len();
-                let mut parse_u8 = |idx: usize| -> u8 {
+                let mut parsed = [0_u8; 3];
+                for (idx, dst) in parsed.iter_mut().enumerate() {
                     out.truncate(start);
                     eval_nodes_into(&args[idx], track, out);
-                    out[start..].trim().parse::<u8>().unwrap_or(255)
-                };
-                let r = parse_u8(0);
-                let g = parse_u8(1);
-                let b = parse_u8(2);
+                    let raw = out[start..].trim();
+                    let Ok(val) = raw.parse::<u8>() else {
+                        tracing::debug!("$rgb() received invalid channel #{idx} value {raw:?}; ignoring");
+                        out.truncate(start);
+                        return false;
+                    };
+                    *dst = val;
+                }
                 out.truncate(start);
-                let _ = write!(out, "{RGB_SENTINEL_START}{r},{g},{b}]");
-            } else {
+                let _ = write!(out, "{RGB_SENTINEL_START}{},{},{}]", parsed[0], parsed[1], parsed[2]);
+            } else if args.is_empty() {
                 out.push_str(RGB_SENTINEL_RESET);
             }
             false
@@ -219,18 +281,26 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             if a.is_some() && a == b { arg(2) } else { arg(3) }
         }
         "ifgreater" => {
-            let a = arg(0).text.trim().parse::<i64>().unwrap_or(0);
-            let b = arg(1).text.trim().parse::<i64>().unwrap_or(0);
-            if a > b { arg(2) } else { arg(3) }
+            let a = arg(0).text.trim().parse::<i64>().ok();
+            let b = arg(1).text.trim().parse::<i64>().ok();
+            match (a, b) {
+                (Some(a), Some(b)) if a > b => arg(2),
+                (Some(_), Some(_)) => arg(3),
+                _ => EvalValue::empty(),
+            }
         }
         "iflonger" => {
             let s = arg(0).text;
-            let len = arg(1).text.trim().parse::<usize>().unwrap_or(0);
+            let Ok(len) = arg(1).text.trim().parse::<usize>() else {
+                return EvalValue::empty();
+            };
             if s.chars().count() > len { arg(2) } else { arg(3) }
         }
         "pad" | "pad_right" => {
             let s = arg(0).text;
-            let width = arg(1).text.trim().parse::<usize>().unwrap_or(0);
+            let Ok(width) = arg(1).text.trim().parse::<usize>() else {
+                return EvalValue::empty();
+            };
             let pad_ch = arg(2).text.chars().next().unwrap_or(' ');
             let count = s.chars().count();
             if count >= width {
@@ -246,12 +316,16 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
         }
         "left" => {
             let s = arg(0).text;
-            let n = arg(1).text.trim().parse::<usize>().unwrap_or(0);
+            let Ok(n) = arg(1).text.trim().parse::<usize>() else {
+                return EvalValue::empty();
+            };
             EvalValue::present(s.chars().take(n).collect::<String>())
         }
         "right" => {
             let s = arg(0).text;
-            let n = arg(1).text.trim().parse::<usize>().unwrap_or(0);
+            let Ok(n) = arg(1).text.trim().parse::<usize>() else {
+                return EvalValue::empty();
+            };
             let chars: Vec<char> = s.chars().collect();
             let start = chars.len().saturating_sub(n);
             EvalValue::present(chars[start..].iter().collect::<String>())
@@ -290,34 +364,60 @@ fn eval_func(name: &str, args: &[Vec<Node>], track: &Track) -> EvalValue {
             }
         }
         "add" => {
-            let sum: i64 = (0..args.len())
-                .filter_map(|i| arg(i).text.trim().parse::<i64>().ok())
-                .fold(0_i64, |acc, v| acc.saturating_add(v));
+            if args.is_empty() {
+                return EvalValue::empty();
+            }
+            let mut sum = 0_i64;
+            for i in 0..args.len() {
+                let Ok(v) = arg(i).text.trim().parse::<i64>() else {
+                    return EvalValue::empty();
+                };
+                sum = sum.saturating_add(v);
+            }
             EvalValue::present(sum.to_string())
         }
         "sub" => {
-            let a = arg(0).text.trim().parse::<i64>().unwrap_or(0);
-            let b = arg(1).text.trim().parse::<i64>().unwrap_or(0);
+            let Ok(a) = arg(0).text.trim().parse::<i64>() else {
+                return EvalValue::empty();
+            };
+            let Ok(b) = arg(1).text.trim().parse::<i64>() else {
+                return EvalValue::empty();
+            };
             EvalValue::present(a.saturating_sub(b).to_string())
         }
         "mul" => {
-            let prod: i64 = (0..args.len())
-                .filter_map(|i| arg(i).text.trim().parse::<i64>().ok())
-                .fold(1_i64, |acc, v| acc.saturating_mul(v));
+            if args.is_empty() {
+                return EvalValue::empty();
+            }
+            let mut prod = 1_i64;
+            for i in 0..args.len() {
+                let Ok(v) = arg(i).text.trim().parse::<i64>() else {
+                    return EvalValue::empty();
+                };
+                prod = prod.saturating_mul(v);
+            }
             EvalValue::present(prod.to_string())
         }
         "div" => {
-            let a = arg(0).text.trim().parse::<i64>().unwrap_or(0);
-            match arg(1).text.trim().parse::<i64>() {
-                Ok(b) if b != 0 => EvalValue::present((a / b).to_string()),
-                _ => EvalValue::empty(),
+            let Ok(a) = arg(0).text.trim().parse::<i64>() else {
+                return EvalValue::empty();
+            };
+            let Ok(b) = arg(1).text.trim().parse::<i64>() else {
+                return EvalValue::empty();
+            };
+            match a.checked_div(b) {
+                Some(q) => EvalValue::present(q.to_string()),
+                None => EvalValue::empty(),
             }
         }
         "meta" => {
             let field = arg(0).text;
             let vals = track.tags.get_all(&field);
-            if let Some(idx_str) = args.get(1).map(|n| eval_nodes(n, track).text) {
-                let idx = idx_str.trim().parse::<usize>().unwrap_or(0);
+            if let Some(idx_node) = args.get(1) {
+                let idx_str = eval_nodes(idx_node, track).text;
+                let Ok(idx) = idx_str.trim().parse::<usize>() else {
+                    return EvalValue::empty();
+                };
                 match vals.get(idx) {
                     Some(v) => EvalValue::present(v.as_str()),
                     None => EvalValue::empty(),

@@ -8,7 +8,7 @@ pub(super) fn item_value_as_str(val: &ItemValue) -> Option<&str> {
     }
 }
 
-/// Maps a `lofty::ItemKey` to Kassette's canonical uppercase `TagMap` field name.
+/// Maps a `lofty::ItemKey` to Sonde's canonical uppercase `TagMap` field name.
 pub(super) fn item_key_to_field_name(key: ItemKey) -> std::borrow::Cow<'static, str> {
     let fixed = match key {
         ItemKey::TrackTitle => "TITLE",

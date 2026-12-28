@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::t;
 use crate::icons::{IconKind, contrast_ink, icon_button};
 use crate::os_drop::OsDropFrame;
@@ -103,7 +103,7 @@ fn draw_playlist_tab(
 }
 
 pub(super) fn draw_playlist_tab_bar(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

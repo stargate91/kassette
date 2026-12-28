@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::facets_state::eval_facet_values_into;
 use crate::library_tree::LibraryViewMode;
 use rb_core::TrackId;
@@ -12,7 +12,7 @@ pub(crate) enum AlbumContextAction {
 }
 
 fn apply_track_batch_context(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     kind: AlbumContextAction,
     label: String,
     ids: Vec<TrackId>,
@@ -57,7 +57,7 @@ pub(crate) struct LibraryActions {
 impl LibraryActions {
     /// Applies library-browser and facet actions; returns `true` if a playlist filter rebuild
     /// already ran so `PlaylistActions` can skip a redundant pass.
-    pub(crate) fn apply(self, app: &mut KassetteApp) -> bool {
+    pub(crate) fn apply(self, app: &mut SondeApp) -> bool {
         if self.reject_library_os_drop {
             app.os_drop_consumed = true;
             app.log("Drop folders/files onto a Playlist (or add Library roots in Preferences -> Media Library).");

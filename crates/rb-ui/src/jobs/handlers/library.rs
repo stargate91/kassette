@@ -1,8 +1,8 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::messages::LibraryJobMsg;
 use tracing::error;
 
-pub(super) fn handle(app: &mut KassetteApp, msg: LibraryJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, msg: LibraryJobMsg) {
     match msg {
         LibraryJobMsg::ScanDone { stats, tracks } => {
             app.scanning = false;

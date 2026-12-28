@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::{spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams};
 use crate::playback_order::mix_seed;
 use rb_audio::AudioCommand;
@@ -7,7 +7,7 @@ use rb_services::ytdlp::{YtdlpMediaMode, YtdlpResolvedStreams, YtdlpTrackEntry, 
 use std::path::PathBuf;
 use tracing::error;
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn open_youtube_url_action(
         &mut self,
         url: &str,

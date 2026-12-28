@@ -4,7 +4,7 @@ mod ipc;
 
 use directories::ProjectDirs;
 use eframe::egui;
-use rb_ui::{KassetteApp, ThemeConfig, build_cassette_icon_data};
+use rb_ui::{SondeApp, ThemeConfig, build_sonde_icon_data};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tracing_appender::non_blocking::WorkerGuard;
@@ -19,7 +19,7 @@ fn init_logging(log_dir: &Path) -> Result<Option<WorkerGuard>, String> {
             .map_err(|e| format!("Invalid RUST_LOG filter syntax: {e}"))?
     } else {
         EnvFilter::new(
-            "info,lofty=error,kassette=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug",
+            "info,lofty=error,sonde=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug",
         )
     };
 
@@ -28,7 +28,7 @@ fn init_logging(log_dir: &Path) -> Result<Option<WorkerGuard>, String> {
         .and_then(|()| {
             RollingFileAppender::builder()
                 .rotation(Rotation::DAILY)
-                .filename_prefix("kassette")
+                .filename_prefix("sonde")
                 .filename_suffix("log")
                 .max_log_files(7)
                 .build(log_dir)
@@ -143,6 +143,46 @@ fn gather_startup_resolution() -> Result<StartupResolution, String> {
     })
 }
 
+fn copy_dir_non_destructive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "instance.port" || name == "logs" {
+            continue;
+        }
+        let target = dst.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_dir_non_destructive(&entry.path(), &target)?;
+        } else if !target.exists() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies legacy Kassette user data into Sonde's local data directory on first launch so existing
+/// libraries, playlists, artwork caches, and settings carry over without data loss.
+fn migrate_legacy_kassette_data_if_needed(sonde_data_dir: &Path) {
+    if sonde_data_dir.join("library.db").exists() {
+        return;
+    }
+    let Some(legacy_dirs) = ProjectDirs::from("io", "kassette", "Kassette") else {
+        return;
+    };
+    let legacy_dir = legacy_dirs.data_local_dir();
+    if !legacy_dir.join("library.db").exists() {
+        return;
+    }
+    if let Err(e) = copy_dir_non_destructive(legacy_dir, sonde_data_dir) {
+        eprintln!(
+            "Warning: failed migrating legacy Kassette data from {} to {}: {e}",
+            legacy_dir.display(),
+            sonde_data_dir.display()
+        );
+    }
+}
+
 fn main() -> eframe::Result {
     let startup = gather_startup_resolution()
         .unwrap_or_else(|e| panic!("Startup argument/path resolution failed: {e}"));
@@ -151,10 +191,12 @@ fn main() -> eframe::Result {
     rb_core::tools::set_portable_root(portable_dir.clone());
     let startup_paths = startup.startup_paths;
     let data_dir = portable_dir.clone().unwrap_or_else(|| {
-        ProjectDirs::from("io", "kassette", "Kassette")
+        let dir = ProjectDirs::from("io", "sonde", "Sonde")
             .expect("OS did not provide a local data directory")
             .data_local_dir()
-            .to_path_buf()
+            .to_path_buf();
+        migrate_legacy_kassette_data_if_needed(&dir);
+        dir
     });
     let log_dir = data_dir.join("logs");
     let _log_guard = init_logging(&log_dir)
@@ -168,7 +210,7 @@ fn main() -> eframe::Result {
     let ipc_port_file = data_dir.join("instance.port");
     match ipc::try_send_to_existing_instance(&ipc_port_file, &startup_paths) {
         Ok(true) => {
-            tracing::info!("Forwarded startup arguments to running Kassette instance.");
+            tracing::info!("Forwarded startup arguments to running Sonde instance.");
             return Ok(());
         }
         Ok(false) => {}
@@ -192,7 +234,7 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([640.0, 420.0])
-            .with_icon(Arc::new(build_cassette_icon_data(
+            .with_icon(Arc::new(build_sonde_icon_data(
                 ThemeConfig::default().accent_rgb,
                 64,
             )))
@@ -204,11 +246,11 @@ fn main() -> eframe::Result {
     }
 
     let res = eframe::run_native(
-        "Kassette",
+        "Sonde",
         native_options,
         Box::new(move |cc| {
             *wake_slot.lock().expect("IPC wake mutex poisoned") = Some(cc.egui_ctx.clone());
-            Ok(Box::new(KassetteApp::new_with_ipc(
+            Ok(Box::new(SondeApp::new_with_ipc(
                 cc,
                 db_path,
                 startup_paths,
@@ -238,7 +280,7 @@ mod e2e_ipc_portable {
         fn new(name: &str) -> Self {
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
             let p = std::env::temp_dir().join(format!(
-                "kassette_app_e2e_{name}_{}_{}",
+                "sonde_app_e2e_{name}_{}_{}",
                 std::process::id(),
                 id
             ));
@@ -283,8 +325,8 @@ mod e2e_ipc_portable {
     fn e2e_01_portable_mode_relocation_preserves_db_and_exposes_portable_root_paths() {
         let root_a = TempDir::new("portable_a");
         let root_b = TempDir::new("portable_b");
-        let portable_a = root_a.0.join("KassettePortable");
-        let portable_b = root_b.0.join("KassetteMoved");
+        let portable_a = root_a.0.join("SondePortable");
+        let portable_b = root_b.0.join("SondeMoved");
         std::fs::create_dir_all(&portable_a).unwrap();
         std::fs::write(portable_a.join("portable.txt"), b"").unwrap();
 

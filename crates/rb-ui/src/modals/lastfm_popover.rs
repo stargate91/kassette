@@ -1,14 +1,14 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::jobs::ScrobbleCmd;
 use crate::modals::PrefTab;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::RichText;
 use rb_core::format_duration_ms;
 
 pub(crate) fn draw_lastfm_popover(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -27,7 +27,7 @@ pub(crate) fn draw_lastfm_popover(
         tokens,
         [360.0, 290.0],
         true,
-        Some("kassette_lastfm_popover"),
+        Some("sonde_lastfm_popover"),
         |ui| {
             ui.horizontal(|ui| {
                 if !app.services.lastfm.is_connected() {
@@ -119,7 +119,7 @@ pub(crate) fn draw_lastfm_popover(
             if !app.services.lastfm_status.recent_events.is_empty() {
                 ui.add_space(4.0);
                 ui.label(RichText::new(t("modals.lastfm.recent_activity")).small().strong());
-                egui::ScrollArea::vertical().max_height(90.0).show_kassette(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(90.0).show_sonde(ui, |ui| {
                     for ev in &app.services.lastfm_status.recent_events {
                         ui.label(RichText::new(format!("• {ev}")).small().color(tokens.text_muted));
                     }

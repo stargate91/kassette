@@ -18,7 +18,7 @@ pub(crate) use selection_menu::{
 pub(crate) use shortcuts::handle_shortcuts;
 pub(crate) use tools::ToolActions;
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use eframe::egui;
 
 #[derive(Default)]
@@ -29,7 +29,7 @@ pub(crate) struct PendingAction {
 }
 
 impl PendingAction {
-    pub(crate) fn apply(self, app: &mut KassetteApp, ctx: &egui::Context) {
+    pub(crate) fn apply(self, app: &mut SondeApp, ctx: &egui::Context) {
         let library_filter_updated = self.library.apply(app);
         self.playlist.apply(app, ctx, library_filter_updated);
         self.tools.apply_with_ctx(app, Some(ctx));

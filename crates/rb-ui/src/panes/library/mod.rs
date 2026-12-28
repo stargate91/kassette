@@ -4,7 +4,7 @@ mod tree_view;
 
 pub(crate) use grid_view::{AlbumGridCache, ArtistGridCache};
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::i18n::{t, tf};
 use crate::library_tree::LibraryViewMode;
@@ -16,7 +16,7 @@ use eframe::egui;
 use egui::RichText;
 
 pub(crate) fn show_library_pane(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

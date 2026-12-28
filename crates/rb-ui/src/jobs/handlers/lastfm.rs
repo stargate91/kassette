@@ -1,10 +1,10 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::ScrobbleCmd;
 use crate::jobs::messages::LastfmJobMsg;
 use eframe::egui;
 use tracing::warn;
 
-pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: LastfmJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: LastfmJobMsg) {
     match msg {
         LastfmJobMsg::AuthStarted { auth_url } => {
             app.services.lastfm_status.on_auth_started(auth_url.clone());

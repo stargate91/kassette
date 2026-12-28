@@ -40,7 +40,7 @@
     "next_track": "Next Track",
     "previous_track": "Previous Track",
     "show_window": "Show / Restore Window",
-    "quit": "Quit Kassette"
+    "quit": "Quit Sonde"
   },
   "menu": {
     "file": "File",
@@ -96,7 +96,7 @@
     "library": "Library",
     "configure": "Configure",
     "help": "Help",
-    "about": "About Kassette",
+    "about": "About Sonde",
     "scanning": "Scanning...",
     "playlist_export_filter": "M3U8 Playlist",
     "pls_export_filter": "PLS Playlist",
@@ -336,7 +336,7 @@
   },
   "modals": {
     "about": {
-      "title": "About Kassette",
+      "title": "About Sonde",
       "version": "Version {version}",
       "tagline": "Fast desktop audio player built in Rust with foobar2000-inspired ergonomics.",
       "stack": "Symphonia · FFmpeg · WASAPI · Libmpv · SQLite · egui"
@@ -380,7 +380,7 @@
       "action_label": "When triggered:",
       "action_stop": "Stop Playback",
       "action_pause": "Pause",
-      "action_quit": "Quit Kassette",
+      "action_quit": "Quit Sonde",
       "start": "Start / Update Timer",
       "cancel_timer": "Cancel Timer"
     },
@@ -722,7 +722,7 @@
       "installing_tools": "Installing Tools...",
       "install_missing_tools": "Download & Install Missing Tools",
       "update_tools": "Update FFmpeg / yt-dlp / libmpv",
-      "tools_tip": "Downloads official FFmpeg (LGPL), yt-dlp, and/or libmpv into Kassette's tools folder",
+      "tools_tip": "Downloads official FFmpeg (LGPL), yt-dlp, and/or libmpv into Sonde's tools folder",
       "open_tools_folder": "Open Tools Folder",
       "tools_heading": "Managed External Tools"
     },
@@ -754,7 +754,7 @@
       "threshold_bounds": "(min 30s, max 4 min)",
       "ignore_paths": "Ignore paths:",
       "ignore_paths_hint": "Comma-separated substrings or wildcards, e.g. Podcasts, *\\SFX\\*",
-      "primary_artist_note": "Note: Kassette sends only the primary ARTIST tag (never Album Artist).",
+      "primary_artist_note": "Note: Sonde sends only the primary ARTIST tag (never Album Artist).",
       "queue_activity_heading": "Offline Queue & Activity",
       "pending_count": "Pending queued scrobbles: {count}",
       "flush_now": "Flush Queue Now",
@@ -801,7 +801,7 @@
   },
   "enums": {
     "theme_graphite_black": "Graphite Black",
-    "theme_kassette_midnight": "Kassette Midnight",
+    "theme_sonde_midnight": "Sonde Midnight",
     "theme_nordic_slate": "Nordic Slate",
     "theme_warm_analog": "Warm Analog",
     "theme_catppuccin_mocha": "Catppuccin Mocha",

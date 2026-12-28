@@ -3,8 +3,8 @@ mod scrollbar;
 
 pub use apply::{apply_theme, install_fonts};
 pub use scrollbar::{
-    KassetteScrollAreaExt, SavedScrollbarStyle, begin_kassette_scrollbar,
-    restore_kassette_scrollbar,
+    SondeScrollAreaExt, SavedScrollbarStyle, begin_sonde_scrollbar,
+    restore_sonde_scrollbar,
 };
 
 use eframe::egui::Color32;
@@ -15,7 +15,8 @@ use std::path::PathBuf;
 pub enum ThemePreset {
     #[default]
     GraphiteBlack,
-    KassetteMidnight,
+    #[serde(alias = "KassetteMidnight", alias = "kassette_midnight")]
+    SondeMidnight,
     NordicSlate,
     WarmAnalog,
     CatppuccinMocha,
@@ -26,7 +27,7 @@ pub enum ThemePreset {
 impl ThemePreset {
     pub const ALL: [Self; 7] = [
         Self::GraphiteBlack,
-        Self::KassetteMidnight,
+        Self::SondeMidnight,
         Self::NordicSlate,
         Self::WarmAnalog,
         Self::CatppuccinMocha,
@@ -37,7 +38,7 @@ impl ThemePreset {
     pub fn to_rack(self) -> rack_ui::ThemePreset {
         match self {
             Self::GraphiteBlack => rack_ui::ThemePreset::GraphiteBlack,
-            Self::KassetteMidnight => rack_ui::ThemePreset::KassetteMidnight,
+            Self::SondeMidnight => rack_ui::ThemePreset::SondeMidnight,
             Self::NordicSlate => rack_ui::ThemePreset::NordicSlate,
             Self::WarmAnalog => rack_ui::ThemePreset::WarmAnalog,
             Self::CatppuccinMocha => rack_ui::ThemePreset::CatppuccinMocha,
@@ -49,7 +50,7 @@ impl ThemePreset {
     pub fn label(self) -> &'static str {
         match self {
             Self::GraphiteBlack => crate::i18n::t("enums.theme_graphite_black"),
-            Self::KassetteMidnight => crate::i18n::t("enums.theme_kassette_midnight"),
+            Self::SondeMidnight => crate::i18n::t("enums.theme_sonde_midnight"),
             Self::NordicSlate => crate::i18n::t("enums.theme_nordic_slate"),
             Self::WarmAnalog => crate::i18n::t("enums.theme_warm_analog"),
             Self::CatppuccinMocha => crate::i18n::t("enums.theme_catppuccin_mocha"),
@@ -60,7 +61,7 @@ impl ThemePreset {
 
     pub fn default_accent(self) -> [u8; 3] {
         match self {
-            Self::GraphiteBlack | Self::KassetteMidnight => [58, 102, 152],
+            Self::GraphiteBlack | Self::SondeMidnight => [58, 102, 152],
             Self::NordicSlate => [115, 175, 240],
             Self::WarmAnalog => [235, 148, 72],
             Self::CatppuccinMocha => [166, 227, 161],

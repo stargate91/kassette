@@ -1,10 +1,10 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::playback_order::mix_seed;
 use crate::playback_sync::TrackServiceSyncMode;
 use rb_audio::AudioCommand;
 use rb_core::{PlaybackState, Track, TrackId};
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn toggle_play_pause(&mut self) {
         if self.mpv.is_active() {
             self.mpv.toggle_pause();

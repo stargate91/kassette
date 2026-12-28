@@ -9,7 +9,7 @@ mod shared;
 pub mod visualizer;
 
 pub(crate) use crate::actions::{AlbumContextAction, PendingAction};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::WidgetText;
@@ -101,14 +101,14 @@ impl PaneKind {
     }
 }
 
-pub(crate) struct KassetteTileBehavior<'a> {
-    pub(crate) app: &'a mut KassetteApp,
+pub(crate) struct SondeTileBehavior<'a> {
+    pub(crate) app: &'a mut SondeApp,
     pub(crate) action: &'a mut PendingAction,
     pub(crate) tokens: ThemeTokens,
     pub(crate) backdrop_rendered: bool,
 }
 
-impl<'a> Behavior<PaneKind> for KassetteTileBehavior<'a> {
+impl<'a> Behavior<PaneKind> for SondeTileBehavior<'a> {
     fn tab_title_for_pane(&mut self, pane: &PaneKind) -> WidgetText {
         pane.label().into()
     }

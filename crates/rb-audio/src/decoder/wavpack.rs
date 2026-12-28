@@ -333,7 +333,7 @@ mod tests {
         }
         let raw = encode_stream_stereo(&pcm, 4_096, 2).expect("encode wavpack");
         let encoded = set_stream_sample_rate(&raw, 44_100).expect("set rate");
-        let tmp = std::env::temp_dir().join("kassette_test_wavpack_decode.wv");
+        let tmp = std::env::temp_dir().join("sonde_test_wavpack_decode.wv");
         std::fs::write(&tmp, &encoded).expect("write wv");
 
         let mut dec = WavPackFileDecoder::open(&tmp, 0).expect("open wv");

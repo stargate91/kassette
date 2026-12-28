@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::actions::modals::{apply_autoplaylist_submit, apply_sleep_timer_action};
 use crate::modals::{
     OpenLocationOutcome, PrefTab, SpectrogramAction, draw_lastfm_popover, draw_signal_path_popover,
@@ -9,7 +9,7 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 
 pub(crate) fn handle_modals_and_dialogs(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {

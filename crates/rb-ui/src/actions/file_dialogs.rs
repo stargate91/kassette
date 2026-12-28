@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::file_dialogs::FileDialogTarget;
 use crate::jobs;
 use crate::theme::WorkspaceBackdropMode;
@@ -6,7 +6,7 @@ use eframe::egui;
 use std::path::PathBuf;
 
 pub(crate) fn apply_file_dialog_paths(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     target: FileDialogTarget,
     paths: Vec<PathBuf>,

@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::theme::DEFAULT_WINDOW_TITLE_FORMAT;
 use rb_core::{PlaybackState, Track};
 use rb_titlefmt::TitleFormat;
@@ -22,7 +22,7 @@ pub(crate) fn compile_window_title_pattern(raw: &str) -> TitleFormat {
         .expect("default window title format must compile")
 }
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn apply_window_title_text(
         &mut self,
         title_win: String,
@@ -32,7 +32,7 @@ impl KassetteApp {
         let effective = if title_win.trim().is_empty()
             || self.active_playback_state() == PlaybackState::Stopped
         {
-            "Kassette".to_string()
+            "Sonde".to_string()
         } else {
             title_win
         };
@@ -45,9 +45,9 @@ impl KassetteApp {
     pub(crate) fn clear_window_and_tray_title(&mut self, ctx: Option<&eframe::egui::Context>) {
         self.current_window_title.clear();
         if let Some(egui_ctx) = ctx {
-            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title("Kassette".into()));
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title("Sonde".into()));
         }
-        self.tray.set_tooltip("Kassette");
+        self.tray.set_tooltip("Sonde");
     }
 
     pub(crate) fn refresh_window_and_tray_title(&mut self, ctx: Option<&eframe::egui::Context>) {

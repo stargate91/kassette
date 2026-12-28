@@ -1,11 +1,11 @@
-# Kassette
+# Sonde
 
 **A fast, bit-perfect desktop audio and media player built in Rust.**
 
-Kassette brings classic desktop power-user depth — title formatting, faceted browsing, 100k+ track SQLite libraries, live autoplaylists, a reorderable DSP rack, and spectrogram transcode detection — together with a custom GPU-rendered workspace, lock-free audio pipeline, fullscreen Theater Mode, and native `libmpv` / `yt-dlp` integration.
+Sonde brings classic desktop power-user depth — title formatting, faceted browsing, 100k+ track SQLite libraries, live autoplaylists, a reorderable DSP rack, and spectrogram transcode detection — together with a custom GPU-rendered workspace, lock-free audio pipeline, fullscreen Theater Mode, and native `libmpv` / `yt-dlp` integration.
 
 <p align="center">
-  <img src="docs/screenshots/workspace-tree-playlist.jpg" alt="Kassette Workspace — Compact Top Dock, 128k+ Track Folder Tree & Glass Playlist" width="100%" />
+  <img src="docs/screenshots/workspace-tree-playlist.jpg" alt="Sonde Workspace — Compact Top Dock, 128k+ Track Folder Tree & Glass Playlist" width="100%" />
 </p>
 
 ---
@@ -43,10 +43,10 @@ Kassette brings classic desktop power-user depth — title formatting, faceted b
 
 ## Core Architecture
 
-Kassette is structured as a Cargo workspace with strict boundaries between real-time audio, storage, external integrations, and UI:
+Sonde is structured as a Cargo workspace with strict boundaries between real-time audio, storage, external integrations, and UI:
 
 ```text
-apps/kassette       Desktop entry point, single-instance IPC, portable mode, rolling logs
+apps/sonde          Desktop entry point, single-instance IPC, portable mode, rolling logs
 crates/rack-ui      Shared egui theme, embedded typography, frameless window chrome, and widgets
 crates/rb-core      Domain types (Track, TagMap, Playlist, ReplayGain, PlaybackOrder)
 crates/rb-titlefmt  foobar2000-style title formatting parser, evaluator, and query engine
@@ -80,7 +80,7 @@ crates/rb-ui        egui/eframe workspace, dockable panes, visualizers, Theater 
 ## Workspace, Visualizers & Theater Mode
 
 - **Dockable `egui_tiles` Layout**: 7 panes (`Playlist`, `Library`, `Artwork`, `Visualizer`, `Lyrics`, `Radio Browser`, `Console`) with 4 built-in layout presets (`Default Split`, `Modern Cover Grid`, `Facets & Lyrics`, `Compact`), frameless custom titlebar, and Standard or Compact player dock (top or bottom).
-- **7 Built-in Themes & Adaptive Visuals**: `Graphite Black`, `Kassette Midnight`, `Nordic Slate`, `Warm Analog`, `Catppuccin Mocha`, `Paper Light`, and `Classic Foobar`, with cover-derived adaptive accent extraction, blurred/ambient workspace backdrops, artist slideshows, and optional alternating row striping.
+- **7 Built-in Themes & Adaptive Visuals**: `Graphite Black`, `Sonde Midnight`, `Nordic Slate`, `Warm Analog`, `Catppuccin Mocha`, `Paper Light`, and `Classic Foobar`, with cover-derived adaptive accent extraction, blurred/ambient workspace backdrops, artist slideshows, and optional alternating row striping.
 - **6 Visualizer Modes**:
   - *Spectrum*: Segmented Bars, Smooth Curve, Mirrored Bars, Glow Bars, and Live Waterfall (with 16 / 18.5 / 20 kHz cutoff guides)
   - *Meters*: Digital Peak/RMS + Oscilloscope
@@ -117,7 +117,7 @@ crates/rb-ui        egui/eframe workspace, dockable panes, visualizers, Theater 
 ### Build & Run
 
 ```sh
-cargo run --release -p kassette
+cargo run --release -p sonde
 ```
 
 ### Tests
@@ -133,13 +133,13 @@ cargo test --workspace -- --test-threads=1
 Pass audio files, folders, or playlists on startup to enqueue and play them (or forward them to an already running instance):
 
 ```sh
-kassette /path/to/album_or_track.flac
+sonde /path/to/album_or_track.flac
 ```
 
 Run in Portable Mode (keeps `library.db`, `artist_art/`, `tools/`, logs, and UI state alongside the executable) by passing `--portable` or placing an empty `portable` / `portable.txt` marker file next to the binary:
 
 ```sh
-kassette --portable
+sonde --portable
 ```
 
 ### Optional Build-Time API Keys
@@ -147,7 +147,7 @@ kassette --portable
 Default Last.fm API credentials can be embedded at compile time (or configured at runtime in Preferences):
 
 ```sh
-KASSETTE_LASTFM_API_KEY="your_key" KASSETTE_LASTFM_API_SECRET="your_secret" cargo build --release -p kassette
+SONDE_LASTFM_API_KEY="your_key" SONDE_LASTFM_API_SECRET="your_secret" cargo build --release -p sonde
 ```
 
 ---

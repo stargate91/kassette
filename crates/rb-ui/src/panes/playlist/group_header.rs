@@ -1,5 +1,5 @@
 use super::menus::draw_group_context_menu;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::PendingAction;
 use crate::playlist_state::PlaylistDisplayRow;
@@ -9,7 +9,7 @@ use egui::{Align, Rect, RichText, Sense, Vec2};
 use rb_core::format_duration_ms;
 
 pub(super) fn draw_group_header_cell(
-    app: &KassetteApp,
+    app: &SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     backdrop_rendered: bool,

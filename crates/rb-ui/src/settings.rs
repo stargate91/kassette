@@ -17,9 +17,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::error;
 
-const UI_STATE_STORAGE_KEY: &str = "kassette_ui_state";
-const CORRUPT_BACKUP_STORAGE_KEY: &str = "kassette_ui_state_corrupt_backup";
-const COLUMNS_STORAGE_KEY: &str = "kassette_playlist_columns";
+const UI_STATE_STORAGE_KEY: &str = "sonde_ui_state";
+const LEGACY_UI_STATE_STORAGE_KEY: &str = "kassette_ui_state";
+const CORRUPT_BACKUP_STORAGE_KEY: &str = "sonde_ui_state_corrupt_backup";
+const COLUMNS_STORAGE_KEY: &str = "sonde_playlist_columns";
+const LEGACY_COLUMNS_STORAGE_KEY: &str = "kassette_playlist_columns";
 const ACCENT_V2_MIGRATED_KEY: &str = "accent_steel_cobalt_migrated_v1";
 const LEGACY_MINT_ACCENT: [u8; 3] = [82, 214, 145];
 
@@ -110,7 +112,10 @@ impl PersistedUiState {
         let mut corrupt_backup = None;
         let mut parsed_primary = false;
 
-        let db_raw = db.load_setting(UI_STATE_STORAGE_KEY)?;
+        let db_raw = match db.load_setting(UI_STATE_STORAGE_KEY)? {
+            Some(raw) => Some(raw),
+            None => db.load_setting(LEGACY_UI_STATE_STORAGE_KEY)?,
+        };
 
         let mut state: Self = if let Some(raw) = db_raw {
             match serde_json::from_str::<Self>(&raw) {
@@ -135,7 +140,12 @@ impl PersistedUiState {
 
         // Recover custom playlist columns independently if the primary UI payload was reset or empty.
         if !parsed_primary || state.columns.is_empty() {
-            let db_cols = match db.load_setting(COLUMNS_STORAGE_KEY) {
+            let raw_cols = match db.load_setting(COLUMNS_STORAGE_KEY) {
+                Ok(Some(raw)) => Ok(Some(raw)),
+                Ok(None) => db.load_setting(LEGACY_COLUMNS_STORAGE_KEY),
+                Err(e) => Err(e),
+            };
+            let db_cols = match raw_cols {
                 Ok(Some(raw)) => match serde_json::from_str::<Vec<ColumnSpec>>(&raw) {
                     Ok(cols) => (!cols.is_empty()).then_some(cols),
                     Err(e) => {
@@ -172,7 +182,7 @@ impl PersistedUiState {
             && state.theme.accent_rgb == LEGACY_MINT_ACCENT
             && matches!(
                 state.theme.preset,
-                crate::theme::ThemePreset::GraphiteBlack | crate::theme::ThemePreset::KassetteMidnight
+                crate::theme::ThemePreset::GraphiteBlack | crate::theme::ThemePreset::SondeMidnight
             )
         {
             match db.load_setting(ACCENT_V2_MIGRATED_KEY) {
@@ -341,6 +351,40 @@ mod tests {
         loaded.save_to_db(&mut db, &mut backup).unwrap();
         let (reloaded, _) = PersistedUiState::load_from_db(&db, &mut logs);
         assert_eq!(reloaded.theme.accent_rgb, LEGACY_MINT_ACCENT);
+    }
+
+    #[test]
+    fn loads_legacy_kassette_sqlite_keys_and_theme_preset_alias() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let legacy_json = serde_json::json!({
+            "volume": 0.65,
+            "columns": [],
+            "theme": {
+                "preset": "KassetteMidnight",
+                "accent_rgb": [58, 102, 152],
+                "ui_scale": 1.0
+            }
+        })
+        .to_string();
+        let legacy_cols = serde_json::to_string(&vec![ColumnSpec {
+            title: "Artist".into(),
+            pattern: "%artist%".into(),
+            width: 180.0,
+        }])
+        .unwrap();
+        db.save_settings_batch(&[
+            (LEGACY_UI_STATE_STORAGE_KEY, legacy_json.as_str()),
+            (LEGACY_COLUMNS_STORAGE_KEY, legacy_cols.as_str()),
+        ])
+        .unwrap();
+
+        let mut logs = Vec::new();
+        let (loaded, corrupt) = PersistedUiState::load_from_db(&db, &mut logs);
+        assert!(corrupt.is_none());
+        assert!((loaded.volume - 0.65).abs() < 1e-6);
+        assert_eq!(loaded.theme.preset, crate::theme::ThemePreset::SondeMidnight);
+        assert_eq!(loaded.columns.len(), 1);
+        assert_eq!(loaded.columns[0].title, "Artist");
     }
 }
 

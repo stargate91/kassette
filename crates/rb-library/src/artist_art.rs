@@ -517,7 +517,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let dir = std::env::temp_dir().join(format!("kassette_artist_art_{suffix}_{unique}"));
+            let dir = std::env::temp_dir().join(format!("sonde_artist_art_{suffix}_{unique}"));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }

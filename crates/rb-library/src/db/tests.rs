@@ -381,7 +381,7 @@ impl TempDbFile {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "kassette_rb_library_{label}_{}_{}.db",
+            "sonde_rb_library_{label}_{}_{}.db",
             std::process::id(),
             n
         ));
@@ -748,7 +748,7 @@ fn settings_playlist_tab_order_and_negative_cache_persist() {
 
 #[test]
 fn demote_removed_paths_handles_missing_files_and_folders_without_touching_neighbors() {
-    let tmp = std::env::temp_dir().join(format!("kassette_demote_test_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("sonde_demote_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let keep_dir = tmp.join("keep");
     let gone_dir = tmp.join("gone_album");

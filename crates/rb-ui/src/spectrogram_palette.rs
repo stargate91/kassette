@@ -6,7 +6,7 @@ pub enum SpectrogramPalette {
     SpekClassic,
     Inferno,
     Viridis,
-    Kassette,
+    Sonde,
 }
 
 impl SpectrogramPalette {
@@ -14,7 +14,7 @@ impl SpectrogramPalette {
         Self::SpekClassic,
         Self::Inferno,
         Self::Viridis,
-        Self::Kassette,
+        Self::Sonde,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -22,7 +22,7 @@ impl SpectrogramPalette {
             Self::SpekClassic => "Spek",
             Self::Inferno => "Inferno",
             Self::Viridis => "Viridis",
-            Self::Kassette => "Kassette",
+            Self::Sonde => "Sonde",
         }
     }
 
@@ -50,7 +50,7 @@ impl SpectrogramPalette {
                 (0.75, [94, 201, 98]),
                 (1.00, [253, 231, 37]),
             ],
-            Self::Kassette => {
+            Self::Sonde => {
                 let mid = [
                     accent.r().saturating_add(25),
                     accent.g().saturating_add(25),

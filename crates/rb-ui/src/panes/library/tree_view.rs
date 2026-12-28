@@ -1,17 +1,17 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::library_tree::{FlatLibraryRow, format_library_track_tooltip, resolve_tree_node};
 use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::library_tree::LibraryTreeNode;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::{RichText, Sense};
 use rb_core::TrackId;
 use std::sync::Arc;
 
 fn node_context_menu(
-    app: &KassetteApp,
+    app: &SondeApp,
     action: &mut PendingAction,
     resp: &egui::Response,
     label: &str,
@@ -91,7 +91,7 @@ fn library_row_button<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_flat_library_row(
-    app: &KassetteApp,
+    app: &SondeApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     tokens: ThemeTokens,
@@ -207,7 +207,7 @@ fn draw_flat_library_row(
 }
 
 pub(super) fn render_tree_view(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -233,7 +233,7 @@ pub(super) fn render_tree_view(
     egui::ScrollArea::both()
         .id_salt("album_list_scroll")
         .auto_shrink([false, false])
-        .show_rows_kassette(ui, row_h, total_rows, |ui, row_range| {
+        .show_rows_sonde(ui, row_h, total_rows, |ui, row_range| {
             for r in row_range {
                 if r == 0 {
                     let all_selected = app.browser.selected_key.is_none();

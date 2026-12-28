@@ -7,7 +7,7 @@ mod artist_art_ops;
 mod artwork_cache;
 mod audio_config;
 mod backdrop;
-mod cassette_icon;
+mod sonde_icon;
 mod cell_cache;
 mod color_utils;
 mod column_spec;
@@ -66,7 +66,7 @@ pub use column_spec::ColumnSpec;
 pub use i18n::Locale;
 pub use panes::PaneKind;
 pub use theme::{PlayerDockPosition, PlayerDockStyle, ThemeConfig, ThemePreset};
-pub use cassette_icon::{build_cassette_icon_data, build_cassette_icon_rgba};
+pub use sonde_icon::{build_sonde_icon_data, build_sonde_icon_rgba};
 
 use actions::PendingAction;
 use appearance::AppearanceRuntime;
@@ -88,7 +88,7 @@ use modals::{
 use crate::library_catalog::LibraryCatalog;
 use library_views::{LibraryBrowserState, LibraryViewCaches};
 use library_watcher::LibraryWatcherState;
-use panes::KassetteTileBehavior;
+use panes::SondeTileBehavior;
 use panes::lyrics::LyricsState;
 use panes::playlist::HeroBannerCache;
 use panes::radio::RadioState;
@@ -149,7 +149,7 @@ impl UiCaches {
     }
 }
 
-pub struct KassetteApp {
+pub struct SondeApp {
     pub(crate) db: DbRuntime,
     pub(crate) audio: AudioEngine,
     pub(crate) os_media: OsMediaControls,
@@ -225,7 +225,7 @@ pub struct KassetteApp {
     pub(crate) needs_full_reconcile: bool,
 }
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn write_db_sync<T: Send + 'static>(
         &mut self,
         f: impl FnOnce(&mut LibraryDb) -> Result<T, rb_library::LibraryError> + Send + 'static,
@@ -367,7 +367,7 @@ impl KassetteApp {
     }
 }
 
-impl eframe::App for KassetteApp {
+impl eframe::App for SondeApp {
     fn auto_save_interval(&self) -> Duration {
         Duration::from_secs(10)
     }
@@ -452,7 +452,7 @@ impl eframe::App for KassetteApp {
                 );
                 let mut action = PendingAction::default();
                 {
-                    let mut behavior = KassetteTileBehavior {
+                    let mut behavior = SondeTileBehavior {
                         app: self,
                         action: &mut action,
                         tokens,

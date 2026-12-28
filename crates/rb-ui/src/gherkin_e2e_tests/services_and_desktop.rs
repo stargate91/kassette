@@ -362,7 +362,7 @@ fn gherkin_43_radio_icy_metadata_finalizes_previous_segment_scrobble() {
 
 /// Feature: Desktop Integration, OS Drag-Drop, IPC & Lifecycle
 /// Rule: Single-instance IPC, portable storage, drag-drop guards, and shutdown must remain consistent
-/// Scenario: Opening an audio file from Explorer while Kassette is running forwards it via IPC
+/// Scenario: Opening an audio file from Explorer while Sonde is running forwards it via IPC
 #[test]
 fn gherkin_44_single_instance_ipc_forwards_file_and_wakes_running_app() {
     let tmp = TempDir::new("g44");
@@ -454,7 +454,7 @@ fn gherkin_45_portable_mode_and_os_drop_library_reject_vs_playlist_import() {
 
 /// Feature: Desktop Integration, OS Drag-Drop, IPC & Lifecycle
 /// Rule: Single-instance IPC, portable storage, drag-drop guards, and shutdown must remain consistent
-/// Scenario: Quitting Kassette during active scrobble and DB writer activity shuts down without deadlock
+/// Scenario: Quitting Sonde during active scrobble and DB writer activity shuts down without deadlock
 #[test]
 fn gherkin_46_shutdown_during_active_scrobble_and_db_write_joins_cleanly() {
     let tmp = TempDir::new("g46");
@@ -493,7 +493,7 @@ fn gherkin_46_shutdown_during_active_scrobble_and_db_write_joins_cleanly() {
         if let Some(ref tx) = app.services.scrobble_tx {
             let _ = tx.send(ScrobbleCmd::EnqueueAndFlush(pending));
         }
-        // Drop runs KassetteApp::drop, joining scrobble_join, art_worker_joins, and db_writer_join.
+        // Drop runs SondeApp::drop, joining scrobble_join, art_worker_joins, and db_writer_join.
     }
 
     let db = LibraryDb::open(&db_path).unwrap();

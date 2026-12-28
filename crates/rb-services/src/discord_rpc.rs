@@ -90,7 +90,7 @@ pub fn activity_from_track(
             .path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Kassette".into())
+            .unwrap_or_else(|| "Sonde".into())
     } else {
         title
     };
@@ -101,17 +101,17 @@ pub fn activity_from_track(
             format!("{artist} (Paused)")
         }
     } else if artist.is_empty() {
-        "Kassette".into()
+        "Sonde".into()
     } else {
         artist
     };
 
     let large_text = if is_yt {
-        Some("YouTube in Kassette".into())
+        Some("YouTube in Sonde".into())
     } else if !album.is_empty() {
         Some(album)
     } else {
-        Some("Kassette Audio Player".into())
+        Some("Sonde Audio Player".into())
     };
 
     let large_image = is_yt
@@ -201,7 +201,7 @@ impl DiscordIpcClient {
     fn next_nonce(&mut self) -> String {
         let n = self.nonce;
         self.nonce = self.nonce.wrapping_add(1);
-        format!("kassette-{n}")
+        format!("sonde-{n}")
     }
 
     pub fn connect(&mut self, client_id: &str) -> Result<(), String> {

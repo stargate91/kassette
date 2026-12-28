@@ -48,7 +48,7 @@ pub fn show_autoplaylist_dialog(
         tokens,
         [480.0, 230.0],
         true,
-        Some("kassette_autoplaylist"),
+        Some("sonde_autoplaylist"),
         |ui| {
             ui.horizontal(|ui| {
                 ui.label(t("modals.autoplaylist.name"));

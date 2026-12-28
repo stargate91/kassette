@@ -1,7 +1,7 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use crate::widgets::pane_pill_button;
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Vec2};
@@ -153,7 +153,7 @@ pub(crate) fn lyrics_lookup_key(track: &Track) -> Option<String> {
     Some(format!("{a}|{t}"))
 }
 
-pub(crate) fn ensure_lyrics_loaded(app: &mut KassetteApp, tid: TrackId) {
+pub(crate) fn ensure_lyrics_loaded(app: &mut SondeApp, tid: TrackId) {
     if app.lyrics.track_id == Some(tid) {
         return;
     }
@@ -179,7 +179,7 @@ pub(crate) fn ensure_lyrics_loaded(app: &mut KassetteApp, tid: TrackId) {
     }
 }
 
-pub(crate) fn maybe_auto_fetch_lyrics(app: &mut KassetteApp, tid: TrackId) {
+pub(crate) fn maybe_auto_fetch_lyrics(app: &mut SondeApp, tid: TrackId) {
     if !app.appearance.theme.auto_fetch_lyrics
         || app.lyrics.track_id != Some(tid)
         || app.lyrics.local_checked_tid != Some(tid)
@@ -214,7 +214,7 @@ pub(crate) fn maybe_auto_fetch_lyrics(app: &mut KassetteApp, tid: TrackId) {
 }
 
 pub(crate) fn show_lyrics_pane(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -275,7 +275,7 @@ pub(crate) fn show_lyrics_pane(
     egui::ScrollArea::vertical()
         .id_salt("lyrics_scroll")
         .auto_shrink([false, false])
-        .show_rows_kassette(ui, row_h, line_count, |ui, row_range| {
+        .show_rows_sonde(ui, row_h, line_count, |ui, row_range| {
             scroll_lyrics_to_active_if_offscreen(
                 ui,
                 &row_range,

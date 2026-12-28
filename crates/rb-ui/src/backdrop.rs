@@ -200,13 +200,13 @@ impl BackdropState {
             self.prev_texture = self.texture.take();
             self.prev_focus = self.focus;
             self.texture = Some(ctx.load_texture(
-                format!("kassette_workspace_backdrop_{generation}"),
+                format!("sonde_workspace_backdrop_{generation}"),
                 img,
                 TextureOptions::LINEAR,
             ));
             self.ambient_texture = ambient_image.map(|amb| {
                 ctx.load_texture(
-                    format!("kassette_workspace_backdrop_ambient_{generation}"),
+                    format!("sonde_workspace_backdrop_ambient_{generation}"),
                     amb,
                     TextureOptions::LINEAR,
                 )

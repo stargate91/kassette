@@ -1,9 +1,9 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::shortcuts::ShortcutAction;
 use eframe::egui::{self, Key};
 use rb_core::PlaybackState;
 
-pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
+pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
     if app.modals.prefs.capturing_shortcut.is_some() {
         return;
     }
@@ -114,7 +114,7 @@ pub(crate) fn handle_shortcuts(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
-fn execute_shortcut_action(app: &mut KassetteApp, act: ShortcutAction) {
+fn execute_shortcut_action(app: &mut SondeApp, act: ShortcutAction) {
     match act {
         ShortcutAction::FocusSearch => app.browser.focus_search_requested = true,
         ShortcutAction::NewPlaylist => app.create_manual_playlist(),

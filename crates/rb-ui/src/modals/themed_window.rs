@@ -10,7 +10,7 @@ fn i18n_labels() -> rack_ui::WindowControlLabels<'static> {
     }
 }
 
-/// Renders a modal or floating window using Kassette's integrated titlebar chrome.
+/// Renders a modal or floating window using Sonde's integrated titlebar chrome.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_themed_window(
     ctx: &egui::Context,

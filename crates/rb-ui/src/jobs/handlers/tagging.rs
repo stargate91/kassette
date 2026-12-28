@@ -1,8 +1,8 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::messages::TaggingJobMsg;
 use rb_core::Track;
 
-pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, msg: TaggingJobMsg) {
     match msg {
         TaggingJobMsg::ReplayGain { track } => handle_replay_gain_done(app, track),
         TaggingJobMsg::AlbumReplayGain { tracks } => {
@@ -23,7 +23,7 @@ pub(super) fn handle(app: &mut KassetteApp, msg: TaggingJobMsg) {
 }
 
 fn handle_tag_updates_done(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     context_label: String,
     saved_tracks: Vec<Track>,
     errors: usize,
@@ -63,7 +63,7 @@ fn handle_tag_updates_done(
     }
 }
 
-fn handle_replay_gain_done(app: &mut KassetteApp, track: Track) {
+fn handle_replay_gain_done(app: &mut SondeApp, track: Track) {
     app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
     let tid = track.id;
     let gain_db = track.replay_gain.track_gain_db.unwrap_or(0.0);
@@ -78,7 +78,7 @@ fn handle_replay_gain_done(app: &mut KassetteApp, track: Track) {
     ));
 }
 
-fn handle_album_replay_gain_done(app: &mut KassetteApp, tracks: Vec<Track>) {
+fn handle_album_replay_gain_done(app: &mut SondeApp, tracks: Vec<Track>) {
     app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
     let count = tracks.len();
     for t in tracks {
@@ -90,7 +90,7 @@ fn handle_album_replay_gain_done(app: &mut KassetteApp, tracks: Vec<Track>) {
 }
 
 fn handle_properties_tags_loaded(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     gen_id: u64,
     refreshed: Vec<(rb_core::TrackId, rb_core::TagMap)>,
 ) {

@@ -33,8 +33,8 @@ impl OsMediaControls {
         }
 
         let config = PlatformConfig {
-            dbus_name: "io.kassette.Kassette",
-            display_name: "Kassette",
+            dbus_name: "io.sonde.Sonde",
+            display_name: "Sonde",
             hwnd,
         };
 

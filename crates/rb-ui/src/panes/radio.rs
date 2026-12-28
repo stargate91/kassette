@@ -1,8 +1,8 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
 use egui::{RichText, Sense, Vec2};
@@ -54,7 +54,7 @@ impl RadioState {
 }
 
 pub(crate) fn show_radio_browser_pane(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -176,7 +176,7 @@ pub(crate) fn show_radio_browser_pane(
     egui::ScrollArea::vertical()
         .id_salt("radio_browser_scroll")
         .auto_shrink([false, false])
-        .show_rows_kassette(ui, row_h, count, |ui, row_range| {
+        .show_rows_sonde(ui, row_h, count, |ui, row_range| {
             for idx in row_range {
                 let Some(st) = app.radio.stations.get(idx) else {
                     continue;

@@ -15,7 +15,7 @@ use crate::i18n::{Locale, t};
 use crate::playback::PlaybackController;
 use crate::services_runtime::ExternalServices;
 use crate::shortcuts::{ShortcutAction, ShortcutCombo, default_shortcuts};
-use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeConfig, ThemeTokens};
 use eframe::egui;
 use rb_audio::{OutputMode, TrackCrossfadeConfig};
 use rb_services::tools_install::ExternalToolStatus;
@@ -204,7 +204,7 @@ pub(crate) fn show_preferences_window(
         tokens,
         [760.0, 530.0],
         true,
-        Some("kassette_prefs_window"),
+        Some("sonde_prefs_window"),
         |ui| {
             let avail_rect = ui.available_rect_before_wrap();
             // On sizing passes report a compact minimum so Resize stays shrinkable; on normal
@@ -258,7 +258,7 @@ pub(crate) fn show_preferences_window(
                     egui::ScrollArea::vertical()
                         .id_salt("prefs_nav_tree")
                         .auto_shrink([false, false])
-                        .show_kassette(ui, |ui| {
+                        .show_sonde(ui, |ui| {
                             draw_nav_tree(ui, state, tokens);
                         });
                 });
@@ -273,7 +273,7 @@ pub(crate) fn show_preferences_window(
             egui::ScrollArea::vertical()
                 .id_salt(("prefs_page_scroll", state.tab as u8))
                 .auto_shrink([false, false])
-                .show_kassette(&mut content_ui, |ui| {
+                .show_sonde(&mut content_ui, |ui| {
                     draw_active_page(
                         ui,
                         ctx,
@@ -857,7 +857,7 @@ mod tests {
             );
             let mut out = ctx.end_pass();
             out.textures_delta.clear();
-            let win_rect = ctx.memory(|m| m.area_rect(egui::Id::unique("kassette_prefs_window")));
+            let win_rect = ctx.memory(|m| m.area_rect(egui::Id::unique("sonde_prefs_window")));
             if let Some(r) = win_rect {
                 sizes.push(r.size());
             }

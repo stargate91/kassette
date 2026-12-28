@@ -1,5 +1,5 @@
 use super::PaneKind;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::library_views::LibraryBrowserPaneMode;
 use eframe::egui;
 use egui_tiles::{Container, LinearDir, Tile, TileId, Tiles, Tree};
@@ -47,7 +47,7 @@ impl LayoutPresetKind {
         }
     }
 
-    pub(crate) fn apply(self, app: &mut KassetteApp) {
+    pub(crate) fn apply(self, app: &mut SondeApp) {
         app.tree = self.build_tree();
         app.visualizer_suspended_for_video = false;
         if let Some(mode) = self.initial_library_mode() {
@@ -275,7 +275,7 @@ pub(crate) fn default_layout_tree() -> Tree<PaneKind> {
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
 
     let root = tiles.insert_horizontal_tile(vec![left_col, playlist]);
-    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
+    Tree::new(egui::Id::unique("sonde_layout"), root, tiles)
 }
 
 fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
@@ -290,13 +290,13 @@ fn preset_facets_lyrics_tree() -> Tree<PaneKind> {
     let right = tiles.insert_tab_tile(vec![lyrics, artwork, visualizer]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
-    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
+    Tree::new(egui::Id::unique("sonde_layout"), root, tiles)
 }
 
 fn preset_compact_tree() -> Tree<PaneKind> {
     let mut tiles = Tiles::default();
     let playlist = tiles.insert_pane(PaneKind::PlaylistView);
-    Tree::new(egui::Id::unique("kassette_layout"), playlist, tiles)
+    Tree::new(egui::Id::unique("sonde_layout"), playlist, tiles)
 }
 
 fn preset_cover_grid_tree() -> Tree<PaneKind> {
@@ -310,10 +310,10 @@ fn preset_cover_grid_tree() -> Tree<PaneKind> {
     let right = tiles.insert_tab_tile(vec![artwork, lyrics]);
 
     let root = tiles.insert_horizontal_tile(vec![left, right]);
-    Tree::new(egui::Id::unique("kassette_layout"), root, tiles)
+    Tree::new(egui::Id::unique("sonde_layout"), root, tiles)
 }
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn toggle_pane_kind(&mut self, kind: PaneKind) {
         if kind == PaneKind::Visualizer {
             self.visualizer_suspended_for_video = false;
@@ -462,14 +462,14 @@ mod tests {
     #[test]
     fn visualizer_auto_hides_on_video_and_restores_on_audio_without_losing_state() {
         let tmp = std::env::temp_dir().join(format!(
-            "kassette_viz_video_hide_{}",
+            "sonde_viz_video_hide_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let ctx = egui::Context::default();
         let mut app =
-            KassetteApp::new_for_test(&ctx, tmp.join("library.db"), Vec::new(), false, None);
+            SondeApp::new_for_test(&ctx, tmp.join("library.db"), Vec::new(), false, None);
 
         // 1. Visualizer disabled initially -> video start & audio return leave it closed.
         assert!(!app.has_pane(PaneKind::Visualizer));

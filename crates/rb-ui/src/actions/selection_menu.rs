@@ -1,10 +1,10 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::actions::ToolActions;
 use crate::i18n::t;
 use eframe::egui;
 use rb_core::{Track, TrackId};
 
-fn materialize_selection_tracks(app: &KassetteApp, sel_ids: &[TrackId]) -> Vec<Track> {
+fn materialize_selection_tracks(app: &SondeApp, sel_ids: &[TrackId]) -> Vec<Track> {
     sel_ids
         .iter()
         .filter_map(|id| app.get_track(*id).cloned())
@@ -13,7 +13,7 @@ fn materialize_selection_tracks(app: &KassetteApp, sel_ids: &[TrackId]) -> Vec<T
 
 pub(crate) fn draw_selection_replay_gain(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    app: &SondeApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
 ) {
@@ -31,7 +31,7 @@ pub(crate) fn draw_selection_replay_gain(
 
 pub(crate) fn draw_selection_spectrogram(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    app: &SondeApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
 ) {
@@ -49,7 +49,7 @@ pub(crate) fn draw_selection_spectrogram(
 
 pub(crate) fn draw_open_containing_folder_button(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    app: &SondeApp,
     tools: &mut ToolActions,
     sel_ids: &[TrackId],
 ) {

@@ -299,7 +299,7 @@ pub(crate) fn spawn_db_writer(
             if res.is_err() {
                 error!("rb-db-writer panicked unexpectedly; further DB writes disabled");
                 let _ = bg_tx.send(BgJobMsg::Error(
-                    "Database writer thread panicked; restart Kassette to resume writes.".into(),
+                    "Database writer thread panicked; restart Sonde to resume writes.".into(),
                 ));
             }
         })

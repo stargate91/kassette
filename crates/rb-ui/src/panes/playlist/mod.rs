@@ -8,10 +8,10 @@ mod table;
 pub(crate) use columns::sync_playlist_table_state;
 pub(crate) use hero_banner::HeroBannerCache;
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::playlist_state::PlaylistDisplayRow;
-use crate::theme::{ThemeTokens, begin_kassette_scrollbar, restore_kassette_scrollbar};
+use crate::theme::{ThemeTokens, begin_sonde_scrollbar, restore_sonde_scrollbar};
 use columns::{compute_auto_fit_column_width, playlist_col_id, playlist_col_range};
 use eframe::egui;
 use egui::Sense;
@@ -19,7 +19,7 @@ use egui_table::{Column, HeaderRow, Table, TableState};
 use table::PlaylistTableDelegate;
 
 pub(crate) fn show_playlist_view(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -162,10 +162,10 @@ pub(crate) fn show_playlist_view(
     }
     let prev_selectable = ui.style().interaction.selectable_labels;
     ui.style_mut().interaction.selectable_labels = false;
-    let saved_scroll = begin_kassette_scrollbar(ui);
+    let saved_scroll = begin_sonde_scrollbar(ui);
     delegate.saved_scroll_style = Some(saved_scroll);
     table.show(ui, &mut delegate);
-    restore_kassette_scrollbar(ui, &saved_scroll);
+    restore_sonde_scrollbar(ui, &saved_scroll);
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
     let hover_drop_insert = delegate.hover_drop_insert;

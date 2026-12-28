@@ -1,5 +1,5 @@
 use super::TheaterLayoutMode;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, primary_play_button};
 use crate::player_bar::DockTrackMeta;
@@ -107,7 +107,7 @@ fn draw_hud_divider(ui: &mut egui::Ui, tokens: &ThemeTokens) {
 }
 
 pub(super) fn draw_top_bar(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     rect: Rect,
@@ -308,7 +308,7 @@ pub(super) fn draw_synced_lyric_line(
 }
 
 pub(super) fn draw_transport_hud(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     hud_rect: Rect,
     tokens: &ThemeTokens,

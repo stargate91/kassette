@@ -8,7 +8,7 @@ members = [
     "crates/rb-audio",
     "crates/rb-services",
     "crates/rb-ui",
-    "apps/kassette",
+    "apps/sonde",
 ]
 
 [workspace.package]

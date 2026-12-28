@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::{
     spawn_album_rg_scan, spawn_cover_embed, spawn_radio_search, spawn_remove_picture_slot,
     spawn_spectrogram, spawn_tag_updates, spawn_track_rg_scan,
@@ -34,11 +34,11 @@ pub(crate) struct ToolActions {
 
 impl ToolActions {
     #[cfg(test)]
-    pub(crate) fn apply(self, app: &mut KassetteApp) {
+    pub(crate) fn apply(self, app: &mut SondeApp) {
         self.apply_with_ctx(app, None);
     }
 
-    pub(crate) fn apply_with_ctx(self, app: &mut KassetteApp, _ctx: Option<&eframe::egui::Context>) {
+    pub(crate) fn apply_with_ctx(self, app: &mut SondeApp, _ctx: Option<&eframe::egui::Context>) {
         if let Some(tab) = self.open_prefs_tab {
             app.modals.prefs.tab = tab;
             app.modals.prefs.open = true;

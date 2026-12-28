@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::column_spec::{ColumnSpec, compile_columns};
 use crate::playlist_state::PlaylistSortField;
 use eframe::egui;
@@ -54,7 +54,7 @@ pub(crate) struct PlaylistActions {
 impl PlaylistActions {
     pub(crate) fn apply(
         self,
-        app: &mut KassetteApp,
+        app: &mut SondeApp,
         ctx: &egui::Context,
         library_filter_updated: bool,
     ) {
@@ -354,7 +354,7 @@ fn adjust_sort_col_after_move(
 }
 
 fn reorder_playlist_column(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     from: usize,
     to: usize,

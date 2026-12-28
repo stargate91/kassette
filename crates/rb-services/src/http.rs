@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn http_agent_explicitly_selects_native_tls_provider() {
-        let agent = build_http_agent(Duration::from_secs(5), "KassetteTest/0.1");
+        let agent = build_http_agent(Duration::from_secs(5), "SondeTest/0.1");
         assert_eq!(
             agent.config().tls_config().provider(),
             ureq::tls::TlsProvider::NativeTls

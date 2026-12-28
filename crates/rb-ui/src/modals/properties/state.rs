@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::artwork_cache::CoverSelectionState;
 use crate::i18n::t;
 use crate::jobs::{spawn_load_properties_artwork, spawn_load_properties_tags};
@@ -163,7 +163,7 @@ pub(super) struct PropertiesSelectionFlags {
 /// Synchronizes the tag draft, background full-tag/artwork loaders, and selection summary cache
 /// before rendering the Properties dialog body.
 pub(super) fn sync_properties_session(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     target_ids: &[TrackId],
     tokens: &ThemeTokens,
     ui: &egui::Ui,
@@ -247,7 +247,7 @@ pub(super) fn sync_properties_session(
 }
 
 fn ensure_properties_summary(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     target_ids: &[TrackId],
     tokens: &ThemeTokens,
     ui: &egui::Ui,

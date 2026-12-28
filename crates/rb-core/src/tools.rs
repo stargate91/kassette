@@ -43,7 +43,7 @@ static TOOLS_CONFIG: RwLock<ExternalToolsConfig> = RwLock::new(ExternalToolsConf
     mpv_path: String::new(),
 });
 
-/// Registers the default directory where Kassette stores downloaded/managed external CLI tools.
+/// Registers the default directory where Sonde stores downloaded/managed external CLI tools.
 pub fn set_managed_tools_dir(dir: PathBuf) {
     let mut guard = write_lock(&DEFAULT_MANAGED_TOOLS_DIR, "DEFAULT_MANAGED_TOOLS_DIR");
     *guard = Some(dir);
@@ -294,17 +294,17 @@ mod tests {
         assert_eq!(cands[1], exe.join(&bin));
         assert_eq!(cands[2], exe.join("tools").join(&bin));
         assert_eq!(cands[3], exe.join("bin").join(&bin));
-        assert!(find_existing_shared_library(&["definitely_missing_kassette_lib_12345.dll"]).is_none());
+        assert!(find_existing_shared_library(&["definitely_missing_sonde_lib_12345.dll"]).is_none());
 
         let prev_dir = managed_tools_dir();
         apply_external_tools_config(&ExternalToolsConfig {
-            tools_dir: "/custom/kassette_tools".to_string(),
+            tools_dir: "/custom/sonde_tools".to_string(),
             ffmpeg_path: "/custom/ffmpeg_bin".to_string(),
             ffprobe_path: "/custom/ffprobe_bin".to_string(),
             ytdlp_path: "/custom/ytdlp_bin".to_string(),
             mpv_path: "/custom/libmpv.dll".to_string(),
         });
-        assert_eq!(managed_tools_dir(), Some(PathBuf::from("/custom/kassette_tools")));
+        assert_eq!(managed_tools_dir(), Some(PathBuf::from("/custom/sonde_tools")));
         assert_eq!(resolve_tool_binary("ffmpeg", None), PathBuf::from("/custom/ffmpeg_bin"));
         assert_eq!(resolve_tool_binary("ffprobe", None), PathBuf::from("/custom/ffprobe_bin"));
         assert_eq!(resolve_tool_binary("yt-dlp", None), PathBuf::from("/custom/ytdlp_bin"));

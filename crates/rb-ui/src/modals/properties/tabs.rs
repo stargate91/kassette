@@ -4,7 +4,7 @@ use crate::icons::{IconKind, icon_button};
 use crate::library_catalog::LibraryCatalog;
 use crate::panes::PendingAction;
 use crate::tag_draft::TagEditDraft;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use crate::widgets::draw_rating_stars;
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -148,7 +148,7 @@ pub(super) fn draw_metadata_tab(
     egui::ScrollArea::vertical()
         .id_salt("props_metadata_scroll")
         .auto_shrink([false, false])
-        .show_kassette(ui, |ui| {
+        .show_sonde(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let content_w = ui.available_width().max(120.0);
             let remove_w = 18.0_f32;
@@ -281,7 +281,7 @@ pub(super) fn draw_details_tab(
     egui::ScrollArea::vertical()
         .id_salt("props_details_scroll")
         .auto_shrink([false, false])
-        .show_kassette(ui, |ui| {
+        .show_sonde(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let val_max_w = (ui.available_width() - label_w - 28.0).max(80.0);
             let mut row_idx = 0_usize;
@@ -523,7 +523,7 @@ pub(super) fn draw_replaygain_tab(
     egui::ScrollArea::vertical()
         .id_salt("props_rg_scroll")
         .auto_shrink([false, false])
-        .show_kassette(ui, |ui| {
+        .show_sonde(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let mut row_idx = 0_usize;
             for (lbl, val, muted) in [

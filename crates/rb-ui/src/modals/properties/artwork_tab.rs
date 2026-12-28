@@ -1,9 +1,9 @@
 use super::SlotUiStatus;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::PendingAction;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{Track, TrackId};
@@ -11,7 +11,7 @@ use rb_library::cover_art::PictureSlot;
 
 pub(super) fn draw_artwork_tab(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    app: &SondeApp,
     first_track: &Track,
     target_ids: &[TrackId],
     any_stream: bool,
@@ -50,7 +50,7 @@ pub(super) fn draw_artwork_slots(
     egui::ScrollArea::vertical()
         .id_salt("props_artwork_scroll")
         .auto_shrink([false, false])
-        .show_kassette(ui, |ui| {
+        .show_sonde(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (idx, slot) in PictureSlot::ALL.into_iter().enumerate() {
                 draw_artwork_slot_row(

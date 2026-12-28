@@ -228,7 +228,7 @@ impl WaterfallState {
             Some(ref mut tex) => tex.set(img, TextureOptions::LINEAR),
             None => {
                 self.texture = Some(ctx.load_texture(
-                    "kassette_live_waterfall",
+                    "sonde_live_waterfall",
                     img,
                     TextureOptions::LINEAR,
                 ));

@@ -3,7 +3,7 @@ mod tools;
 use super::LibraryPrefActions;
 use super::section::pref_section;
 use crate::i18n::t;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -27,7 +27,7 @@ pub(super) fn show_library_tab(
         egui::ScrollArea::vertical()
             .id_salt("prefs_library_roots")
             .max_height(260.0)
-            .show_kassette(ui, |ui| {
+            .show_sonde(ui, |ui| {
                 for r in roots {
                     ui.horizontal(|ui| {
                         ui.label(r.to_string_lossy().as_ref());

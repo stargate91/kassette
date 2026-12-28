@@ -7,7 +7,7 @@ use crate::column_spec::{ColumnSpec, compile_columns};
 use crate::panes::{LayoutPresetKind, PaneKind, pane_count_in_tree};
 use crate::tag_draft::TagEditDraft;
 use crate::theme::{ThemePreset, apply_theme};
-use crate::KassetteApp;
+use crate::SondeApp;
 use eframe::egui;
 use rb_core::{
     AudioProperties, PlaybackOrder, Playlist, PlaylistId, ReplayGainInfo, TagMap,
@@ -30,7 +30,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         let id = UI_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "kassette_e2e_ui_{prefix}_{}_{}",
+            "sonde_e2e_ui_{prefix}_{}_{}",
             std::process::id(),
             id
         ));
@@ -131,7 +131,7 @@ fn make_track(
     }
 }
 
-fn seed_tracks_into_app(app: &mut KassetteApp, tracks: Vec<Track>) -> Vec<TrackId> {
+fn seed_tracks_into_app(app: &mut SondeApp, tracks: Vec<Track>) -> Vec<TrackId> {
     let mut ids = Vec::with_capacity(tracks.len());
     for mut t in tracks {
         let tc = t.clone();
@@ -148,10 +148,10 @@ fn seed_tracks_into_app(app: &mut KassetteApp, tracks: Vec<Track>) -> Vec<TrackI
     ids
 }
 
-fn new_app(tmp: &TempDir) -> (KassetteApp, egui::Context) {
+fn new_app(tmp: &TempDir) -> (SondeApp, egui::Context) {
     let ctx = egui::Context::default();
     let db_path = tmp.path().join("library.db");
-    let app = KassetteApp::new_for_test(&ctx, db_path, Vec::new(), false, None);
+    let app = SondeApp::new_for_test(&ctx, db_path, Vec::new(), false, None);
     (app, ctx)
 }
 
@@ -549,7 +549,7 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
 }
 
 /// E2E-31: Custom Playlist columns, widths, and sort order persist across app restart,
-/// and normal KassetteApp shutdown (`drop`) must complete without deadlocking background workers.
+/// and normal SondeApp shutdown (`drop`) must complete without deadlocking background workers.
 #[test]
 fn e2e_31_custom_columns_persist_across_restart() {
     let tmp = TempDir::new("e2e31");
@@ -573,18 +573,18 @@ fn e2e_31_custom_columns_persist_across_restart() {
     assert_eq!(custom.pattern, "%codec% %samplerate%");
     assert_eq!(custom.width, 142.0);
 
-    // Explicitly verify real KassetteApp::drop (without clearing artwork_cache) completes within 2s
+    // Explicitly verify real SondeApp::drop (without clearing artwork_cache) completes within 2s
     let shutdown_db_path = tmp.path().join("shutdown_check.db");
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let ctx = egui::Context::default();
-        let raw_app = KassetteApp::new_for_test(&ctx, shutdown_db_path, Vec::new(), false, None);
+        let raw_app = SondeApp::new_for_test(&ctx, shutdown_db_path, Vec::new(), false, None);
         drop(raw_app);
         let _ = done_tx.send(());
     });
     assert!(
         done_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
-        "KassetteApp::drop deadlocked during shutdown (artwork_cache workers still hold db_writer clones while db_writer_join.join() blocks)"
+        "SondeApp::drop deadlocked during shutdown (artwork_cache workers still hold db_writer clones while db_writer_join.join() blocks)"
     );
 }
 
@@ -698,7 +698,7 @@ fn e2e_42_theater_hud_autohide_and_escape() {
     assert!(!app.artwork_fullscreen.open);
 }
 
-/// E2E-43: Theme presets (Paper Light <-> Kassette Midnight), adaptive accent, and scale/blur debounce.
+/// E2E-43: Theme presets (Paper Light <-> Sonde Midnight), adaptive accent, and scale/blur debounce.
 #[test]
 fn e2e_43_theme_contrast_adaptive_accent_and_debounce() {
     let tmp = TempDir::new("e2e43");
@@ -726,7 +726,7 @@ fn e2e_43_theme_contrast_adaptive_accent_and_debounce() {
     assert!(!light_tokens.is_dark);
     assert_ne!(light_tokens.text_primary, light_tokens.bg_canvas);
 
-    app.appearance.theme.preset = ThemePreset::KassetteMidnight;
+    app.appearance.theme.preset = ThemePreset::SondeMidnight;
     let dark_tokens = apply_theme(&ctx, &app.appearance.theme, Some(eff_light));
     assert!(dark_tokens.is_dark);
     assert_ne!(dark_tokens.text_primary, dark_tokens.bg_canvas);

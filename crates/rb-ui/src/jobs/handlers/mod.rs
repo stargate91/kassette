@@ -7,12 +7,12 @@ mod tagging;
 mod ytdlp;
 
 use super::messages::{BgJobMsg, UiCacheJobMsg};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::actions::apply_file_dialog_paths;
 use eframe::egui;
 use tracing::{error, warn};
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn poll_bg_jobs(&mut self, ctx: &egui::Context) {
         const MAX_BG_MSGS_PER_FRAME: usize = 128;
         const MAX_TEX_UPLOADS_PER_FRAME: usize = 16;
@@ -78,7 +78,7 @@ impl KassetteApp {
     }
 }
 
-fn handle_ui_cache(app: &mut KassetteApp, msg: UiCacheJobMsg) {
+fn handle_ui_cache(app: &mut SondeApp, msg: UiCacheJobMsg) {
     match msg {
         UiCacheJobMsg::AlbumTree { gen_id, nodes } => {
             app.views.on_album_tree_ready(gen_id, nodes);

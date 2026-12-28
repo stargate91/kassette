@@ -218,7 +218,7 @@ pub fn install_external_tools(
         .map_err(|e| format!("Failed creating {}: {e}", tools_dir.display()))?;
     let agent = build_http_agent(
         Duration::from_secs(180),
-        "Kassette/0.1 (Desktop Audio Player)",
+        "Sonde/0.1 (Desktop Audio Player)",
     );
     let mut installed = Vec::new();
     if need_ytdlp {

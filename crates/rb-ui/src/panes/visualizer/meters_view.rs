@@ -1,10 +1,10 @@
 use super::{draw_mode_context_menu, visualizer_canvas_bg};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Pos2, Rect, Sense, Stroke, Vec2};
 
-pub(super) fn draw_meters_view(app: &mut KassetteApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
+pub(super) fn draw_meters_view(app: &mut SondeApp, tokens: ThemeTokens, ui: &mut egui::Ui) {
     let (pk_l, pk_r) = app.audio.metrics.peaks();
     let (rms_l, rms_r) = app.audio.metrics.rms_peaks();
     let scope = app.audio.metrics.scope_samples();
@@ -14,7 +14,7 @@ pub(super) fn draw_meters_view(app: &mut KassetteApp, tokens: ThemeTokens, ui: &
 #[allow(clippy::too_many_arguments)]
 fn draw_digital_and_scope(
     ui: &mut egui::Ui,
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     pk_l: f32,
     pk_r: f32,
     rms_l: f32,

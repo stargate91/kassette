@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{Locale, active_locale, t, tf};
 use crate::theme::ThemeTokens;
 use eframe::egui;
@@ -7,7 +7,7 @@ use rb_audio::OutputMode;
 use rb_core::{ReplayGainMode, format_duration_ms};
 use std::sync::Arc;
 
-fn cached_status_text(app: &mut KassetteApp) -> Arc<str> {
+fn cached_status_text(app: &mut SondeApp) -> Arc<str> {
     let Some(tid) = app.playback.playing_track_id else {
         return Arc::from(t("status_bar.ready"));
     };
@@ -33,7 +33,7 @@ struct CachedTrackCountSummary {
     text: String,
 }
 
-fn cached_count_summary(app: &KassetteApp, ui: &egui::Ui) -> String {
+fn cached_count_summary(app: &SondeApp, ui: &egui::Ui) -> String {
     let vis_len = app.playlist.visible_track_ids.len();
     let sel_count = app.playlist.selected_rows.len();
     let sel_rev = app.playlist.selected_rows.rev();
@@ -151,7 +151,7 @@ fn cached_status_signal_label(
     label
 }
 
-pub(crate) fn draw_status_bar(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+pub(crate) fn draw_status_bar(app: &mut SondeApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let accent = tokens.accent;
 
     egui::Panel::bottom("status_bar")

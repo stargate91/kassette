@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::panes::{self, has_active_visualizer_pane};
 use crate::theme::{ThemeTokens, WorkspaceBackdropMode};
 use crate::window_chrome::compute_restored_window_rect;
@@ -6,7 +6,7 @@ use eframe::egui;
 use egui::RichText;
 use std::time::Duration;
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn clamp_startup_window(&mut self, ctx: &egui::Context) {
         if self.startup_window_clamped {
             return;
@@ -64,7 +64,7 @@ impl KassetteApp {
         if let Some(payload) = egui::DragAndDrop::payload::<panes::DragTracksPayload>(ctx)
             && let Some(pos) = ctx.pointer_latest_pos()
         {
-            egui::Area::new(egui::Id::unique("kassette_dnd_preview"))
+            egui::Area::new(egui::Id::unique("sonde_dnd_preview"))
                 .fixed_pos(pos + egui::vec2(12.0, 12.0))
                 .constrain_to(ctx.content_rect().shrink(4.0))
                 .interactable(false)
@@ -142,11 +142,13 @@ impl KassetteApp {
     ) {
         let bg_active = self.scanning
             || self.active_bg_jobs > 0
-            || self.services.lastfm_status.auth_in_progress;
+            || self.services.lastfm_status.auth_in_progress
+            || self.mpv.is_active();
+        let mpv_high_fps = self.mpv.needs_high_fps();
         match Self::compute_repaint_cadence(
             self.window_hidden,
             is_playing,
-            has_viz,
+            has_viz || mpv_high_fps,
             reactive_active,
             self.seeking_ms.is_some(),
             self.visualizers.spectrum_visual.bass_energy,
@@ -175,19 +177,19 @@ mod tests {
     #[test]
     fn repaint_cadence_runs_high_fps_during_active_playback() {
         assert_eq!(
-            KassetteApp::compute_repaint_cadence(false, true, false, false, false, 0.0, false),
+            SondeApp::compute_repaint_cadence(false, true, false, false, false, 0.0, false),
             Some(Duration::from_millis(8))
         );
         assert_eq!(
-            KassetteApp::compute_repaint_cadence(false, true, true, false, false, 0.0, false),
+            SondeApp::compute_repaint_cadence(false, true, true, false, false, 0.0, false),
             Some(Duration::ZERO)
         );
         assert_eq!(
-            KassetteApp::compute_repaint_cadence(true, true, true, true, true, 0.5, true),
+            SondeApp::compute_repaint_cadence(true, true, true, true, true, 0.5, true),
             Some(Duration::from_millis(200))
         );
         assert_eq!(
-            KassetteApp::compute_repaint_cadence(false, false, false, false, false, 0.0, false),
+            SondeApp::compute_repaint_cadence(false, false, false, false, false, 0.0, false),
             None
         );
     }

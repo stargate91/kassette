@@ -4,16 +4,16 @@ mod artists;
 pub(crate) use albums::AlbumGridCache;
 pub(crate) use artists::ArtistGridCache;
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::icons::{IconKind, contrast_ink, paint_icon};
 use crate::panes::PendingAction;
 use crate::album_cards::GridEntityMode;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::{Pos2, Rect, Sense, Stroke, Vec2};
 
 pub(super) fn render_grid_view(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -42,7 +42,7 @@ pub(super) fn draw_virtual_card_grid(
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
         .auto_shrink([false, false])
-        .show_rows_kassette(ui, card_h + gap, num_rows, |ui, row_range| {
+        .show_rows_sonde(ui, card_h + gap, num_rows, |ui, row_range| {
             for r in row_range {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;

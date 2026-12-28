@@ -31,7 +31,7 @@ pub enum LibraryError {
     Io(#[from] std::io::Error),
     #[error("notify error: {0}")]
     Notify(#[from] notify::Error),
-    #[error("unsupported database schema version {found} (max supported {supported}); please upgrade Kassette")]
+    #[error("unsupported database schema version {found} (max supported {supported}); please upgrade Sonde")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
     #[error("{0}")]
     Validation(String),

@@ -1,7 +1,7 @@
 use super::{ArtworkJobMsg, BgJobMsg, UiCacheJobMsg};
 use super::runtime::{send_bg, spawn_worker};
 use crate::album_cards::{build_album_cards, build_track_artist_cards};
-use crate::cassette_icon::build_cassette_icon_rgba;
+use crate::sonde_icon::build_sonde_icon_rgba;
 use crate::facets_state::compute_facets_for_patterns;
 use crate::library_tree::{LibraryViewMode, build_library_tree};
 use crossbeam_channel::Sender;
@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 pub(crate) fn spawn_build_accent_icons(accent: [u8; 3], tx: Sender<BgJobMsg>) {
     spawn_worker("rb-accent-icons", tx, BgJobMsg::Error, move |tx| {
-        let rgba_64 = build_cassette_icon_rgba(accent, 64);
-        let rgba_32 = build_cassette_icon_rgba(accent, 32);
+        let rgba_64 = build_sonde_icon_rgba(accent, 64);
+        let rgba_32 = build_sonde_icon_rgba(accent, 32);
         send_bg(
             tx,
             ArtworkJobMsg::AccentIconsReady {

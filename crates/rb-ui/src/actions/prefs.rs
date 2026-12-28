@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::file_dialogs::{
     FileDialogTarget, spawn_import_autoeq, spawn_pick_files, spawn_pick_folder,
 };
@@ -13,7 +13,7 @@ use eframe::egui;
 use std::path::PathBuf;
 
 pub(crate) fn process_preferences_window(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -66,7 +66,7 @@ pub(crate) fn process_preferences_window(
 }
 
 fn apply_preferences_actions(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     pref_actions: PrefActions,
     prev_sort_col: Option<(String, String, bool)>,
@@ -101,7 +101,7 @@ fn apply_preferences_actions(
 }
 
 fn apply_ui_pref_actions(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     actions: UiPrefActions,
     prev_sort_col: Option<(String, String, bool)>,
@@ -157,7 +157,7 @@ fn apply_ui_pref_actions(
 }
 
 fn apply_library_pref_actions(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     actions: crate::modals::prefs::LibraryPrefActions,
 ) {
     if actions.pick_add_root {
@@ -172,7 +172,7 @@ fn apply_library_pref_actions(
 }
 
 fn apply_ytdlp_pref_actions(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     actions: crate::modals::prefs::YtdlpPrefActions,
 ) {
     if actions.pick_binary {
@@ -189,7 +189,7 @@ fn apply_ytdlp_pref_actions(
 }
 
 fn apply_tools_pref_actions(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     actions: crate::modals::prefs::ToolsPrefActions,
 ) {
     if actions.tools_config_changed {
@@ -239,7 +239,7 @@ fn apply_tools_pref_actions(
     }
 }
 
-fn spawn_pick_shared_lib(target: FileDialogTarget, app: &KassetteApp) {
+fn spawn_pick_shared_lib(target: FileDialogTarget, app: &SondeApp) {
     #[cfg(target_os = "windows")]
     let filter = Some(("Shared Library", &["dll"][..]));
     #[cfg(target_os = "macos")]
@@ -249,7 +249,7 @@ fn spawn_pick_shared_lib(target: FileDialogTarget, app: &KassetteApp) {
     spawn_pick_files(target, filter, app.bg_tx.clone());
 }
 
-fn resolved_tools_dir(app: &KassetteApp) -> PathBuf {
+fn resolved_tools_dir(app: &SondeApp) -> PathBuf {
     rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
         app.db
             .path
@@ -259,7 +259,7 @@ fn resolved_tools_dir(app: &KassetteApp) -> PathBuf {
     })
 }
 
-fn open_dir_ensuring_exists(app: &mut KassetteApp, dir: &std::path::Path, label: &str) {
+fn open_dir_ensuring_exists(app: &mut SondeApp, dir: &std::path::Path, label: &str) {
     if let Err(e) = std::fs::create_dir_all(dir) {
         app.log(format!("Failed creating {label} folder: {e}"));
     } else if let Err(e) = crate::file_dialogs::open_dir_in_os(dir) {
@@ -267,7 +267,7 @@ fn open_dir_ensuring_exists(app: &mut KassetteApp, dir: &std::path::Path, label:
     }
 }
 
-fn spawn_pick_executable(target: FileDialogTarget, app: &KassetteApp) {
+fn spawn_pick_executable(target: FileDialogTarget, app: &SondeApp) {
     #[cfg(target_os = "windows")]
     let filter = Some(("Executable", &["exe"][..]));
     #[cfg(not(target_os = "windows"))]

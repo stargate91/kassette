@@ -31,7 +31,7 @@ fn gherkin_01_wasapi_exclusive_blocked_by_other_app() {
     seed_tracks_into_app(&mut app, vec![t]);
     app.play_visible_row(0);
 
-    // Now switch Kassette to WASAPI Exclusive while contended.
+    // Now switch Sonde to WASAPI Exclusive while contended.
     app.audio_cfg
         .set_output_mode(OutputMode::WasapiExclusive, &app.audio);
     let settled = wait_until(&mut app, &ctx, Duration::from_millis(800), |a| {

@@ -44,9 +44,9 @@ try {
         [System.IO.File]::WriteAllText($cargoPath, $updated, [System.Text.UTF8Encoding]::new($false))
 
         Write-Host "Refreshing Cargo.lock..." -ForegroundColor Cyan
-        cargo check -p kassette
+        cargo check -p sonde
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo check -p kassette failed after version bump"
+            throw "cargo check -p sonde failed after version bump"
         }
 
         git add Cargo.toml Cargo.lock

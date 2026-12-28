@@ -1,10 +1,10 @@
 use super::group_header::draw_group_header_cell;
 use super::menus::{draw_column_header_context_menu, draw_track_context_menu};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{DragTracksPayload, PendingAction};
 use crate::playlist_state::PlaylistDisplayRow;
-use crate::theme::{SavedScrollbarStyle, ThemeTokens, restore_kassette_scrollbar};
+use crate::theme::{SavedScrollbarStyle, ThemeTokens, restore_sonde_scrollbar};
 use eframe::egui;
 use egui::{Align, Color32, Pos2, Rect, RichText, Sense, Vec2};
 use egui_table::{CellInfo, HeaderCellInfo, TableDelegate};
@@ -78,7 +78,7 @@ impl TableFrameInput {
 }
 
 pub(super) struct PlaylistTableDelegate<'a> {
-    pub(super) app: &'a KassetteApp,
+    pub(super) app: &'a SondeApp,
     pub(super) action: &'a mut PendingAction,
     pub(super) tokens: ThemeTokens,
     pub(super) backdrop_rendered: bool,
@@ -101,7 +101,7 @@ pub(super) struct PlaylistTableDelegate<'a> {
 impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
     fn header_cell_ui(&mut self, ui: &mut egui::Ui, cell: &HeaderCellInfo) {
         if let Some(ref saved) = self.saved_scroll_style {
-            restore_kassette_scrollbar(ui, saved);
+            restore_sonde_scrollbar(ui, saved);
         }
         let col_nr = cell.col_range.start;
         let base_title = self
@@ -271,7 +271,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
 
     fn cell_ui(&mut self, ui: &mut egui::Ui, cell: &CellInfo) {
         if let Some(ref saved) = self.saved_scroll_style {
-            restore_kassette_scrollbar(ui, saved);
+            restore_sonde_scrollbar(ui, saved);
         }
         let display_nr = cell.row_nr as usize;
         if !ui.is_sizing_pass() {
@@ -483,7 +483,7 @@ pub(super) fn format_col0_into<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_track_cell_interactions(
-    app: &KassetteApp,
+    app: &SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     frame_input: TableFrameInput,
@@ -616,7 +616,7 @@ fn hash_span_colors(spans: &[StyledSpan]) -> u64 {
 }
 
 fn paint_cached_galley(
-    app: &KassetteApp,
+    app: &SondeApp,
     ui: &egui::Ui,
     painter: &egui::Painter,
     key: crate::cell_cache::PlaylistGalleyKey,
@@ -640,7 +640,7 @@ fn paint_cached_galley(
 
 #[allow(clippy::too_many_arguments)]
 fn render_track_cell_contents(
-    app: &KassetteApp,
+    app: &SondeApp,
     tokens: ThemeTokens,
     frame_input: TableFrameInput,
     body_font: &egui::FontId,

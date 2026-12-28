@@ -1,5 +1,5 @@
 [package]
-name = "kassette"
+name = "sonde"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,5 @@
 use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{plural_count_noun, t, tf};
 use crate::slideshow::compute_cover_uv_with_focus;
 use crate::panes::{
@@ -23,7 +23,7 @@ pub(crate) struct ArtistGridCache {
 }
 
 pub(super) fn render_artist_cards_grid(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -117,7 +117,7 @@ fn sort_artist_indices(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_artist_card(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -407,12 +407,12 @@ mod tests {
 
     #[test]
     fn artist_grid_renders_19k_artists_with_hover_without_stalling() {
-        let tmp = std::env::temp_dir().join(format!("kassette_artist_grid_19k_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("sonde_artist_grid_19k_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let db_path = tmp.join("library.db");
         let ctx = egui::Context::default();
-        let mut app = KassetteApp::new_for_test(&ctx, db_path, Vec::new(), false, None);
+        let mut app = SondeApp::new_for_test(&ctx, db_path, Vec::new(), false, None);
 
         let tracks: Vec<_> = (1..=19_313_i64)
             .map(|i| {

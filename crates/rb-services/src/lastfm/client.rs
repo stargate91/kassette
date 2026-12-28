@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const LASTFM_ENDPOINT: &str = "https://ws.audioscrobbler.com/2.0/";
 const LASTFM_USER_AGENT: &str =
-    "Kassette/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
+    "Sonde/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LastfmError {

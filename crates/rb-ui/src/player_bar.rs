@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{playback_order_label, t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon, primary_play_button};
 use crate::modals::PrefTab;
@@ -12,7 +12,7 @@ use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rb_core::{PlaybackOrder, PlaybackState};
 
 pub(crate) fn draw_player_dock(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
 ) {
@@ -41,7 +41,7 @@ pub(crate) fn draw_player_dock(
     });
 }
 
-fn draw_compact_dock(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+fn draw_compact_dock(app: &mut SondeApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let total_w = ui.available_width().max(240.0);
     let dock_h = 24.0_f32;
     let gap = 12.0_f32;
@@ -98,7 +98,7 @@ fn draw_compact_dock(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTok
     draw_volume_and_eq(app, &mut right_ui, tokens, vol_w, show_vol_pct, true);
 }
 
-fn draw_standard_dock(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
+fn draw_standard_dock(app: &mut SondeApp, ui: &mut egui::Ui, tokens: &ThemeTokens) {
     let total_w = ui.available_width().max(240.0);
     let gap = 16.0_f32;
     let min_center = 180.0_f32;
@@ -173,7 +173,7 @@ pub(crate) struct DockTrackMeta {
 }
 
 pub(crate) fn cached_dock_meta(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     tid: rb_core::TrackId,
 ) -> Option<std::sync::Arc<DockTrackMeta>> {
     let rev = app.catalog.metadata_rev();
@@ -210,7 +210,7 @@ pub(crate) fn cached_dock_meta(
     Some(meta)
 }
 
-fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &ThemeTokens, dock_h: f32) {
+fn draw_dock_track_info(app: &mut SondeApp, ui: &mut egui::Ui, tokens: &ThemeTokens, dock_h: f32) {
     let art_size = Vec2::splat((dock_h - 4.0).clamp(44.0, 68.0));
     let playing_tid = app.playback.playing_track_id;
 
@@ -338,7 +338,7 @@ fn draw_dock_track_info(app: &mut KassetteApp, ui: &mut egui::Ui, tokens: &Theme
 }
 
 fn draw_transport_buttons(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     compact: bool,
@@ -477,7 +477,7 @@ fn draw_transport_buttons(
 }
 
 fn draw_dock_transport_and_seek(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     center_w: f32,
@@ -518,7 +518,7 @@ fn draw_dock_transport_and_seek(
 }
 
 fn draw_volume_and_eq(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     vol_w: f32,
@@ -573,7 +573,7 @@ fn draw_volume_and_eq(
 }
 
 fn draw_dock_right_controls(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     tokens: &ThemeTokens,
     right_w: f32,

@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 VERSION="${1:-}"
-BIN_PATH="${2:-target/release/kassette}"
+BIN_PATH="${2:-target/release/sonde}"
 
 if [ -z "$VERSION" ]; then
     VERSION="$(awk '
@@ -37,7 +37,7 @@ mkdir -p "$DIST_DIR"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-STRIPPED_BIN="$WORK_DIR/kassette"
+STRIPPED_BIN="$WORK_DIR/sonde"
 cp "$BIN_PATH" "$STRIPPED_BIN"
 chmod 0755 "$STRIPPED_BIN"
 if command -v strip >/dev/null 2>&1; then
@@ -56,15 +56,15 @@ mkdir -p \
     "$DEB_ROOT/usr/bin" \
     "$DEB_ROOT/usr/share/applications" \
     "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps" \
-    "$DEB_ROOT/usr/share/doc/kassette"
+    "$DEB_ROOT/usr/share/doc/sonde"
 
-install -m 0755 "$STRIPPED_BIN" "$DEB_ROOT/usr/bin/kassette"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.desktop" "$DEB_ROOT/usr/share/applications/kassette.desktop"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/kassette.png"
+install -m 0755 "$STRIPPED_BIN" "$DEB_ROOT/usr/bin/sonde"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.desktop" "$DEB_ROOT/usr/share/applications/sonde.desktop"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/sonde.png"
 
 for doc in README.md LICENSE-MIT LICENSE-APACHE; do
     if [ -f "$REPO_ROOT/$doc" ]; then
-        install -m 0644 "$REPO_ROOT/$doc" "$DEB_ROOT/usr/share/doc/kassette/$doc"
+        install -m 0644 "$REPO_ROOT/$doc" "$DEB_ROOT/usr/share/doc/sonde/$doc"
     fi
 done
 
@@ -73,10 +73,10 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
     SHLIB_WORK="$WORK_DIR/shlib"
     mkdir -p "$SHLIB_WORK/debian"
     cat > "$SHLIB_WORK/debian/control" <<EOF
-Source: kassette
+Source: sonde
 Maintainer: stargate91 <https://github.com/stargate91/kassette>
 
-Package: kassette
+Package: sonde
 Architecture: $DEB_ARCH
 Description: Desktop music player and library manager
 EOF
@@ -91,7 +91,7 @@ fi
 
 INSTALLED_SIZE="$(du -sk "$DEB_ROOT" | awk '{print $1}')"
 cat > "$DEB_ROOT/DEBIAN/control" <<EOF
-Package: kassette
+Package: sonde
 Version: $VERSION
 Section: sound
 Priority: optional
@@ -106,36 +106,36 @@ Description: Local-first desktop music player and library manager
  and M4A collections built in Rust with egui and cpal/wasapi.
 EOF
 
-DEB_OUT="$DIST_DIR/kassette-v${VERSION}-linux-${DEB_ARCH}.deb"
+DEB_OUT="$DIST_DIR/sonde-v${VERSION}-linux-${DEB_ARCH}.deb"
 rm -f "$DEB_OUT"
 dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DEB_OUT"
 echo "Created $DEB_OUT"
 
 # --- 2. Build .AppImage package ---
-APPDIR="$WORK_DIR/Kassette.AppDir"
+APPDIR="$WORK_DIR/Sonde.AppDir"
 mkdir -p \
     "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/applications" \
     "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
-install -m 0755 "$STRIPPED_BIN" "$APPDIR/usr/bin/kassette"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.desktop" "$APPDIR/usr/share/applications/kassette.desktop"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/kassette.png"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.desktop" "$APPDIR/kassette.desktop"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.png" "$APPDIR/kassette.png"
-install -m 0644 "$REPO_ROOT/packaging/linux/kassette.png" "$APPDIR/.DirIcon"
+install -m 0755 "$STRIPPED_BIN" "$APPDIR/usr/bin/sonde"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.desktop" "$APPDIR/usr/share/applications/sonde.desktop"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/sonde.png"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.desktop" "$APPDIR/sonde.desktop"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.png" "$APPDIR/sonde.png"
+install -m 0644 "$REPO_ROOT/packaging/linux/sonde.png" "$APPDIR/.DirIcon"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:$PATH"
-exec "$HERE/usr/bin/kassette" "$@"
+exec "$HERE/usr/bin/sonde" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 
 APPIMAGETOOL_BIN="${APPIMAGETOOL:-}"
 if [ -z "$APPIMAGETOOL_BIN" ]; then
-    if command -v appimagetool >/dev/null 2>&1; then
+    if command -v appimagool >/dev/null 2>&1; then
         APPIMAGETOOL_BIN="$(command -v appimagetool)"
     else
         APPIMAGETOOL_BIN="$WORK_DIR/appimagetool-x86_64.AppImage"
@@ -146,7 +146,7 @@ if [ -z "$APPIMAGETOOL_BIN" ]; then
 fi
 
 APPIMAGE_ARCH="$(uname -m)"
-APPIMAGE_OUT="$DIST_DIR/kassette-v${VERSION}-linux-${APPIMAGE_ARCH}.AppImage"
+APPIMAGE_OUT="$DIST_DIR/sonde-v${VERSION}-linux-${APPIMAGE_ARCH}.AppImage"
 rm -f "$APPIMAGE_OUT"
 ARCH="$APPIMAGE_ARCH" "$APPIMAGETOOL_BIN" --appimage-extract-and-run "$APPDIR" "$APPIMAGE_OUT"
 chmod 0755 "$APPIMAGE_OUT"

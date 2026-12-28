@@ -1,10 +1,10 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::messages::MediaJobMsg;
 use eframe::egui;
 use rb_core::TrackId;
 use tracing::warn;
 
-pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: MediaJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: MediaJobMsg) {
     match msg {
         MediaJobMsg::LyricsFetched { track_id, result } => {
             handle_lyrics_fetched(app, track_id, result);
@@ -65,7 +65,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: MediaJobMs
 }
 
 fn handle_lyrics_fetched(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     track_id: TrackId,
     result: Result<Option<String>, String>,
 ) {

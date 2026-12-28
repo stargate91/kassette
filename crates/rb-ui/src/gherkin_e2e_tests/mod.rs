@@ -1,5 +1,5 @@
 use crate::theme::apply_theme;
-use crate::{KassetteApp, events};
+use crate::{SondeApp, events};
 use eframe::egui;
 use rb_core::{
     AudioProperties, PlaybackState, ReplayGainInfo, TagMap, Track, TrackId,
@@ -23,7 +23,7 @@ impl TempDir {
     pub(super) fn new(prefix: &str) -> Self {
         let id = GHERKIN_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "kassette_gherkin_{prefix}_{}_{}",
+            "sonde_gherkin_{prefix}_{}_{}",
             std::process::id(),
             id
         ));
@@ -47,23 +47,23 @@ pub(super) fn new_app(
     tmp: &TempDir,
     portable_mode: bool,
     ipc_rx: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
-) -> (KassetteApp, egui::Context) {
+) -> (SondeApp, egui::Context) {
     let ctx = egui::Context::default();
     let db_path = tmp.path().join("library.db");
-    let app = KassetteApp::new_for_test(&ctx, db_path, Vec::new(), portable_mode, ipc_rx);
+    let app = SondeApp::new_for_test(&ctx, db_path, Vec::new(), portable_mode, ipc_rx);
     (app, ctx)
 }
 
-pub(super) fn pump_once(app: &mut KassetteApp, ctx: &egui::Context) {
+pub(super) fn pump_once(app: &mut SondeApp, ctx: &egui::Context) {
     events::poll_external_events(app, ctx);
     app.poll_bg_jobs(ctx);
 }
 
 pub(super) fn wait_until(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     timeout: Duration,
-    mut pred: impl FnMut(&KassetteApp) -> bool,
+    mut pred: impl FnMut(&SondeApp) -> bool,
 ) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -249,7 +249,7 @@ pub(super) fn make_track(
     }
 }
 
-pub(super) fn seed_tracks_into_app(app: &mut KassetteApp, tracks: Vec<Track>) -> Vec<TrackId> {
+pub(super) fn seed_tracks_into_app(app: &mut SondeApp, tracks: Vec<Track>) -> Vec<TrackId> {
     let mut ids = Vec::with_capacity(tracks.len());
     for mut t in tracks {
         let tc = t.clone();
@@ -268,7 +268,7 @@ pub(super) fn seed_tracks_into_app(app: &mut KassetteApp, tracks: Vec<Track>) ->
     ids
 }
 
-pub(super) fn default_tokens(ctx: &egui::Context, app: &KassetteApp) -> crate::theme::ThemeTokens {
+pub(super) fn default_tokens(ctx: &egui::Context, app: &SondeApp) -> crate::theme::ThemeTokens {
     apply_theme(ctx, &app.appearance.theme, None)
 }
 

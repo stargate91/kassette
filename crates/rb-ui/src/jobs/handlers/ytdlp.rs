@@ -1,10 +1,10 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::messages::YtdlpJobMsg;
 use eframe::egui;
 use rb_core::TrackId;
 use tracing::warn;
 
-pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: YtdlpJobMsg) {
     match msg {
         YtdlpJobMsg::MetadataLoaded {
             url,
@@ -193,7 +193,7 @@ pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: YtdlpJobMs
 }
 
 fn insert_ytdlp_track_ids(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     tids: &[TrackId],
     target_playlist_idx: Option<Option<usize>>,
     insert_at: Option<usize>,

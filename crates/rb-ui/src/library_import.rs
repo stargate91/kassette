@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::{
     spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
 };
@@ -9,7 +9,7 @@ use rb_library::{LibraryWatcher, read_track_metadata};
 use std::path::{Path, PathBuf};
 use tracing::{error, warn};
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn merge_loaded_tracks(&mut self, tracks: Vec<Track>) {
         for t in tracks {
             self.catalog.upsert_track(t, false);

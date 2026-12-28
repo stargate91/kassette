@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::playback_sync::TrackServiceSyncMode;
 use crate::tray::TrayAction;
 use eframe::egui;
@@ -11,7 +11,7 @@ use std::time::Instant;
 use tracing::{debug, error};
 
 /// Polls single-instance IPC, system tray, OS media keys, audio/mpv engine events, and FS watcher.
-pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
+pub(crate) fn poll_external_events(app: &mut SondeApp, ctx: &egui::Context) {
     poll_ipc(app, ctx);
     poll_tray(app, ctx);
     poll_media_keys(app);
@@ -51,7 +51,7 @@ pub(crate) fn poll_external_events(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
-fn tick_sleep_timer(app: &mut KassetteApp, ctx: &egui::Context, st: PlaybackState) {
+fn tick_sleep_timer(app: &mut SondeApp, ctx: &egui::Context, st: PlaybackState) {
     if !app.sleep_timer.is_active() {
         if (app.playback.sleep_attenuation - 1.0).abs() > 1e-4 {
             app.playback.sleep_attenuation = 1.0;
@@ -117,7 +117,7 @@ fn tick_sleep_timer(app: &mut KassetteApp, ctx: &egui::Context, st: PlaybackStat
     }
 }
 
-fn poll_ipc(app: &mut KassetteApp, ctx: &egui::Context) {
+fn poll_ipc(app: &mut SondeApp, ctx: &egui::Context) {
     let mut incoming_batches: Vec<Vec<PathBuf>> = Vec::new();
     let mut disconnected = false;
     if let Some(ref rx) = app.ipc_rx {
@@ -149,7 +149,7 @@ fn poll_ipc(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
-fn poll_tray(app: &mut KassetteApp, ctx: &egui::Context) {
+fn poll_tray(app: &mut SondeApp, ctx: &egui::Context) {
     for ta in app.tray.poll_actions() {
         match ta {
             TrayAction::PlayPause => app.toggle_play_pause(),
@@ -180,7 +180,7 @@ fn poll_tray(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
-fn poll_media_keys(app: &mut KassetteApp) {
+fn poll_media_keys(app: &mut SondeApp) {
     let media_events: Vec<MediaControlEvent> = app.os_media.events.try_iter().collect();
     for ev in media_events {
         match ev {
@@ -225,7 +225,7 @@ fn poll_media_keys(app: &mut KassetteApp) {
     }
 }
 
-fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
+fn poll_mpv_events(app: &mut SondeApp, ctx: &egui::Context) {
     let outcome = app.mpv.poll_events();
     for (tid, title) in outcome.stream_titles {
         if let Some(t) = app.catalog.get(tid) {
@@ -254,7 +254,7 @@ fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
 
 static AUDIO_EVENTS_DISC_LOGGED: AtomicBool = AtomicBool::new(false);
 
-fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
+fn poll_audio_events(app: &mut SondeApp, ctx: &egui::Context) {
     loop {
         let evt = match app.audio.events.try_recv() {
             Ok(evt) => evt,
@@ -311,7 +311,7 @@ fn poll_audio_events(app: &mut KassetteApp, ctx: &egui::Context) {
     }
 }
 
-fn tick_filter_debounces(app: &mut KassetteApp, ctx: &egui::Context) {
+fn tick_filter_debounces(app: &mut SondeApp, ctx: &egui::Context) {
     let now = Instant::now();
     if let Some(due) = app.playlist.pending_filter_at {
         if now >= due {

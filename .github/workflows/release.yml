@@ -80,7 +80,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release --locked -p kassette
+        run: cargo build --release --locked -p sonde
 
       - name: Package standard Windows zip
         shell: pwsh
@@ -130,10 +130,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release --locked -p kassette
+        run: cargo build --release --locked -p sonde
 
       - name: Package .deb and .AppImage
-        run: bash scripts/package-linux.sh "${{ needs.prepare.outputs.version }}" "target/release/kassette"
+        run: bash scripts/package-linux.sh "${{ needs.prepare.outputs.version }}" "target/release/sonde"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -162,7 +162,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: Kassette ${{ needs.prepare.outputs.tag }}
+          name: Sonde ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
           files: release-assets/*
 

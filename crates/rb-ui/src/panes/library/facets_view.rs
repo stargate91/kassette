@@ -1,8 +1,8 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::facets_state::eval_facet_values_into;
-use crate::theme::KassetteScrollAreaExt;
+use crate::theme::SondeScrollAreaExt;
 use eframe::egui;
 use egui::Sense;
 use rb_core::TrackId;
@@ -17,7 +17,7 @@ struct CachedFacetMenuIds {
 }
 
 fn cached_facet_matching_ids(
-    app: &KassetteApp,
+    app: &SondeApp,
     ui: &egui::Ui,
     col_idx: usize,
     val: &str,
@@ -55,7 +55,7 @@ const FACET_PATTERN_PRESETS: &[(&str, &str)] = &[
     ("facets.preset_codec", "%codec%"),
 ];
 
-fn facet_matching_ids(app: &KassetteApp, col_idx: usize, val: &str) -> Vec<TrackId> {
+fn facet_matching_ids(app: &SondeApp, col_idx: usize, val: &str) -> Vec<TrackId> {
     let Some(Some(tf)) = app.facets.compiled.get(col_idx) else {
         return Vec::new();
     };
@@ -77,7 +77,7 @@ fn facet_matching_ids(app: &KassetteApp, col_idx: usize, val: &str) -> Vec<Track
 }
 
 pub(super) fn render_facets_view(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     ui: &mut egui::Ui,
 ) {
@@ -123,7 +123,7 @@ pub(super) fn render_facets_view(
             egui::ScrollArea::both()
                 .id_salt(("facet_scroll", col_idx))
                 .auto_shrink([false, false])
-                .show_rows_kassette(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
+                .show_rows_sonde(col_ui, row_h, 1 + entries.len(), |ui, row_range| {
                     for r in row_range {
                         if r == 0 {
                             let count_s = total_entries.to_string();

@@ -1,62 +1,82 @@
-use crate::cassette_icon::cassette_contrast_ink;
 use crate::color_utils::mix_rgb;
 use eframe::egui;
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Color32, Pos2, Sense, Stroke, Vec2};
+use std::f32::consts::TAU;
 
 pub(crate) use rack_ui::{
     compute_restored_window_rect, draw_titlebar_drag_strip, handle_window_resize_edges,
 };
 
-/// Modern minimalist vector cassette emblem drawn next to the app name inside the custom titlebar.
+fn paint_arc_polyline(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_cw_top_deg: f32,
+    end_cw_top_deg: f32,
+    stroke: Stroke,
+    steps: usize,
+) {
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let deg = start_cw_top_deg + (end_cw_top_deg - start_cw_top_deg) * t;
+            let rad = (deg / 360.0) * TAU;
+            Pos2::new(center.x + radius * rad.sin(), center.y - radius * rad.cos())
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, stroke));
+}
+
+/// Modern minimalist vector Sonde emblem (Sonar / Cepheid Ring) drawn in the titlebar and About dialog.
 pub(crate) fn draw_brand_badge(ui: &mut egui::Ui, accent: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 15.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
     let painter = ui.painter_at(rect);
     let accent_rgb = [accent.r(), accent.g(), accent.b()];
-    let ink_rgb = cassette_contrast_ink(accent_rgb);
-    let ink = Color32::from_rgb(ink_rgb[0], ink_rgb[1], ink_rgb[2]);
-    let hi_rgb = mix_rgb(accent_rgb, [255, 255, 255], 0.24);
-    let label_hi = Color32::from_rgb(hi_rgb[0], hi_rgb[1], hi_rgb[2]);
-    let reel_col = Color32::from_rgb(242, 245, 250);
+    let bg_rgb = mix_rgb([20, 25, 34], accent_rgb, 0.07);
+    let rim_rgb = mix_rgb([46, 58, 76], accent_rgb, 0.16);
+    let inner_rgb = mix_rgb(accent_rgb, [225, 240, 255], 0.46);
 
-    painter.rect_filled(rect, 2.5, accent);
+    let bg = Color32::from_rgb(bg_rgb[0], bg_rgb[1], bg_rgb[2]);
+    let rim = Color32::from_rgb(rim_rgb[0], rim_rgb[1], rim_rgb[2]);
+    let inner = Color32::from_rgb(inner_rgb[0], inner_rgb[1], inner_rgb[2]);
+    let core = Color32::from_rgb(242, 246, 252);
 
-    let strip = Rect::from_min_max(
-        Pos2::new(rect.left() + 2.5, rect.top() + 1.8),
-        Pos2::new(rect.right() - 2.5, rect.top() + 4.0),
+    let badge = rect.shrink(0.5);
+    painter.rect(badge, 4.0, bg, Stroke::new(0.8, rim), egui::StrokeKind::Inside);
+
+    let c = badge.center();
+    let half = badge.width() * 0.5;
+    // Outer 270-deg orbital arc (12 o'clock clockwise to 9 o'clock)
+    paint_arc_polyline(
+        &painter,
+        c,
+        half * 0.72,
+        0.0,
+        270.0,
+        Stroke::new(2.0, accent),
+        24,
     );
-    painter.rect_filled(strip, 1.0, label_hi);
-
-    let win = Rect::from_min_max(
-        Pos2::new(rect.left() + 2.8, rect.top() + 5.0),
-        Pos2::new(rect.right() - 2.8, rect.top() + 10.6),
+    // Inner broken resonance arcs
+    paint_arc_polyline(
+        &painter,
+        c,
+        half * 0.41,
+        252.0,
+        355.0,
+        Stroke::new(1.2, inner),
+        12,
     );
-    painter.rect_filled(win, 1.8, ink);
-
-    let tape_rect = Rect::from_center_size(win.center(), Vec2::new(5.0, 2.4));
-    painter.rect_filled(tape_rect, 0.5, accent.gamma_multiply(0.45));
-    painter.hline(
-        tape_rect.left()..=tape_rect.right(),
-        win.center().y,
-        Stroke::new(0.8, accent.gamma_multiply(0.85)),
+    paint_arc_polyline(
+        &painter,
+        c,
+        half * 0.41,
+        52.0,
+        178.0,
+        Stroke::new(1.2, inner),
+        14,
     );
-
-    let reel_y = win.center().y;
-    for rx in [rect.left() + 6.8, rect.right() - 6.8] {
-        let c = Pos2::new(rx, reel_y);
-        painter.circle_filled(c, 1.85, reel_col);
-        painter.circle_filled(c, 0.8, ink);
-    }
-
-    let trap = vec![
-        Pos2::new(rect.left() + 5.4, rect.bottom() - 3.2),
-        Pos2::new(rect.right() - 5.4, rect.bottom() - 3.2),
-        Pos2::new(rect.right() - 4.0, rect.bottom()),
-        Pos2::new(rect.left() + 4.0, rect.bottom()),
-    ];
-    painter.add(egui::Shape::convex_polygon(trap, ink, Stroke::NONE));
-    for px in [rect.left() + 8.0, rect.right() - 8.0] {
-        painter.circle_filled(Pos2::new(px, rect.bottom() - 1.5), 0.7, accent);
-    }
+    // Focal center dot
+    painter.circle_filled(c, half * 0.16, core);
 }
 
 /// Vector-drawn Minimize / Maximize / Close buttons laid out right-to-left inside the titlebar.

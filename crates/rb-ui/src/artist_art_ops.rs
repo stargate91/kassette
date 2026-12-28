@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::file_dialogs::open_dir_in_os;
 use crate::jobs::{
     spawn_batch_fetch_artist_art, spawn_fetch_artist_art, spawn_save_artist_images,
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::warn;
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn effective_artist_art_folder(&self) -> PathBuf {
         self.appearance.effective_artist_art_folder(&self.db.path)
     }

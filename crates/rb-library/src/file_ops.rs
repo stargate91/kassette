@@ -108,7 +108,7 @@ pub fn move_track_file(src: &Path, dest: &Path) -> std::io::Result<()> {
         Err(err) if is_cross_device_error(&err) => {
             // Stage copy into a sibling temporary file, sync_all, and atomically rename onto dest.
             let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-            let tmp_name = format!(".kassette_move_{}_{}.tmp", std::process::id(), crate::now_unix_secs());
+            let tmp_name = format!(".sonde_move_{}_{}.tmp", std::process::id(), crate::now_unix_secs());
             let tmp_dest = parent.join(tmp_name);
             let copy_res = (|| -> std::io::Result<()> {
                 let mut reader = std::fs::File::open(src)?;

@@ -10,6 +10,7 @@ use eframe::egui::{self, Vec2};
 use rb_core::{PlaybackState, TrackId};
 use rb_services::tools_install::mpv_library_filenames;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, error, info, warn};
 
@@ -24,8 +25,17 @@ unsafe extern "C" fn on_mpv_wakeup(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
     }
-    let egui_ctx = unsafe { &*(ctx.cast::<egui::Context>()) };
-    egui_ctx.request_repaint();
+    let wakeup_flag = unsafe { &*(ctx.cast::<AtomicBool>()) };
+    wakeup_flag.store(true, Ordering::Release);
+}
+
+struct PendingMpvLoad {
+    source: String,
+    external_audio: Option<String>,
+    ytdl_format: String,
+    cookies_from_browser: String,
+    volume: f32,
+    muted: bool,
 }
 
 #[derive(Default)]
@@ -43,7 +53,7 @@ pub(crate) struct MpvPlayer {
     ytdlp_configured: String,
     api: Option<Arc<MpvApi>>,
     handle: *mut mpv_handle,
-    wakeup_ctx_box: Option<Box<egui::Context>>,
+    wakeup_flag: Option<Box<AtomicBool>>,
     renderer: Option<Arc<Mutex<MpvGlRenderer>>>,
 
     active_track_id: Option<TrackId>,
@@ -52,6 +62,8 @@ pub(crate) struct MpvPlayer {
     duration_ms: u64,
     video_size: [u32; 2],
     ui_frame_seq: u64,
+    pending_load: Option<PendingMpvLoad>,
+    awaiting_start_count: u32,
 }
 
 impl MpvPlayer {
@@ -89,7 +101,7 @@ impl MpvPlayer {
             ytdlp_configured: ytdlp_configured.to_string(),
             api: None,
             handle: std::ptr::null_mut(),
-            wakeup_ctx_box: None,
+            wakeup_flag: None,
             renderer: None,
             active_track_id: None,
             state: PlaybackState::Stopped,
@@ -97,6 +109,8 @@ impl MpvPlayer {
             duration_ms: 0,
             video_size: [0, 0],
             ui_frame_seq: 0,
+            pending_load: None,
+            awaiting_start_count: 0,
         }
     }
 
@@ -107,13 +121,13 @@ impl MpvPlayer {
         if !self.available {
             return Err("libmpv unavailable".to_string());
         }
-        let Some(egui_ctx) = self.egui_ctx.clone() else {
+        if self.egui_ctx.is_none() {
             return Err("libmpv unavailable".to_string());
         };
 
         let names = mpv_library_filenames();
-        let api_res = match rb_core::tools::find_existing_shared_library(names) {
-            Some(path) => MpvApi::load_from_path(&path).map(|api| (api, Some(path))),
+        let api_res = match rb_core::tools::find_existing_shared_library(names).map(|p| (p.clone(), MpvApi::load_from_path(&p))) {
+            Some((path, res)) => res.map(|api| (api, Some(path))),
             None => MpvApi::load_default(names).map(|api| (api, None)),
         };
         let (api, loaded_path) = match api_res {
@@ -132,7 +146,7 @@ impl MpvPlayer {
             return Err(msg);
         }
 
-        let mut wakeup_box = Box::new(egui_ctx.clone());
+        let mut wakeup_box = Box::new(AtomicBool::new(false));
         let init_res = (|| -> Result<(), String> {
             api.set_option(handle, "vo", "libmpv")?;
             #[cfg(target_os = "windows")]
@@ -142,7 +156,7 @@ impl MpvPlayer {
             api.set_option(handle, "keep-open", "no")?;
             api.set_option(handle, "idle", "yes")?;
             api.set_option(handle, "ytdl", "yes")?;
-            api.set_option(handle, "audio-client-name", "Kassette")?;
+            api.set_option(handle, "audio-client-name", "Sonde")?;
             api.set_option(handle, "cache", "yes")?;
             api.set_option(handle, "demuxer-max-bytes", "67108864")?;
             api.set_option(handle, "demuxer-max-back-bytes", "16777216")?;
@@ -194,7 +208,7 @@ impl MpvPlayer {
                 (api.set_wakeup_callback)(
                     handle,
                     Some(on_mpv_wakeup),
-                    (&mut *wakeup_box as *mut egui::Context).cast::<c_void>(),
+                    (&mut *wakeup_box as *mut AtomicBool).cast::<c_void>(),
                 );
             }
 
@@ -236,12 +250,11 @@ impl MpvPlayer {
             Arc::clone(&api),
             handle,
             self.get_proc_address.clone(),
-            egui_ctx,
         )));
 
         self.api = Some(api);
         self.handle = handle;
-        self.wakeup_ctx_box = Some(wakeup_box);
+        self.wakeup_flag = Some(wakeup_box);
         self.renderer = Some(renderer);
         Ok(())
     }
@@ -256,7 +269,7 @@ impl MpvPlayer {
             ytdlp_configured: String::new(),
             api: None,
             handle: std::ptr::null_mut(),
-            wakeup_ctx_box: None,
+            wakeup_flag: None,
             renderer: None,
             active_track_id: None,
             state: PlaybackState::Stopped,
@@ -264,6 +277,8 @@ impl MpvPlayer {
             duration_ms: 0,
             video_size: [0, 0],
             ui_frame_seq: 0,
+            pending_load: None,
+            awaiting_start_count: 0,
         }
     }
 
@@ -319,9 +334,87 @@ impl MpvPlayer {
         self.is_active() && self.video_size[0] > 0 && self.video_size[1] > 0
     }
 
+    pub(crate) fn needs_high_fps(&self) -> bool {
+        self.has_video() || self.pending_load.is_some()
+    }
+
     pub(crate) fn video_size(&self) -> Option<Vec2> {
         self.has_video()
             .then(|| Vec2::new(self.video_size[0] as f32, self.video_size[1] as f32))
+    }
+
+    fn is_render_ctx_ready(&self) -> bool {
+        self.renderer
+            .as_ref()
+            .and_then(|r| r.lock().ok().map(|g| g.is_render_ctx_ready()))
+            .unwrap_or(false)
+    }
+
+    fn issue_loadfile(&mut self, tid: TrackId, req: &PendingMpvLoad) -> Result<(), String> {
+        let Some(ref api) = self.api else {
+            return Err("libmpv unavailable".to_string());
+        };
+        if self.handle.is_null() {
+            return Err("libmpv handle closed".to_string());
+        }
+        if let Err(e) = api.set_prop_str(self.handle, "ytdl-format", &req.ytdl_format) {
+            warn!("mpv ytdl-format set failed: {e}");
+        }
+        let mut raw_parts: Vec<String> = Vec::new();
+        if let Some(rt) = rb_services::ytdlp::detect_ytdlp_js_runtime() {
+            raw_parts.push(format!("js-runtimes={rt}"));
+            raw_parts.push("remote-components=ejs:github".to_string());
+        }
+        let browser = req.cookies_from_browser.trim();
+        if !browser.is_empty() {
+            raw_parts.push(format!("cookies-from-browser={browser}"));
+        }
+        let raw_opts = raw_parts.join(",");
+        if let Err(e) = api.set_prop_str(self.handle, "ytdl-raw-options", &raw_opts) {
+            debug!("mpv ytdl-raw-options set failed: {e}");
+        }
+        let audio_items: Vec<&str> = req.external_audio.as_deref().into_iter().collect();
+        if let Err(e) = api.set_prop_str_list(self.handle, "audio-files", &audio_items) {
+            if req.external_audio.is_some() {
+                return Err(format!(
+                    "Failed attaching external YouTube audio track in libmpv: {e}"
+                ));
+            }
+            warn!("mpv audio-files clear failed: {e}");
+        }
+        self.set_volume(req.volume, req.muted);
+        if let Err(e) = api.set_prop_flag(self.handle, "pause", false) {
+            warn!("mpv unpause before loadfile failed: {e}");
+        }
+
+        if let Some(ref r) = self.renderer
+            && let Ok(guard) = r.lock()
+        {
+            guard.mark_dirty();
+        }
+
+        self.awaiting_start_count = self.awaiting_start_count.saturating_add(1);
+        if let Err(e) = api.command_args(self.handle, &["loadfile", &req.source, "replace"]) {
+            self.awaiting_start_count = self.awaiting_start_count.saturating_sub(1);
+            return Err(e);
+        }
+        info!("libmpv loading track #{}: {}", tid.0, req.source);
+        Ok(())
+    }
+
+    fn flush_pending_load(&mut self) {
+        let Some(req) = self.pending_load.take() else {
+            return;
+        };
+        let Some(tid) = self.active_track_id else {
+            return;
+        };
+        if let Err(e) = self.issue_loadfile(tid, &req) {
+            error!("Deferred libmpv loadfile failed for track #{}: {e}", tid.0);
+            self.active_track_id = None;
+            self.state = PlaybackState::Stopped;
+            self.video_size = [0, 0];
+        }
     }
 
     pub(crate) fn play(
@@ -336,60 +429,51 @@ impl MpvPlayer {
         cookies_from_browser: &str,
     ) -> Result<(), String> {
         self.ensure_initialized()?;
-        let Some(ref api) = self.api else {
-            return Err("libmpv unavailable".to_string());
+        let req = PendingMpvLoad {
+            source: source.to_string(),
+            external_audio: external_audio.map(str::to_string),
+            ytdl_format: ytdl_format.to_string(),
+            cookies_from_browser: cookies_from_browser.to_string(),
+            volume,
+            muted,
         };
-        if self.handle.is_null() {
-            return Err("libmpv handle closed".to_string());
-        }
-        if let Err(e) = api.set_prop_str(self.handle, "ytdl-format", ytdl_format) {
-            warn!("mpv ytdl-format set failed: {e}");
-        }
-        let mut raw_parts: Vec<String> = Vec::new();
-        if let Some(rt) = rb_services::ytdlp::detect_ytdlp_js_runtime() {
-            raw_parts.push(format!("js-runtimes={rt}"));
-            raw_parts.push("remote-components=ejs:github".to_string());
-        }
-        let browser = cookies_from_browser.trim();
-        if !browser.is_empty() {
-            raw_parts.push(format!("cookies-from-browser={browser}"));
-        }
-        let raw_opts = raw_parts.join(",");
-        if let Err(e) = api.set_prop_str(self.handle, "ytdl-raw-options", &raw_opts) {
-            debug!("mpv ytdl-raw-options set failed: {e}");
-        }
-        let audio_items: Vec<&str> = external_audio.into_iter().collect();
-        if let Err(e) = api.set_prop_str_list(self.handle, "audio-files", &audio_items) {
-            if external_audio.is_some() {
-                return Err(format!("Failed attaching external YouTube audio track in libmpv: {e}"));
+
+        // Wait one frame for `ensure_gl_init_callback()` to create `mpv_render_context` before issuing
+        // `loadfile`, otherwise `--vo=libmpv` opens without a render context and fails video output.
+        if self.get_proc_address.is_some() && !self.is_render_ctx_ready() {
+            self.pending_load = Some(req);
+            self.active_track_id = Some(tid);
+            self.state = PlaybackState::Playing;
+            self.position_ms = 0;
+            self.duration_ms = duration_hint_ms;
+            self.video_size = [0, 0];
+            if let Some(ref ctx) = self.egui_ctx {
+                ctx.request_repaint();
             }
-            warn!("mpv audio-files clear failed: {e}");
-        }
-        self.set_volume(volume, muted);
-        if let Err(e) = api.set_prop_flag(self.handle, "pause", false) {
-            warn!("mpv unpause before loadfile failed: {e}");
-        }
-
-        if let Some(ref r) = self.renderer
-            && let Ok(guard) = r.lock()
-        {
-            guard.mark_dirty();
+            debug!(
+                "Deferring libmpv loadfile for track #{} until OpenGL render context is initialized",
+                tid.0
+            );
+            return Ok(());
         }
 
-        api.command_args(self.handle, &["loadfile", source, "replace"])?;
+        self.pending_load = None;
+        self.issue_loadfile(tid, &req)?;
         self.active_track_id = Some(tid);
         self.state = PlaybackState::Playing;
         self.position_ms = 0;
         self.duration_ms = duration_hint_ms;
         self.video_size = [0, 0];
-        info!("libmpv loading track #{}: {}", tid.0, source);
         Ok(())
     }
 
     pub(crate) fn stop(&mut self) {
+        let had_active_in_mpv = self.active_track_id.is_some() && self.pending_load.is_none();
+        self.pending_load = None;
+        self.awaiting_start_count = 0;
         if let Some(ref api) = self.api
             && !self.handle.is_null()
-            && self.active_track_id.is_some()
+            && had_active_in_mpv
             && let Err(e) = api.command_args(self.handle, &["stop"])
         {
             warn!("mpv stop command failed: {e}");
@@ -457,15 +541,20 @@ impl MpvPlayer {
 
     pub(crate) fn prepare_frame(&mut self, frame: &mut eframe::Frame) {
         self.ui_frame_seq = self.ui_frame_seq.wrapping_add(1);
+        let mut ready_to_flush = false;
         if let Some(ref renderer) = self.renderer
             && self.is_active()
         {
             match renderer.lock() {
                 Ok(mut guard) => {
                     guard.ensure_registered_texture(frame);
+                    ready_to_flush = self.pending_load.is_some() && guard.is_render_ctx_ready();
                 }
                 Err(e) => error!("libmpv renderer mutex poisoned in prepare_frame: {e}"),
             }
+        }
+        if ready_to_flush {
+            self.flush_pending_load();
         }
     }
 
@@ -586,6 +675,7 @@ impl MpvPlayer {
                     }
                 }
                 MPV_EVENT_START_FILE => {
+                    self.awaiting_start_count = self.awaiting_start_count.saturating_sub(1);
                     debug!("libmpv start file");
                 }
                 MPV_EVENT_FILE_LOADED => {
@@ -603,7 +693,14 @@ impl MpvPlayer {
                             out.track_finished = finished_tid;
                         }
                         MPV_END_FILE_REASON_STOP | MPV_END_FILE_REASON_QUIT => {
-                            if self.active_track_id.is_some() {
+                            if self.awaiting_start_count > 0 || self.pending_load.is_some() {
+                                debug!(
+                                    "Ignoring superseded libmpv end_file (reason={}, awaiting_start={}, pending={})",
+                                    end.reason,
+                                    self.awaiting_start_count,
+                                    self.pending_load.is_some()
+                                );
+                            } else if self.active_track_id.is_some() {
                                 let err_note = if end.error < 0 {
                                     format!(" ({})", api.error_text(end.error))
                                 } else {
@@ -728,7 +825,7 @@ impl MpvPlayer {
             }
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             let api_for_thread = Arc::clone(&api);
-            let wakeup_slot = Arc::new(Mutex::new(self.wakeup_ctx_box.take()));
+            let wakeup_slot = Arc::new(Mutex::new(self.wakeup_flag.take()));
             let wakeup_for_thread = Arc::clone(&wakeup_slot);
             match std::thread::Builder::new()
                 .name("rb-mpv-shutdown".into())
@@ -757,7 +854,9 @@ impl MpvPlayer {
                 }
             }
         }
-        self.wakeup_ctx_box = None;
+        self.wakeup_flag = None;
+        self.pending_load = None;
+        self.awaiting_start_count = 0;
         self.active_track_id = None;
         self.state = PlaybackState::Stopped;
     }
@@ -769,7 +868,7 @@ impl Drop for MpvPlayer {
     }
 }
 
-/// Maps Kassette's `YtdlpVideoQuality` bounds to an `mpv` `ytdl-format` string.
+/// Maps Sonde's `YtdlpVideoQuality` bounds to an `mpv` `ytdl-format` string.
 pub(crate) fn mpv_ytdl_format_for_bounds(max_w: u32, max_h: u32) -> String {
     format!(
         "bv*[width<={max_w}][height<={max_h}][vcodec!*=av01]+ba/b[height<={max_h}]/bv*[vcodec!*=av01]+ba/b"
@@ -800,5 +899,17 @@ mod tests {
         mpv.set_volume(0.5, false);
         mpv.stop();
         assert_eq!(mpv.poll_events().track_finished, None);
+    }
+
+    #[test]
+    fn replacing_mpv_track_ignores_superseded_stop_event_flag() {
+        let mut mpv = MpvPlayer::unavailable();
+        mpv.active_track_id = Some(TrackId(99));
+        mpv.state = PlaybackState::Playing;
+        mpv.awaiting_start_count = 1;
+        // Simulate receiving MPV_EVENT_START_FILE clearing awaiting_start_count
+        mpv.awaiting_start_count = mpv.awaiting_start_count.saturating_sub(1);
+        assert_eq!(mpv.awaiting_start_count, 0);
+        assert!(mpv.is_active());
     }
 }

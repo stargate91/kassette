@@ -11,7 +11,8 @@ pub enum ThemePreset {
     /// Clean neutral daylight palette.
     PaperLight,
     /// Deep cool midnight slate palette.
-    KassetteMidnight,
+    #[serde(alias = "kassette_midnight", alias = "KassetteMidnight")]
+    SondeMidnight,
     /// Soft Nordic slate blue-gray palette.
     NordicSlate,
     /// Warm espresso dark analog palette.
@@ -26,7 +27,7 @@ impl ThemePreset {
     pub const ALL: &'static [ThemePreset] = &[
         ThemePreset::GraphiteBlack,
         ThemePreset::PaperLight,
-        ThemePreset::KassetteMidnight,
+        ThemePreset::SondeMidnight,
         ThemePreset::NordicSlate,
         ThemePreset::WarmAnalog,
         ThemePreset::CatppuccinMocha,
@@ -41,7 +42,7 @@ impl ThemePreset {
         match self {
             Self::GraphiteBlack => "Graphite Black",
             Self::PaperLight => "Paper Light",
-            Self::KassetteMidnight => "Kassette Midnight",
+            Self::SondeMidnight => "Sonde Midnight",
             Self::NordicSlate => "Nordic Slate",
             Self::WarmAnalog => "Warm Analog",
             Self::CatppuccinMocha => "Catppuccin Mocha",
@@ -159,7 +160,7 @@ impl ThemeTokens {
                 Color32::from_rgb(212, 161, 74),
                 Color32::from_rgb(206, 94, 94),
             ),
-            ThemePreset::KassetteMidnight => (
+            ThemePreset::SondeMidnight => (
                 Color32::from_rgb(10, 12, 16),
                 Color32::from_rgb(16, 19, 25),
                 Color32::from_rgb(24, 28, 37),

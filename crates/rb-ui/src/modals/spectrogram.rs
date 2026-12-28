@@ -51,7 +51,7 @@ impl SpectrogramDialog {
         let Some(ref data) = self.data else {
             return;
         };
-        let key_accent = if self.palette == SpectrogramPalette::Kassette {
+        let key_accent = if self.palette == SpectrogramPalette::Sonde {
             accent
         } else {
             Color32::BLACK
@@ -126,7 +126,7 @@ pub fn show_spectrogram_dialog(
         tokens,
         [860.0, 520.0],
         true,
-        Some("kassette_spectrogram"),
+        Some("sonde_spectrogram"),
         |ui| {
             let avail_rect = ui.available_rect_before_wrap();
             let space = if ui.is_sizing_pass() {

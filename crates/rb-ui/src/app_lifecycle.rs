@@ -1,4 +1,4 @@
-use crate::{KassetteApp, UiCaches};
+use crate::{SondeApp, UiCaches};
 use crate::appearance::AppearanceRuntime;
 use crate::artwork_cache::ArtworkCache;
 use crate::db_runtime::DbRuntime;
@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tracing::{error, warn};
 
-impl Drop for KassetteApp {
+impl Drop for SondeApp {
     fn drop(&mut self) {
         self.shutdown_flag.store(true, Ordering::Release);
         self.save_persisted_state();
@@ -53,7 +53,7 @@ impl Drop for KassetteApp {
     }
 }
 
-impl KassetteApp {
+impl SondeApp {
     pub fn new_with_ipc(
         cc: &eframe::CreationContext<'_>,
         db_path: PathBuf,
@@ -132,7 +132,7 @@ impl KassetteApp {
         let mut db = DbRuntime::open(db_path.clone(), bg_tx.clone());
         let audio = AudioEngine::start().expect("failed to initialize audio engine");
 
-        let mut startup_logs = vec!["Kassette initialized.".to_string()];
+        let mut startup_logs = vec!["Sonde initialized.".to_string()];
         let (p, corrupt_ui_state_backup, ui_state_load_failed) =
             match PersistedUiState::load_from_db_checked(&db.conn, &mut startup_logs) {
                 Ok((s, bak)) => (s, bak, false),

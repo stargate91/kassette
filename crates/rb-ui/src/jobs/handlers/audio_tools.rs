@@ -1,7 +1,7 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::messages::AudioToolsJobMsg;
 
-pub(super) fn handle(app: &mut KassetteApp, msg: AudioToolsJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, msg: AudioToolsJobMsg) {
     match msg {
         AudioToolsJobMsg::WaveformDone { track_id, peaks } => {
             app.caches

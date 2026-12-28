@@ -2,7 +2,7 @@
 
 Shared theme engine, embedded typography, frameless window chrome, and desktop widgets for `egui` (`0.38`).
 
-Built as the common UI chassis for Rust desktop applications (Kassette, Krate, Gazelle Herder), `rack-ui` eliminates boilerplate around semantic color tokens, Light/Dark system theme switching, overlay scrollbars, undecorated OS window management, and custom-chromed floating modals.
+Built as the common UI chassis for Rust desktop applications (Sonde, Krate, Gazelle Herder), `rack-ui` eliminates boilerplate around semantic color tokens, Light/Dark system theme switching, overlay scrollbars, undecorated OS window management, and custom-chromed floating modals.
 
 ---
 
@@ -22,7 +22,7 @@ src/widgets.rs        section_card, section_header, search_filter_input, clear_i
 
 ## Features
 
-- **7 Built-in Theme Presets**: `GraphiteBlack` (default studio chassis), `PaperLight`, `KassetteMidnight`, `NordicSlate`, `WarmAnalog`, `CatppuccinMocha`, and `ClassicFoobar`.
+- **7 Built-in Theme Presets**: `GraphiteBlack` (default studio chassis), `PaperLight`, `SondeMidnight`, `NordicSlate`, `WarmAnalog`, `CatppuccinMocha`, and `ClassicFoobar`.
 - **Semantic Token Engine**: `ThemeTokens` resolves 18 semantic colors (`bg_canvas`, `bg_surface`, `bg_elevated`, `bg_header`, `bg_input`, `bg_hover`, `bg_active`, `row_alt`, `border_subtle`, `text_primary`, `text_muted`, `accent`, `accent_text`, `accent_soft`, `success`, `warn`, `danger`) from a compact `ThemeSpec` (`preset`, `accent_rgb`, `ui_scale`).
 - **Accessible Accent Contrast**: `accent_text` automatically lifts dark accent fills on dark surfaces and deepens bright accents on light surfaces, while `contrast_ink` selects crisp foreground ink over arbitrary RGB badges.
 - **System Theme & Zoom Support**: `apply_theme_preference` registers both Dark and Light `egui::Visuals` variants so `egui::ThemePreference::System` switches seamlessly without losing custom tokens, and clamps `ui_scale` cleanly to `0.75..=2.0`.

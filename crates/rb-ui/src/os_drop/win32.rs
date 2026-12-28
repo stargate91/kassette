@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Ref, Result as WinResult, implement, w};
 
 #[implement(IDropTarget)]
-struct KassetteDropTarget {
+struct SondeDropTarget {
     hwnd: HWND,
     egui_ctx: egui::Context,
     hover: Arc<Mutex<OsDropHoverState>>,
@@ -38,7 +38,7 @@ struct KassetteDropTarget {
     cached_effect: Cell<DROPEFFECT>,
 }
 
-impl KassetteDropTarget {
+impl SondeDropTarget {
     fn client_px(&self, pt: POINTL) -> [f32; 2] {
         let mut client = POINT { x: pt.x, y: pt.y };
         unsafe {
@@ -236,7 +236,7 @@ impl KassetteDropTarget {
     }
 }
 
-impl IDropTarget_Impl for KassetteDropTarget_Impl {
+impl IDropTarget_Impl for SondeDropTarget_Impl {
     fn DragEnter(
         &self,
         pdataobj: Ref<'_, IDataObject>,
@@ -375,7 +375,7 @@ pub(super) fn install_drop_target(
         );
     }
 
-    let target: IDropTarget = KassetteDropTarget {
+    let target: IDropTarget = SondeDropTarget {
         hwnd,
         egui_ctx: cc.egui_ctx.clone(),
         hover,

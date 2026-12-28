@@ -4,7 +4,7 @@ mod model;
 
 pub(crate) use model::HeroBannerCache;
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::panes::PendingAction;
 use crate::slideshow::compute_cover_uv_with_focus;
@@ -16,7 +16,7 @@ use egui::{Align, Color32, Pos2, Rect, RichText, Stroke};
 use model::resolve_facet_hero_target;
 
 pub(super) fn draw_active_filter_banner(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

@@ -3,7 +3,7 @@ use super::{PreferencesState, UiPrefActions};
 use crate::ColumnSpec;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
-use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeConfig, ThemeTokens};
 use eframe::egui;
 use rb_titlefmt::TitleFormat;
 
@@ -40,7 +40,7 @@ pub(super) fn show_columns_tab(
         let col_count = columns.len();
         egui::ScrollArea::vertical()
             .max_height(210.0)
-            .show_kassette(ui, |ui| {
+            .show_sonde(ui, |ui| {
                 for (i, col) in columns.iter_mut().enumerate().skip(1) {
                     ui.horizontal(|ui| {
                         ui.label(

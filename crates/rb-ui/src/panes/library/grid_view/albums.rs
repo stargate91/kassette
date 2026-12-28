@@ -1,5 +1,5 @@
 use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
@@ -22,7 +22,7 @@ pub(crate) struct AlbumGridCache {
 }
 
 pub(super) fn render_album_cards_grid(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -109,7 +109,7 @@ fn sort_album_indices(cards: &[AlbumCard], indices: &mut [usize], mode: AlbumSor
 
 #[allow(clippy::too_many_arguments)]
 fn draw_album_card(
-    app: &KassetteApp,
+    app: &SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

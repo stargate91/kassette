@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::{debug, warn};
 
-const IPC_MAGIC: &str = "KASSETTE_IPC_V1";
-const IPC_ACK: &[u8] = b"KASSETTE_OK\n";
+const IPC_MAGIC: &str = "SONDE_IPC_V1";
+const IPC_ACK: &[u8] = b"SONDE_OK\n";
 
 pub struct IpcGuard {
     port_file: PathBuf,
@@ -177,19 +177,19 @@ pub fn try_send_to_existing_instance(
         .and_then(|()| stream.flush())
         .map_err(|e| {
             format!(
-                "Connected to existing Kassette IPC instance at {addr}, but failed writing payload: {e}"
+                "Connected to existing Sonde IPC instance at {addr}, but failed writing payload: {e}"
             )
         })?;
 
     let mut ack_buf = [0_u8; IPC_ACK.len()];
     stream.read_exact(&mut ack_buf).map_err(|e| {
         format!(
-            "Existing Kassette IPC instance at {addr} accepted connection, but failed awaiting ACK: {e}"
+            "Existing Sonde IPC instance at {addr} accepted connection, but failed awaiting ACK: {e}"
         )
     })?;
     if ack_buf != IPC_ACK {
         return Err(format!(
-            "Unexpected IPC ACK {:?} from existing Kassette instance at {addr}",
+            "Unexpected IPC ACK {:?} from existing Sonde instance at {addr}",
             ack_buf
         ));
     }
@@ -214,7 +214,7 @@ fn handle_client(
         return;
     }
     if first.trim() != IPC_MAGIC {
-        debug!("Ignoring non-Kassette IPC handshake");
+        debug!("Ignoring non-Sonde IPC handshake");
         return;
     }
     let mut paths = Vec::new();
@@ -274,7 +274,7 @@ pub fn start_ipc_listener(
     debug!("Single-instance IPC listening on 127.0.0.1:{port}");
 
     if let Err(e) = std::thread::Builder::new()
-        .name("kassette-ipc".into())
+        .name("sonde-ipc".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 if stop_clone.load(Ordering::Relaxed) {
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn ipc_loopback_transfers_paths_and_acknowledges() {
         let dir = std::env::temp_dir().join(format!(
-            "kassette_ipc_test_{}",
+            "sonde_ipc_test_{}",
             std::process::id()
         ));
         let port_file = dir.join("instance.port");

@@ -8,11 +8,28 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, error};
 
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_shell_path(path: &Path) -> String {
+    let mut s = path.to_string_lossy().replace('/', "\\");
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{unc}");
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        s = stripped.to_string();
+    }
+    s.replace('"', "")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_explorer_select_arg(path: &Path) -> String {
+    let clean = normalize_windows_shell_path(path);
+    format!("/select,\"{clean}\"")
+}
+
 pub(crate) fn open_dir_in_os(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = std::process::Command::new("explorer");
-        c.arg(dir);
+        c.arg(normalize_windows_shell_path(dir));
         c
     };
     #[cfg(target_os = "macos")]
@@ -33,10 +50,11 @@ pub(crate) fn open_dir_in_os(dir: &Path) -> std::io::Result<()> {
 pub(crate) fn reveal_in_folder(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     if path.is_file() {
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path);
+        use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("explorer");
-        cmd.arg(arg);
+        // Keep `/select,` unquoted outside `"<path>"`; `Command::arg` would quote the whole
+        // `/select,path` token when `path` contains spaces, causing explorer.exe to open Documents.
+        cmd.raw_arg(format_windows_explorer_select_arg(path));
         return cmd.spawn().map(|_| ());
     }
     #[cfg(target_os = "macos")]
@@ -50,7 +68,16 @@ pub(crate) fn reveal_in_folder(path: &Path) -> std::io::Result<()> {
     } else {
         path.parent().unwrap_or(path)
     };
-    open_dir_in_os(dir)
+    let existing_dir = dir
+        .ancestors()
+        .find(|p| p.is_dir())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Folder does not exist: {}", dir.display()),
+            )
+        })?;
+    open_dir_in_os(existing_dir)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +332,20 @@ mod tests {
         assert_eq!(
             default_playlist_filename("Best: Techno / 2026?"),
             "Best_ Techno _ 2026_.m3u8"
+        );
+    }
+
+    #[test]
+    fn windows_explorer_select_arg_normalizes_paths_and_keeps_select_unquoted() {
+        let p = Path::new(r"\\?\F:/Los Angeles 2049/Breaks/01. Track.flac");
+        assert_eq!(
+            format_windows_explorer_select_arg(p),
+            r#"/select,"F:\Los Angeles 2049\Breaks\01. Track.flac""#
+        );
+        let unc = Path::new(r"\\?\UNC\nas\Music/Artist/Track.flac");
+        assert_eq!(
+            normalize_windows_shell_path(unc),
+            r"\\nas\Music\Artist\Track.flac"
         );
     }
 }

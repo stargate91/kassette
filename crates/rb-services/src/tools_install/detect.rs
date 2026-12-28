@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn detect_external_tools_respects_fallback_tools_dir() {
-        let status = detect_external_tools("", Path::new("/tmp/kassette_tools"));
+        let status = detect_external_tools("", Path::new("/tmp/sonde_tools"));
         assert!(!status.tools_dir.as_os_str().is_empty());
     }
 }

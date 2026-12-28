@@ -1,5 +1,5 @@
 use super::table::format_col0_into;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::library_catalog::LibraryCatalog;
 use crate::playback::PlaybackController;
 use crate::playlist_state::{PlaylistDisplayRow, PlaylistWorkspace};
@@ -32,7 +32,7 @@ fn approx_text_weight(s: &str) -> usize {
 }
 
 pub(crate) fn compute_auto_fit_column_width(
-    app: &KassetteApp,
+    app: &SondeApp,
     ui: &egui::Ui,
     col_nr: usize,
 ) -> f32 {

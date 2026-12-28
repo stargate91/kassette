@@ -21,7 +21,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         let id = AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "kassette_e2e_audio_{prefix}_{}_{}",
+            "sonde_e2e_audio_{prefix}_{}_{}",
             std::process::id(),
             id
         ));

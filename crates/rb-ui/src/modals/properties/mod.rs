@@ -6,7 +6,7 @@ pub(crate) use state::{
     PropertiesArtworkState, PropertiesSummaryCache, PropertiesTab, SlotUiStatus,
 };
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::artwork_cache::CoverSelectionState;
 use crate::i18n::{t, tf};
 use crate::panes::PendingAction;
@@ -20,7 +20,7 @@ use state::sync_properties_session;
 use tabs::{draw_details_tab, draw_metadata_tab, draw_replaygain_tab};
 
 pub(crate) fn show_properties_window(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -61,7 +61,7 @@ pub(crate) fn show_properties_window(
         tokens,
         [560.0, 560.0],
         true,
-        Some("kassette_properties"),
+        Some("sonde_properties"),
         |ui| {
             close_after = draw_properties_contents(app, &mut action, *tokens, ui, &target_ids);
         },
@@ -143,7 +143,7 @@ fn draw_tab_strip(
 }
 
 fn draw_properties_contents(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -404,7 +404,7 @@ mod tests {
     use super::*;
     use crate::modals::show_themed_window;
     use crate::tag_draft::TagEditDraft;
-    use crate::theme::{KassetteScrollAreaExt, ThemeConfig};
+    use crate::theme::{SondeScrollAreaExt, ThemeConfig};
     use rb_core::{AudioProperties, ReplayGainInfo, TagMap};
     use std::path::PathBuf;
     use tabs::wrapped_prop_label;
@@ -472,7 +472,7 @@ mod tests {
                             body_rect = ui.max_rect();
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
-                                .show_kassette(ui, |ui| {
+                                .show_sonde(ui, |ui| {
                                     let content_w = ui.available_width();
                                     let label_w = 88.0_f32.min((content_w * 0.34).max(64.0));
                                     let spacing_x = ui.spacing().item_spacing.x;
@@ -562,7 +562,7 @@ mod tests {
                             body_rect = ui.max_rect();
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
-                                .show_kassette(ui, |ui| {
+                                .show_sonde(ui, |ui| {
                                     let content_w = ui.available_width();
                                     let label_w = 88.0_f32.min((content_w * 0.34).max(64.0));
                                     let spacing_x = ui.spacing().item_spacing.x;

@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::artwork_cache::ArtworkKey;
 use crate::jobs::messages::{ArtworkJobMsg, LoadedSlotStatus};
 use crate::jobs::spawn_cover_embed;
@@ -8,7 +8,7 @@ use rb_library::cover_art::PictureSlot;
 use std::sync::Arc;
 use tracing::warn;
 
-pub(super) fn handle(app: &mut KassetteApp, ctx: &egui::Context, msg: ArtworkJobMsg) {
+pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: ArtworkJobMsg) {
     match msg {
         ArtworkJobMsg::ThumbDone {
             key,

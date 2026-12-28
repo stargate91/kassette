@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::spawn_rebuild_facets;
 use crate::library_catalog::{push_unique_ci, resolve_library_artists};
 use rb_core::{TagMap, Track, TrackId};
@@ -215,7 +215,7 @@ pub(crate) fn compute_facets_for_patterns(
     compute_facets(tracks, patterns, &compiled, selected)
 }
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn invalidate_facets(&mut self) {
         self.catalog.cached_lib_snapshot = None;
         self.views.facets_dirty = true;

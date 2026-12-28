@@ -8,7 +8,7 @@ mod state;
 pub(crate) use state::ArtworkFullscreenState;
 pub use state::TheaterLayoutMode;
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::panes::artwork::resolve_artwork_target_tid;
 use crate::theme::ThemeTokens;
 use backdrop::{
@@ -24,7 +24,7 @@ use rb_core::{PlaybackState, TrackId};
 use showcase::{CoverVisual, draw_cinema_stage, draw_focus_stage, draw_video_stage};
 use std::time::Instant;
 
-fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
+fn active_synced_lyric_line(app: &SondeApp, tid: TrackId, pos_ms: u64) -> Option<&str> {
     if !app.lyrics.is_synced || app.lyrics.track_id != Some(tid) {
         return None;
     }
@@ -37,7 +37,7 @@ fn active_synced_lyric_line(app: &KassetteApp, tid: TrackId, pos_ms: u64) -> Opt
 }
 
 pub(crate) fn show_artwork_fullscreen(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
 ) {
@@ -82,7 +82,7 @@ pub(crate) fn show_artwork_fullscreen(
         if in_os_fs || now >= until {
             app.artwork_fullscreen.entering_fullscreen_until = None;
         } else {
-            egui::Area::new(egui::Id::unique("kassette_artwork_fullscreen_transition"))
+            egui::Area::new(egui::Id::unique("sonde_artwork_fullscreen_transition"))
                 .fixed_pos(screen.min)
                 .constrain(false)
                 .order(egui::Order::Foreground)
@@ -239,7 +239,7 @@ pub(crate) fn show_artwork_fullscreen(
     let slide_index = app.artwork_fullscreen.theater_slideshow.current_index();
     let slide_count = app.artwork_fullscreen.theater_slideshow.slide_count();
 
-    egui::Area::new(egui::Id::unique("kassette_artwork_fullscreen"))
+    egui::Area::new(egui::Id::unique("sonde_artwork_fullscreen"))
         .fixed_pos(screen.min)
         .constrain(false)
         .order(egui::Order::Foreground)

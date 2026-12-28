@@ -1,7 +1,7 @@
 mod meters_view;
 mod spectrum_view;
 
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::panes::{PaneKind, PendingAction, pane_count_in_tree, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::visualizers::{VisualizerCategory, VisualizerMode};
@@ -9,7 +9,7 @@ use crate::widgets::pane_pill_button;
 use eframe::egui;
 
 pub(crate) fn show_visualizer_pane(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
@@ -43,7 +43,7 @@ pub(crate) fn show_visualizer_pane(
     }
 }
 
-pub(super) fn visualizer_canvas_bg(app: &KassetteApp, tokens: ThemeTokens) -> egui::Color32 {
+pub(super) fn visualizer_canvas_bg(app: &SondeApp, tokens: ThemeTokens) -> egui::Color32 {
     if app.appearance.backdrop_rendered {
         egui::Color32::from_rgba_unmultiplied(
             tokens.bg_canvas.r(),

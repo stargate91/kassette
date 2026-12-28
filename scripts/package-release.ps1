@@ -22,19 +22,19 @@ try {
     $Version = $Version.TrimStart('v')
 
     if (-not $SkipBuild) {
-        Write-Host "Building release binary (kassette)..." -ForegroundColor Cyan
-        cargo build --release --locked -p kassette
+        Write-Host "Building release binary (sonde)..." -ForegroundColor Cyan
+        cargo build --release --locked -p sonde
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release --locked -p kassette failed"
+            throw "cargo build --release --locked -p sonde failed"
         }
     }
 
-    $BinaryPath = Join-Path $RepoRoot "target\release\kassette.exe"
+    $BinaryPath = Join-Path $RepoRoot "target\release\sonde.exe"
     if (-not (Test-Path $BinaryPath)) {
         throw "Release binary not found at $BinaryPath"
     }
 
-    $StageName = if ($Portable) { "kassette-v$Version-windows-x86_64-portable" } else { "kassette-v$Version-windows-x86_64" }
+    $StageName = if ($Portable) { "sonde-v$Version-windows-x86_64-portable" } else { "sonde-v$Version-windows-x86_64" }
     $DistRoot = Join-Path $RepoRoot "dist"
     $StageDir = Join-Path $DistRoot $StageName
     $ZipPath = Join-Path $DistRoot "$StageName.zip"
@@ -43,7 +43,7 @@ try {
     if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
     New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-    Copy-Item $BinaryPath (Join-Path $StageDir "kassette.exe")
+    Copy-Item $BinaryPath (Join-Path $StageDir "sonde.exe")
     foreach ($doc in @("README.md", "LICENSE-MIT", "LICENSE-APACHE")) {
         $p = Join-Path $RepoRoot $doc
         if (Test-Path $p) { Copy-Item $p (Join-Path $StageDir $doc) }

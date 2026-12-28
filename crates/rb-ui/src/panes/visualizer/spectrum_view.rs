@@ -1,12 +1,12 @@
 use super::{draw_mode_context_menu, visualizer_canvas_bg};
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::theme::ThemeTokens;
 use crate::visualizers::VisualizerMode;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 pub(super) fn draw_spectrum_view(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {

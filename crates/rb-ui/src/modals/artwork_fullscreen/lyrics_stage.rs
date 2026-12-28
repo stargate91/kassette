@@ -5,7 +5,7 @@ use crate::i18n::t;
 use crate::panes::artwork::fit_size_preserving_aspect;
 use crate::panes::lyrics::{LyricsState, scroll_lyrics_to_active_if_offscreen};
 use crate::player_bar::DockTrackMeta;
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Vec2};
 use rb_core::{Track, TrackId};
 
@@ -214,7 +214,7 @@ pub(super) fn draw_lyrics_stage(
     egui::ScrollArea::vertical()
         .id_salt("fullscreen_lyrics_scroll")
         .auto_shrink([false, false])
-        .show_rows_kassette(&mut lyr_ui, row_h, line_count, |ui, row_range| {
+        .show_rows_sonde(&mut lyr_ui, row_h, line_count, |ui, row_range| {
             scroll_lyrics_to_active_if_offscreen(ui, &row_range, row_h, need_scroll, last_scrolled);
             let clip = ui.clip_rect();
             let stride = row_h + ui.spacing().item_spacing.y;

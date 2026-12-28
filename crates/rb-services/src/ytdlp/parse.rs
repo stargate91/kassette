@@ -246,7 +246,7 @@ fn format_dl_mb(bytes: u64) -> String {
 
 pub(super) fn parse_ytdlp_progress_line(line: &str) -> Option<(Option<f32>, String)> {
     let trimmed = line.trim();
-    if let Some(rest) = trimmed.strip_prefix("KASSETTE_DL|") {
+    if let Some(rest) = trimmed.strip_prefix("SONDE_DL|") {
         let mut parts = rest.split('|');
         let dl = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
         let tot = parts
@@ -412,12 +412,12 @@ mod tests {
     #[test]
     fn parses_ytdlp_progress_lines_and_merger_status() {
         let (frac, detail) =
-            parse_ytdlp_progress_line("KASSETTE_DL|10485760|20971520|NA| 50.0%").unwrap();
+            parse_ytdlp_progress_line("SONDE_DL|10485760|20971520|NA| 50.0%").unwrap();
         assert!((frac.unwrap() - 0.5).abs() < 0.01);
         assert_eq!(detail, "10.0 MB / 20.0 MB");
 
         let (frac_pct, detail_pct) =
-            parse_ytdlp_progress_line("KASSETTE_DL|NA|NA|NA| 72.5%").unwrap();
+            parse_ytdlp_progress_line("SONDE_DL|NA|NA|NA| 72.5%").unwrap();
         assert!((frac_pct.unwrap() - 0.725).abs() < 0.01);
         assert_eq!(detail_pct, "72.5%");
 

@@ -1,5 +1,5 @@
 use crate::i18n::{dither_mode_label, dsp_kind_label, t, tf};
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use rb_audio::{DitherMode, DspKind, OutputMode, SignalPathSnapshot};
 use rb_core::Track;
@@ -40,7 +40,7 @@ pub(crate) fn draw_signal_path_popover(
                 });
             ui.add_space(4.0);
             ui.separator();
-            egui::ScrollArea::vertical().show_kassette(ui, |ui| {
+            egui::ScrollArea::vertical().show_sonde(ui, |ui| {
                 egui::Grid::new("signal_path_grid")
                     .num_columns(2)
                     .spacing([14.0, 7.0])

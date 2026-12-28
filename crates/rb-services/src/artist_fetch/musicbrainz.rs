@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const COMMONS_REQUEST_WIDTH: u32 = 2560;
-const MB_USER_AGENT: &str = "Kassette/0.1.0 ( https://github.com/stargate91/kassette )";
+const MB_USER_AGENT: &str = "Sonde/0.1.0 ( https://github.com/stargate91/kassette )";
 const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
 const MB_MAX_ATTEMPTS: usize = 2;
 const MB_BUSY_COOLDOWN_SECS: u64 = 30;

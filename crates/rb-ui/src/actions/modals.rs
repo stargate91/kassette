@@ -1,11 +1,11 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::modals::SleepTimerDialogAction;
 use crate::scheduler::{SleepTrigger, track_album_key};
 use rb_audio::AudioCommand;
 use rb_core::{Playlist, PlaylistId};
 
 pub(crate) fn apply_autoplaylist_submit(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     edit_idx: Option<usize>,
     name: String,
     query: String,
@@ -54,7 +54,7 @@ pub(crate) fn apply_autoplaylist_submit(
     app.rebuild_visible_rows();
 }
 
-pub(crate) fn apply_sleep_timer_action(app: &mut KassetteApp, st_act: SleepTimerDialogAction) {
+pub(crate) fn apply_sleep_timer_action(app: &mut SondeApp, st_act: SleepTimerDialogAction) {
     match st_act {
         SleepTimerDialogAction::Start {
             trigger,

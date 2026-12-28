@@ -1,9 +1,9 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::jobs::DbWriteMsg;
 use rb_core::TrackId;
 use rb_services::play_tracker::CompletedPlay;
 
-impl KassetteApp {
+impl SondeApp {
     fn enqueue_db_write(&self, msg: DbWriteMsg) -> bool {
         self.db.enqueue(msg)
     }

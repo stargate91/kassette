@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::actions::PendingAction;
 use crate::file_dialogs::{FileDialogTarget, spawn_pick_files, spawn_pick_folder};
 use crate::i18n::{playback_order_label, t};
@@ -14,7 +14,7 @@ use rb_core::{PlaybackOrder, PlaybackState, ReplayGainMode};
 
 fn shortcut_menu_button(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    app: &SondeApp,
     act: ShortcutAction,
     label_key: &str,
 ) -> egui::Response {
@@ -23,7 +23,7 @@ fn shortcut_menu_button(
 
 fn shortcut_menu_button_enabled(
     ui: &mut egui::Ui,
-    app: &KassetteApp,
+    app: &SondeApp,
     enabled: bool,
     act: ShortcutAction,
     label_key: &str,
@@ -40,7 +40,7 @@ fn style_titlebar_menu(ui: &mut egui::Ui, tokens: &ThemeTokens) {
 }
 
 pub(crate) fn draw_custom_titlebar(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     tokens: &ThemeTokens,
@@ -105,7 +105,7 @@ pub(crate) fn draw_custom_titlebar(
         });
 }
 
-fn draw_file_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context) {
+fn draw_file_menu(ui: &mut egui::Ui, app: &mut SondeApp, ctx: &egui::Context) {
     ui.set_min_width(250.0);
     if shortcut_menu_button(ui, app, ShortcutAction::AddFiles, "menu.add_files").clicked() {
         ui.close();
@@ -166,7 +166,7 @@ fn draw_file_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
     }
 }
 
-fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut PendingAction) {
+fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAction) {
     ui.set_min_width(220.0);
     let can_undo = !app.playlist.undo_stack.is_empty();
     let can_redo = !app.playlist.redo_stack.is_empty();
@@ -331,7 +331,7 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
     }
 }
 
-fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context) {
+fn draw_view_menu(ui: &mut egui::Ui, app: &mut SondeApp, ctx: &egui::Context) {
     ui.set_min_width(220.0);
     let mut on_top = app.always_on_top;
     if ui.checkbox(&mut on_top, t("menu.always_on_top")).changed() {
@@ -339,7 +339,7 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
     }
 
     let pane_total = pane_count_in_tree(&app.tree);
-    let toggle_pane = |ui: &mut egui::Ui, app: &mut KassetteApp, kind: PaneKind, label: &str| {
+    let toggle_pane = |ui: &mut egui::Ui, app: &mut SondeApp, kind: PaneKind, label: &str| {
         let mut enabled = app.has_pane(kind);
         let can_toggle = !(enabled && pane_total <= 1);
         if ui
@@ -387,7 +387,7 @@ fn draw_view_menu(ui: &mut egui::Ui, app: &mut KassetteApp, ctx: &egui::Context)
     }
 }
 
-fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
+fn draw_playback_menu(ui: &mut egui::Ui, app: &mut SondeApp) {
     ui.set_min_width(230.0);
     let state = app.active_playback_state();
     let is_active = state != PlaybackState::Stopped;
@@ -507,7 +507,7 @@ fn draw_playback_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
     });
 }
 
-fn draw_library_menu(ui: &mut egui::Ui, app: &mut KassetteApp) {
+fn draw_library_menu(ui: &mut egui::Ui, app: &mut SondeApp) {
     ui.set_min_width(200.0);
     if shortcut_menu_button(ui, app, ShortcutAction::FocusSearch, "menu.search").clicked() {
         app.browser.focus_search_requested = true;

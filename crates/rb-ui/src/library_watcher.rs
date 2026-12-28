@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn watcher_queues_many_files_and_dirs_without_32_file_cap_and_respects_paused() {
-        let tmp = std::env::temp_dir().join(format!("kassette_watcher_u_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("sonde_watcher_u_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let root = tmp.join("Music");
         let new_album = root.join("NewAlbum");

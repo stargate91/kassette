@@ -1,7 +1,7 @@
 use crossbeam_channel::{Receiver, TryRecvError, unbounded};
 use crate::i18n::t;
 use crate::theme::ThemeConfig;
-use crate::cassette_icon::build_cassette_icon_rgba;
+use crate::sonde_icon::build_sonde_icon_rgba;
 use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -69,11 +69,11 @@ impl SystemTray {
         }
 
         let default_accent = ThemeConfig::default().accent_rgb;
-        let icon = build_tray_cassette_icon(default_accent);
+        let icon = build_tray_sonde_icon(default_accent);
         let tray = match icon.and_then(|ic| {
             TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("Kassette")
+                .with_tooltip("Sonde")
                 .with_icon(ic)
                 .build()
                 .map_err(|e| e.to_string())
@@ -185,7 +185,7 @@ impl SystemTray {
     pub(crate) fn set_tooltip(&mut self, raw: &str) {
         let trimmed = raw.trim();
         let text = if trimmed.is_empty() {
-            "Kassette".to_string()
+            "Sonde".to_string()
         } else if trimmed.chars().count() > 127 {
             let mut s: String = trimmed.chars().take(124).collect();
             s.push_str("...");
@@ -264,9 +264,9 @@ impl Default for SystemTray {
     }
 }
 
-fn build_tray_cassette_icon(accent_rgb: [u8; 3]) -> Result<Icon, String> {
+fn build_tray_sonde_icon(accent_rgb: [u8; 3]) -> Result<Icon, String> {
     let size = 32_u32;
-    let rgba = build_cassette_icon_rgba(accent_rgb, size);
+    let rgba = build_sonde_icon_rgba(accent_rgb, size);
     Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())
 }
 

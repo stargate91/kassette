@@ -308,7 +308,7 @@ fn download_ytdlp_clip_atomically(
         "--no-mtime",
         "--newline",
         "--progress-template",
-        "download:KASSETTE_DL|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._percent_str)s",
+        "download:SONDE_DL|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._percent_str)s",
         "--retries",
         "3",
         "--fragment-retries",
@@ -495,7 +495,7 @@ pub fn resolve_ytdlp_streams(
 
 /// Downloads a small cover thumbnail from a resolved YouTube `thumbnail_url` (capped at 4 MB).
 pub fn fetch_thumbnail_bytes(url: &str) -> Option<Vec<u8>> {
-    let agent = build_http_agent(Duration::from_secs(8), "Kassette/0.1 (Desktop Audio Player)");
+    let agent = build_http_agent(Duration::from_secs(8), "Sonde/0.1 (Desktop Audio Player)");
     let mut resp = match agent.get(url).call() {
         Ok(r) => r,
         Err(e) => {
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn unique_dest_path_avoids_overwriting_existing_files() {
-        let tmp = std::env::temp_dir().join(format!("kassette_unique_dest_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("sonde_unique_dest_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 

@@ -1,4 +1,4 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::facets_state::FacetState;
 use crate::library_catalog::LibraryCatalog;
 use rb_core::{TrackId, format_duration_ms};
@@ -119,7 +119,7 @@ pub(super) fn build_hero_banner_cache(
 }
 
 pub(super) fn ensure_hero_banner_cache<'a>(
-    app: &'a mut KassetteApp,
+    app: &'a mut SondeApp,
     filter_artist: &str,
     filter_album: Option<&str>,
 ) -> Option<&'a HeroBannerCache> {

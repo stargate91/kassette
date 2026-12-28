@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const COMPILE_TIME_API_KEY: Option<&str> = option_env!("KASSETTE_LASTFM_API_KEY");
-const COMPILE_TIME_API_SECRET: Option<&str> = option_env!("KASSETTE_LASTFM_API_SECRET");
+const COMPILE_TIME_API_KEY: Option<&str> = option_env!("SONDE_LASTFM_API_KEY");
+const COMPILE_TIME_API_SECRET: Option<&str> = option_env!("SONDE_LASTFM_API_SECRET");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]

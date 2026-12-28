@@ -1,6 +1,6 @@
 use super::draw_hero_card_frame;
 use super::model::ensure_hero_banner_cache;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::t;
 use crate::icons::{IconKind, icon_button};
 use crate::panes::PendingAction;
@@ -9,7 +9,7 @@ use eframe::egui;
 use egui::{Color32, RichText, Sense, Vec2};
 
 pub(super) fn draw_album_hero_banner(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

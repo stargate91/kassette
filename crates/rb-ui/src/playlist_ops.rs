@@ -1,9 +1,9 @@
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::playlist_view::PlaylistSortField;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use tracing::{error, warn};
 
-impl KassetteApp {
+impl SondeApp {
     pub(crate) fn toggle_album_group(&mut self, key: &str) {
         self.playlist
             .toggle_album_group(key, &self.catalog, self.appearance.theme.row_height);
@@ -513,7 +513,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
             let p = std::env::temp_dir().join(format!(
-                "kassette_pl_ops_{name}_{}_{}",
+                "sonde_pl_ops_{name}_{}_{}",
                 std::process::id(),
                 id
             ));
@@ -560,7 +560,7 @@ mod tests {
         }
     }
 
-    fn seed_dummy_tracks(app: &mut KassetteApp, dir: &Path, count: usize) -> Vec<TrackId> {
+    fn seed_dummy_tracks(app: &mut SondeApp, dir: &Path, count: usize) -> Vec<TrackId> {
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let trk = make_dummy_track(dir, &format!("t{i}"), &format!("Track {i}"));
@@ -580,7 +580,7 @@ mod tests {
     fn insert_tracks_at_index_splices_clamps_and_supports_undo() {
         let tmp = TestDir::new("splice");
         let ctx = egui::Context::default();
-        let mut app = KassetteApp::new_for_test(
+        let mut app = SondeApp::new_for_test(
             &ctx,
             tmp.0.join("library.db"),
             Vec::new(),
@@ -625,7 +625,7 @@ mod tests {
     fn resolve_playlist_insert_idx_handles_filters_and_active_sort() {
         let tmp = TestDir::new("resolve");
         let ctx = egui::Context::default();
-        let mut app = KassetteApp::new_for_test(
+        let mut app = SondeApp::new_for_test(
             &ctx,
             tmp.0.join("library.db"),
             Vec::new(),
@@ -656,7 +656,7 @@ mod tests {
     fn dropping_tracks_onto_sorted_playlist_row_materializes_sort_and_inserts_at_row() {
         let tmp = TestDir::new("sorted_drop");
         let ctx = egui::Context::default();
-        let mut app = KassetteApp::new_for_test(
+        let mut app = SondeApp::new_for_test(
             &ctx,
             tmp.0.join("library.db"),
             Vec::new(),
@@ -717,7 +717,7 @@ mod tests {
     fn dropping_external_tracks_onto_playlist_row_inserts_at_cursor_position() {
         let tmp = TestDir::new("ui_drop");
         let ctx = egui::Context::default();
-        let mut app = KassetteApp::new_for_test(
+        let mut app = SondeApp::new_for_test(
             &ctx,
             tmp.0.join("library.db"),
             Vec::new(),
@@ -799,7 +799,7 @@ mod tests {
     fn copy_cut_and_paste_work_across_playlists_with_undo_and_duplicate_preservation() {
         let tmp = TestDir::new("clipboard");
         let ctx = egui::Context::default();
-        let mut app = KassetteApp::new_for_test(
+        let mut app = SondeApp::new_for_test(
             &ctx,
             tmp.0.join("library.db"),
             Vec::new(),

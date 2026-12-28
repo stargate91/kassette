@@ -17,7 +17,6 @@ pub(crate) type GlGetProcAddress =
 
 struct RenderUpdateCtx {
     needs_redraw: Arc<AtomicBool>,
-    egui_ctx: egui::Context,
 }
 
 unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
@@ -26,7 +25,6 @@ unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
     }
     let state = unsafe { &*(ctx.cast::<RenderUpdateCtx>()) };
     state.needs_redraw.store(true, Ordering::Release);
-    state.egui_ctx.request_repaint();
 }
 
 unsafe extern "C" fn mpv_get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -42,7 +40,6 @@ pub(crate) struct MpvGlRenderer {
     api: Arc<MpvApi>,
     mpv_handle: *mut mpv_handle,
     get_proc_address: Option<GlGetProcAddress>,
-    egui_ctx: egui::Context,
     render_ctx: *mut mpv_render_context,
     update_ctx_box: Option<Box<RenderUpdateCtx>>,
     proc_ctx_box: Option<Box<GlGetProcAddress>>,
@@ -65,13 +62,11 @@ impl MpvGlRenderer {
         api: Arc<MpvApi>,
         mpv_handle: *mut mpv_handle,
         get_proc_address: Option<GlGetProcAddress>,
-        egui_ctx: egui::Context,
     ) -> Self {
         Self {
             api,
             mpv_handle,
             get_proc_address,
-            egui_ctx,
             render_ctx: std::ptr::null_mut(),
             update_ctx_box: None,
             proc_ctx_box: None,
@@ -196,7 +191,6 @@ impl MpvGlRenderer {
         self.last_render_error = None;
         let mut update_box = Box::new(RenderUpdateCtx {
             needs_redraw: Arc::clone(&self.needs_redraw),
-            egui_ctx: self.egui_ctx.clone(),
         });
         unsafe {
             (self.api.render_context_set_update_callback)(

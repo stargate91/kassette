@@ -1,6 +1,6 @@
 use super::draw_hero_card_frame;
 use super::model::ensure_hero_banner_cache;
-use crate::KassetteApp;
+use crate::SondeApp;
 use crate::i18n::{plural_count_noun, t, tf};
 use crate::icons::{IconKind, icon_button};
 use crate::panes::{PendingAction, os_image_drop_state};
@@ -10,7 +10,7 @@ use egui::{Color32, RichText, Sense, Vec2};
 use rb_core::format_duration_ms;
 
 pub(super) fn draw_artist_hero_banner(
-    app: &mut KassetteApp,
+    app: &mut SondeApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,

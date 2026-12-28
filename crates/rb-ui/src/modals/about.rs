@@ -18,7 +18,7 @@ pub(crate) fn show_about_window(ctx: &egui::Context, open: &mut bool, tokens: &T
         tokens,
         [360.0, 210.0],
         false,
-        Some("kassette_about"),
+        Some("sonde_about"),
         |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -27,7 +27,7 @@ pub(crate) fn show_about_window(ctx: &egui::Context, open: &mut bool, tokens: &T
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Kassette")
+                            RichText::new("Sonde")
                                 .heading()
                                 .strong()
                                 .color(tokens.text_primary),

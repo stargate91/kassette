@@ -30,6 +30,7 @@ pub(crate) struct PlaylistWorkspace {
     pub(crate) playlists: Vec<Playlist>,
     pub(crate) active_idx: usize,
     pub(crate) visible_track_ids: Vec<TrackId>,
+    pub(crate) clipboard_tracks: Vec<TrackId>,
 
     pub(crate) selected_rows: TrackedSelection,
     pub(crate) primary_row: Option<usize>,
@@ -68,6 +69,7 @@ impl PlaylistWorkspace {
             playlists,
             active_idx: 0,
             visible_track_ids: Vec::new(),
+            clipboard_tracks: Vec::new(),
             selected_rows: TrackedSelection::default(),
             primary_row: None,
             selection_anchor: None,
@@ -411,17 +413,42 @@ impl PlaylistWorkspace {
     }
 
     pub(crate) fn remove_selected(&mut self, facets: &FacetState) -> Option<usize> {
-        if self.selected_rows.is_empty() || !self.can_remove_from_active(facets) {
+        let rows: Vec<usize> = self.selected_rows.iter().copied().collect();
+        self.remove_rows(&rows, facets)
+    }
+
+    pub(crate) fn remove_rows(&mut self, rows: &[usize], facets: &FacetState) -> Option<usize> {
+        if rows.is_empty() || !self.can_remove_from_active(facets) {
             return None;
         }
-        let remove_ids: BTreeSet<TrackId> = self
-            .selected_rows
+        let valid_rows: BTreeSet<usize> = rows
             .iter()
-            .filter_map(|&r| self.visible_track_ids.get(r).copied())
+            .copied()
+            .filter(|&r| r < self.visible_track_ids.len())
             .collect();
+        if valid_rows.is_empty() {
+            return None;
+        }
         self.push_undo_snapshot_for(self.active_idx);
-        let pl = self.playlists.get_mut(self.active_idx)?;
-        pl.tracks.retain(|id| !remove_ids.contains(id));
+        if self.search_query.trim().is_empty() {
+            // Materialize sort first so visual row indices align 1:1 with `pl.tracks` slots,
+            // preserving any duplicate copies at unselected positions.
+            self.materialize_sort_if_active(self.active_idx);
+            let pl = self.playlists.get_mut(self.active_idx)?;
+            let mut idx = 0_usize;
+            pl.tracks.retain(|_| {
+                let keep = !valid_rows.contains(&idx);
+                idx += 1;
+                keep
+            });
+        } else {
+            let remove_ids: BTreeSet<TrackId> = valid_rows
+                .iter()
+                .filter_map(|&r| self.visible_track_ids.get(r).copied())
+                .collect();
+            let pl = self.playlists.get_mut(self.active_idx)?;
+            pl.tracks.retain(|id| !remove_ids.contains(id));
+        }
         self.clear_selection();
         Some(self.active_idx)
     }

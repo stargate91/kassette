@@ -112,6 +112,7 @@ pub(crate) struct UiPrefActions {
     pub(crate) locale_changed: Option<Locale>,
     pub(crate) columns_changed: bool,
     pub(crate) theme_changed: bool,
+    pub(crate) window_title_changed: bool,
     pub(crate) pick_background_image: bool,
     pub(crate) pick_artist_art_folder: bool,
     pub(crate) open_artist_art_folder: bool,

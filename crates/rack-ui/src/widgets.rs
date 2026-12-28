@@ -169,7 +169,7 @@ pub fn pane_pill_button(
         tokens.text_primary
     };
     let text_galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, text_col));
-    let desired = Vec2::new((text_galley.size().x + 14.0).max(28.0), 20.0);
+    let desired = Vec2::new((text_galley.size().x + 14.0).max(28.0), 22.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let hovered = enabled && resp.hovered();
     let fill = if active {

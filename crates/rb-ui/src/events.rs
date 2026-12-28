@@ -155,11 +155,22 @@ fn poll_tray(app: &mut KassetteApp, ctx: &egui::Context) {
             TrayAction::PlayPause => app.toggle_play_pause(),
             TrayAction::Next => app.play_next(),
             TrayAction::Prev => app.play_prev(),
+            TrayAction::ShowRestore => {
+                app.window_hidden = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             TrayAction::ToggleVisible => {
-                app.window_hidden = !app.window_hidden;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!app.window_hidden));
-                if !app.window_hidden {
+                let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+                if app.window_hidden || is_minimized {
+                    app.window_hidden = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else {
+                    app.window_hidden = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
             }
             TrayAction::Quit => {
@@ -220,8 +231,7 @@ fn poll_mpv_events(app: &mut KassetteApp, ctx: &egui::Context) {
         if let Some(t) = app.catalog.get(tid) {
             let cur_title = rb_titlefmt::resolve_field("title", t).text;
             if cur_title.starts_with("http://") || cur_title.starts_with("https://") {
-                app.current_window_title = title.clone();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                app.apply_window_title_text(title, Some(ctx));
             }
         }
     }

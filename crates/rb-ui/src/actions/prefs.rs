@@ -132,6 +132,9 @@ fn apply_ui_pref_actions(
         app.appearance.refresh_theme_immediate(ctx);
         app.rebuild_display_rows();
     }
+    if actions.window_title_changed || actions.theme_changed {
+        app.refresh_window_and_tray_title(Some(ctx));
+    }
     if actions.pick_background_image {
         spawn_pick_files(
             FileDialogTarget::PickBackgroundImage,

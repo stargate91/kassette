@@ -152,7 +152,15 @@ pub(crate) fn pane_header_bar(
             egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
             |ui| {
                 ui.set_min_height(22.0);
+                // Keep ComboBoxes and compact header controls at the exact 22 px row height
+                // of the adjacent playlist tab bar so divider lines stay horizontally aligned.
+                let prev_pad_y = ui.spacing().button_padding.y;
+                let prev_interact_y = ui.spacing().interact_size.y;
+                ui.spacing_mut().button_padding.y = 2.0;
+                ui.spacing_mut().interact_size.y = 22.0;
                 add_contents(ui, action);
+                ui.spacing_mut().button_padding.y = prev_pad_y;
+                ui.spacing_mut().interact_size.y = prev_interact_y;
             },
         );
         if let Some(kind) = close_kind {

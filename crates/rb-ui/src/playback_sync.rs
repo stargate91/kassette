@@ -1,5 +1,8 @@
 use crate::KassetteApp;
+use crate::theme::DEFAULT_WINDOW_TITLE_FORMAT;
 use rb_core::{PlaybackState, Track};
+use rb_titlefmt::TitleFormat;
+use tracing::warn;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrackServiceSyncMode {
@@ -7,7 +10,66 @@ pub(crate) enum TrackServiceSyncMode {
     StreamMetadata,
 }
 
+pub(crate) fn compile_window_title_pattern(raw: &str) -> TitleFormat {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        match TitleFormat::compile(trimmed) {
+            Ok(tf) => return tf,
+            Err(e) => warn!("Invalid window title pattern '{trimmed}': {e}; using default"),
+        }
+    }
+    TitleFormat::compile(DEFAULT_WINDOW_TITLE_FORMAT)
+        .expect("default window title format must compile")
+}
+
 impl KassetteApp {
+    pub(crate) fn apply_window_title_text(
+        &mut self,
+        title_win: String,
+        ctx: Option<&eframe::egui::Context>,
+    ) {
+        self.current_window_title = title_win.clone();
+        let effective = if title_win.trim().is_empty()
+            || self.active_playback_state() == PlaybackState::Stopped
+        {
+            "Kassette".to_string()
+        } else {
+            title_win
+        };
+        if let Some(egui_ctx) = ctx {
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title(effective.clone()));
+        }
+        self.tray.set_tooltip(&effective);
+    }
+
+    pub(crate) fn clear_window_and_tray_title(&mut self, ctx: Option<&eframe::egui::Context>) {
+        self.current_window_title.clear();
+        if let Some(egui_ctx) = ctx {
+            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title("Kassette".into()));
+        }
+        self.tray.set_tooltip("Kassette");
+    }
+
+    pub(crate) fn refresh_window_and_tray_title(&mut self, ctx: Option<&eframe::egui::Context>) {
+        self.window_title_pattern =
+            compile_window_title_pattern(&self.appearance.theme.window_title_format);
+        if self.active_playback_state() == PlaybackState::Stopped {
+            self.clear_window_and_tray_title(ctx);
+            return;
+        }
+        if let Some(track) = self
+            .playback
+            .playing_track_id
+            .and_then(|tid| self.catalog.get(tid))
+            .cloned()
+        {
+            let title_win = self.window_title_pattern.evaluate(&track);
+            self.apply_window_title_text(title_win, ctx);
+        } else {
+            self.clear_window_and_tray_title(ctx);
+        }
+    }
+
     pub(crate) fn sync_discord_presence(
         &mut self,
         state: PlaybackState,
@@ -43,10 +105,7 @@ impl KassetteApp {
             self.trigger_fetch_artist_art(artist, true);
         }
         let title_win = self.window_title_pattern.evaluate(track);
-        self.current_window_title = title_win.clone();
-        if let Some(egui_ctx) = ctx {
-            egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title(title_win));
-        }
+        self.apply_window_title_text(title_win, ctx);
     }
 
     pub(crate) fn sync_track_external_services(
@@ -99,6 +158,47 @@ impl KassetteApp {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_window_title_format_evaluates_arbitrary_tags_and_separators() {
+        let mut tags = rb_core::TagMap::new();
+        tags.set_single("ARTIST", "Ay Yola");
+        tags.set_single("TITLE", "Homay");
+        tags.set_single("ALBUM", "Ural Batyr");
+        tags.set_single("DATE", "2025");
+        let track = Track {
+            id: rb_core::TrackId(1),
+            path: std::path::PathBuf::from("homay.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 100,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: rb_core::AudioProperties {
+                codec: "FLAC".into(),
+                ..Default::default()
+            },
+            replay_gain: rb_core::ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+
+        let tf = compile_window_title_pattern("%artist% :: %title% [%album% (%date%)] | %codec%");
+        assert_eq!(tf.evaluate(&track), "Ay Yola :: Homay Ural Batyr (2025) | FLAC");
+
+        // Invalid syntax falls back to the default pattern cleanly without panicking.
+        let fallback = compile_window_title_pattern("$broken(");
+        assert_eq!(fallback.evaluate(&track), "Ay Yola - Homay");
     }
 }
 

@@ -283,10 +283,16 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         let is_playing = self.app.playback.playing_track_id == Some(tid);
 
         let cell_rect = ui.max_rect();
+        let select_mod =
+            ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
         let resp = ui.interact(
             cell_rect,
             ui.scope_id().with((row_idx, cell.col_nr)),
-            Sense::click_and_drag(),
+            if select_mod {
+                Sense::click()
+            } else {
+                Sense::click_and_drag()
+            },
         );
         let hover_star = handle_track_cell_interactions(
             self.app,
@@ -438,9 +444,32 @@ fn handle_track_cell_interactions(
             }
         }
     }
-    if resp.clicked() && !star_clicked {
-        let (ctrl, shift) =
-            ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
+    let (ctrl, shift, primary_released, pos_opt, press_origin) = ui.input(|i| {
+        (
+            i.modifiers.ctrl || i.modifiers.command,
+            i.modifiers.shift,
+            i.pointer.primary_released(),
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+            i.pointer.press_origin(),
+        )
+    });
+    let on_star_hitbox = is_rating_stars_col
+        && pos_opt.is_some_and(|p| (0.0..70.0).contains(&(p.x - (cell_rect.left() + 6.0))));
+    let select_mod_released = (ctrl || shift)
+        && !star_clicked
+        && !on_star_hitbox
+        && primary_released
+        && app.playlist.dragging_row.is_none()
+        && ui.ctx().dragged_id().is_none()
+        && press_origin.is_some_and(|orig| (table_x_range.0..=table_x_range.1).contains(&orig.x))
+        && pos_opt.is_some_and(|p| {
+            p.x >= cell_rect.left()
+                && p.x < cell_rect.right()
+                && p.y >= cell_rect.top()
+                && p.y < cell_rect.bottom()
+                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+        });
+    if (resp.clicked() && !star_clicked) || select_mod_released {
         action.playlist.click_row = Some((row_idx, ctrl, shift));
     }
     if resp.double_clicked() {

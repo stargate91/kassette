@@ -141,6 +141,15 @@ fn execute_shortcut_action(app: &mut KassetteApp, act: ShortcutAction) {
                 .selected_rows
                 .replace((0..app.playlist.visible_track_ids.len()).collect());
         }
+        ShortcutAction::CutSelected => {
+            app.cut_selected_tracks(None);
+        }
+        ShortcutAction::CopySelected => {
+            app.copy_selected_tracks(None);
+        }
+        ShortcutAction::PasteTracks => {
+            app.paste_clipboard_tracks(None);
+        }
         ShortcutAction::PlayPause => app.toggle_play_pause(),
         ShortcutAction::PlaySelected => {
             if let Some(row) = app.playlist.primary_row {

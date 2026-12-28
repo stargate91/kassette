@@ -127,6 +127,12 @@ fn default_artist_slideshow_secs() -> u64 {
     20
 }
 
+pub(crate) const DEFAULT_WINDOW_TITLE_FORMAT: &str = "[%artist% - ]$if2(%title%,%filename%)";
+
+fn default_window_title_format() -> String {
+    DEFAULT_WINDOW_TITLE_FORMAT.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -149,6 +155,8 @@ pub struct ThemeConfig {
     pub panel_opacity: f32,
     pub accent_from_background: bool,
     pub audio_reactive_backdrop: bool,
+    #[serde(default = "default_window_title_format")]
+    pub window_title_format: String,
 }
 
 impl Default for ThemeConfig {
@@ -173,6 +181,7 @@ impl Default for ThemeConfig {
             panel_opacity: default_panel_opacity(),
             accent_from_background: true,
             audio_reactive_backdrop: false,
+            window_title_format: default_window_title_format(),
         }
     }
 }
@@ -187,6 +196,7 @@ impl ThemeConfig {
         self.dock_style = def.dock_style;
         self.row_height = def.row_height;
         self.font_scale = def.font_scale;
+        self.window_title_format = def.window_title_format;
     }
 
     pub fn reset_backdrop(&mut self) {

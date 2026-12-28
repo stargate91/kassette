@@ -83,6 +83,7 @@ impl KassetteApp {
         self.yt_session.clear_pending_play();
         self.mpv.stop();
         self.playback.clear_playing();
+        self.clear_window_and_tray_title(None);
         self.audio.send(AudioCommand::Stop);
         self.refresh_active_autoplaylist_if_stale();
     }

@@ -63,7 +63,7 @@ impl KassetteApp {
     ) -> Self {
         let os_media = OsMediaControls::new(cc);
         let os_drop = crate::os_drop::OsDropController::attach(cc);
-        let tray = SystemTray::new();
+        let tray = SystemTray::new(Some(cc.egui_ctx.clone()));
         Self::init_with_platform(
             &cc.egui_ctx,
             cc.get_proc_address.clone(),
@@ -295,10 +295,9 @@ impl KassetteApp {
                 "[%codec%][ | %bitrate% kbps][ | %samplerate% Hz][ | %channels%]",
             )
             .unwrap(),
-            window_title_pattern: TitleFormat::compile(
-                "[%artist% - ]$if2(%title%,%filename%)",
-            )
-            .unwrap(),
+            window_title_pattern: crate::playback_sync::compile_window_title_pattern(
+                &appearance.theme.window_title_format,
+            ),
             current_window_title: String::new(),
             audio_cfg: p.audio_cfg,
             locale: p.locale,

@@ -1,7 +1,8 @@
-use crossbeam_channel::TryRecvError;
+use crossbeam_channel::{Receiver, TryRecvError, unbounded};
 use crate::i18n::t;
 use crate::theme::ThemeConfig;
 use crate::cassette_icon::build_cassette_icon_rgba;
+use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tracing::{debug, warn};
@@ -11,6 +12,7 @@ pub enum TrayAction {
     PlayPause,
     Next,
     Prev,
+    ShowRestore,
     ToggleVisible,
     Quit,
 }
@@ -18,6 +20,9 @@ pub enum TrayAction {
 pub struct SystemTray {
     tray: Option<TrayIcon>,
     last_accent: Option<[u8; 3]>,
+    last_tooltip: Option<String>,
+    menu_rx: Option<Receiver<MenuEvent>>,
+    icon_rx: Option<Receiver<TrayIconEvent>>,
     item_play_pause: Option<MenuItem>,
     item_next: Option<MenuItem>,
     item_prev: Option<MenuItem>,
@@ -31,7 +36,7 @@ pub struct SystemTray {
 }
 
 impl SystemTray {
-    pub fn new() -> Self {
+    pub fn new(ctx: Option<egui::Context>) -> Self {
         let menu = Menu::new();
         let play_pause = MenuItem::new(t("tray.play_pause"), true, None);
         let next = MenuItem::new(t("tray.next_track"), true, None);
@@ -80,9 +85,30 @@ impl SystemTray {
             }
         };
 
+        let (menu_rx, icon_rx) = if let Some(egui_ctx) = ctx {
+            let (mtx, mrx) = unbounded::<MenuEvent>();
+            let mctx = egui_ctx.clone();
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |ev| {
+                let _ = mtx.send(ev);
+                mctx.request_repaint();
+            })));
+
+            let (itx, irx) = unbounded::<TrayIconEvent>();
+            TrayIconEvent::set_event_handler(Some(move |ev| {
+                let _ = itx.send(ev);
+                egui_ctx.request_repaint();
+            }));
+            (Some(mrx), Some(irx))
+        } else {
+            (None, None)
+        };
+
         Self {
             last_accent: tray.as_ref().map(|_| default_accent),
+            last_tooltip: None,
             tray,
+            menu_rx,
+            icon_rx,
             item_play_pause: Some(play_pause),
             item_next: Some(next),
             item_prev: Some(prev),
@@ -119,6 +145,9 @@ impl SystemTray {
         Self {
             tray: None,
             last_accent: None,
+            last_tooltip: None,
+            menu_rx: None,
+            icon_rx: None,
             item_play_pause: None,
             item_next: None,
             item_prev: None,
@@ -153,10 +182,34 @@ impl SystemTray {
         self.last_accent = Some(accent_rgb);
     }
 
+    pub(crate) fn set_tooltip(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        let text = if trimmed.is_empty() {
+            "Kassette".to_string()
+        } else if trimmed.chars().count() > 127 {
+            let mut s: String = trimmed.chars().take(124).collect();
+            s.push_str("...");
+            s
+        } else {
+            trimmed.to_string()
+        };
+        if self.last_tooltip.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        if let Some(ref tray) = self.tray
+            && let Err(e) = tray.set_tooltip(Some(&text))
+        {
+            warn!("Failed to update system tray tooltip: {e}");
+            return;
+        }
+        self.last_tooltip = Some(text);
+    }
+
     pub fn poll_actions(&self) -> Vec<TrayAction> {
         let mut out = Vec::new();
+        let menu_rx = self.menu_rx.as_ref().unwrap_or_else(|| MenuEvent::receiver());
         loop {
-            match MenuEvent::receiver().try_recv() {
+            match menu_rx.try_recv() {
                 Ok(ev) => {
                     if ev.id == self.id_play_pause {
                         out.push(TrayAction::PlayPause);
@@ -165,7 +218,7 @@ impl SystemTray {
                     } else if ev.id == self.id_prev {
                         out.push(TrayAction::Prev);
                     } else if ev.id == self.id_show {
-                        out.push(TrayAction::ToggleVisible);
+                        out.push(TrayAction::ShowRestore);
                     } else if ev.id == self.id_quit {
                         out.push(TrayAction::Quit);
                     } else {
@@ -181,13 +234,10 @@ impl SystemTray {
                 }
             }
         }
+        let icon_rx = self.icon_rx.as_ref().unwrap_or_else(|| TrayIconEvent::receiver());
         loop {
-            match TrayIconEvent::receiver().try_recv() {
+            match icon_rx.try_recv() {
                 Ok(ev) => match ev {
-                    TrayIconEvent::DoubleClick {
-                        button: MouseButton::Left,
-                        ..
-                    } => out.push(TrayAction::ToggleVisible),
                     TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -210,7 +260,7 @@ impl SystemTray {
 
 impl Default for SystemTray {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 

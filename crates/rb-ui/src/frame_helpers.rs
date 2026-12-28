@@ -113,6 +113,9 @@ impl KassetteApp {
         reactive_active: bool,
     ) {
         if self.window_hidden {
+            // Poll tray/IPC/media-keys/gapless transitions at a low cadence while hidden so
+            // Show/Restore and background playback keep responding without waking GPU rendering.
+            ctx.request_repaint_after(Duration::from_millis(200));
             return;
         }
         let high_fps_active = has_viz

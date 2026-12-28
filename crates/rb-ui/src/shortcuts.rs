@@ -15,6 +15,9 @@ pub enum ShortcutAction {
     NewPlaylist,
     OpenPrefs,
     SelectAll,
+    CutSelected,
+    CopySelected,
+    PasteTracks,
     RemoveSelected,
     Undo,
     Redo,
@@ -26,7 +29,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::PlayPause,
         Self::PlaySelected,
         Self::NextTrack,
@@ -41,6 +44,9 @@ impl ShortcutAction {
         Self::ExportPlaylist,
         Self::OpenPrefs,
         Self::SelectAll,
+        Self::CutSelected,
+        Self::CopySelected,
+        Self::PasteTracks,
         Self::RemoveSelected,
         Self::Undo,
         Self::Redo,
@@ -61,6 +67,9 @@ impl ShortcutAction {
             Self::NewPlaylist => crate::i18n::t("shortcuts.new_playlist"),
             Self::OpenPrefs => crate::i18n::t("shortcuts.open_prefs"),
             Self::SelectAll => crate::i18n::t("shortcuts.select_all"),
+            Self::CutSelected => crate::i18n::t("shortcuts.cut_selected"),
+            Self::CopySelected => crate::i18n::t("shortcuts.copy_selected"),
+            Self::PasteTracks => crate::i18n::t("shortcuts.paste_tracks"),
             Self::RemoveSelected => crate::i18n::t("shortcuts.remove_selected"),
             Self::Undo => crate::i18n::t("shortcuts.undo"),
             Self::Redo => crate::i18n::t("shortcuts.redo"),
@@ -140,6 +149,9 @@ pub fn default_shortcuts() -> BTreeMap<ShortcutAction, ShortcutCombo> {
         (ShortcutAction::NewPlaylist, ShortcutCombo::new(true, false, false, Key::N)),
         (ShortcutAction::OpenPrefs, ShortcutCombo::new(true, false, false, Key::P)),
         (ShortcutAction::SelectAll, ShortcutCombo::new(true, false, false, Key::A)),
+        (ShortcutAction::CutSelected, ShortcutCombo::new(true, false, false, Key::X)),
+        (ShortcutAction::CopySelected, ShortcutCombo::new(true, false, false, Key::C)),
+        (ShortcutAction::PasteTracks, ShortcutCombo::new(true, false, false, Key::V)),
         (ShortcutAction::RemoveSelected, ShortcutCombo::new(false, false, false, Key::Delete)),
         (ShortcutAction::Undo, ShortcutCombo::new(true, false, false, Key::Z)),
         (ShortcutAction::Redo, ShortcutCombo::new(true, false, false, Key::Y)),

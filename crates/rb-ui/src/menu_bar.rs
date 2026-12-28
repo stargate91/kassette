@@ -182,6 +182,32 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut KassetteApp, pending: &mut Pendin
 
     let can_remove = app.can_remove_from_active_playlist();
     let has_visible = !app.playlist.visible_track_ids.is_empty();
+    let has_playlist_sel = !app.playlist.selected_rows.is_empty();
+    let sel_ids = app.selected_track_ids();
+    let can_cut = can_remove && has_playlist_sel;
+    let can_copy = !sel_ids.is_empty();
+    let can_paste = app.playlist.active_is_manual() && !app.playlist.clipboard_tracks.is_empty();
+
+    if shortcut_menu_button_enabled(ui, app, can_cut, ShortcutAction::CutSelected, "menu.cut")
+        .clicked()
+    {
+        ui.close();
+        app.cut_selected_tracks(None);
+    }
+    if shortcut_menu_button_enabled(ui, app, can_copy, ShortcutAction::CopySelected, "menu.copy")
+        .clicked()
+    {
+        ui.close();
+        app.copy_selected_tracks(None);
+    }
+    if shortcut_menu_button_enabled(ui, app, can_paste, ShortcutAction::PasteTracks, "menu.paste")
+        .clicked()
+    {
+        ui.close();
+        app.paste_clipboard_tracks(None);
+    }
+    ui.separator();
+
     let active_pl_tracks = app
         .playlist
         .active_playlist()

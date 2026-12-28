@@ -39,6 +39,9 @@ pub(crate) struct PlaylistActions {
     pub(crate) set_dragging_row: Option<Option<usize>>,
     pub(crate) drag_drop_reorder: Option<(usize, usize)>,
     pub(crate) remove_selected: bool,
+    pub(crate) cut_rows: Option<Vec<usize>>,
+    pub(crate) copy_rows: Option<Vec<usize>>,
+    pub(crate) paste_after_row: Option<Option<usize>>,
     pub(crate) move_row_delta: isize,
     pub(crate) play_row: Option<usize>,
     pub(crate) seek_ms: Option<u64>,
@@ -276,6 +279,15 @@ impl PlaylistActions {
         }
         if self.remove_selected {
             app.remove_selected_from_playlist();
+        }
+        if let Some(rows) = self.cut_rows {
+            app.cut_selected_tracks(Some(rows));
+        }
+        if let Some(rows) = self.copy_rows {
+            app.copy_selected_tracks(Some(rows));
+        }
+        if let Some(after_row) = self.paste_after_row {
+            app.paste_clipboard_tracks(after_row);
         }
         if self.move_row_delta != 0 {
             app.move_selected_rows(self.move_row_delta);

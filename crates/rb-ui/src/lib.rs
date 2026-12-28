@@ -377,11 +377,25 @@ impl eframe::App for KassetteApp {
         self.mpv.shutdown(gl);
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.clamp_startup_window(ctx);
+        events::poll_external_events(self, ctx);
+        self.poll_bg_jobs(ctx);
+        if self.active_playback_state() == PlaybackState::Stopped
+            && !self.current_window_title.is_empty()
+        {
+            self.clear_window_and_tray_title(Some(ctx));
+        }
+        if self.window_hidden {
+            // Keep tray actions, IPC, media keys, and background track transitions responsive while hidden.
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.os_drop_consumed = false;
         self.os_drop_frame = self.os_drop.poll(&ctx);
-        self.clamp_startup_window(&ctx);
 
         self.artwork_cache.borrow_mut().begin_frame();
         self.artist_art.begin_frame();
@@ -392,8 +406,6 @@ impl eframe::App for KassetteApp {
             ctx.layer_painter(egui::LayerId::background()).add(init_cb);
             ctx.request_repaint();
         }
-        events::poll_external_events(self, &ctx);
-        self.poll_bg_jobs(&ctx);
         actions::handle_shortcuts(self, &ctx);
 
         let eff_artist_dir = self.effective_artist_art_folder();

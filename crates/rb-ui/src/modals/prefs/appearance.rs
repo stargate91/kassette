@@ -1,8 +1,54 @@
 use super::section::pref_section;
 use super::{PreferencesState, UiPrefActions};
-use crate::i18n::{Locale, t};
-use crate::theme::{PlayerDockPosition, PlayerDockStyle, ThemeConfig, ThemePreset, ThemeTokens};
+use crate::i18n::{Locale, t, tf};
+use crate::icons::{IconKind, paint_icon};
+use crate::theme::{
+    DEFAULT_WINDOW_TITLE_FORMAT, PlayerDockPosition, PlayerDockStyle, ThemeConfig, ThemePreset,
+    ThemeTokens,
+};
 use eframe::egui;
+use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
+use rb_titlefmt::TitleFormat;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+fn sample_preview_track() -> &'static Track {
+    static SAMPLE: OnceLock<Track> = OnceLock::new();
+    SAMPLE.get_or_init(|| {
+        let mut tags = TagMap::new();
+        tags.set_single("ARTIST", "Ay Yola");
+        tags.set_single("ALBUM ARTIST", "Ay Yola");
+        tags.set_single("TITLE", "Homay");
+        tags.set_single("ALBUM", "Ural Batyr");
+        tags.set_single("TRACKNUMBER", "04");
+        tags.set_single("DATE", "2025");
+        tags.set_single("GENRE", "Folk Electronic");
+        Track {
+            id: TrackId(0),
+            path: PathBuf::from("04. Ay Yola - Homay.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 28_000_000,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties {
+                duration_ms: 244_000,
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "FLAC".into(),
+                bit_depth: Some(16),
+                bitrate_kbps: Some(976),
+            },
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: Some(4),
+            play_count: 12,
+            in_library: true,
+        }
+    })
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show_appearance_tab(
@@ -162,5 +208,58 @@ pub(super) fn show_appearance_tab(
         {
             actions.theme_changed = true;
         }
+    });
+
+    pref_section(ui, tokens, t("prefs.appearance.window_title_heading"), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(t("prefs.appearance.window_title_format"));
+            let avail_w = (ui.available_width() - 96.0).clamp(160.0, 420.0);
+            if ui
+                .add_sized(
+                    [avail_w, 22.0],
+                    egui::TextEdit::singleline(&mut theme.window_title_format),
+                )
+                .changed()
+            {
+                actions.window_title_changed = true;
+            }
+            if let Err(err) = TitleFormat::compile(theme.window_title_format.trim())
+                && !theme.window_title_format.trim().is_empty()
+            {
+                let (warn_r, warn_resp) =
+                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                paint_icon(ui.painter(), warn_r.shrink(1.0), IconKind::Warning, tokens.danger);
+                let err_s = err.to_string();
+                warn_resp.on_hover_text(tf("prefs.columns.pattern_error", &[("err", &err_s)]));
+            }
+            if ui
+                .add_enabled(
+                    theme.window_title_format != DEFAULT_WINDOW_TITLE_FORMAT,
+                    egui::Button::new(t("common.reset")),
+                )
+                .clicked()
+            {
+                theme.window_title_format = DEFAULT_WINDOW_TITLE_FORMAT.to_string();
+                actions.window_title_changed = true;
+            }
+        });
+        let preview_txt = match TitleFormat::compile(theme.window_title_format.trim()) {
+            Ok(tf) if !theme.window_title_format.trim().is_empty() => {
+                tf.evaluate(sample_preview_track())
+            }
+            _ => String::new(),
+        };
+        if !preview_txt.is_empty() {
+            ui.label(
+                egui::RichText::new(tf("prefs.appearance.window_title_preview", &[("val", &preview_txt)]))
+                    .small()
+                    .color(tokens.accent_text),
+            );
+        }
+        ui.label(
+            egui::RichText::new(t("prefs.appearance.window_title_hint"))
+                .small()
+                .color(tokens.text_muted),
+        );
     });
 }

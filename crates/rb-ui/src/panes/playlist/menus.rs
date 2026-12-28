@@ -215,6 +215,37 @@ pub(super) fn draw_track_context_menu(
     });
     ui.separator();
     let can_remove = app.can_remove_from_active_playlist();
+    let target_rows: Vec<usize> = if app.playlist.selected_rows.contains(&row_idx) {
+        app.playlist.selected_rows.iter().copied().collect()
+    } else {
+        vec![row_idx]
+    };
+    let mut cut_btn = egui::Button::new(t("ctx_menu.cut"));
+    if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::CutSelected) {
+        cut_btn = cut_btn.shortcut_text(combo.display());
+    }
+    if ui.add_enabled(can_remove, cut_btn).clicked() {
+        action.playlist.cut_rows = Some(target_rows.clone());
+        ui.close();
+    }
+    let mut copy_btn = egui::Button::new(t("ctx_menu.copy"));
+    if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::CopySelected) {
+        copy_btn = copy_btn.shortcut_text(combo.display());
+    }
+    if ui.add(copy_btn).clicked() {
+        action.playlist.copy_rows = Some(target_rows);
+        ui.close();
+    }
+    let can_paste = app.playlist.active_is_manual() && !app.playlist.clipboard_tracks.is_empty();
+    let mut paste_btn = egui::Button::new(t("ctx_menu.paste"));
+    if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::PasteTracks) {
+        paste_btn = paste_btn.shortcut_text(combo.display());
+    }
+    if ui.add_enabled(can_paste, paste_btn).clicked() {
+        action.playlist.paste_after_row = Some(Some(row_idx));
+        ui.close();
+    }
+    ui.separator();
     if ui
         .add_enabled(
             can_remove,

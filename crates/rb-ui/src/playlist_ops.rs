@@ -371,6 +371,98 @@ impl KassetteApp {
         self.log(format!("Removed {removed} dead item(s) from playlist."));
     }
 
+    pub(crate) fn copy_selected_tracks(&mut self, rows_override: Option<Vec<usize>>) -> usize {
+        let ids: Vec<TrackId> = match rows_override {
+            Some(rows) => rows
+                .into_iter()
+                .filter_map(|r| self.playlist.visible_track_ids.get(r).copied())
+                .filter(|tid| self.catalog.contains(*tid))
+                .collect(),
+            None => self.selected_track_ids(),
+        };
+        if ids.is_empty() {
+            return 0;
+        }
+        let count = ids.len();
+        self.playlist.clipboard_tracks = ids;
+        self.log(format!("Copied {count} track(s)."));
+        count
+    }
+
+    pub(crate) fn cut_selected_tracks(&mut self, rows_override: Option<Vec<usize>>) -> usize {
+        if !self.can_remove_from_active_playlist() {
+            self.log("Cannot cut tracks from an autoplaylist or filtered library view.");
+            return 0;
+        }
+        let rows: Vec<usize> = rows_override
+            .unwrap_or_else(|| self.playlist.selected_rows.iter().copied().collect());
+        let ids: Vec<TrackId> = rows
+            .iter()
+            .filter_map(|&r| self.playlist.visible_track_ids.get(r).copied())
+            .filter(|tid| self.catalog.contains(*tid))
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let count = ids.len();
+        let Some(pl_idx) = self.playlist.remove_rows(&rows, &self.facets) else {
+            return 0;
+        };
+        self.playlist.clipboard_tracks = ids;
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+        self.log(format!("Cut {count} track(s)."));
+        count
+    }
+
+    pub(crate) fn paste_clipboard_tracks(&mut self, insert_after_row: Option<usize>) -> usize {
+        let ids: Vec<TrackId> = self
+            .playlist
+            .clipboard_tracks
+            .iter()
+            .copied()
+            .filter(|tid| self.catalog.contains(*tid))
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let active_idx = self.playlist.active_idx;
+        if !self.playlist.active_is_manual() {
+            self.log("Cannot paste tracks into an autoplaylist.");
+            return 0;
+        }
+        let prev_len = self
+            .playlist
+            .playlists
+            .get(active_idx)
+            .map_or(0, |pl| pl.tracks.len());
+        let insert_at = if self.playlist.visible_track_ids.is_empty() {
+            None
+        } else if let Some(vis_row) = insert_after_row.or(self.playlist.primary_row) {
+            let boundary = (vis_row + 1).min(self.playlist.visible_track_ids.len());
+            self.resolve_playlist_insert_idx(active_idx, boundary)
+        } else {
+            None
+        };
+        let count = ids.len();
+        if !self.insert_tracks_to_playlist_idx_at(active_idx, ids, insert_at, false) {
+            return 0;
+        }
+        let start_row = insert_at.unwrap_or(prev_len);
+        let new_len = self.playlist.visible_track_ids.len();
+        let end_row = (start_row + count).min(new_len);
+        if self.playlist.search_query.trim().is_empty() && start_row < end_row {
+            self.playlist
+                .selected_rows
+                .replace((start_row..end_row).collect());
+            self.playlist.selection_anchor = Some(start_row);
+            self.playlist.primary_row = Some(end_row - 1);
+            self.playlist.scroll_to_row = Some((start_row, None));
+        }
+        count
+    }
+
     pub(crate) fn move_selected_rows(&mut self, delta: isize) {
         let Some(pl_idx) = self.playlist.move_selected_rows(delta, &self.facets) else {
             return;
@@ -701,6 +793,52 @@ mod tests {
         );
         drop_action.apply(&mut app, &ctx);
         assert_eq!(app.playlist.playlists[0].tracks[inserted_at], ids[3]);
+    }
+
+    #[test]
+    fn copy_cut_and_paste_work_across_playlists_with_undo_and_duplicate_preservation() {
+        let tmp = TestDir::new("clipboard");
+        let ctx = egui::Context::default();
+        let mut app = KassetteApp::new_for_test(
+            &ctx,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 4);
+        app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
+
+        // Copy tracks 0 and 1, then paste after row 1 -> [0, 1, 0, 1, 2].
+        app.playlist.selected_rows.replace([0, 1].into_iter().collect());
+        app.playlist.primary_row = Some(1);
+        assert_eq!(app.copy_selected_tracks(None), 2);
+        assert_eq!(app.paste_clipboard_tracks(None), 2);
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[0], ids[1], ids[0], ids[1], ids[2]]
+        );
+        assert_eq!(
+            app.playlist.selected_rows.iter().copied().collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+
+        // Cut only the pasted duplicate at row 2 (`ids[0]`), keeping row 0 untouched.
+        app.playlist.selected_rows.replace([2].into_iter().collect());
+        app.playlist.primary_row = Some(2);
+        assert_eq!(app.cut_selected_tracks(None), 1);
+        assert_eq!(
+            app.playlist.playlists[0].tracks,
+            vec![ids[0], ids[1], ids[1], ids[2]]
+        );
+
+        // Paste into a second playlist, then undo back cleanly.
+        app.create_manual_playlist();
+        assert_eq!(app.playlist.active_idx, 1);
+        assert_eq!(app.paste_clipboard_tracks(None), 1);
+        assert_eq!(app.playlist.playlists[1].tracks, vec![ids[0]]);
+        app.undo_playlist_edit();
+        assert!(app.playlist.playlists[1].tracks.is_empty());
     }
 }
 

@@ -133,6 +133,10 @@ fn default_window_title_format() -> String {
     DEFAULT_WINDOW_TITLE_FORMAT.to_string()
 }
 
+fn default_alternating_row_bg() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -155,6 +159,8 @@ pub struct ThemeConfig {
     pub panel_opacity: f32,
     pub accent_from_background: bool,
     pub audio_reactive_backdrop: bool,
+    #[serde(default = "default_alternating_row_bg")]
+    pub alternating_row_bg: bool,
     #[serde(default = "default_window_title_format")]
     pub window_title_format: String,
 }
@@ -181,6 +187,7 @@ impl Default for ThemeConfig {
             panel_opacity: default_panel_opacity(),
             accent_from_background: true,
             audio_reactive_backdrop: false,
+            alternating_row_bg: default_alternating_row_bg(),
             window_title_format: default_window_title_format(),
         }
     }

@@ -87,10 +87,13 @@ pub fn search_filter_input(
         .fill(tokens.bg_canvas)
         .stroke(Stroke::new(1.0, border_col))
         .corner_radius(4.0)
-        .inner_margin(Margin::symmetric(6, 2));
+        .inner_margin(Margin::symmetric(6, 1));
 
     let resp = frame
         .show(ui, |ui| {
+            // Keep total input height (18 px content + 2x2 px inner margin = 22 px) identical
+            // to adjacent 22 px header pills and playlist tabs.
+            ui.spacing_mut().interact_size.y = 18.0;
             ui.set_height(18.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -104,10 +107,12 @@ pub fn search_filter_input(
                 let has_text = !query.is_empty();
                 let clear_reserve = if has_text { 20.0 } else { 0.0 };
                 let edit_w = (box_w - 30.0 - clear_reserve).max(28.0);
-                let te_resp = ui.add(
+                let te_resp = ui.add_sized(
+                    [edit_w, 18.0],
                     egui::TextEdit::singleline(query)
                         .id(edit_id)
                         .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text(hint)
                         .desired_width(edit_w),
                 );

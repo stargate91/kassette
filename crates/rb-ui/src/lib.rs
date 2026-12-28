@@ -169,6 +169,8 @@ pub struct KassetteApp {
     pub(crate) facets: FacetState,
     pub(crate) shortcuts: BTreeMap<ShortcutAction, ShortcutCombo>,
     pub(crate) layout_editing_mode: bool,
+    pub(crate) visualizer_suspended_for_video: bool,
+    pub(crate) last_video_playback_active: bool,
     pub(crate) always_on_top: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
 
@@ -381,6 +383,7 @@ impl eframe::App for KassetteApp {
         self.clamp_startup_window(ctx);
         events::poll_external_events(self, ctx);
         self.poll_bg_jobs(ctx);
+        self.sync_visualizer_video_visibility();
         if self.active_playback_state() == PlaybackState::Stopped
             && !self.current_window_title.is_empty()
         {

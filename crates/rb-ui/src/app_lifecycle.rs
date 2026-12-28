@@ -216,7 +216,7 @@ impl KassetteApp {
         let (art_tx, art_worker_joins) =
             spawn_artwork_workers(db_path.clone(), db_writer.clone(), bg_tx.clone());
         let artwork_cache = RefCell::new(ArtworkCache::new(Some(art_tx)));
-        let artist_art_tx = spawn_artist_image_workers(bg_tx.clone());
+        let (artist_img_tx, artist_comp_tx) = spawn_artist_image_workers(bg_tx.clone());
         let services = ExternalServices::start(
             db_path,
             db_writer,
@@ -286,6 +286,8 @@ impl KassetteApp {
             facets: FacetState::new(p.facet_patterns),
             shortcuts: p.shortcuts,
             layout_editing_mode: false,
+            visualizer_suspended_for_video: false,
+            last_video_playback_active: false,
             always_on_top: false,
             playlist_table_id: None,
             tree: p.tree,
@@ -302,7 +304,10 @@ impl KassetteApp {
             audio_cfg: p.audio_cfg,
             locale: p.locale,
             appearance,
-            artist_art: crate::artist_art::ArtistArtState::new(Some(artist_art_tx)),
+            artist_art: crate::artist_art::ArtistArtState::new(
+                Some(artist_img_tx),
+                Some(artist_comp_tx),
+            ),
             seeking_ms: None,
             last_live_seek: now,
             last_live_seek_ms: 0,
@@ -392,8 +397,12 @@ impl KassetteApp {
                 .get(idx)
                 .map(|c| (c.title.clone(), c.pattern.clone(), asc))
         });
+        let mut saved_tree = self.tree.clone();
+        if self.visualizer_suspended_for_video && !self.has_pane(crate::PaneKind::Visualizer) {
+            crate::panes::add_pane_in_tree(&mut saved_tree, crate::PaneKind::Visualizer);
+        }
         let state = PersistedUiState {
-            tree: self.tree.clone(),
+            tree: saved_tree,
             columns: self.columns.clone(),
             replay_gain_mode: self.playback.replay_gain_mode,
             rg_preamp_db: self.playback.rg_preamp_db,
@@ -426,14 +435,13 @@ impl KassetteApp {
             resume_track_id: self.playback.playing_track_id.map(|t| t.0),
             resume_position_ms: self.active_position_ms(),
         };
-        let mut backup = self.corrupt_ui_state_backup.clone();
-        match self.write_db_sync(move |db| state.save_to_db(db, &mut backup)) {
-            Ok(()) => {
-                self.corrupt_ui_state_backup = None;
-            }
-            Err(e) => {
-                warn!("Failed to persist UI state to SQLite: {e}");
-            }
+        let corrupt_backup = self.corrupt_ui_state_backup.take();
+        if !self.db.enqueue(crate::jobs::DbWriteMsg::SaveUiState {
+            state: Box::new(state),
+            corrupt_backup: corrupt_backup.clone(),
+        }) {
+            self.corrupt_ui_state_backup = corrupt_backup;
+            warn!("Skipped persisting UI state to SQLite: DB writer unavailable");
         }
     }
 }

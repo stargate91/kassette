@@ -165,6 +165,9 @@ impl ToolActions {
             spawn_radio_search(query, tag, countrycode, app.bg_tx.clone());
         }
         if let Some(kind) = self.close_pane {
+            if kind == PaneKind::Visualizer {
+                app.visualizer_suspended_for_video = false;
+            }
             app.close_pane_kind(kind);
         }
         if let Some(artist) = self.pick_artist_image {

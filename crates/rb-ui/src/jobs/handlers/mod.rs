@@ -14,7 +14,29 @@ use tracing::{error, warn};
 
 impl KassetteApp {
     pub(crate) fn poll_bg_jobs(&mut self, ctx: &egui::Context) {
+        const MAX_BG_MSGS_PER_FRAME: usize = 128;
+        const MAX_TEX_UPLOADS_PER_FRAME: usize = 16;
+        let mut processed = 0_usize;
+        let mut tex_uploads = 0_usize;
         while let Ok(msg) = self.bg_rx.try_recv() {
+            let is_tex_upload = matches!(
+                msg,
+                BgJobMsg::Artwork(
+                    super::messages::ArtworkJobMsg::ThumbDone {
+                        image: Some(_),
+                        ..
+                    } | super::messages::ArtworkJobMsg::FullDone {
+                        image: Some(_),
+                        ..
+                    } | super::messages::ArtworkJobMsg::BackdropLoaded {
+                        image: Some(_),
+                        ..
+                    } | super::messages::ArtworkJobMsg::ArtistImageLoaded {
+                        image: Some(_),
+                        ..
+                    } | super::messages::ArtworkJobMsg::PropertiesArtworkLoaded { .. }
+                )
+            );
             match msg {
                 BgJobMsg::Library(m) => library::handle(self, m),
                 BgJobMsg::Artwork(m) => artwork::handle(self, ctx, m),
@@ -41,6 +63,16 @@ impl KassetteApp {
                     error!("Background task error: {e}");
                     self.log(format!("Background task error: {e}"));
                 }
+            }
+            processed += 1;
+            if is_tex_upload {
+                tex_uploads += 1;
+            }
+            if processed >= MAX_BG_MSGS_PER_FRAME || tex_uploads >= MAX_TEX_UPLOADS_PER_FRAME {
+                if !self.bg_rx.is_empty() {
+                    ctx.request_repaint();
+                }
+                break;
             }
         }
     }

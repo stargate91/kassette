@@ -21,7 +21,7 @@ mod ytdlp;
 
 pub(crate) use album_art::{ArtworkRequest, ArtworkSender, spawn_artwork_workers};
 pub(crate) use artist_art::{
-    ArtistImageRequest, ArtistImageSender, spawn_artist_image_workers,
+    ArtistCompanionSender, ArtistImageSender, spawn_artist_image_workers,
 };
 pub(crate) use artist_fetch::{
     spawn_batch_fetch_artist_art, spawn_fetch_artist_art, spawn_save_artist_images,

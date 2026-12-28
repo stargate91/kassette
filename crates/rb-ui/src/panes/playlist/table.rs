@@ -169,7 +169,11 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             });
 
         let painter = ui.painter();
-        if display_nr % 2 == 1 && !is_selected && !is_hovered {
+        if self.app.appearance.theme.alternating_row_bg
+            && display_nr % 2 == 1
+            && !is_selected
+            && !is_hovered
+        {
             painter.rect_filled(
                 row_rect,
                 0.0,

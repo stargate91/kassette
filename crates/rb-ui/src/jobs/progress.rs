@@ -62,7 +62,7 @@ impl TaskProgressTracker {
         item: impl Into<String>,
     ) -> ProgressGuard {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut guard) = self.inner.lock() {
+        let should_repaint = if let Ok(mut guard) = self.inner.lock() {
             guard.tasks.push(ActiveTaskProgress {
                 id,
                 priority,
@@ -71,7 +71,12 @@ impl TaskProgressTracker {
                 fraction: None,
                 count_text: None,
             });
-            self.request_repaint_throttled(&mut guard, true);
+            self.take_repaint_signal(&mut guard, true)
+        } else {
+            false
+        };
+        if should_repaint && let Some(ref ctx) = self.egui_ctx {
+            ctx.request_repaint();
         }
         ProgressGuard {
             tracker: Arc::clone(self),
@@ -80,33 +85,43 @@ impl TaskProgressTracker {
     }
 
     fn update(&self, id: u64, item: String, fraction: Option<f32>, count_text: Option<String>) {
-        if let Ok(mut guard) = self.inner.lock()
+        let should_repaint = if let Ok(mut guard) = self.inner.lock()
             && let Some(entry) = guard.tasks.iter_mut().find(|t| t.id == id)
         {
             entry.item = item;
             entry.fraction = fraction.map(|f| f.clamp(0.0, 1.0));
             entry.count_text = count_text;
-            self.request_repaint_throttled(&mut guard, false);
+            self.take_repaint_signal(&mut guard, false)
+        } else {
+            false
+        };
+        if should_repaint && let Some(ref ctx) = self.egui_ctx {
+            ctx.request_repaint();
         }
     }
 
     fn finish(&self, id: u64) {
-        if let Ok(mut guard) = self.inner.lock() {
+        let should_repaint = if let Ok(mut guard) = self.inner.lock() {
             let before = guard.tasks.len();
             guard.tasks.retain(|t| t.id != id);
-            if guard.tasks.len() != before {
-                self.request_repaint_throttled(&mut guard, true);
-            }
+            guard.tasks.len() != before && self.take_repaint_signal(&mut guard, true)
+        } else {
+            false
+        };
+        if should_repaint && let Some(ref ctx) = self.egui_ctx {
+            ctx.request_repaint();
         }
     }
 
-    fn request_repaint_throttled(&self, guard: &mut TrackerInner, force: bool) {
-        let Some(ref ctx) = self.egui_ctx else {
-            return;
-        };
+    fn take_repaint_signal(&self, guard: &mut TrackerInner, force: bool) -> bool {
+        if self.egui_ctx.is_none() {
+            return false;
+        }
         if force || guard.last_repaint.elapsed() >= Duration::from_millis(50) {
             guard.last_repaint = Instant::now();
-            ctx.request_repaint();
+            true
+        } else {
+            false
         }
     }
 

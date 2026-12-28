@@ -619,6 +619,8 @@
       "move_down": "Move Down"
     },
     "columns": {
+      "row_appearance_heading": "Row Appearance",
+      "alternating_row_bg": "Alternating row background (subtle striping on every second row)",
       "columns_list_heading": "Active Columns",
       "intro": "Configure custom Title Formatting columns (column 0 is always Playing indicator; you can also drag column headers directly in the playlist):",
       "move_earlier": "Move Earlier (Left)",

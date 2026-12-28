@@ -4,14 +4,14 @@ mod tex_cache;
 pub(crate) use catalog::ArtistArtCatalog;
 pub(crate) use tex_cache::{ArtistImageKey, ArtistTextureCache};
 
-use crate::jobs::{ArtistImageSender, BgJobMsg};
+use crate::jobs::{ArtistCompanionSender, ArtistImageSender, BgJobMsg};
 use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage, TextureHandle};
 use rb_core::Track;
 use rb_library::artist_art::{ArtistArtBundle, ArtistArtIndex};
 use std::path::{Path, PathBuf};
 
-/// Coordinates the non-UI artist art index/fetch catalog with the GPU texture LRU cache.
+/// Coordinates the non-UI artist image index/fetch catalog with the GPU texture LRU cache.
 #[derive(Default)]
 pub(crate) struct ArtistArtState {
     pub(crate) catalog: ArtistArtCatalog,
@@ -19,10 +19,13 @@ pub(crate) struct ArtistArtState {
 }
 
 impl ArtistArtState {
-    pub(crate) fn new(req_tx: Option<ArtistImageSender>) -> Self {
+    pub(crate) fn new(
+        image_tx: Option<ArtistImageSender>,
+        companion_tx: Option<ArtistCompanionSender>,
+    ) -> Self {
         Self {
-            catalog: ArtistArtCatalog::new(req_tx.clone()),
-            textures: ArtistTextureCache::new(req_tx),
+            catalog: ArtistArtCatalog::new(companion_tx),
+            textures: ArtistTextureCache::new(image_tx),
         }
     }
 

@@ -3,7 +3,7 @@ use super::{PreferencesState, UiPrefActions};
 use crate::ColumnSpec;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, icon_button, paint_icon};
-use crate::theme::{KassetteScrollAreaExt, ThemeTokens};
+use crate::theme::{KassetteScrollAreaExt, ThemeConfig, ThemeTokens};
 use eframe::egui;
 use rb_titlefmt::TitleFormat;
 
@@ -11,10 +11,23 @@ pub(super) fn show_columns_tab(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     columns: &mut Vec<ColumnSpec>,
+    theme: &mut ThemeConfig,
     tokens: &ThemeTokens,
     actions: &mut UiPrefActions,
 ) {
     let accent = tokens.accent;
+
+    pref_section(ui, tokens, t("prefs.columns.row_appearance_heading"), |ui| {
+        if ui
+            .checkbox(
+                &mut theme.alternating_row_bg,
+                t("prefs.columns.alternating_row_bg"),
+            )
+            .changed()
+        {
+            actions.theme_changed = true;
+        }
+    });
 
     pref_section(ui, tokens, t("prefs.columns.columns_list_heading"), |ui| {
         ui.label(

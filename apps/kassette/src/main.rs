@@ -19,7 +19,7 @@ fn init_logging(log_dir: &Path) -> Result<Option<WorkerGuard>, String> {
             .map_err(|e| format!("Invalid RUST_LOG filter syntax: {e}"))?
     } else {
         EnvFilter::new(
-            "info,kassette=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug",
+            "info,lofty=error,kassette=debug,rb_audio=debug,rb_library=debug,rb_services=debug,rb_ui=debug",
         )
     };
 

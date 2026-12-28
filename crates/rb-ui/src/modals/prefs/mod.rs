@@ -518,7 +518,7 @@ fn draw_active_page(
             equalizer::show_equalizer_tab(ui, state, audio_cfg, tokens, &mut actions.audio);
         }
         PrefTab::Columns => {
-            columns::show_columns_tab(ui, state, columns, tokens, &mut actions.ui);
+            columns::show_columns_tab(ui, state, columns, theme, tokens, &mut actions.ui);
         }
         PrefTab::Appearance => {
             appearance::show_appearance_tab(
@@ -608,7 +608,9 @@ fn reset_active_page(
         }
         PrefTab::Columns => {
             *columns = ColumnSpec::defaults();
+            theme.alternating_row_bg = true;
             actions.ui.columns_changed = true;
+            actions.ui.theme_changed = true;
         }
         PrefTab::Shortcuts => {
             *shortcuts = default_shortcuts();

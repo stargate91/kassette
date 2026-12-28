@@ -1,4 +1,4 @@
-use crate::jobs::{ArtistImageRequest, ArtistImageSender};
+use crate::jobs::ArtistImageSender;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -207,8 +207,11 @@ impl ArtistTextureCache {
             && !self.failed.contains(&key)
             && let Some(ref req_tx) = self.req_tx
         {
-            match req_tx.send(ArtistImageRequest::LoadImage(key.clone())) {
-                Ok(()) => {
+            match req_tx.send(key.clone()) {
+                Ok(evicted) => {
+                    if let Some(ev_key) = evicted {
+                        self.pending.remove(&ev_key);
+                    }
                     self.pending.insert(key);
                 }
                 Err(e) => {

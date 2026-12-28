@@ -1,4 +1,4 @@
-use crate::jobs::{ArtistImageRequest, ArtistImageSender, BgJobMsg, spawn_scan_artist_art_folder};
+use crate::jobs::{ArtistCompanionSender, BgJobMsg, spawn_scan_artist_art_folder};
 use crossbeam_channel::Sender;
 use rb_core::Track;
 use rb_library::artist_art::{
@@ -28,7 +28,7 @@ pub(crate) struct ArtistArtCatalog {
     batch_auto: bool,
     batch_cancel: Option<Arc<AtomicBool>>,
     batch_progress: Option<(usize, usize, usize)>,
-    req_tx: Option<ArtistImageSender>,
+    req_tx: Option<ArtistCompanionSender>,
 }
 
 impl Drop for ArtistArtCatalog {
@@ -38,7 +38,7 @@ impl Drop for ArtistArtCatalog {
 }
 
 impl ArtistArtCatalog {
-    pub(crate) fn new(req_tx: Option<ArtistImageSender>) -> Self {
+    pub(crate) fn new(req_tx: Option<ArtistCompanionSender>) -> Self {
         let mut catalog = Self::default();
         catalog.req_tx = req_tx;
         catalog
@@ -286,10 +286,11 @@ impl ArtistArtCatalog {
         let mut channel_closed = false;
         if let Some(ref req_tx) = self.req_tx {
             let dir_buf = album_dir.to_path_buf();
-            match req_tx.send(ArtistImageRequest::DiscoverCompanion {
-                album_dir: dir_buf.clone(),
-            }) {
-                Ok(()) => {
+            match req_tx.send(dir_buf.clone()) {
+                Ok(evicted) => {
+                    if let Some(ev_dir) = evicted {
+                        self.companion_pending.remove(&ev_dir);
+                    }
                     self.companion_pending.insert(dir_buf);
                 }
                 Err(e) => {

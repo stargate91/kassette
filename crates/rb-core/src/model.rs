@@ -245,6 +245,9 @@ mod tests {
         assert_eq!(parse_rating_tag("80"), Some(4));
         assert_eq!(parse_rating_tag("196"), Some(4));
         assert_eq!(parse_rating_tag("★★★★★"), Some(5));
+        assert_eq!(parse_rating_tag("Windows Media Player 9 Series|5|0"), Some(5));
+        assert_eq!(parse_rating_tag("Windows Media Player 9 Series|196|12"), Some(4));
+        assert_eq!(parse_rating_tag("Windows Media Player 9 Series|0|0"), None);
         assert_eq!(parse_rating_tag("0"), None);
 
         let mut trk = Track::new_stream(PathBuf::from("https://example.com/a"), Some("T"));
@@ -321,6 +324,23 @@ pub fn try_parse_rating_tag(raw: &str) -> Result<Option<u8>, String> {
         }
         return Ok(Some(((num / den) * 5.0).round().clamp(1.0, 5.0) as u8));
     }
+    // POPM string format written by taggers/WMP/MusicBee: "<email>|<rating 0..255>|<counter>"
+    let mut parts = trimmed.split('|');
+    if let (Some(origin), Some(val_s), Some(cnt_s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+        && !origin.trim().is_empty()
+        && cnt_s.trim().parse::<u64>().is_ok()
+    {
+        let raw_val = val_s
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid POPM rating value in {trimmed:?}"))?;
+        return Ok(match raw_val {
+            0 => None,
+            1..=5 => Some(raw_val),
+            6..=255 => popm_byte_to_stars(raw_val),
+        });
+    }
     let v = trimmed
         .parse::<f32>()
         .map_err(|_| format!("non-numeric rating tag {trimmed:?}"))?;
@@ -344,12 +364,12 @@ pub fn try_parse_rating_tag(raw: &str) -> Result<Option<u8>, String> {
 }
 
 /// Parses common rating tag formats (`"1"`..`"5"`, `"4.0"`, `"4/5"`, `20..=100` pct, `1..=255` POPM, or `"★★★★"`)
-/// into normalized 1..=5 stars, logging warnings on malformed non-empty strings.
+/// into normalized 1..=5 stars (debug-logging malformed non-empty strings since this runs during UI rendering).
 pub fn parse_rating_tag(raw: &str) -> Option<u8> {
     match try_parse_rating_tag(raw) {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!("Ignoring malformed RATING tag: {e}");
+            tracing::debug!("Ignoring unrecognized RATING tag: {e}");
             None
         }
     }

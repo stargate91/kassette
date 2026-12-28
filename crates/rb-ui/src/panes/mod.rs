@@ -15,7 +15,8 @@ use eframe::egui;
 use egui::WidgetText;
 use egui_tiles::{Behavior, Tile, TileId, Tiles, UiResponse};
 pub(crate) use layout::{
-    LayoutPresetKind, default_layout_tree, has_active_visualizer_pane, pane_count_in_tree,
+    LayoutPresetKind, add_pane_in_tree, default_layout_tree, has_active_visualizer_pane,
+    pane_count_in_tree,
 };
 use library::show_library_pane;
 use lyrics::show_lyrics_pane;

@@ -146,9 +146,10 @@ pub(crate) fn pane_header_bar(
     add_contents: impl FnOnce(&mut egui::Ui, &mut PendingAction),
 ) {
     ui.horizontal(|ui| {
+        ui.set_min_height(22.0);
         let close_reserve = if close_kind.is_some() { 22.0 } else { 0.0 };
         ui.allocate_ui_with_layout(
-            Vec2::new((ui.available_width() - close_reserve).max(40.0), 0.0),
+            Vec2::new((ui.available_width() - close_reserve).max(40.0), 22.0),
             egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
             |ui| {
                 ui.set_min_height(22.0);
@@ -170,5 +171,71 @@ pub(crate) fn pane_header_bar(
         }
     });
     ui.separator();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeConfig, apply_theme};
+    use crate::widgets::{pane_pill_button, search_filter_input};
+
+    #[test]
+    fn pane_header_bar_divider_aligns_with_playlist_tab_bar_divider() {
+        let ctx = egui::Context::default();
+        let tokens = apply_theme(&ctx, &ThemeConfig::default(), None);
+        let mut left_sep_y = 0.0_f32;
+        let mut right_sep_y = 0.0_f32;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                let mut q = String::new();
+                ui.columns(2, |cols| {
+                    pane_header_bar(&mut cols[0], &mut act, tokens, None, |ui, _| {
+                        let _ = pane_pill_button(ui, "Tree", true, tokens);
+                        let _ = pane_pill_button(ui, "Grid", false, tokens);
+                        let _ = pane_pill_button(ui, "Facets", false, tokens);
+                        ui.separator();
+                        egui::ComboBox::from_id_salt("hdr_test_combo")
+                            .selected_text("Folder Structure")
+                            .width(150.0)
+                            .show_ui(ui, |_| {});
+                    });
+                    left_sep_y = cols[0].cursor().top();
+
+                    cols[1].horizontal_wrapped(|ui| {
+                        let _ = ui.allocate_exact_size(Vec2::new(72.0, 22.0), egui::Sense::click());
+                        let _ = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let _ = pane_pill_button(ui, "Group Albums", false, tokens);
+                            let _ = search_filter_input(
+                                ui,
+                                "hdr_test_search",
+                                &mut q,
+                                "Filter...",
+                                150.0,
+                                false,
+                                "Clear",
+                                &tokens,
+                            );
+                        });
+                    });
+                    cols[1].separator();
+                    right_sep_y = cols[1].cursor().top();
+                });
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            (left_sep_y - right_sep_y).abs() < 0.1,
+            "left_sep_y={left_sep_y} != right_sep_y={right_sep_y}"
+        );
+    }
 }
 

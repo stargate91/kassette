@@ -1,8 +1,43 @@
 # Kassette
 
-A fast, bit-perfect desktop audio and media player built in Rust.
+**A fast, bit-perfect desktop audio and media player built in Rust.**
 
-Kassette brings classic desktop power-user depth (title formatting, faceted browsing, autoplaylists, a reorderable DSP rack, spectrogram transcode detection, and SQLite-backed library history) together with a custom GPU-rendered workspace, lock-free audio pipeline, and native `libmpv` / `yt-dlp` integration.
+Kassette brings classic desktop power-user depth — title formatting, faceted browsing, 100k+ track SQLite libraries, live autoplaylists, a reorderable DSP rack, and spectrogram transcode detection — together with a custom GPU-rendered workspace, lock-free audio pipeline, fullscreen Theater Mode, and native `libmpv` / `yt-dlp` integration.
+
+<p align="center">
+  <img src="docs/screenshots/workspace-tree-playlist.jpg" alt="Kassette Workspace — Compact Top Dock, 128k+ Track Folder Tree & Glass Playlist" width="100%" />
+</p>
+
+---
+
+## Visual Tour
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/artist-grid-hero.jpg" alt="Artist Grid & Artist Hero Banner" width="100%" />
+      <br />
+      <sub><b>Artist Grid &amp; Hero Banner</b> — 19k+ artists, 2×2 album fallback collages, companion portraits, and cover-derived adaptive accents</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/spectrum-visualizer.jpg" alt="Segmented Bars Spectrum & Adaptive Accent" width="100%" />
+      <br />
+      <sub><b>Live Spectrum &amp; Adaptive Accent</b> — Translucent segmented spectrum analyzer synchronized with cover-extracted accent colors</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/theater-cinema.jpg" alt="Fullscreen Theater Mode — Cinema Stage" width="100%" />
+      <br />
+      <sub><b>Theater Mode (Cinema)</b> — Face-aware artist photography with soft vignette scrim, cover art card, and auto-hiding HUD</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/theater-backdrop-accent.jpg" alt="Fullscreen Theater Mode — Full Backdrop" width="100%" />
+      <br />
+      <sub><b>Theater Mode (Backdrop)</b> — Full-viewport artwork &amp; blurred ambient backdrops with zero UI clutter</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -45,11 +80,10 @@ crates/rb-ui        egui/eframe workspace, dockable panes, visualizers, Theater 
 ## Workspace, Visualizers & Theater Mode
 
 - **Dockable `egui_tiles` Layout**: 7 panes (`Playlist`, `Library`, `Artwork`, `Visualizer`, `Lyrics`, `Radio Browser`, `Console`) with 4 built-in layout presets (`Default Split`, `Modern Cover Grid`, `Facets & Lyrics`, `Compact`), frameless custom titlebar, and Standard or Compact player dock (top or bottom).
-- **7 Built-in Themes & Adaptive Visuals**: `Graphite Black`, `Kassette Midnight`, `Nordic Slate`, `Warm Analog`, `Catppuccin Mocha`, `Paper Light`, and `Classic Foobar`, with cover-derived accent extraction, blurred workspace backdrops, artist slideshows, and audio-reactive glow.
-- **9 Visualizer Modes**:
-  - *Spectrum*: Segmented Bars, Smooth Curve, Mirrored Bars, Glow Bars, Radial Ring, and Live Waterfall (with 16 / 18.5 / 20 kHz cutoff guides)
-  - *Meters*: Analog VU Needles and Digital Peak/RMS + Oscilloscope
-  - *Phase*: Goniometer Phase Scope with live stereo correlation meter
+- **7 Built-in Themes & Adaptive Visuals**: `Graphite Black`, `Kassette Midnight`, `Nordic Slate`, `Warm Analog`, `Catppuccin Mocha`, `Paper Light`, and `Classic Foobar`, with cover-derived adaptive accent extraction, blurred/ambient workspace backdrops, artist slideshows, and optional alternating row striping.
+- **6 Visualizer Modes**:
+  - *Spectrum*: Segmented Bars, Smooth Curve, Mirrored Bars, Glow Bars, and Live Waterfall (with 16 / 18.5 / 20 kHz cutoff guides)
+  - *Meters*: Digital Peak/RMS + Oscilloscope
 - **Fullscreen Theater Mode**: Dedicated `Cinema`, `Focus`, and `Lyrics` stages plus full-viewport video playback, featuring Ken Burns artist photography, face-aware framing (`rustface`), crossfaded cover/backdrop transitions, ambient bottom spectrum aura, and an auto-hiding transport HUD.
 
 ---

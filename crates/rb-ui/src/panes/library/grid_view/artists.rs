@@ -404,5 +404,72 @@ mod tests {
         sort_artist_indices(&artists, &mut idx, ArtistSortMode::RecentlyAdded);
         assert_eq!(artists[idx[0]].artist, "Alpha");
     }
+
+    #[test]
+    fn artist_grid_renders_19k_artists_with_hover_without_stalling() {
+        let tmp = std::env::temp_dir().join(format!("kassette_artist_grid_19k_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("library.db");
+        let ctx = egui::Context::default();
+        let mut app = KassetteApp::new_for_test(&ctx, db_path, Vec::new(), false, None);
+
+        let tracks: Vec<_> = (1..=19_313_i64)
+            .map(|i| {
+                let mut t = make_test_track(i, &format!("Artist {i:05}"), &format!("Album {}", i % 500));
+                t.path = std::path::PathBuf::from(format!("/nonexistent/music/a_{i}.flac"));
+                t
+            })
+            .collect();
+        app.catalog.replace_all(tracks);
+        app.views.track_artist_cards = Arc::new(build_track_artist_cards(&app.catalog.tracks));
+        app.views.album_cards.finish_sync(Vec::new());
+        app.browser.pane_mode = crate::library_views::LibraryBrowserPaneMode::Grid;
+        app.browser.grid_mode = crate::album_cards::GridEntityMode::Artists;
+        app.browser.artist_grid_sort = ArtistSortMode::MostTracks;
+
+        let tokens = crate::theme::ThemeTokens::from_config(&app.appearance.theme, None);
+        let t0 = std::time::Instant::now();
+        for frame in 0..5 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
+                events: vec![egui::Event::PointerMoved(Pos2::new(220.0, 200.0))],
+                time: Some(frame as f64 * 0.5),
+                ..Default::default()
+            };
+            let mut action = PendingAction::default();
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::Panel::left("lib_test").default_size(500.0).show(ui, |ui| {
+                    render_artist_cards_grid(&mut app, &mut action, tokens, ui);
+                });
+            });
+            out.textures_delta.clear();
+            action.apply(&mut app, &ctx);
+        }
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "5 Artist Grid frames with 19,313 artists took {:?}",
+            elapsed
+        );
+
+        // Even while rb-db-writer is busy, save_persisted_state() must remain non-blocking.
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let writer = app.db.clone_writer().unwrap();
+        let _ = writer.send(crate::jobs::DbWriteMsg::Exec(Box::new(move |_| {
+            let _ = hold_rx.recv_timeout(std::time::Duration::from_millis(500));
+        })));
+        let save_t0 = std::time::Instant::now();
+        app.save_persisted_state();
+        assert!(
+            save_t0.elapsed() < std::time::Duration::from_millis(100),
+            "save_persisted_state blocked UI thread while DB writer was busy: {:?}",
+            save_t0.elapsed()
+        );
+        let _ = hold_tx.send(());
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 

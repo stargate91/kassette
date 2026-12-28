@@ -183,14 +183,22 @@ impl ArtworkCache {
             && !self.failed_thumbs.contains(key)
             && let Some(ref req_tx) = self.req_tx
         {
-            if let Err(e) = req_tx.send(ArtworkRequest::Thumb {
+            match req_tx.send(ArtworkRequest::Thumb {
                 key: Arc::clone(key),
                 path: path.to_path_buf(),
             }) {
-                warn!("Artwork worker channel closed while queuing thumb: {e}");
-                channel_closed = true;
-            } else {
-                self.pending_thumbs.insert(Arc::clone(key));
+                Ok(evicted) => {
+                    if let Some(ArtworkRequest::Thumb { key: ev_key, .. }) = evicted {
+                        self.pending_thumbs.remove(&ev_key);
+                    } else if let Some(ArtworkRequest::Full { track_id: ev_id, .. }) = evicted {
+                        self.pending_full.remove(&ev_id);
+                    }
+                    self.pending_thumbs.insert(Arc::clone(key));
+                }
+                Err(e) => {
+                    warn!("Artwork worker channel closed while queuing thumb: {e}");
+                    channel_closed = true;
+                }
             }
         }
         if channel_closed {
@@ -225,14 +233,22 @@ impl ArtworkCache {
             && !self.failed_full.contains(&track_id)
             && let Some(ref req_tx) = self.req_tx
         {
-            if let Err(e) = req_tx.send(ArtworkRequest::Full {
+            match req_tx.send(ArtworkRequest::Full {
                 track_id,
                 path: path.to_path_buf(),
             }) {
-                warn!("Artwork worker channel closed while queuing full cover: {e}");
-                channel_closed = true;
-            } else {
-                self.pending_full.insert(track_id);
+                Ok(evicted) => {
+                    if let Some(ArtworkRequest::Thumb { key: ev_key, .. }) = evicted {
+                        self.pending_thumbs.remove(&ev_key);
+                    } else if let Some(ArtworkRequest::Full { track_id: ev_id, .. }) = evicted {
+                        self.pending_full.remove(&ev_id);
+                    }
+                    self.pending_full.insert(track_id);
+                }
+                Err(e) => {
+                    warn!("Artwork worker channel closed while queuing full cover: {e}");
+                    channel_closed = true;
+                }
             }
         }
         if channel_closed {

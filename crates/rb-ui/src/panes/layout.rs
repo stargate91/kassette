@@ -49,6 +49,7 @@ impl LayoutPresetKind {
 
     pub(crate) fn apply(self, app: &mut KassetteApp) {
         app.tree = self.build_tree();
+        app.visualizer_suspended_for_video = false;
         if let Some(mode) = self.initial_library_mode() {
             app.browser.pane_mode = mode;
         }
@@ -314,6 +315,9 @@ fn preset_cover_grid_tree() -> Tree<PaneKind> {
 
 impl KassetteApp {
     pub(crate) fn toggle_pane_kind(&mut self, kind: PaneKind) {
+        if kind == PaneKind::Visualizer {
+            self.visualizer_suspended_for_video = false;
+        }
         toggle_pane_in_tree(&mut self.tree, kind);
     }
 
@@ -326,6 +330,32 @@ impl KassetteApp {
 
     pub(crate) fn close_pane_kind(&mut self, kind: PaneKind) -> bool {
         close_pane_in_tree(&mut self.tree, kind)
+    }
+
+    pub(crate) fn sync_visualizer_video_visibility(&mut self) {
+        let video_active =
+            self.mpv.has_video() || (self.visualizer_suspended_for_video && self.mpv.is_active());
+        self.sync_visualizer_video_visibility_for(video_active);
+    }
+
+    pub(crate) fn sync_visualizer_video_visibility_for(&mut self, video_active: bool) {
+        if video_active == self.last_video_playback_active {
+            return;
+        }
+        self.last_video_playback_active = video_active;
+        if video_active {
+            if self.has_pane(PaneKind::Visualizer)
+                && pane_count_in_tree(&self.tree) > 1
+                && self.close_pane_kind(PaneKind::Visualizer)
+            {
+                self.visualizer_suspended_for_video = true;
+            }
+        } else if self.visualizer_suspended_for_video {
+            self.visualizer_suspended_for_video = false;
+            if !self.has_pane(PaneKind::Visualizer) {
+                add_pane_in_tree(&mut self.tree, PaneKind::Visualizer);
+            }
+        }
     }
 }
 
@@ -427,6 +457,53 @@ mod tests {
         let mut tree = preset_compact_tree();
         toggle_pane_in_tree(&mut tree, PaneKind::PlaylistView);
         assert_eq!(pane_count_in_tree(&tree), 1);
+    }
+
+    #[test]
+    fn visualizer_auto_hides_on_video_and_restores_on_audio_without_losing_state() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kassette_viz_video_hide_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ctx = egui::Context::default();
+        let mut app =
+            KassetteApp::new_for_test(&ctx, tmp.join("library.db"), Vec::new(), false, None);
+
+        // 1. Visualizer disabled initially -> video start & audio return leave it closed.
+        assert!(!app.has_pane(PaneKind::Visualizer));
+        app.sync_visualizer_video_visibility_for(true);
+        assert!(!app.has_pane(PaneKind::Visualizer));
+        assert!(!app.visualizer_suspended_for_video);
+        app.sync_visualizer_video_visibility_for(false);
+        assert!(!app.has_pane(PaneKind::Visualizer));
+
+        // 2. Visualizer enabled -> video hides it cleanly; audio return restores it.
+        app.toggle_pane_kind(PaneKind::Visualizer);
+        assert!(app.has_pane(PaneKind::Visualizer));
+        app.sync_visualizer_video_visibility_for(true);
+        assert!(!app.has_pane(PaneKind::Visualizer));
+        assert!(app.visualizer_suspended_for_video);
+
+        // Calling repeatedly while video continues does not re-fight manual pane toggling.
+        app.toggle_pane_kind(PaneKind::Visualizer);
+        assert!(app.has_pane(PaneKind::Visualizer));
+        assert!(!app.visualizer_suspended_for_video);
+        app.sync_visualizer_video_visibility_for(true);
+        assert!(app.has_pane(PaneKind::Visualizer));
+
+        // Transitioning cleanly from audio -> video hides open Visualizer, then audio restores it.
+        app.last_video_playback_active = false;
+        app.sync_visualizer_video_visibility_for(true);
+        assert!(!app.has_pane(PaneKind::Visualizer));
+        assert!(app.visualizer_suspended_for_video);
+        app.sync_visualizer_video_visibility_for(false);
+        assert!(app.has_pane(PaneKind::Visualizer));
+        assert!(!app.visualizer_suspended_for_video);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

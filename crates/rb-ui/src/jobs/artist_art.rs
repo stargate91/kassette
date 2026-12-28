@@ -8,53 +8,57 @@ use rb_library::artist_art::discover_companion_artist_art_in_dir;
 use std::path::PathBuf;
 use tracing::debug;
 
-pub(crate) enum ArtistImageRequest {
-    LoadImage(ArtistImageKey),
-    DiscoverCompanion { album_dir: PathBuf },
-}
+pub(crate) type ArtistImageSender = LifoSender<ArtistImageKey>;
+pub(crate) type ArtistCompanionSender = LifoSender<PathBuf>;
 
-pub(crate) type ArtistImageSender = LifoSender<ArtistImageRequest>;
-
-/// Spawns a bounded LIFO worker pool for artist portrait decoding and companion-art discovery
-/// so visible viewport cards are serviced first without spawning per-card OS threads.
-pub(crate) fn spawn_artist_image_workers(bg_tx: Sender<BgJobMsg>) -> ArtistImageSender {
-    let (sender, _joins) = spawn_lifo_workers(
+/// Spawns bounded LIFO worker pools for artist portrait decoding and companion-art discovery
+/// so visible viewport cards are serviced first without disk `read_dir` blocking image decoding.
+pub(crate) fn spawn_artist_image_workers(
+    bg_tx: Sender<BgJobMsg>,
+) -> (ArtistImageSender, ArtistCompanionSender) {
+    let img_tx = bg_tx.clone();
+    let (image_sender, _img_joins) = spawn_lifo_workers(
         "rb-artist-img",
         "Artist image queue",
         2,
-        64,
-        move |_| bg_tx.clone(),
-        |tx, req| match req {
-            ArtistImageRequest::LoadImage(key) => {
-                let (image, ambient, focus) = match std::fs::read(&key.path) {
-                    Ok(bytes) => decode_artist_image_bytes(&bytes, key.max_side),
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed reading artist image '{}': {e}",
-                            key.path.display()
-                        );
-                        (None, None, DEFAULT_ARTIST_FOCUS)
-                    }
-                };
-                tx.send(
-                    ArtworkJobMsg::ArtistImageLoaded {
-                        key,
-                        image,
-                        ambient,
-                        focus,
-                    }
-                    .into(),
-                )
-                .is_ok()
-            }
-            ArtistImageRequest::DiscoverCompanion { album_dir } => {
-                let bundle = discover_companion_artist_art_in_dir(&album_dir);
-                tx.send(ArtworkJobMsg::CompanionArtLoaded { album_dir, bundle }.into())
-                    .is_ok()
-            }
+        128,
+        move |_| img_tx.clone(),
+        |tx, key: ArtistImageKey| {
+            let (image, ambient, focus) = match std::fs::read(&key.path) {
+                Ok(bytes) => decode_artist_image_bytes(&bytes, key.max_side),
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed reading artist image '{}': {e}",
+                        key.path.display()
+                    );
+                    (None, None, DEFAULT_ARTIST_FOCUS)
+                }
+            };
+            tx.send(
+                ArtworkJobMsg::ArtistImageLoaded {
+                    key,
+                    image,
+                    ambient,
+                    focus,
+                }
+                .into(),
+            )
+            .is_ok()
         },
     );
-    sender
+    let (companion_sender, _comp_joins) = spawn_lifo_workers(
+        "rb-artist-dir",
+        "Artist companion queue",
+        1,
+        128,
+        move |_| bg_tx.clone(),
+        |tx, album_dir: PathBuf| {
+            let bundle = discover_companion_artist_art_in_dir(&album_dir);
+            tx.send(ArtworkJobMsg::CompanionArtLoaded { album_dir, bundle }.into())
+                .is_ok()
+        },
+    );
+    (image_sender, companion_sender)
 }
 
 fn build_ambient_color_image(decoded: &image::DynamicImage) -> ColorImage {

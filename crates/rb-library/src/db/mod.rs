@@ -121,6 +121,26 @@ impl LibraryDb {
 
         Ok(())
     }
+
+    /// Executes `f` inside a single `BEGIN IMMEDIATE ... COMMIT` SQLite transaction so batches
+    /// of standalone single-statement writes avoid per-item WAL fsync overhead.
+    pub fn with_write_batch<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<R, LibraryError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        match res {
+            Ok(val) => {
+                if let Err(e) = self.conn.execute_batch("COMMIT;") {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                    return Err(e.into());
+                }
+                Ok(val)
+            }
+            Err(payload) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
 }
 
 pub(crate) fn encode_db_path(portable_root: Option<&Path>, path: &Path) -> String {

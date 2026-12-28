@@ -5,6 +5,7 @@ use tracing::error;
 
 struct LifoQueueState<Req> {
     queue: VecDeque<Req>,
+    max_len: usize,
     closed: bool,
 }
 
@@ -40,7 +41,9 @@ impl<Req> Clone for LifoSender<Req> {
 }
 
 impl<Req> LifoSender<Req> {
-    pub(crate) fn send(&self, req: Req) -> Result<(), &'static str> {
+    /// Queues `req` at the back (highest LIFO priority), evicting and returning the oldest
+    /// stale front item if the queue has reached `max_len`.
+    pub(crate) fn send(&self, req: Req) -> Result<Option<Req>, &'static str> {
         let mut guard = self
             .inner
             .state
@@ -49,9 +52,14 @@ impl<Req> LifoSender<Req> {
         if guard.closed {
             return Err("LIFO worker queue closed");
         }
+        let evicted = if guard.queue.len() >= guard.max_len {
+            guard.queue.pop_front()
+        } else {
+            None
+        };
         guard.queue.push_back(req);
         self.inner.cv.notify_one();
-        Ok(())
+        Ok(evicted)
     }
 }
 
@@ -70,9 +78,11 @@ where
     Init: Fn(usize) -> S + Send + Sync + 'static,
     Handle: Fn(&mut S, Req) -> bool + Send + Sync + 'static,
 {
+    let cap = queue_cap.max(16);
     let inner = Arc::new(LifoQueueInner {
         state: Mutex::new(LifoQueueState {
-            queue: VecDeque::with_capacity(queue_cap),
+            queue: VecDeque::with_capacity(cap),
+            max_len: cap,
             closed: false,
         }),
         cv: Condvar::new(),

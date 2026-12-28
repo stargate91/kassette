@@ -148,12 +148,14 @@ impl RingRenderSink {
             buf[..n1].copy_from_slice(s1);
             buf[n1..avail].copy_from_slice(s2);
             chunk.commit_all();
+            // Capture spectrum/meters/scope pre-volume (post-ReplayGain & DSP) so turning down
+            // listening volume does not crush visualizers into the floor.
+            self.metrics.publish_output_telemetry(&buf[..avail], ch);
             self.smooth_gain
                 .apply_interleaved(&mut buf[..avail], ch, self.metrics.volume());
             self.metrics
                 .played_frames
                 .fetch_add((avail / ch) as u64, Ordering::Relaxed);
-            self.metrics.publish_output_telemetry(&buf[..avail], ch);
         }
         if avail < len {
             self.metrics

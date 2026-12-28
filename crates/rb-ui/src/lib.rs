@@ -382,6 +382,9 @@ impl eframe::App for SondeApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.clamp_startup_window(ctx);
+        let viewport_hidden =
+            self.window_hidden || ctx.input(|i| i.viewport().visible() == Some(false));
+        self.mpv.set_window_visible(!viewport_hidden);
         events::poll_external_events(self, ctx);
         self.poll_bg_jobs(ctx);
         self.sync_visualizer_video_visibility();
@@ -390,9 +393,23 @@ impl eframe::App for SondeApp {
         {
             self.clear_window_and_tray_title(Some(ctx));
         }
-        if self.window_hidden {
-            // Keep tray actions, IPC, media keys, and background track transitions responsive while hidden.
-            ctx.request_repaint_after(Duration::from_millis(200));
+        if viewport_hidden {
+            self.mpv.flush_pending_load_if_hidden();
+            let needs_poll = self.window_hidden
+                || self.active_playback_state() != PlaybackState::Stopped
+                || self.mpv.is_active()
+                || self.playback.playing_track_id.is_some()
+                || self.scanning
+                || self.active_bg_jobs > 0;
+            if needs_poll {
+                // Keep tray actions, IPC, media keys, and background track/video transitions
+                // running even when minimized, occluded behind other windows, or hidden in tray.
+                ctx.request_repaint_after(Duration::from_millis(if self.window_hidden {
+                    200
+                } else {
+                    100
+                }));
+            }
         }
     }
 

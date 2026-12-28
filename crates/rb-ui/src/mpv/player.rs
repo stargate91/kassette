@@ -64,6 +64,8 @@ pub(crate) struct MpvPlayer {
     ui_frame_seq: u64,
     pending_load: Option<PendingMpvLoad>,
     awaiting_start_count: u32,
+    window_visible: bool,
+    reattach_vid_on_gl_ready: bool,
 }
 
 impl MpvPlayer {
@@ -111,6 +113,8 @@ impl MpvPlayer {
             ui_frame_seq: 0,
             pending_load: None,
             awaiting_start_count: 0,
+            window_visible: true,
+            reattach_vid_on_gl_ready: false,
         }
     }
 
@@ -279,6 +283,8 @@ impl MpvPlayer {
             ui_frame_seq: 0,
             pending_load: None,
             awaiting_start_count: 0,
+            window_visible: true,
+            reattach_vid_on_gl_ready: false,
         }
     }
 
@@ -350,13 +356,27 @@ impl MpvPlayer {
             .unwrap_or(false)
     }
 
-    fn issue_loadfile(&mut self, tid: TrackId, req: &PendingMpvLoad) -> Result<(), String> {
+    pub(crate) fn set_window_visible(&mut self, visible: bool) {
+        self.window_visible = visible;
+    }
+
+    fn issue_loadfile(
+        &mut self,
+        tid: TrackId,
+        req: &PendingMpvLoad,
+        with_video: bool,
+    ) -> Result<(), String> {
         let Some(ref api) = self.api else {
             return Err("libmpv unavailable".to_string());
         };
         if self.handle.is_null() {
             return Err("libmpv handle closed".to_string());
         }
+        if let Err(e) = api.set_prop_str(self.handle, "vid", if with_video { "auto" } else { "no" })
+        {
+            warn!("mpv vid set failed: {e}");
+        }
+        self.reattach_vid_on_gl_ready = !with_video;
         if let Err(e) = api.set_prop_str(self.handle, "ytdl-format", &req.ytdl_format) {
             warn!("mpv ytdl-format set failed: {e}");
         }
@@ -402,18 +422,27 @@ impl MpvPlayer {
         Ok(())
     }
 
-    fn flush_pending_load(&mut self) {
+    fn flush_pending_load(&mut self, with_video: bool) {
         let Some(req) = self.pending_load.take() else {
             return;
         };
         let Some(tid) = self.active_track_id else {
             return;
         };
-        if let Err(e) = self.issue_loadfile(tid, &req) {
+        if let Err(e) = self.issue_loadfile(tid, &req, with_video) {
             error!("Deferred libmpv loadfile failed for track #{}: {e}", tid.0);
             self.active_track_id = None;
             self.state = PlaybackState::Stopped;
             self.video_size = [0, 0];
+            self.reattach_vid_on_gl_ready = false;
+        }
+    }
+
+    pub(crate) fn flush_pending_load_if_hidden(&mut self) {
+        if self.pending_load.is_some() && !self.window_visible {
+            // Window became hidden/occluded/minimized before GL paint could run; start audio now
+            // and reattach video track when window is visible again.
+            self.flush_pending_load(false);
         }
     }
 
@@ -438,27 +467,38 @@ impl MpvPlayer {
             muted,
         };
 
-        // Wait one frame for `ensure_gl_init_callback()` to create `mpv_render_context` before issuing
-        // `loadfile`, otherwise `--vo=libmpv` opens without a render context and fails video output.
+        // Wait one frame for `ensure_gl_init_callback()` when visible; if window is minimized/occluded,
+        // start with `vid=no` right away so audio/queue keeps advancing and reattach video on restore.
         if self.get_proc_address.is_some() && !self.is_render_ctx_ready() {
-            self.pending_load = Some(req);
+            if self.window_visible {
+                self.pending_load = Some(req);
+                self.reattach_vid_on_gl_ready = false;
+                self.active_track_id = Some(tid);
+                self.state = PlaybackState::Playing;
+                self.position_ms = 0;
+                self.duration_ms = duration_hint_ms;
+                self.video_size = [0, 0];
+                if let Some(ref ctx) = self.egui_ctx {
+                    ctx.request_repaint();
+                }
+                debug!(
+                    "Deferring libmpv loadfile for track #{} until OpenGL render context is initialized",
+                    tid.0
+                );
+                return Ok(());
+            }
+            self.pending_load = None;
+            self.issue_loadfile(tid, &req, false)?;
             self.active_track_id = Some(tid);
             self.state = PlaybackState::Playing;
             self.position_ms = 0;
             self.duration_ms = duration_hint_ms;
             self.video_size = [0, 0];
-            if let Some(ref ctx) = self.egui_ctx {
-                ctx.request_repaint();
-            }
-            debug!(
-                "Deferring libmpv loadfile for track #{} until OpenGL render context is initialized",
-                tid.0
-            );
             return Ok(());
         }
 
         self.pending_load = None;
-        self.issue_loadfile(tid, &req)?;
+        self.issue_loadfile(tid, &req, true)?;
         self.active_track_id = Some(tid);
         self.state = PlaybackState::Playing;
         self.position_ms = 0;
@@ -470,6 +510,7 @@ impl MpvPlayer {
     pub(crate) fn stop(&mut self) {
         let had_active_in_mpv = self.active_track_id.is_some() && self.pending_load.is_none();
         self.pending_load = None;
+        self.reattach_vid_on_gl_ready = false;
         self.awaiting_start_count = 0;
         if let Some(ref api) = self.api
             && !self.handle.is_null()
@@ -542,19 +583,34 @@ impl MpvPlayer {
     pub(crate) fn prepare_frame(&mut self, frame: &mut eframe::Frame) {
         self.ui_frame_seq = self.ui_frame_seq.wrapping_add(1);
         let mut ready_to_flush = false;
+        let mut reattach_vid = false;
         if let Some(ref renderer) = self.renderer
             && self.is_active()
         {
             match renderer.lock() {
                 Ok(mut guard) => {
                     guard.ensure_registered_texture(frame);
-                    ready_to_flush = self.pending_load.is_some() && guard.is_render_ctx_ready();
+                    if guard.is_render_ctx_ready() {
+                        ready_to_flush = self.pending_load.is_some();
+                        reattach_vid = self.reattach_vid_on_gl_ready && !ready_to_flush;
+                        if reattach_vid {
+                            guard.mark_dirty();
+                        }
+                    }
                 }
                 Err(e) => error!("libmpv renderer mutex poisoned in prepare_frame: {e}"),
             }
         }
         if ready_to_flush {
-            self.flush_pending_load();
+            self.flush_pending_load(true);
+        } else if reattach_vid {
+            self.reattach_vid_on_gl_ready = false;
+            if let Some(ref api) = self.api
+                && !self.handle.is_null()
+                && let Err(e) = api.set_prop_str(self.handle, "vid", "auto")
+            {
+                warn!("mpv reattach vid=auto on window restore failed: {e}");
+            }
         }
     }
 
@@ -856,6 +912,7 @@ impl MpvPlayer {
         }
         self.wakeup_flag = None;
         self.pending_load = None;
+        self.reattach_vid_on_gl_ready = false;
         self.awaiting_start_count = 0;
         self.active_track_id = None;
         self.state = PlaybackState::Stopped;
@@ -911,5 +968,23 @@ mod tests {
         mpv.awaiting_start_count = mpv.awaiting_start_count.saturating_sub(1);
         assert_eq!(mpv.awaiting_start_count, 0);
         assert!(mpv.is_active());
+    }
+
+    #[test]
+    fn hidden_window_flushes_pending_mpv_load_without_blocking_on_ui_paint() {
+        let mut mpv = MpvPlayer::unavailable();
+        mpv.active_track_id = Some(TrackId(7));
+        mpv.state = PlaybackState::Playing;
+        mpv.pending_load = Some(PendingMpvLoad {
+            source: "clip.mkv".to_string(),
+            external_audio: None,
+            ytdl_format: "best".to_string(),
+            cookies_from_browser: String::new(),
+            volume: 1.0,
+            muted: false,
+        });
+        mpv.set_window_visible(false);
+        mpv.flush_pending_load_if_hidden();
+        assert!(mpv.pending_load.is_none());
     }
 }

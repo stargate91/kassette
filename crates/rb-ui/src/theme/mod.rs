@@ -135,7 +135,7 @@ fn default_window_title_format() -> String {
 }
 
 fn default_alternating_row_bg() -> bool {
-    true
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

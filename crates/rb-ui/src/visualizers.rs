@@ -122,8 +122,8 @@ impl SpectrumVisualState {
 
     pub(crate) fn step(&mut self, raw: &[f32; SPECTRUM_BANDS], dt: f32) {
         let dt = dt.clamp(0.001, 0.1);
-        let alpha_up = 1.0 - (-dt * 28.0).exp();
-        let alpha_down = 1.0 - (-dt * 9.0).exp();
+        let alpha_up = 1.0 - (-dt * 58.0).exp();
+        let alpha_down = 1.0 - (-dt * 18.0).exp();
 
         for (i, &raw_val) in raw.iter().enumerate() {
             let target = raw_val.clamp(0.0, 1.0);
@@ -134,11 +134,11 @@ impl SpectrumVisualState {
 
             if next >= self.peaks[i] {
                 self.peaks[i] = next;
-                self.hold_timers[i] = 0.35;
+                self.hold_timers[i] = 0.22;
             } else if self.hold_timers[i] > 0.0 {
                 self.hold_timers[i] = (self.hold_timers[i] - dt).max(0.0);
             } else {
-                self.peaks[i] = (self.peaks[i] - dt * 0.65).max(next);
+                self.peaks[i] = (self.peaks[i] - dt * 1.15).max(next);
             }
         }
 
@@ -272,7 +272,7 @@ impl VisualizerState {
             let raw_spec = if is_playing {
                 metrics.drain_spectrum_samples(&mut self.spectrum_cursor, &mut self.spectrum_scratch);
                 if self.spectrum_scratch.is_empty() {
-                    self.spectrum_visual.smoothed
+                    self.spectrum_analyzer.bands()
                 } else {
                     let (bands, step_done) = self
                         .spectrum_analyzer

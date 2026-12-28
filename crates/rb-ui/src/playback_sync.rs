@@ -22,19 +22,29 @@ pub(crate) fn compile_window_title_pattern(raw: &str) -> TitleFormat {
         .expect("default window title format must compile")
 }
 
+pub(crate) fn format_window_title(raw: &str, active: bool) -> String {
+    let trimmed = raw.trim();
+    if !active || trimmed.is_empty() {
+        "Sonde".to_string()
+    } else if trimmed.ends_with("[Sonde]") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed} [Sonde]")
+    }
+}
+
 impl SondeApp {
     pub(crate) fn apply_window_title_text(
         &mut self,
         title_win: String,
         ctx: Option<&eframe::egui::Context>,
     ) {
-        self.current_window_title = title_win.clone();
-        let effective = if title_win.trim().is_empty()
-            || self.active_playback_state() == PlaybackState::Stopped
-        {
-            "Sonde".to_string()
+        let is_active = self.active_playback_state() != PlaybackState::Stopped;
+        let effective = format_window_title(&title_win, is_active);
+        self.current_window_title = if is_active && !title_win.trim().is_empty() {
+            effective.clone()
         } else {
-            title_win
+            String::new()
         };
         if let Some(egui_ctx) = ctx {
             egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Title(effective.clone()));
@@ -199,6 +209,13 @@ mod tests {
         // Invalid syntax falls back to the default pattern cleanly without panicking.
         let fallback = compile_window_title_pattern("$broken(");
         assert_eq!(fallback.evaluate(&track), "Ay Yola - Homay");
+
+        assert_eq!(
+            format_window_title("Ay Yola - Homay", true),
+            "Ay Yola - Homay [Sonde]"
+        );
+        assert_eq!(format_window_title("Ay Yola - Homay", false), "Sonde");
+        assert_eq!(format_window_title("  ", true), "Sonde");
     }
 }
 

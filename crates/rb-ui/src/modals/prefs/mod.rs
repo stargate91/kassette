@@ -608,7 +608,7 @@ fn reset_active_page(
         }
         PrefTab::Columns => {
             *columns = ColumnSpec::defaults();
-            theme.alternating_row_bg = true;
+            theme.alternating_row_bg = false;
             actions.ui.columns_changed = true;
             actions.ui.theme_changed = true;
         }

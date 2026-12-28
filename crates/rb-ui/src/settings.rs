@@ -23,6 +23,7 @@ const CORRUPT_BACKUP_STORAGE_KEY: &str = "sonde_ui_state_corrupt_backup";
 const COLUMNS_STORAGE_KEY: &str = "sonde_playlist_columns";
 const LEGACY_COLUMNS_STORAGE_KEY: &str = "kassette_playlist_columns";
 const ACCENT_V2_MIGRATED_KEY: &str = "accent_steel_cobalt_migrated_v1";
+const ROW_STRIPING_DEFAULT_OFF_MIGRATED_KEY: &str = "row_striping_default_off_v1";
 const LEGACY_MINT_ACCENT: [u8; 3] = [82, 214, 145];
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +198,19 @@ impl PersistedUiState {
                 }
             }
         }
+        if parsed_primary && state.theme.alternating_row_bg {
+            match db.load_setting(ROW_STRIPING_DEFAULT_OFF_MIGRATED_KEY) {
+                Ok(flag) if flag.as_deref() != Some("1") => {
+                    state.theme.alternating_row_bg = false;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed reading '{ROW_STRIPING_DEFAULT_OFF_MIGRATED_KEY}' from SQLite; skipping row striping migration: {e}"
+                    );
+                }
+            }
+        }
         Ok((state, corrupt_backup))
     }
 
@@ -228,13 +242,14 @@ impl PersistedUiState {
         let cols_json = serde_json::to_string(&self.columns).map_err(|e| {
             LibraryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         })?;
-        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(4);
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(5);
         if let Some(ref bak) = *corrupt_backup {
             entries.push((CORRUPT_BACKUP_STORAGE_KEY, bak.as_str()));
         }
         entries.push((COLUMNS_STORAGE_KEY, cols_json.as_str()));
         entries.push((UI_STATE_STORAGE_KEY, state_json.as_str()));
         entries.push((ACCENT_V2_MIGRATED_KEY, "1"));
+        entries.push((ROW_STRIPING_DEFAULT_OFF_MIGRATED_KEY, "1"));
         db.save_settings_batch(&entries)?;
         *corrupt_backup = None;
         Ok(())
@@ -385,6 +400,7 @@ mod tests {
         assert_eq!(loaded.theme.preset, crate::theme::ThemePreset::SondeMidnight);
         assert_eq!(loaded.columns.len(), 1);
         assert_eq!(loaded.columns[0].title, "Artist");
+        assert!(!loaded.theme.alternating_row_bg);
     }
 }
 

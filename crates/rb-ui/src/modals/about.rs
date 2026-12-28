@@ -1,7 +1,7 @@
 use crate::i18n::{t, tf};
 use crate::modals::show_themed_window;
 use crate::theme::ThemeTokens;
-use crate::window_chrome::draw_brand_badge;
+use crate::window_chrome::draw_brand_logo_sized;
 use eframe::egui;
 use egui::{RichText, Vec2};
 
@@ -16,15 +16,15 @@ pub(crate) fn show_about_window(ctx: &egui::Context, open: &mut bool, tokens: &T
         t("modals.about.title"),
         &mut is_open,
         tokens,
-        [360.0, 210.0],
+        [360.0, 228.0],
         false,
         Some("sonde_about"),
         |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal(|ui| {
-                    draw_brand_badge(ui, tokens.accent);
-                    ui.add_space(6.0);
+                    draw_brand_logo_sized(ui, Vec2::splat(50.0));
+                    ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new("Sonde")

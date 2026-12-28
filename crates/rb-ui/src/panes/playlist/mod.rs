@@ -161,11 +161,14 @@ pub(crate) fn show_playlist_view(
         table = table.scroll_to_row(row as u64, align);
     }
     let prev_selectable = ui.style().interaction.selectable_labels;
+    let prev_table_striped = ui.visuals().table.striped;
     ui.style_mut().interaction.selectable_labels = false;
+    ui.visuals_mut().table.striped = false;
     let saved_scroll = begin_sonde_scrollbar(ui);
     delegate.saved_scroll_style = Some(saved_scroll);
     table.show(ui, &mut delegate);
     restore_sonde_scrollbar(ui, &saved_scroll);
+    ui.visuals_mut().table.striped = prev_table_striped;
     ui.style_mut().interaction.selectable_labels = prev_selectable;
 
     let hover_drop_insert = delegate.hover_drop_insert;

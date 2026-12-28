@@ -94,8 +94,10 @@ pub(crate) fn draw_custom_titlebar(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_window_controls(ui);
-                    let title_str = if app.active_playback_state() == PlaybackState::Stopped {
-                        ""
+                    let title_str = if app.active_playback_state() == PlaybackState::Stopped
+                        || app.current_window_title.is_empty()
+                    {
+                        "Sonde"
                     } else {
                         app.current_window_title.as_str()
                     };

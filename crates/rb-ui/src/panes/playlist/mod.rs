@@ -122,6 +122,12 @@ pub(crate) fn show_playlist_view(
         disp.map(|r| (r, align))
     });
     let can_reorder = app.manual_reorder_allowed();
+    let frame_input = table::TableFrameInput::capture(ui);
+    let body_font = egui::FontSelection::Default.resolve(ui.style());
+    let mono_small_font = egui::FontId::new(
+        egui::TextStyle::Small.resolve(ui.style()).size,
+        egui::FontFamily::Monospace,
+    );
     let mut delegate = PlaylistTableDelegate {
         app,
         action,
@@ -129,6 +135,9 @@ pub(crate) fn show_playlist_view(
         backdrop_rendered: app.appearance.backdrop_rendered,
         can_reorder,
         grouped,
+        frame_input,
+        body_font,
+        mono_small_font,
         table_x_range: (table_drop_rect.left(), table_drop_rect.right()),
         last_eval_row: None,
         col0_buf: String::with_capacity(16),

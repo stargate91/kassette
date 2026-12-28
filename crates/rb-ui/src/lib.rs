@@ -124,6 +124,7 @@ pub(crate) struct UiCaches {
     pub(crate) dock_meta: Option<Arc<DockTrackMeta>>,
     pub(crate) hero_banner: Option<HeroBannerCache>,
     pub(crate) properties: Option<PropertiesSummaryCache>,
+    pub(crate) playlist_galleys: std::cell::RefCell<crate::cell_cache::PlaylistGalleyCache>,
 }
 
 impl UiCaches {

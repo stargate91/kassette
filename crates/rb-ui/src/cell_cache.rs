@@ -142,6 +142,87 @@ impl TrackedSelection {
     }
 }
 
+/// Cache key for shaped single-line playlist cell text layouts (`egui::Galley`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PlaylistGalleyKey {
+    RowNumber {
+        row_idx: usize,
+        width_half_px: u16,
+        font_size_tenths: u16,
+        ppp_pct: u16,
+    },
+    TrackCell {
+        track_id: rb_core::TrackId,
+        col_nr: u16,
+        metadata_rev: u64,
+        width_half_px: u16,
+        font_size_tenths: u16,
+        ppp_pct: u16,
+        is_playing: bool,
+        style_hash: u64,
+    },
+}
+
+/// Bounded LRU cache of shaped `egui::Galley` text layouts for visible playlist rows.
+pub(crate) struct PlaylistGalleyCache {
+    map: std::collections::HashMap<PlaylistGalleyKey, std::sync::Arc<eframe::egui::Galley>>,
+    order: std::collections::VecDeque<PlaylistGalleyKey>,
+    max_entries: usize,
+}
+
+impl Default for PlaylistGalleyCache {
+    fn default() -> Self {
+        Self::new(1536)
+    }
+}
+
+impl PlaylistGalleyCache {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        Self {
+            map: std::collections::HashMap::with_capacity(max_entries.min(2048)),
+            order: std::collections::VecDeque::with_capacity(max_entries.min(2048)),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: &PlaylistGalleyKey) -> Option<std::sync::Arc<eframe::egui::Galley>> {
+        let val = self.map.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.clone());
+        Some(val)
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        key: PlaylistGalleyKey,
+        value: std::sync::Arc<eframe::egui::Galley>,
+    ) {
+        if let Some(slot) = self.map.get_mut(&key) {
+            *slot = value;
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key);
+            return;
+        }
+        while self.map.len() >= self.max_entries {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.map.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, value);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +252,49 @@ mod tests {
         assert!(cache.get(&TrackId(1)).is_some());
         assert!(cache.get(&TrackId(2)).is_none());
         assert!(cache.get(&TrackId(3)).is_some());
+    }
+
+    #[test]
+    fn playlist_galley_cache_reuses_and_evicts_lru() {
+        let fonts = eframe::egui::Context::default();
+        let make_galley = |label: &str| {
+            fonts.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    label.to_owned(),
+                    eframe::egui::FontId::proportional(13.0),
+                    eframe::egui::Color32::PLACEHOLDER,
+                )
+            })
+        };
+        let k1 = PlaylistGalleyKey::RowNumber {
+            row_idx: 1,
+            width_half_px: 100,
+            font_size_tenths: 130,
+            ppp_pct: 100,
+        };
+        let k2 = PlaylistGalleyKey::RowNumber {
+            row_idx: 2,
+            width_half_px: 100,
+            font_size_tenths: 130,
+            ppp_pct: 100,
+        };
+        let k3 = PlaylistGalleyKey::RowNumber {
+            row_idx: 3,
+            width_half_px: 100,
+            font_size_tenths: 130,
+            ppp_pct: 100,
+        };
+
+        let mut cache = PlaylistGalleyCache::new(2);
+        cache.insert(k1.clone(), make_galley("1"));
+        cache.insert(k2.clone(), make_galley("2"));
+        assert!(cache.get(&k1).is_some());
+        cache.insert(k3.clone(), make_galley("3"));
+
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&k1).is_some());
+        assert!(cache.get(&k2).is_none());
+        assert!(cache.get(&k3).is_some());
     }
 }
 

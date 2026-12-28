@@ -13,6 +13,70 @@ use rb_titlefmt::StyledSpan;
 
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
+pub(super) struct TableFrameInput {
+    pub(super) ctrl_or_cmd: bool,
+    pub(super) shift: bool,
+    pub(super) any_released: bool,
+    pub(super) primary_released: bool,
+    pub(super) hover_pos: Option<Pos2>,
+    pub(super) pointer_pos: Option<Pos2>,
+    pub(super) press_origin: Option<Pos2>,
+    pub(super) has_dragged_id: bool,
+    pub(super) hover_layer_id: Option<egui::LayerId>,
+    pub(super) pointer_layer_id: Option<egui::LayerId>,
+    pub(super) pixels_per_point_pct: u16,
+    pub(super) item_spacing_x: f32,
+}
+
+impl TableFrameInput {
+    pub(super) fn capture(ui: &egui::Ui) -> Self {
+        let (
+            ctrl_or_cmd,
+            shift,
+            any_released,
+            primary_released,
+            hover_pos,
+            pointer_pos,
+            press_origin,
+        ) = ui.input(|i| {
+            (
+                i.modifiers.ctrl || i.modifiers.command,
+                i.modifiers.shift,
+                i.pointer.any_released(),
+                i.pointer.primary_released(),
+                i.pointer.hover_pos(),
+                i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+                i.pointer.press_origin(),
+            )
+        });
+        let ctx = ui.ctx();
+        let has_dragged_id = ctx.dragged_id().is_some();
+        let pointer_layer_id = pointer_pos.and_then(|p| ctx.layer_id_at(p));
+        let hover_layer_id = if hover_pos == pointer_pos {
+            pointer_layer_id
+        } else {
+            hover_pos.and_then(|p| ctx.layer_id_at(p))
+        };
+        Self {
+            ctrl_or_cmd,
+            shift,
+            any_released,
+            primary_released,
+            hover_pos,
+            pointer_pos,
+            press_origin,
+            has_dragged_id,
+            hover_layer_id,
+            pointer_layer_id,
+            pixels_per_point_pct: (ctx.pixels_per_point() * 100.0)
+                .round()
+                .clamp(50.0, 800.0) as u16,
+            item_spacing_x: ui.spacing().item_spacing.x,
+        }
+    }
+}
+
 pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) app: &'a KassetteApp,
     pub(super) action: &'a mut PendingAction,
@@ -20,6 +84,9 @@ pub(super) struct PlaylistTableDelegate<'a> {
     pub(super) backdrop_rendered: bool,
     pub(super) can_reorder: bool,
     pub(super) grouped: bool,
+    pub(super) frame_input: TableFrameInput,
+    pub(super) body_font: egui::FontId,
+    pub(super) mono_small_font: egui::FontId,
     pub(super) table_x_range: (f32, f32),
     pub(super) last_eval_row: Option<(TrackId, Arc<Vec<Vec<StyledSpan>>>)>,
     pub(super) col0_buf: String,
@@ -105,7 +172,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
                 [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
                 egui::Stroke::new(2.5, self.tokens.accent),
             );
-            if ui.input(|i| i.pointer.any_released()) {
+            if self.frame_input.any_released {
                 self.action.playlist.reorder_column = Some((src_col, col_nr));
             }
         }
@@ -159,8 +226,12 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         let row_rect = ui.max_rect();
         let is_playing = self.app.playback.playing_track_id == Some(tid);
         let is_selected = self.app.playlist.selected_rows.contains(&row_idx);
-        let is_hovered =
-            ui.ctx().dragged_id().is_none() && ui.rect_contains_pointer(row_rect);
+        let is_hovered = !self.frame_input.has_dragged_id
+            && self.frame_input.hover_layer_id == Some(ui.layer_id())
+            && self
+                .frame_input
+                .hover_pos
+                .is_some_and(|p| ui.clip_rect().intersect(row_rect).contains(p));
         let is_drag_source = self.can_reorder
             && self.app.playlist.dragging_row.is_some_and(|src| {
                 src == row_idx
@@ -287,8 +358,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         let is_playing = self.app.playback.playing_track_id == Some(tid);
 
         let cell_rect = ui.max_rect();
-        let select_mod =
-            ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
+        let select_mod = self.frame_input.ctrl_or_cmd || self.frame_input.shift;
         let resp = ui.interact(
             cell_rect,
             ui.scope_id().with((row_idx, cell.col_nr)),
@@ -302,6 +372,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             self.app,
             self.action,
             self.tokens,
+            self.frame_input,
             ui,
             &resp,
             cell_rect,
@@ -340,9 +411,14 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         };
 
         render_track_cell_contents(
+            self.app,
             self.tokens,
+            self.frame_input,
+            &self.body_font,
+            &self.mono_small_font,
             ui,
             cell_rect,
+            row_idx,
             cell.col_nr,
             track,
             is_playing,
@@ -410,6 +486,7 @@ fn handle_track_cell_interactions(
     app: &KassetteApp,
     action: &mut PendingAction,
     tokens: ThemeTokens,
+    frame_input: TableFrameInput,
     ui: &egui::Ui,
     resp: &egui::Response,
     cell_rect: Rect,
@@ -424,7 +501,7 @@ fn handle_track_cell_interactions(
     let mut hover_star: Option<u8> = None;
     if is_rating_stars_col {
         if resp.hovered()
-            && let Some(pos) = ui.ctx().input(|i| i.pointer.hover_pos())
+            && let Some(pos) = frame_input.hover_pos
             && cell_rect.contains(pos)
         {
             let rel_x = pos.x - (cell_rect.left() + 6.0);
@@ -448,33 +525,28 @@ fn handle_track_cell_interactions(
             }
         }
     }
-    let (ctrl, shift, primary_released, pos_opt, press_origin) = ui.input(|i| {
-        (
-            i.modifiers.ctrl || i.modifiers.command,
-            i.modifiers.shift,
-            i.pointer.primary_released(),
-            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
-            i.pointer.press_origin(),
-        )
-    });
     let on_star_hitbox = is_rating_stars_col
-        && pos_opt.is_some_and(|p| (0.0..70.0).contains(&(p.x - (cell_rect.left() + 6.0))));
-    let select_mod_released = (ctrl || shift)
+        && frame_input
+            .pointer_pos
+            .is_some_and(|p| (0.0..70.0).contains(&(p.x - (cell_rect.left() + 6.0))));
+    let select_mod_released = (frame_input.ctrl_or_cmd || frame_input.shift)
         && !star_clicked
         && !on_star_hitbox
-        && primary_released
+        && frame_input.primary_released
         && app.playlist.dragging_row.is_none()
-        && ui.ctx().dragged_id().is_none()
-        && press_origin.is_some_and(|orig| (table_x_range.0..=table_x_range.1).contains(&orig.x))
-        && pos_opt.is_some_and(|p| {
+        && !frame_input.has_dragged_id
+        && frame_input
+            .press_origin
+            .is_some_and(|orig| (table_x_range.0..=table_x_range.1).contains(&orig.x))
+        && frame_input.pointer_pos.is_some_and(|p| {
             p.x >= cell_rect.left()
                 && p.x < cell_rect.right()
                 && p.y >= cell_rect.top()
                 && p.y < cell_rect.bottom()
-                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+                && frame_input.pointer_layer_id == Some(ui.layer_id())
         });
     if (resp.clicked() && !star_clicked) || select_mod_released {
-        action.playlist.click_row = Some((row_idx, ctrl, shift));
+        action.playlist.click_row = Some((row_idx, frame_input.ctrl_or_cmd, frame_input.shift));
     }
     if resp.double_clicked() {
         action.playlist.play_row = Some(row_idx);
@@ -507,12 +579,10 @@ fn handle_track_cell_interactions(
     if can_reorder
         && let Some(src_row) = app.playlist.dragging_row
         && src_row != row_idx
-        && let Some(pos) = ui
-            .ctx()
-            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        && let Some(pos) = frame_input.pointer_pos
         && (table_x_range.0..=table_x_range.1).contains(&pos.x)
         && (cell_rect.top()..=cell_rect.bottom()).contains(&pos.y)
-        && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+        && frame_input.pointer_layer_id == Some(ui.layer_id())
     {
         let y = if row_idx < src_row {
             cell_rect.top() + 1.0
@@ -523,18 +593,61 @@ fn handle_track_cell_interactions(
             [Pos2::new(cell_rect.left(), y), Pos2::new(cell_rect.right(), y)],
             egui::Stroke::new(2.5, tokens.accent),
         );
-        if ui.input(|i| i.pointer.any_released()) && action.playlist.drag_drop_reorder.is_none() {
+        if frame_input.any_released && action.playlist.drag_drop_reorder.is_none() {
             action.playlist.drag_drop_reorder = Some((src_row, row_idx));
         }
     }
     hover_star
 }
 
+fn hash_span_colors(spans: &[StyledSpan]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    h ^= spans.len() as u64;
+    h = h.wrapping_mul(0x100000001b3);
+    for span in spans {
+        let tag = match span.color {
+            Some([r, g, b]) => 0x0100_0000 | ((r as u64) << 16) | ((g as u64) << 8) | (b as u64),
+            None => 0,
+        };
+        h ^= tag;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn paint_cached_galley(
+    app: &KassetteApp,
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    key: crate::cell_cache::PlaylistGalleyKey,
+    pos: Pos2,
+    fallback_color: Color32,
+    build_job: impl FnOnce() -> egui::text::LayoutJob,
+) {
+    let galley = if let Some(hit) = app.caches.playlist_galleys.borrow_mut().get(&key) {
+        hit
+    } else {
+        let built = ui.fonts_mut(|fonts| fonts.layout_job(build_job()));
+        app.caches
+            .playlist_galleys
+            .borrow_mut()
+            .insert(key, Arc::clone(&built));
+        built
+    };
+    let draw_pos = Pos2::new(pos.x, pos.y - galley.size().y * 0.5);
+    painter.galley(draw_pos, galley, fallback_color);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_track_cell_contents(
+    app: &KassetteApp,
     tokens: ThemeTokens,
-    ui: &mut egui::Ui,
+    frame_input: TableFrameInput,
+    body_font: &egui::FontId,
+    mono_small_font: &egui::FontId,
+    ui: &egui::Ui,
     cell_rect: Rect,
+    row_idx: usize,
     col_nr: usize,
     track: &Track,
     is_playing: bool,
@@ -543,72 +656,146 @@ fn render_track_cell_contents(
     col0_text: &str,
     spans: &[StyledSpan],
 ) {
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            let default_color = if is_playing {
-                tokens.accent
-            } else {
-                tokens.text_primary
+    let default_color = if is_playing {
+        tokens.accent
+    } else {
+        tokens.text_primary
+    };
+    let painter = ui.painter_at(cell_rect);
+    let cy = cell_rect.center().y;
+
+    if col_nr == 0 {
+        let mut text_left = cell_rect.left() + 6.0;
+        if is_playing {
+            let ico_r = Rect::from_center_size(Pos2::new(text_left + 5.5, cy), Vec2::splat(11.0));
+            paint_icon(&painter, ico_r, IconKind::Play, tokens.accent);
+            text_left += 11.0 + frame_input.item_spacing_x;
+        }
+        if !col0_text.is_empty() {
+            let avail_w = (cell_rect.right() - 6.0 - text_left).max(1.0);
+            let width_half_px = (avail_w * 2.0).round().clamp(1.0, u16::MAX as f32) as u16;
+            let key = crate::cell_cache::PlaylistGalleyKey::RowNumber {
+                row_idx,
+                width_half_px,
+                font_size_tenths: (mono_small_font.size * 10.0)
+                    .round()
+                    .clamp(10.0, u16::MAX as f32) as u16,
+                ppp_pct: frame_input.pixels_per_point_pct,
             };
-            if col_nr == 0 {
-                ui.horizontal(|ui| {
-                    if is_playing {
-                        let (ico_r, _) =
-                            ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-                        paint_icon(ui.painter(), ico_r, IconKind::Play, tokens.accent);
-                    }
-                    if !col0_text.is_empty() {
-                        let mut rt = RichText::new(col0_text).monospace().small();
-                        rt = if is_playing {
-                            rt.strong().color(default_color)
-                        } else {
-                            rt.color(tokens.text_muted)
-                        };
-                        ui.add(egui::Label::new(rt).truncate());
-                    }
-                });
-            } else if is_rating_stars_col {
-                let cur = hover_star.or_else(|| track.effective_rating()).unwrap_or(0);
-                let star_y = cell_rect.center().y;
-                let star_painter = ui.painter_at(cell_rect);
-                for star in 1..=5_u8 {
-                    let filled = star <= cur;
-                    let col = if filled {
-                        if hover_star.is_some() {
-                            tokens.accent
-                        } else {
-                            tokens.rating_star
-                        }
-                    } else {
-                        tokens.text_muted.gamma_multiply(0.6)
-                    };
-                    let cx = cell_rect.left() + 6.0 + (star as f32 - 0.5) * 14.0;
-                    let star_rect =
-                        Rect::from_center_size(Pos2::new(cx, star_y), Vec2::splat(12.0));
-                    paint_icon(
-                        &star_painter,
-                        star_rect,
-                        if filled {
-                            IconKind::Star
-                        } else {
-                            IconKind::StarOutline
-                        },
-                        col,
-                    );
-                }
-            } else if spans.len() <= 1 && spans.first().is_none_or(|s| s.color.is_none()) {
-                let text = spans.first().map(|s| s.text.as_str()).unwrap_or("");
-                let mut rt = RichText::new(text);
-                if is_playing {
-                    rt = rt.strong();
-                }
-                ui.add(egui::Label::new(rt.color(default_color)).truncate());
+            let color = if is_playing {
+                default_color
             } else {
-                let font_id = egui::FontSelection::Default.resolve(ui.style());
+                tokens.text_muted
+            };
+            paint_cached_galley(app, ui, &painter, key, Pos2::new(text_left, cy), color, || {
+                let mut job = egui::text::LayoutJob::single_section(
+                    col0_text.to_owned(),
+                    egui::text::TextFormat {
+                        font_id: mono_small_font.clone(),
+                        color: Color32::PLACEHOLDER,
+                        ..Default::default()
+                    },
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(avail_w);
+                job
+            });
+        }
+        return;
+    }
+
+    if is_rating_stars_col {
+        let cur = hover_star.or_else(|| track.effective_rating()).unwrap_or(0);
+        for star in 1..=5_u8 {
+            let filled = star <= cur;
+            let col = if filled {
+                if hover_star.is_some() {
+                    tokens.accent
+                } else {
+                    tokens.rating_star
+                }
+            } else {
+                tokens.text_muted.gamma_multiply(0.6)
+            };
+            let cx = cell_rect.left() + 6.0 + (star as f32 - 0.5) * 14.0;
+            let star_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(12.0));
+            paint_icon(
+                &painter,
+                star_rect,
+                if filled {
+                    IconKind::Star
+                } else {
+                    IconKind::StarOutline
+                },
+                col,
+            );
+        }
+        return;
+    }
+
+    let text_left = cell_rect.left() + 6.0;
+    let avail_w = (cell_rect.right() - 6.0 - text_left).max(1.0);
+    let width_half_px = (avail_w * 2.0).round().clamp(1.0, u16::MAX as f32) as u16;
+    let font_size_tenths = (body_font.size * 10.0)
+        .round()
+        .clamp(10.0, u16::MAX as f32) as u16;
+    let metadata_rev = app.catalog.metadata_rev.get();
+
+    if spans.len() <= 1 && spans.first().is_none_or(|s| s.color.is_none()) {
+        let text = spans.first().map(|s| s.text.as_str()).unwrap_or("");
+        if text.is_empty() {
+            return;
+        }
+        let key = crate::cell_cache::PlaylistGalleyKey::TrackCell {
+            track_id: track.id,
+            col_nr: col_nr as u16,
+            metadata_rev,
+            width_half_px,
+            font_size_tenths,
+            ppp_pct: frame_input.pixels_per_point_pct,
+            is_playing,
+            style_hash: 0,
+        };
+        paint_cached_galley(
+            app,
+            ui,
+            &painter,
+            key,
+            Pos2::new(text_left, cy),
+            default_color,
+            || {
+                let mut job = egui::text::LayoutJob::single_section(
+                    text.to_owned(),
+                    egui::text::TextFormat {
+                        font_id: body_font.clone(),
+                        color: Color32::PLACEHOLDER,
+                        ..Default::default()
+                    },
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(avail_w);
+                job
+            },
+        );
+    } else if spans.iter().any(|s| !s.text.is_empty()) {
+        let key = crate::cell_cache::PlaylistGalleyKey::TrackCell {
+            track_id: track.id,
+            col_nr: col_nr as u16,
+            metadata_rev,
+            width_half_px,
+            font_size_tenths,
+            ppp_pct: frame_input.pixels_per_point_pct,
+            is_playing,
+            style_hash: hash_span_colors(spans),
+        };
+        paint_cached_galley(
+            app,
+            ui,
+            &painter,
+            key,
+            Pos2::new(text_left, cy),
+            default_color,
+            || {
                 let mut job = egui::text::LayoutJob::default();
-                job.wrap.max_rows = 1;
-                job.wrap.break_anywhere = true;
+                job.wrap = egui::text::TextWrapping::truncate_at_width(avail_w);
                 for span in spans {
                     if span.text.is_empty() {
                         continue;
@@ -616,20 +803,21 @@ fn render_track_cell_contents(
                     let color = if let Some([r, g, b]) = span.color {
                         Color32::from_rgb(r, g, b)
                     } else {
-                        default_color
+                        Color32::PLACEHOLDER
                     };
                     job.append(
                         &span.text,
                         0.0,
                         egui::text::TextFormat {
-                            font_id: font_id.clone(),
+                            font_id: body_font.clone(),
                             color,
                             ..Default::default()
                         },
                     );
                 }
-                ui.add(egui::Label::new(job).truncate());
-            }
-        });
+                job
+            },
+        );
+    }
 }
 

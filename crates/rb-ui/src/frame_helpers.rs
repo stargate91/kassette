@@ -105,6 +105,34 @@ impl KassetteApp {
         }
     }
 
+    pub(crate) fn compute_repaint_cadence(
+        window_hidden: bool,
+        is_playing: bool,
+        has_viz: bool,
+        reactive_active: bool,
+        seeking: bool,
+        bass_energy: f32,
+        bg_active: bool,
+    ) -> Option<Duration> {
+        if window_hidden {
+            // Poll tray/IPC/media-keys/gapless transitions at a low cadence while hidden so
+            // Show/Restore and background playback keep responding without waking GPU rendering.
+            return Some(Duration::from_millis(200));
+        }
+        let high_fps_active = has_viz || reactive_active || seeking || bass_energy > 0.002;
+        if (is_playing && high_fps_active) || (!is_playing && bass_energy > 0.002) {
+            return Some(Duration::ZERO);
+        }
+        if is_playing {
+            // Run active playback seekbar/animations at up to ~120 FPS (VSync clamps to monitor Hz).
+            return Some(Duration::from_millis(8));
+        }
+        if bg_active {
+            return Some(Duration::from_millis(80));
+        }
+        None
+    }
+
     pub(crate) fn schedule_frame_repaint(
         &self,
         ctx: &egui::Context,
@@ -112,27 +140,21 @@ impl KassetteApp {
         has_viz: bool,
         reactive_active: bool,
     ) {
-        if self.window_hidden {
-            // Poll tray/IPC/media-keys/gapless transitions at a low cadence while hidden so
-            // Show/Restore and background playback keep responding without waking GPU rendering.
-            ctx.request_repaint_after(Duration::from_millis(200));
-            return;
-        }
-        let high_fps_active = has_viz
-            || reactive_active
-            || self.seeking_ms.is_some()
-            || self.visualizers.spectrum_visual.bass_energy > 0.002;
-        if (is_playing && high_fps_active)
-            || (!is_playing && self.visualizers.spectrum_visual.bass_energy > 0.002)
-        {
-            ctx.request_repaint();
-        } else if is_playing {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        } else if self.scanning
+        let bg_active = self.scanning
             || self.active_bg_jobs > 0
-            || self.services.lastfm_status.auth_in_progress
-        {
-            ctx.request_repaint_after(Duration::from_millis(80));
+            || self.services.lastfm_status.auth_in_progress;
+        match Self::compute_repaint_cadence(
+            self.window_hidden,
+            is_playing,
+            has_viz,
+            reactive_active,
+            self.seeking_ms.is_some(),
+            self.visualizers.spectrum_visual.bass_energy,
+            bg_active,
+        ) {
+            Some(d) if d.is_zero() => ctx.request_repaint(),
+            Some(d) => ctx.request_repaint_after(d),
+            None => {}
         }
     }
 
@@ -143,6 +165,31 @@ impl KassetteApp {
         } else {
             egui::WindowLevel::Normal
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repaint_cadence_runs_high_fps_during_active_playback() {
+        assert_eq!(
+            KassetteApp::compute_repaint_cadence(false, true, false, false, false, 0.0, false),
+            Some(Duration::from_millis(8))
+        );
+        assert_eq!(
+            KassetteApp::compute_repaint_cadence(false, true, true, false, false, 0.0, false),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            KassetteApp::compute_repaint_cadence(true, true, true, true, true, 0.5, true),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(
+            KassetteApp::compute_repaint_cadence(false, false, false, false, false, 0.0, false),
+            None
+        );
     }
 }
 

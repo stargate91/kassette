@@ -431,7 +431,7 @@ pub fn fetch_lyrics_lrclib(
     }
     let agent = build_http_agent(
         Duration::from_secs(8),
-        "Sonde/0.1.0 (https://github.com/stargate91/kassette)",
+        concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (https://github.com/stargate91/sonde)"),
     );
 
     if let Some(found) = lrclib_get(&agent, raw_artist, raw_title, raw_album, duration_secs)? {

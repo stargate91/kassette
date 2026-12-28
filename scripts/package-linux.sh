@@ -74,7 +74,7 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
     mkdir -p "$SHLIB_WORK/debian"
     cat > "$SHLIB_WORK/debian/control" <<EOF
 Source: sonde
-Maintainer: stargate91 <https://github.com/stargate91/kassette>
+Maintainer: stargate91 <https://github.com/stargate91/sonde>
 
 Package: sonde
 Architecture: $DEB_ARCH
@@ -99,8 +99,8 @@ Architecture: $DEB_ARCH
 Installed-Size: $INSTALLED_SIZE
 Depends: $SHLIB_DEPENDS
 Recommends: ffmpeg
-Maintainer: stargate91 <https://github.com/stargate91/kassette>
-Homepage: https://github.com/stargate91/kassette
+Maintainer: stargate91 <https://github.com/stargate91/sonde>
+Homepage: https://github.com/stargate91/sonde
 Description: Local-first desktop music player and library manager
  Fast native audio workstation for local FLAC, MP3, Ogg, Opus, WAV, AAC,
  and M4A collections built in Rust with egui and cpal/wasapi.

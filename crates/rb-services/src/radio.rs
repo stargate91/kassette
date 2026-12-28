@@ -102,7 +102,7 @@ pub fn search_radio_stations(
 ) -> Result<Vec<RadioStation>, String> {
     let agent = build_http_agent(
         Duration::from_secs(8),
-        "Sonde/0.1 (Desktop Audio Player)",
+        concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (Desktop Audio Player)"),
     );
     let qs = build_search_query_string(query, tag, countrycode)?;
 

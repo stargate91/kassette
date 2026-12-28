@@ -122,7 +122,7 @@ pub fn fetch_artist_images_streaming(
         let dz_handle = s.spawn(move || {
             let deezer_agent = build_http_agent(
                 Duration::from_secs(8),
-                "Sonde/0.1 (Desktop Audio Player)",
+                concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (Desktop Audio Player)"),
             );
             if tx_dz
                 .send(FetchSourceMsg::Deezer(try_deezer_artist_photo(
@@ -231,7 +231,7 @@ pub fn fetch_artist_images(artist: &str) -> Result<Vec<Vec<u8>>, String> {
         let dz_handle = s.spawn(|| {
             let deezer_agent = build_http_agent(
                 Duration::from_secs(8),
-                "Sonde/0.1 (Desktop Audio Player)",
+                concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (Desktop Audio Player)"),
             );
             try_deezer_artist_photo(&deezer_agent, trimmed)
         });

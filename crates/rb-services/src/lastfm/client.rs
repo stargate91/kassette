@@ -8,8 +8,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 const LASTFM_ENDPOINT: &str = "https://ws.audioscrobbler.com/2.0/";
-const LASTFM_USER_AGENT: &str =
-    "Sonde/0.1 (Desktop Audio Player; https://github.com/stargate91/kassette)";
+const LASTFM_USER_AGENT: &str = concat!(
+    "Sonde/",
+    env!("CARGO_PKG_VERSION"),
+    " (Desktop Audio Player; https://github.com/stargate91/sonde)"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LastfmError {

@@ -495,7 +495,10 @@ pub fn resolve_ytdlp_streams(
 
 /// Downloads a small cover thumbnail from a resolved YouTube `thumbnail_url` (capped at 4 MB).
 pub fn fetch_thumbnail_bytes(url: &str) -> Option<Vec<u8>> {
-    let agent = build_http_agent(Duration::from_secs(8), "Sonde/0.1 (Desktop Audio Player)");
+    let agent = build_http_agent(
+        Duration::from_secs(8),
+        concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (Desktop Audio Player)"),
+    );
     let mut resp = match agent.get(url).call() {
         Ok(r) => r,
         Err(e) => {

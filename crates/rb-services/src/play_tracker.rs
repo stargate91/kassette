@@ -230,7 +230,7 @@ impl PlayCountTracker {
             .replace(now)
             .map(|prev| now.saturating_duration_since(prev).as_millis() as u64)
             .unwrap_or(0)
-            .min(1000);
+            .min(5_000);
         self.advance_ms(state, dt_ms)
     }
 

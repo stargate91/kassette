@@ -113,6 +113,7 @@
     "pause_tip": "Pause (Space)",
     "play_tip": "Play (Space)",
     "next_track": "Next Track",
+    "random_track": "Play Random Track",
     "stop_playback": "Stop Playback",
     "repeat_tip": "Repeat Mode ({order})",
     "mute_label": "Mute",

@@ -8,6 +8,7 @@ pub enum IconKind {
     Pause,
     Stop,
     Next,
+    Random,
     Shuffle,
     Repeat,
     RepeatOne,
@@ -97,6 +98,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
         }
         IconKind::Stop => {
             painter.rect_filled(Rect::from_center_size(c, Vec2::splat(s * 0.92)), 1.5, color);
+        }
+        IconKind::Random => {
+            let die = Rect::from_center_size(c, Vec2::splat(s * 1.18));
+            let corner = (s * 0.22).max(1.5);
+            painter.rect_stroke(die, corner, stroke, egui::StrokeKind::Middle);
+            let pip_r = (s * 0.12).max(1.1);
+            let d = s * 0.28;
+            for offset in [
+                Vec2::ZERO,
+                Vec2::new(-d, -d),
+                Vec2::new(d, -d),
+                Vec2::new(-d, d),
+                Vec2::new(d, d),
+            ] {
+                painter.circle_filled(c + offset, pip_r, color);
+            }
         }
         IconKind::Shuffle => {
             // Two crossing paths with arrow heads

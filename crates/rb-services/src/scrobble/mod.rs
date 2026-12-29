@@ -13,6 +13,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const MIN_SCROBBLE_DURATION_MS: u64 = 30_000;
 const MAX_SCROBBLE_WAIT_MS: u64 = 240_000;
 const MIN_RADIO_SEGMENT_MS: u64 = 30_000;
+const MAX_TICK_DELTA_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrobblePayload {
@@ -108,6 +109,7 @@ pub struct ActiveScrobbleSession {
     pub listened_ms: u64,
     pub duration_ms: u64,
     pub threshold_ms: u64,
+    pub threshold_pct: u8,
     pub is_stream: bool,
     pub scrobbled: bool,
 }
@@ -142,6 +144,11 @@ pub fn now_unix_secs() -> i64 {
 pub fn compute_threshold_ms(duration_ms: u64, threshold_pct: u8, is_stream: bool) -> Option<u64> {
     if is_stream {
         return Some(MIN_RADIO_SEGMENT_MS);
+    }
+    if duration_ms == 0 {
+        // Discrete track without duration metadata upfront: fall back to the 4-minute cap
+        // until live playback reports the real duration.
+        return Some(MAX_SCROBBLE_WAIT_MS);
     }
     if duration_ms < MIN_SCROBBLE_DURATION_MS {
         return None;
@@ -195,8 +202,11 @@ impl ScrobbleTracker {
                 now_playing: None,
             };
         }
-        let is_stream = track.is_stream();
-        if is_stream && !rules.scrobble_radio {
+        let dur_ms = track.effective_duration_ms();
+        // Finite-duration online clips (e.g. YouTube mixes/videos) act as discrete tracks
+        // rather than continuous live radio streams with rotating ICY segments.
+        let is_live_radio = track.is_stream() && dur_ms == 0;
+        if is_live_radio && !rules.scrobble_radio {
             tracing::debug!("Scrobble skipped for radio stream (scrobble_radio disabled): {}", track.path.display());
             self.active = None;
             return ScrobbleTransition {
@@ -216,9 +226,8 @@ impl ScrobbleTracker {
             };
         };
 
-        let dur_ms = track.effective_duration_ms();
         let now_playing = rules.send_now_playing.then(|| payload.clone());
-        let Some(threshold_ms) = compute_threshold_ms(dur_ms, rules.threshold_pct, is_stream) else {
+        let Some(threshold_ms) = compute_threshold_ms(dur_ms, rules.threshold_pct, is_live_radio) else {
             tracing::debug!(
                 "Scrobble skipped for short track ({dur_ms} ms < {MIN_SCROBBLE_DURATION_MS} ms): {} - {}",
                 payload.artist,
@@ -237,7 +246,8 @@ impl ScrobbleTracker {
             listened_ms: 0,
             duration_ms: dur_ms,
             threshold_ms,
-            is_stream,
+            threshold_pct: rules.threshold_pct,
+            is_stream: is_live_radio,
             scrobbled: false,
         });
         ScrobbleTransition {
@@ -299,6 +309,7 @@ impl ScrobbleTracker {
             listened_ms: 0,
             duration_ms: 0,
             threshold_ms: MIN_RADIO_SEGMENT_MS,
+            threshold_pct: rules.threshold_pct,
             is_stream: true,
             scrobbled: false,
         });
@@ -309,7 +320,16 @@ impl ScrobbleTracker {
     }
 
     pub fn tick(&mut self, state: PlaybackState, cfg: &LastfmConfig) -> Option<PendingScrobble> {
-        self.tick_enabled(state, cfg.enabled)
+        self.tick_with_duration(state, cfg, 0)
+    }
+
+    pub fn tick_with_duration(
+        &mut self,
+        state: PlaybackState,
+        cfg: &LastfmConfig,
+        live_duration_ms: u64,
+    ) -> Option<PendingScrobble> {
+        self.tick_enabled_with_duration(state, cfg.enabled, live_duration_ms)
     }
 
     pub fn tick_enabled(
@@ -317,18 +337,45 @@ impl ScrobbleTracker {
         state: PlaybackState,
         enabled: bool,
     ) -> Option<PendingScrobble> {
+        self.tick_enabled_with_duration(state, enabled, 0)
+    }
+
+    pub fn tick_enabled_with_duration(
+        &mut self,
+        state: PlaybackState,
+        enabled: bool,
+        live_duration_ms: u64,
+    ) -> Option<PendingScrobble> {
         let now = Instant::now();
         let dt_ms = self
             .last_tick
             .replace(now)
             .map(|prev| now.saturating_duration_since(prev).as_millis() as u64)
             .unwrap_or(0)
-            .min(1000);
+            .min(MAX_TICK_DELTA_MS);
 
         if state != PlaybackState::Playing || !enabled {
             return None;
         }
-        let sess = self.active.as_mut()?;
+        let Some(sess) = self.active.as_mut() else {
+            return None;
+        };
+
+        if !sess.is_stream && !sess.scrobbled && sess.duration_ms == 0 && live_duration_ms > 0 {
+            if let Some(refined_threshold) =
+                compute_threshold_ms(live_duration_ms, sess.threshold_pct, false)
+            {
+                sess.duration_ms = live_duration_ms;
+                sess.threshold_ms = refined_threshold;
+                if sess.payload.duration_secs.is_none() && live_duration_ms >= 1000 {
+                    sess.payload.duration_secs = Some((live_duration_ms / 1000) as u32);
+                }
+            } else {
+                // Live decoder discovered this track is actually shorter than 30s.
+                self.active = None;
+                return None;
+            }
+        }
 
         sess.listened_ms = sess.listened_ms.saturating_add(dt_ms);
         if sess.scrobbled || sess.listened_ms < sess.threshold_ms {
@@ -443,8 +490,61 @@ mod tests {
         assert_eq!(compute_threshold_ms(40_000, 50, false), Some(30_000));
         assert_eq!(compute_threshold_ms(200_000, 50, false), Some(100_000));
         assert_eq!(compute_threshold_ms(600_000, 50, false), Some(240_000));
+        assert_eq!(compute_threshold_ms(3_600_000, 90, false), Some(240_000));
         assert_eq!(compute_threshold_ms(200_000, 80, false), Some(160_000));
+        assert_eq!(compute_threshold_ms(0, 50, false), Some(240_000));
         assert_eq!(compute_threshold_ms(0, 50, true), Some(30_000));
+    }
+
+    #[test]
+    fn long_finite_youtube_mix_and_unknown_duration_local_scrobble_properly() {
+        let mut tracker = ScrobbleTracker::default();
+        let cfg = LastfmConfig {
+            scrobble_radio: false,
+            ..Default::default()
+        };
+
+        // 1-hour YouTube DJ mix (http path, finite duration): must scrobble after 4m even with
+        // scrobble_radio=false, preserve full duration_secs, and never double-scrobble.
+        let yt_mix = make_test_track(10, 3_600_000, "DJ Mix", "60m Session", true);
+        let tr = tracker.on_track_started(&yt_mix, &cfg);
+        assert!(tr.now_playing.is_some());
+        let (_, _, threshold, _) = tracker.active_summary().unwrap();
+        assert_eq!(threshold, 240_000);
+        assert!(!tracker.active.as_ref().unwrap().is_stream);
+
+        tracker.active.as_mut().unwrap().listened_ms = 240_000;
+        let scrob = tracker
+            .tick_with_duration(PlaybackState::Playing, &cfg, 3_600_000)
+            .expect("long YouTube mix scrobbles live at 4m");
+        assert_eq!(scrob.duration_secs, Some(3600));
+        assert!(
+            tracker
+                .tick_with_duration(PlaybackState::Playing, &cfg, 3_600_000)
+                .is_none()
+        );
+        assert!(tracker.on_stop_or_clear(&cfg).is_none());
+
+        // Local track with missing metadata duration (0 ms) defaults to 4m, then refines when
+        // live playback reports true duration (e.g., 120s -> 60s threshold).
+        let unprobed = make_test_track(11, 0, "Artist", "Unknown Header", false);
+        let _ = tracker.on_track_started(&unprobed, &cfg);
+        assert_eq!(tracker.active_summary().unwrap().2, 240_000);
+        tracker.active.as_mut().unwrap().listened_ms = 60_000;
+        let refined = tracker
+            .tick_with_duration(PlaybackState::Playing, &cfg, 120_000)
+            .expect("refined 120s track scrobbles at 60s");
+        assert_eq!(refined.duration_secs, Some(120));
+
+        // If live playback reveals track is actually <30s, session cancels without scrobbling.
+        let unprobed_short = make_test_track(12, 0, "Artist", "Short Jingle", false);
+        let _ = tracker.on_track_started(&unprobed_short, &cfg);
+        assert!(
+            tracker
+                .tick_with_duration(PlaybackState::Playing, &cfg, 18_000)
+                .is_none()
+        );
+        assert!(tracker.active_summary().is_none());
     }
 
     #[test]

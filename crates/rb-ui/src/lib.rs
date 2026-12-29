@@ -382,8 +382,10 @@ impl eframe::App for SondeApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.clamp_startup_window(ctx);
-        let viewport_hidden =
-            self.window_hidden || ctx.input(|i| i.viewport().visible() == Some(false));
+        let viewport_hidden = self.window_hidden
+            || ctx.input(|i| {
+                i.viewport().visible() == Some(false) || i.viewport().minimized == Some(true)
+            });
         self.mpv.set_window_visible(!viewport_hidden);
         events::poll_external_events(self, ctx);
         self.poll_bg_jobs(ctx);

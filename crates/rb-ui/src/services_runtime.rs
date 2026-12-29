@@ -92,8 +92,11 @@ impl ExternalServices {
         }
     }
 
-    pub(crate) fn tick_scrobblers(&mut self, state: PlaybackState) {
-        if let Some(item) = self.scrobble_tracker.tick(state, &self.lastfm) {
+    pub(crate) fn tick_scrobblers(&mut self, state: PlaybackState, live_duration_ms: u64) {
+        if let Some(item) =
+            self.scrobble_tracker
+                .tick_with_duration(state, &self.lastfm, live_duration_ms)
+        {
             send_scrobble_cmd(self.scrobble_tx.as_ref(), ScrobbleCmd::EnqueueAndFlush(item));
         }
     }

@@ -27,7 +27,8 @@ pub(crate) fn poll_external_events(app: &mut SondeApp, ctx: &egui::Context) {
     } else if let Some(done) = app.playback.play_tracker.tick(st) {
         app.record_completed_play(done);
     }
-    app.services.tick_scrobblers(st);
+    let dur_ms = app.active_duration_ms();
+    app.services.tick_scrobblers(st, dur_ms);
     let pos_ms = app.active_position_ms();
     app.os_media.sync_playback(st, pos_ms);
     app.sync_discord_presence(st, pos_ms, false);

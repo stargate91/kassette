@@ -47,7 +47,7 @@ fn draw_compact_dock(app: &mut SondeApp, ui: &mut egui::Ui, tokens: &ThemeTokens
     let gap = 12.0_f32;
     let (dock_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, dock_h), Sense::hover());
 
-    let left_w = 149.0_f32.min((total_w * 0.35).max(110.0));
+    let left_w = 174.0_f32.min((total_w * 0.35).max(110.0));
     let show_vol_pct = total_w >= 460.0;
     let vol_w = ((total_w - left_w - 220.0) * 0.25).clamp(44.0, 84.0);
     let right_w = 22.0 + 22.0 + vol_w + if show_vol_pct { 34.0 + 12.0 } else { 8.0 };
@@ -440,6 +440,19 @@ fn draw_transport_buttons(
 
     if icon_button(
         ui,
+        IconKind::Random,
+        side_sz,
+        t("player.random_track"),
+        false,
+        tokens.accent,
+    )
+    .clicked()
+    {
+        app.play_random();
+    }
+
+    if icon_button(
+        ui,
         IconKind::Stop,
         side_sz,
         t("player.stop_playback"),
@@ -492,7 +505,7 @@ fn draw_dock_transport_and_seek(
 
     // Top row: Transport buttons horizontally and vertically centered within the 30px row
     let spacing_x = ui.spacing().item_spacing.x;
-    let btns_w = 24.0 + 26.0 + 34.0 + 26.0 + 24.0 + 24.0 + spacing_x * 5.0;
+    let btns_w = 24.0 + 26.0 + 34.0 + 26.0 + 24.0 + 24.0 + 24.0 + spacing_x * 6.0;
     ui.allocate_ui_with_layout(
         Vec2::new(btns_w.min(center_w), 30.0),
         egui::Layout::left_to_right(egui::Align::Center),

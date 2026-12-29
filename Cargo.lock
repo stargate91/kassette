@@ -3623,7 +3623,7 @@ dependencies = [
 
 [[package]]
 name = "rb-audio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ape-decoder",
  "cpal",
@@ -3646,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "rb-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3655,7 +3655,7 @@ dependencies = [
 
 [[package]]
 name = "rb-library"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
  "lofty",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "rb-services"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
  "rb-core",
@@ -3686,7 +3686,7 @@ dependencies = [
 
 [[package]]
 name = "rb-titlefmt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rb-core",
  "thiserror 2.0.21",
@@ -3695,7 +3695,7 @@ dependencies = [
 
 [[package]]
 name = "rb-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -4295,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "sonde"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "eframe",

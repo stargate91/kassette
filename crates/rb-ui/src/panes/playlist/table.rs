@@ -356,6 +356,7 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
             .is_some_and(|c| c.pattern.trim().eq_ignore_ascii_case("%rating_stars%"));
 
         let is_playing = self.app.playback.playing_track_id == Some(tid);
+        let is_downloading = self.app.yt_session.is_downloading(tid);
 
         let cell_rect = ui.max_rect();
         let select_mod = self.frame_input.ctrl_or_cmd || self.frame_input.shift;
@@ -389,10 +390,19 @@ impl<'a> TableDelegate for PlaylistTableDelegate<'a> {
         });
 
         let col0_text: &str = if cell.col_nr == 0 {
-            format_col0_into(&self.app.playback, row_idx, tid, is_playing, &mut self.col0_buf)
+            format_col0_into(
+                &self.app.playback,
+                row_idx,
+                tid,
+                is_playing || is_downloading,
+                &mut self.col0_buf,
+            )
         } else {
             ""
         };
+        if is_downloading {
+            let _ = resp.on_hover_text(crate::i18n::t("playlist.downloading_clip_tip"));
+        }
         let spans: &[StyledSpan] = if cell.col_nr == 0 || is_rating_stars_col {
             &[]
         } else {
@@ -669,6 +679,10 @@ fn render_track_cell_contents(
         if is_playing {
             let ico_r = Rect::from_center_size(Pos2::new(text_left + 5.5, cy), Vec2::splat(11.0));
             paint_icon(&painter, ico_r, IconKind::Play, tokens.accent);
+            text_left += 11.0 + frame_input.item_spacing_x;
+        } else if app.yt_session.is_downloading(track.id) {
+            let ico_r = Rect::from_center_size(Pos2::new(text_left + 5.5, cy), Vec2::splat(11.0));
+            paint_icon(&painter, ico_r, IconKind::Download, tokens.warn);
             text_left += 11.0 + frame_input.item_spacing_x;
         }
         if !col0_text.is_empty() {

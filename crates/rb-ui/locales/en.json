@@ -183,6 +183,17 @@
     "artists_count": "{count} artists",
     "no_matching_albums": "No matching albums.",
     "no_matching_artists": "No matching artists.",
+    "no_matching_tracks": "No matching tracks.",
+    "no_matching_filter_sub": "Try a different search term or clear the filter.",
+    "clear_filter_btn": "Clear Filter",
+    "empty_scanning_title": "Scanning music library...",
+    "empty_scanning_sub": "Discovering tracks in your configured folders.",
+    "empty_no_folders_title": "Your music library is empty",
+    "empty_no_folders_sub": "Add a music folder in Media Library preferences to browse your collection.",
+    "empty_no_tracks_title": "No tracks found in library",
+    "empty_no_tracks_sub": "Check your music folders or run a rescan in Media Library preferences.",
+    "empty_open_prefs_btn": "Open Media Library",
+    "building_tree": "Building library tree...",
     "play_album": "Play Album",
     "play_artist": "Play Artist",
     "album_tooltip": "{artist} - {album}\n{count} tracks · {duration} · {codec}",
@@ -255,7 +266,8 @@
     "artist_badge": "ARTIST",
     "set_image": "Set Image",
     "set_image_tip": "Pick or drop an image file onto this banner",
-    "artist_stats": "{albums} · {tracks} tracks · {duration} · {plays}"
+    "artist_stats": "{albums} · {tracks} tracks · {duration} · {plays}",
+    "downloading_clip_tip": "Downloading YouTube clip to disk — double-click to queue playback once ready"
   },
   "artwork": {
     "follow_selection": "Follow: Selection",
@@ -298,10 +310,10 @@
     "title": "Lyrics",
     "synced": "Synced",
     "no_track_selected": "No track selected.",
-    "fetching_status": "Fetching lyrics from LRCLIB...",
+    "fetching_status": "Searching for lyrics...",
     "loading_status": "Loading lyrics...",
     "not_found": "No lyrics found.",
-    "lrclib_not_found": "No matching lyrics found on LRCLIB.",
+    "lrclib_not_found": "No matching lyrics found.",
     "fetch_failed": "Fetch failed: {err}"
   },
   "radio": {
@@ -784,9 +796,9 @@
       "discord_timestamps": "Show elapsed / remaining playback timestamps"
     },
     "services": {
-      "lyrics_heading": "Lyrics (LRCLIB)",
+      "lyrics_heading": "Lyrics",
       "lyrics_desc": "Automatically look up synchronized or plain lyrics online when no local .lrc file, embedded tag, or cached lyrics exist.",
-      "auto_fetch_lyrics": "Automatically fetch missing lyrics from LRCLIB"
+      "auto_fetch_lyrics": "Automatically fetch missing lyrics"
     }
   },
   "shortcuts": {

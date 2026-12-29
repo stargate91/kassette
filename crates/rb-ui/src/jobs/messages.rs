@@ -264,10 +264,13 @@ pub(crate) enum YtdlpJobMsg {
         url: String,
         result: Result<rb_services::ytdlp::YtdlpResolvedStreams, String>,
     },
-    ClipsSaved {
-        saved_tracks: Vec<Track>,
+    ClipSaved {
+        track: Track,
+    },
+    ClipsDownloadDone {
+        track_ids: Vec<TrackId>,
+        saved_count: usize,
         errors: Vec<String>,
-        play_track_id: Option<(TrackId, u64)>,
     },
 }
 

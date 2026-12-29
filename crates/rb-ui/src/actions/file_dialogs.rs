@@ -1,6 +1,5 @@
 use crate::SondeApp;
 use crate::file_dialogs::FileDialogTarget;
-use crate::jobs;
 use crate::theme::WorkspaceBackdropMode;
 use eframe::egui;
 use std::path::PathBuf;
@@ -87,36 +86,7 @@ pub(crate) fn apply_file_dialog_paths(
         FileDialogTarget::SaveYoutubeClips => {
             let tids = std::mem::take(&mut app.modals.pending_save_clips_ids);
             if let Some(dest_dir) = paths.into_iter().next() {
-                let tracks: Vec<rb_core::Track> = tids
-                    .iter()
-                    .filter_map(|tid| app.get_track(*tid).cloned())
-                    .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
-                    .collect();
-                if !tracks.is_empty() {
-                    if let Some(writer) = app.db.clone_writer() {
-                        app.active_bg_jobs += 1;
-                        app.log(format!(
-                            "Saving {} YouTube clip(s) permanently to {}...",
-                            tracks.len(),
-                            dest_dir.display()
-                        ));
-                        jobs::spawn_save_youtube_clips(
-                            app.ytdlp.clone(),
-                            app.mpv.is_available(),
-                            writer,
-                            tracks,
-                            dest_dir,
-                            true,
-                            None,
-                            std::sync::Arc::clone(&app.shutdown_flag),
-                            std::sync::Arc::clone(&app.job_progress),
-                            app.bg_tx.clone(),
-                        );
-                    } else {
-                        tracing::warn!("Skipping YouTube clip save: DB writer unavailable");
-                        app.log("Save YouTube clips failed: DB writer unavailable.");
-                    }
-                }
+                app.start_youtube_clip_downloads(&tids, dest_dir, true, false);
             }
         }
     }

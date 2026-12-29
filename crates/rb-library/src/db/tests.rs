@@ -805,3 +805,37 @@ fn demote_removed_paths_handles_missing_files_and_folders_without_touching_neigh
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn promote_saved_clip_persists_youtube_url_column_across_rescans() {
+    let mut db = LibraryDb::open_in_memory().unwrap();
+    let yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    let mut yt_track = Track::new_stream(PathBuf::from(yt_url), Some("Clip Title"));
+    yt_track.tags.set_single("YOUTUBE_URL", yt_url);
+    yt_track.audio.codec = "YOUTUBE".into();
+
+    let tid = db.upsert_single_track(&yt_track).unwrap();
+    yt_track.id = tid;
+
+    // Simulate saving clip to disk and promoting row while preserving YOUTUBE_URL.
+    let local_path = PathBuf::from("C:/Music/yt/Clip Title.opus");
+    yt_track.path = local_path.clone();
+    yt_track.audio.codec = "OPUS".into();
+    yt_track.in_library = true;
+    db.promote_saved_clip(&yt_track).unwrap();
+
+    let loaded = db.load_tracks_by_ids(&[tid]).unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].tags.get_first("YOUTUBE_URL"), Some(yt_url));
+
+    // Simulate library rescan that reads local file without embedded YOUTUBE_URL tag:
+    // tracks.youtube_url column must preserve YOUTUBE_URL across upsert_track_tx.
+    let mut rescanned = loaded[0].clone();
+    rescanned.tags = TagMap::new();
+    rescanned.tags.set_single("TITLE", "Clip Title");
+    db.upsert_single_track(&rescanned).unwrap();
+
+    let reloaded = db.load_all_tracks().unwrap();
+    let found = reloaded.iter().find(|t| t.id == tid).unwrap();
+    assert_eq!(found.tags.get_first("YOUTUBE_URL"), Some(yt_url));
+}
+

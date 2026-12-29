@@ -100,12 +100,65 @@ impl SondeApp {
         );
     }
 
+    pub(crate) fn start_youtube_clip_downloads(
+        &mut self,
+        tids: &[TrackId],
+        dest_dir: PathBuf,
+        in_library: bool,
+        want_play_first: bool,
+    ) {
+        let tracks: Vec<Track> = tids
+            .iter()
+            .filter_map(|tid| self.get_track(*tid).cloned())
+            .filter(|t| {
+                !self.yt_session.is_downloading(t.id)
+                    && is_youtube_url(&t.path.to_string_lossy())
+            })
+            .collect();
+        if want_play_first
+            && let Some(target) = tracks
+                .first()
+                .map(|t| t.id)
+                .or_else(|| tids.first().copied().filter(|id| self.yt_session.is_downloading(*id)))
+        {
+            self.yt_session.begin_download_play(target);
+        }
+        if tracks.is_empty() {
+            return;
+        }
+        let Some(writer) = self.db.clone_writer() else {
+            tracing::warn!("Skipping YouTube clip download: DB writer unavailable");
+            self.log("Download skipped: DB writer unavailable.");
+            return;
+        };
+        self.yt_session
+            .mark_downloading(tracks.iter().map(|t| t.id));
+        self.active_bg_jobs += 1;
+        self.log(format!(
+            "Downloading {} YouTube clip(s) to {}...",
+            tracks.len(),
+            dest_dir.display()
+        ));
+        crate::jobs::spawn_save_youtube_clips(
+            self.ytdlp.clone(),
+            self.mpv.is_available(),
+            writer,
+            tracks,
+            dest_dir,
+            in_library,
+            std::sync::Arc::clone(&self.shutdown_flag),
+            std::sync::Arc::clone(&self.job_progress),
+            self.bg_tx.clone(),
+        );
+    }
+
     pub(crate) fn upsert_ytdlp_entry(&mut self, entry: &YtdlpTrackEntry) -> Result<TrackId, String> {
         let path = PathBuf::from(&entry.url);
         if let Some(&tid) = self.catalog.path_index.get(&path) {
             return Ok(tid);
         }
         let mut track = Track::new_stream(path, Some(&entry.title));
+        track.tags.set_single("YOUTUBE_URL", &entry.url);
         if !entry.artist.trim().is_empty() {
             track.tags.set_single("ARTIST", entry.artist.trim());
         }

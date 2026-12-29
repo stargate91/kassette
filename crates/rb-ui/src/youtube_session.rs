@@ -1,20 +1,40 @@
 use rb_core::TrackId;
 use rb_services::ytdlp::YtdlpResolvedStreams;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const YOUTUBE_CACHE_TTL_SECS: u64 = 3600;
 
-/// Owns in-memory YouTube stream URL cache (TTL-bounded) and resolution generation tokens.
+/// Owns in-memory YouTube stream URL cache (TTL-bounded), active download IDs,
+/// and resolution generation tokens.
 #[derive(Default)]
 pub(crate) struct YoutubeSessionState {
     resolved: HashMap<TrackId, (String, Instant, YtdlpResolvedStreams)>,
+    downloading: HashSet<TrackId>,
     pending_play: Option<(TrackId, u64)>,
     pending_download_play: Option<(TrackId, u64)>,
     resolve_gen: u64,
 }
 
 impl YoutubeSessionState {
+    pub(crate) fn mark_downloading(&mut self, ids: impl IntoIterator<Item = TrackId>) {
+        self.downloading.extend(ids);
+    }
+
+    pub(crate) fn finish_downloading_one(&mut self, id: TrackId) {
+        self.downloading.remove(&id);
+    }
+
+    pub(crate) fn finish_downloading_batch(&mut self, ids: &[TrackId]) {
+        for id in ids {
+            self.downloading.remove(id);
+        }
+    }
+
+    pub(crate) fn is_downloading(&self, id: TrackId) -> bool {
+        self.downloading.contains(&id)
+    }
+
     pub(crate) fn resolved_streams(
         &self,
         tid: TrackId,
@@ -76,12 +96,22 @@ impl YoutubeSessionState {
         self.pending_download_play = None;
     }
 
-    pub(crate) fn take_pending_download_if(&mut self, req: (TrackId, u64)) -> bool {
-        if self.pending_download_play == Some(req) {
+    pub(crate) fn take_pending_download_for_track(&mut self, tid: TrackId) -> bool {
+        if self.pending_download_play.is_some_and(|(id, _)| id == tid) {
             self.pending_download_play = None;
             true
         } else {
             false
+        }
+    }
+
+    pub(crate) fn clear_pending_download_if_in(&mut self, ids: &[TrackId]) -> Option<TrackId> {
+        let pending_id = self.pending_download_play.map(|(id, _)| id)?;
+        if ids.contains(&pending_id) {
+            self.pending_download_play = None;
+            Some(pending_id)
+        } else {
+            None
         }
     }
 }
@@ -104,10 +134,17 @@ mod tests {
         yt.clear_pending_play_if(TrackId(10), g2);
         assert!(!yt.has_pending_play());
 
-        let dl = yt.begin_download_play(TrackId(5));
-        assert!(!yt.take_pending_download_if((TrackId(5), dl.1 + 1)));
-        assert!(yt.take_pending_download_if(dl));
-        assert!(!yt.take_pending_download_if(dl));
+        yt.mark_downloading([TrackId(5), TrackId(6)]);
+        assert!(yt.is_downloading(TrackId(5)));
+        let _dl = yt.begin_download_play(TrackId(5));
+        assert!(!yt.take_pending_download_for_track(TrackId(6)));
+        assert!(yt.take_pending_download_for_track(TrackId(5)));
+        assert!(!yt.take_pending_download_for_track(TrackId(5)));
+        yt.finish_downloading_one(TrackId(5));
+        assert!(!yt.is_downloading(TrackId(5)));
+        assert!(yt.is_downloading(TrackId(6)));
+        yt.finish_downloading_batch(&[TrackId(6)]);
+        assert!(!yt.is_downloading(TrackId(6)));
     }
 
     #[test]

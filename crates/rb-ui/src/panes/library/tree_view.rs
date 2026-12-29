@@ -211,6 +211,12 @@ pub(super) fn render_tree_view(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
+    if all_ids.is_empty() {
+        super::draw_library_empty_state(app, action, tokens, ui);
+        return;
+    }
+
     app.ensure_album_tree();
     let tree = Arc::clone(&app.views.album_tree.data);
     let q_trim = app.browser.applied_search_query.trim();
@@ -222,8 +228,31 @@ pub(super) fn render_tree_view(
         &app.catalog.track_index,
     );
 
-    let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
+    if !filtering && nodes_arc.is_empty() && app.views.album_tree.building {
+        super::draw_centered_empty_state(
+            ui,
+            tokens,
+            None,
+            true,
+            t("library.building_tree"),
+            "",
+            None,
+        );
+        return;
+    }
+
     app.browser.tree_cache.ensure_flat(&nodes_arc, &all_ids, filtering);
+
+    if filtering && app.browser.tree_cache.flat_rows.is_empty() {
+        super::draw_library_filter_empty_state(
+            app,
+            tokens,
+            ui,
+            t("library.no_matching_tracks"),
+            true,
+        );
+        return;
+    }
 
     let row_h = ui.spacing().interact_size.y.max(18.0);
     let total_rows = 1 + app.browser.tree_cache.flat_rows.len();

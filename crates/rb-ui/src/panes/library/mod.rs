@@ -7,8 +7,10 @@ pub(crate) use grid_view::{AlbumGridCache, ArtistGridCache};
 use crate::SondeApp;
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::i18n::{t, tf};
+use crate::icons::{IconKind, paint_icon};
 use crate::library_tree::LibraryViewMode;
 use crate::library_views::LibraryBrowserPaneMode;
+use crate::modals::PrefTab;
 use crate::panes::{PendingAction, block_library_os_drop, os_image_drop_state, pane_header_bar};
 use crate::theme::ThemeTokens;
 use crate::widgets::{pane_pill_button, search_filter_input};
@@ -191,7 +193,146 @@ pub(crate) fn show_library_pane(
     match app.browser.pane_mode {
         LibraryBrowserPaneMode::Tree => tree_view::render_tree_view(app, action, tokens, ui),
         LibraryBrowserPaneMode::Grid => grid_view::render_grid_view(app, action, tokens, ui),
-        LibraryBrowserPaneMode::Facets => facets_view::render_facets_view(app, action, ui),
+        LibraryBrowserPaneMode::Facets => facets_view::render_facets_view(app, action, tokens, ui),
+    }
+}
+
+pub(super) fn draw_centered_empty_state(
+    ui: &mut egui::Ui,
+    tokens: ThemeTokens,
+    icon: Option<IconKind>,
+    show_spinner: bool,
+    title: &str,
+    subtitle: &str,
+    action_label: Option<&str>,
+) -> bool {
+    let mut clicked = false;
+    let avail = ui.available_rect_before_wrap();
+    let est_h = if action_label.is_some() { 120.0 } else { 90.0 };
+    let top_pad = ((avail.height() - est_h) * 0.40).max(12.0);
+    let content_w = (avail.width() - 28.0).clamp(80.0, 260.0);
+    ui.allocate_ui_with_layout(
+        avail.size(),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_clip_rect(avail.intersect(ui.clip_rect()));
+            ui.add_space(top_pad);
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_w, (avail.height() - top_pad).max(1.0)),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    if show_spinner {
+                        ui.add(egui::Spinner::new().size(22.0).color(tokens.accent));
+                        ui.add_space(8.0);
+                    } else if let Some(ico) = icon {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                        paint_icon(
+                            ui.painter(),
+                            r.shrink(2.0),
+                            ico,
+                            tokens.text_muted.gamma_multiply(0.55),
+                        );
+                        ui.add_space(8.0);
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(title)
+                                .size(13.5)
+                                .strong()
+                                .color(tokens.text_primary.gamma_multiply(0.88)),
+                        )
+                        .wrap(),
+                    );
+                    if !subtitle.is_empty() {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(subtitle).small().color(tokens.text_muted),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    if let Some(btn_lbl) = action_label {
+                        ui.add_space(10.0);
+                        if pane_pill_button(ui, btn_lbl, false, tokens).clicked() {
+                            clicked = true;
+                        }
+                    }
+                },
+            );
+        },
+    );
+    clicked
+}
+
+pub(super) fn draw_library_empty_state(
+    app: &SondeApp,
+    action: &mut PendingAction,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+) {
+    if app.scanning {
+        draw_centered_empty_state(
+            ui,
+            tokens,
+            None,
+            true,
+            t("library.empty_scanning_title"),
+            t("library.empty_scanning_sub"),
+            None,
+        );
+        return;
+    }
+    let (title, subtitle) = if app.catalog.roots.is_empty() {
+        (
+            t("library.empty_no_folders_title"),
+            t("library.empty_no_folders_sub"),
+        )
+    } else {
+        (
+            t("library.empty_no_tracks_title"),
+            t("library.empty_no_tracks_sub"),
+        )
+    };
+    if draw_centered_empty_state(
+        ui,
+        tokens,
+        Some(IconKind::Disc),
+        false,
+        title,
+        subtitle,
+        Some(t("library.empty_open_prefs_btn")),
+    ) {
+        action.tools.open_prefs_tab = Some(PrefTab::Library);
+    }
+}
+
+pub(super) fn draw_library_filter_empty_state(
+    app: &mut SondeApp,
+    tokens: ThemeTokens,
+    ui: &mut egui::Ui,
+    title: &str,
+    can_clear_filter: bool,
+) {
+    let sub = if can_clear_filter {
+        t("library.no_matching_filter_sub")
+    } else {
+        ""
+    };
+    let btn = can_clear_filter.then(|| t("library.clear_filter_btn"));
+    if draw_centered_empty_state(
+        ui,
+        tokens,
+        Some(IconKind::Search),
+        false,
+        title,
+        sub,
+        btn,
+    ) {
+        app.browser.search_query.clear();
+        app.browser.applied_search_query.clear();
+        app.browser.pending_filter_at = None;
     }
 }
 

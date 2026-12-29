@@ -26,6 +26,7 @@ impl ColumnSpec {
         ("BPM", "%bpm%", 56.0),
         ("Year", "%date%", 58.0),
         ("Path", "%path%", 320.0),
+        ("YouTube URL", "%youtube_url%", 260.0),
     ];
 
     pub(crate) fn matches_preset(&self, title: &str, pattern: &str) -> bool {

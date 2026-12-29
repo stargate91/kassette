@@ -26,9 +26,12 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 /// Current SQLite schema version (`PRAGMA user_version`).
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
-const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("../../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../../migrations/0001_init.sql")),
+    (2, include_str!("../../migrations/0002_youtube_url.sql")),
+];
 
 const PORTABLE_PATH_PREFIX: &str = "$PORTABLE/";
 

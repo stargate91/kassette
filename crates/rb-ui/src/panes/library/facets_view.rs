@@ -2,9 +2,9 @@ use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
 use crate::facets_state::eval_facet_values_into;
-use crate::theme::SondeScrollAreaExt;
+use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
-use egui::Sense;
+use egui::{RichText, Sense};
 use rb_core::TrackId;
 use std::sync::Arc;
 
@@ -79,8 +79,14 @@ fn facet_matching_ids(app: &SondeApp, col_idx: usize, val: &str) -> Vec<TrackId>
 pub(super) fn render_facets_view(
     app: &mut SondeApp,
     action: &mut PendingAction,
+    tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    if app.catalog.cached_all_library_ids.is_empty() {
+        super::draw_library_empty_state(app, action, tokens, ui);
+        return;
+    }
+
     let col_count = app.facets.patterns.len().max(1);
     ui.columns(col_count, |cols| {
         for (col_idx, col_ui) in cols.iter_mut().enumerate() {
@@ -120,6 +126,30 @@ pub(super) fn render_facets_view(
             let total_entries = entries.len();
 
             let row_h = col_ui.spacing().interact_size.y.max(18.0);
+            if entries.is_empty() {
+                let count_s = total_entries.to_string();
+                if col_ui
+                    .add(
+                        egui::Button::selectable(
+                            selected_val.is_none(),
+                            tf("facets.all_count", &[("count", &count_s)]),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                    .clicked()
+                {
+                    action.library.facet_select = Some((col_idx, None));
+                }
+                col_ui.add_space(12.0);
+                col_ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new(t("facets.no_matching_tracks"))
+                            .small()
+                            .color(tokens.text_muted),
+                    );
+                });
+                continue;
+            }
             egui::ScrollArea::both()
                 .id_salt(("facet_scroll", col_idx))
                 .auto_shrink([false, false])

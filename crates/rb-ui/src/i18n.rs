@@ -15,26 +15,30 @@ use tracing::error;
 pub enum Locale {
     #[default]
     En,
+    Hu,
 }
 
 impl Locale {
-    pub const ALL: &'static [Self] = &[Self::En];
+    pub const ALL: &'static [Self] = &[Self::En, Self::Hu];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::En => "en",
+            Self::Hu => "hu",
         }
     }
 
     pub const fn native_name(self) -> &'static str {
         match self {
             Self::En => "English",
+            Self::Hu => "Magyar",
         }
     }
 
     const fn index(self) -> usize {
         match self {
             Self::En => 0,
+            Self::Hu => 1,
         }
     }
 
@@ -45,6 +49,7 @@ impl Locale {
     fn json_source(self) -> &'static str {
         match self {
             Self::En => include_str!("../locales/en.json"),
+            Self::Hu => include_str!("../locales/hu.json"),
         }
     }
 }
@@ -100,11 +105,15 @@ fn flatten_json(
 static EN_CATALOG: LazyLock<LocaleCatalog> =
     LazyLock::new(|| LocaleCatalog::from_json(Locale::En.json_source(), "en"));
 
+static HU_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Hu.json_source(), "hu"));
+
 static ACTIVE_LOCALE_IDX: AtomicUsize = AtomicUsize::new(0);
 
 fn catalog_for(locale: Locale) -> &'static LocaleCatalog {
     match locale {
         Locale::En => &EN_CATALOG,
+        Locale::Hu => &HU_CATALOG,
     }
 }
 

@@ -46,11 +46,18 @@ impl LibraryDb {
                 "SELECT id, path, subsong_index, start_ms, end_ms, file_size, modified_unix,
                         sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
                         rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rating, play_count,
-                        added_unix, last_played_unix, in_library
+                        added_unix, last_played_unix, in_library, youtube_url
                  FROM tracks ORDER BY path, subsong_index",
             )?;
             let portable = self.portable_root.as_deref();
-            let rows = stmt.query_map([], |row| track_from_row(row, portable))?;
+            let rows = stmt.query_map([], |row| {
+                let mut t = track_from_row(row, portable)?;
+                let yt_url: Option<String> = row.get(22)?;
+                if let Some(u) = yt_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    t.tags.set_single("YOUTUBE_URL", u);
+                }
+                Ok(t)
+            })?;
             for r in rows {
                 let t = r?;
                 let idx = tracks.len();
@@ -70,6 +77,11 @@ impl LibraryDb {
                 if let Some(&idx) = id_to_idx.get(&tid) {
                     let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
                     let val = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                    if key.eq_ignore_ascii_case("YOUTUBE_URL")
+                        && tracks[idx].tags.get_first("YOUTUBE_URL").is_some()
+                    {
+                        continue;
+                    }
                     tracks[idx].tags.add_multi_interned(key, val, &mut interner);
                 }
             }
@@ -96,14 +108,21 @@ impl LibraryDb {
                 "SELECT id, path, subsong_index, start_ms, end_ms, file_size, modified_unix,
                         sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
                         rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rating, play_count,
-                        added_unix, last_played_unix, in_library
+                        added_unix, last_played_unix, in_library, youtube_url
                  FROM tracks WHERE id IN ({placeholders})"
             );
             let mut stmt = self.conn.prepare(&track_sql)?;
             let portable = self.portable_root.as_deref();
             let rows = stmt.query_map(
                 rusqlite::params_from_iter(chunk.iter().map(|t| t.0)),
-                |row| track_from_row(row, portable),
+                |row| {
+                    let mut t = track_from_row(row, portable)?;
+                    let yt_url: Option<String> = row.get(22)?;
+                    if let Some(u) = yt_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        t.tags.set_single("YOUTUBE_URL", u);
+                    }
+                    Ok(t)
+                },
             )?;
             for r in rows {
                 let t = r?;
@@ -124,6 +143,11 @@ impl LibraryDb {
                 if let Some(&idx) = id_to_idx.get(&tid) {
                     let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
                     let val = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                    if key.eq_ignore_ascii_case("YOUTUBE_URL")
+                        && tracks[idx].tags.get_first("YOUTUBE_URL").is_some()
+                    {
+                        continue;
+                    }
                     tracks[idx].tags.add_multi_interned(key, val, &mut interner);
                 }
             }
@@ -341,17 +365,24 @@ impl LibraryDb {
     }
 
     /// Promotes a saved clip on disk to a permanent library row while preserving `track_id`,
-    /// user tags, rating, play_count, and playlists.
-    pub fn promote_saved_clip(&self, track: &Track) -> Result<(), LibraryError> {
+    /// `youtube_url`, user tags, rating, play_count, and playlists.
+    pub fn promote_saved_clip(&mut self, track: &Track) -> Result<(), LibraryError> {
         let stored = encode_db_path(self.portable_root.as_deref(), &track.path);
-        let changed = self.conn.execute(
+        let youtube_url = track
+            .tags
+            .get_first("YOUTUBE_URL")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE tracks SET
                 path = ?2,
                 file_size = ?3,
                 modified_unix = ?4,
                 codec = ?5,
                 duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
-                in_library = ?7
+                in_library = ?7,
+                youtube_url = COALESCE(?8, youtube_url)
              WHERE id = ?1",
             params![
                 track.id.0,
@@ -361,6 +392,7 @@ impl LibraryDb {
                 track.audio.codec,
                 track.audio.duration_ms as i64,
                 i32::from(track.in_library),
+                youtube_url,
             ],
         )?;
         if changed == 0 {
@@ -370,6 +402,17 @@ impl LibraryDb {
                 track.path.display()
             )));
         }
+        if let Some(url) = youtube_url {
+            tx.execute(
+                "DELETE FROM track_tags WHERE track_id = ?1 AND UPPER(key) = 'YOUTUBE_URL'",
+                params![track.id.0],
+            )?;
+            tx.execute(
+                "INSERT INTO track_tags (track_id, key, value) VALUES (?1, 'YOUTUBE_URL', ?2)",
+                params![track.id.0, url],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -488,14 +531,19 @@ pub(crate) fn upsert_track_tx(
         .get_first("ACOUSTID_FINGERPRINT")
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let youtube_url = track
+        .tags
+        .get_first("YOUTUBE_URL")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let rating_updated = track.rating.map(|_| now_unix_secs());
     let mut upsert_stmt = tx.prepare_cached(
         "INSERT INTO tracks (
             path, subsong_index, start_ms, end_ms, file_size, modified_unix,
             sample_rate, channels, bit_depth, bitrate_kbps, duration_ms, codec,
             rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, rating, play_count,
-            added_unix, last_played_unix, in_library, fingerprint, rating_updated_unix
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+            added_unix, last_played_unix, in_library, fingerprint, rating_updated_unix, youtube_url
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
         ON CONFLICT(path, subsong_index) DO UPDATE SET
             start_ms = excluded.start_ms,
             end_ms = excluded.end_ms,
@@ -516,7 +564,8 @@ pub(crate) fn upsert_track_tx(
             added_unix = CASE WHEN tracks.added_unix > 0 THEN tracks.added_unix ELSE excluded.added_unix END,
             last_played_unix = COALESCE(tracks.last_played_unix, excluded.last_played_unix),
             in_library = CASE WHEN tracks.in_library = 1 OR excluded.in_library = 1 THEN 1 ELSE 0 END,
-            fingerprint = COALESCE(excluded.fingerprint, tracks.fingerprint)
+            fingerprint = COALESCE(excluded.fingerprint, tracks.fingerprint),
+            youtube_url = COALESCE(excluded.youtube_url, tracks.youtube_url)
         RETURNING id",
     )?;
     let id: i64 = upsert_stmt.query_row(
@@ -544,6 +593,7 @@ pub(crate) fn upsert_track_tx(
             if track.in_library { 1_i64 } else { 0_i64 },
             fingerprint,
             rating_updated,
+            youtube_url,
         ],
         |r| r.get(0),
     )?;

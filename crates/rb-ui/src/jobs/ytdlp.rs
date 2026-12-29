@@ -174,7 +174,6 @@ pub(crate) fn spawn_save_youtube_clips(
     tracks: Vec<Track>,
     dest_dir: PathBuf,
     in_library: bool,
-    play_track_id: Option<(TrackId, u64)>,
     cancel: Arc<AtomicBool>,
     progress: Arc<super::TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
@@ -185,8 +184,9 @@ pub(crate) fn spawn_save_youtube_clips(
         BgJobMsg::TrackedJobError,
         move |tx| {
             let total = tracks.len().max(1);
+            let track_ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
             let pg = progress.start(4, "Downloading", "Preparing...");
-            let mut saved_tracks = Vec::new();
+            let mut saved_count = 0_usize;
             let mut errors = Vec::new();
             for (idx, mut track) in tracks.into_iter().enumerate() {
                 if cancel.load(Ordering::Acquire) {
@@ -224,6 +224,18 @@ pub(crate) fn spawn_save_youtube_clips(
                     },
                 ) {
                     Ok(saved_path) => {
+                        if rb_services::ytdlp::is_youtube_url(&url) {
+                            track.tags.set_single("YOUTUBE_URL", &url);
+                        }
+                        if !rb_library::metadata::is_video_file(&saved_path)
+                            && let Err(e) =
+                                rb_library::metadata::write_track_tags(&saved_path, &track.tags)
+                        {
+                            tracing::warn!(
+                                "Could not embed metadata tags into downloaded audio {}: {e}",
+                                saved_path.display()
+                            );
+                        }
                         match std::fs::metadata(&saved_path) {
                             Ok(meta) => {
                                 track.file_size = meta.len();
@@ -269,7 +281,8 @@ pub(crate) fn spawn_save_youtube_clips(
                             errors.push(msg);
                             continue;
                         }
-                        saved_tracks.push(track);
+                        saved_count += 1;
+                        send_bg(tx, YtdlpJobMsg::ClipSaved { track });
                     }
                     Err(e) => {
                         let msg = format!("{title}: {e}");
@@ -280,10 +293,10 @@ pub(crate) fn spawn_save_youtube_clips(
             }
             send_bg(
                 tx,
-                YtdlpJobMsg::ClipsSaved {
-                    saved_tracks,
+                YtdlpJobMsg::ClipsDownloadDone {
+                    track_ids,
+                    saved_count,
                     errors,
-                    play_track_id,
                 },
             );
         },

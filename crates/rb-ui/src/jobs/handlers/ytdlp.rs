@@ -99,31 +99,30 @@ pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: YtdlpJobMsg) 
                 app.log(format!("YouTube playback failed: {e}"));
             }
         },
-        YtdlpJobMsg::ClipsSaved {
-            saved_tracks,
+        YtdlpJobMsg::ClipSaved { track } => {
+            let tid = track.id;
+            app.yt_session.finish_downloading_one(tid);
+            app.yt_session.remove_resolved(tid);
+            app.artwork_cache.borrow_mut().invalidate_track(&track);
+            app.catalog.upsert_track(track, false);
+            app.catalog.rebuild_track_index();
+            app.invalidate_all_library_views();
+            app.refresh_autoplaylists();
+            app.rebuild_visible_rows();
+            if app.yt_session.take_pending_download_for_track(tid) {
+                app.play_track_id(tid, None, true);
+            }
+        }
+        YtdlpJobMsg::ClipsDownloadDone {
+            track_ids,
+            saved_count,
             errors,
-            play_track_id,
         } => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
-            let saved_n = saved_tracks.len();
-            let mut saved_play_ready = false;
-            if saved_n > 0 {
-                for t in saved_tracks {
-                    if play_track_id.is_some_and(|(id, _)| id == t.id) {
-                        saved_play_ready = true;
-                    }
-                    app.yt_session.remove_resolved(t.id);
-                    app.artwork_cache.borrow_mut().invalidate_track(&t);
-                    app.catalog.upsert_track(t, false);
-                }
-                app.catalog.rebuild_track_index();
-                app.invalidate_all_library_views();
-                app.refresh_autoplaylists();
-                app.rebuild_visible_rows();
-            }
+            app.yt_session.finish_downloading_batch(&track_ids);
             let total_err = errors.len();
             app.log(format!(
-                "Saved {saved_n} YouTube clip(s) to disk{}.",
+                "Saved {saved_count} YouTube clip(s) to disk{}.",
                 if total_err == 0 {
                     String::new()
                 } else {
@@ -134,20 +133,17 @@ pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: YtdlpJobMsg) 
                 app.log(format!("  [Save Clip] {e}"));
             }
             if total_err > 5 {
-                app.log(format!("  [Save Clip] ...and {} more error(s) (see log file)", total_err - 5));
+                app.log(format!(
+                    "  [Save Clip] ...and {} more error(s) (see log file)",
+                    total_err - 5
+                ));
             }
-            if let Some(play_req) = play_track_id
-                && app.yt_session.take_pending_download_if(play_req)
-            {
-                if saved_play_ready {
-                    app.play_track_id(play_req.0, None, true);
-                } else {
-                    warn!(
-                        "Skipping pending YouTube playback for track #{}: clip save failed",
-                        play_req.0.0
-                    );
-                    app.log("Could not start YouTube playback because saving the clip failed.");
-                }
+            if let Some(pending_tid) = app.yt_session.clear_pending_download_if_in(&track_ids) {
+                warn!(
+                    "Skipping pending YouTube playback for track #{}: clip save failed",
+                    pending_tid.0
+                );
+                app.log("Could not start YouTube playback because saving the clip failed.");
             }
         }
     }
@@ -189,44 +185,7 @@ fn handle_resolved_ytdlp_entries(
     if action.is_download() {
         insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
         if let Some(dest_dir) = download_dir.or_else(|| app.ytdlp.effective_download_dir()) {
-            let tracks: Vec<rb_core::Track> = tids
-                .iter()
-                .filter_map(|tid| app.get_track(*tid).cloned())
-                .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
-                .collect();
-            let play_req = if action.wants_play() {
-                tracks
-                    .first()
-                    .map(|t| app.yt_session.begin_download_play(t.id))
-            } else {
-                None
-            };
-            if !tracks.is_empty() {
-                if let Some(writer) = app.db.clone_writer() {
-                    let in_library = true;
-                    app.active_bg_jobs += 1;
-                    app.log(format!(
-                        "Downloading {} YouTube clip(s) to {}...",
-                        tracks.len(),
-                        dest_dir.display()
-                    ));
-                    crate::jobs::spawn_save_youtube_clips(
-                        app.ytdlp.clone(),
-                        app.mpv.is_available(),
-                        writer,
-                        tracks,
-                        dest_dir,
-                        in_library,
-                        play_req,
-                        std::sync::Arc::clone(&app.shutdown_flag),
-                        std::sync::Arc::clone(&app.job_progress),
-                        app.bg_tx.clone(),
-                    );
-                } else {
-                    warn!("Skipping YouTube clip download: DB writer unavailable");
-                    app.log("Download skipped: DB writer unavailable.");
-                }
-            }
+            app.start_youtube_clip_downloads(&tids, dest_dir, true, action.wants_play());
         } else {
             app.log("Download skipped: no Download Folder configured.");
         }

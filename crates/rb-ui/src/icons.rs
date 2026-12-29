@@ -28,6 +28,7 @@ pub enum IconKind {
     Note,
     Heart,
     Warning,
+    Download,
 }
 
 /// Paints a crisp vector icon centered inside `rect`.
@@ -286,6 +287,19 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.add(egui::Shape::line(vec![top, br, bl, top], stroke));
             painter.line_segment([c + Vec2::new(0.0, -s * 0.20), c + Vec2::new(0.0, s * 0.12)], stroke);
             painter.circle_filled(c + Vec2::new(0.0, s * 0.30), (s * 0.10).max(1.1), color);
+        }
+        IconKind::Download => {
+            // Downward arrow + tray base
+            painter.line_segment([c + Vec2::new(0.0, -s * 0.55), c + Vec2::new(0.0, s * 0.24)], stroke);
+            painter.line_segment(
+                [c + Vec2::new(0.0, s * 0.24), c + Vec2::new(-s * 0.32, -s * 0.08)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + Vec2::new(0.0, s * 0.24), c + Vec2::new(s * 0.32, -s * 0.08)],
+                stroke,
+            );
+            painter.line_segment([c + Vec2::new(-s * 0.52, s * 0.50), c + Vec2::new(s * 0.52, s * 0.50)], stroke);
         }
     }
 }

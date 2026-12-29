@@ -28,6 +28,11 @@ pub(super) fn render_artist_cards_grid(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    if app.catalog.cached_all_library_ids.is_empty() {
+        crate::panes::library::draw_library_empty_state(app, action, tokens, ui);
+        return;
+    }
+
     let cards_arc = Arc::clone(&app.views.track_artist_cards);
     let cards_ptr = Arc::as_ptr(&cards_arc) as usize;
     let cards_len = cards_arc.len();
@@ -54,9 +59,13 @@ pub(super) fn render_artist_cards_grid(
     let indices = Arc::clone(&app.browser.artist_grid_cache.indices);
 
     if indices.is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(t("library.no_matching_artists")).color(tokens.text_muted));
-        });
+        crate::panes::library::draw_library_filter_empty_state(
+            app,
+            tokens,
+            ui,
+            t("library.no_matching_artists"),
+            !q_trimmed.is_empty(),
+        );
         return;
     }
 

@@ -188,6 +188,17 @@ impl SondeApp {
         row_idx: Option<usize>,
         record_history: bool,
     ) {
+        if self.yt_session.is_downloading(tid) {
+            self.yt_session.begin_download_play(tid);
+            let title = self
+                .get_track(tid)
+                .map(|t| rb_titlefmt::resolve_field("title", t).text)
+                .unwrap_or_else(|| "YouTube clip".to_string());
+            self.log(format!(
+                "'{title}' is downloading — playback will start automatically once saved."
+            ));
+            return;
+        }
         self.yt_session.clear_pending_download();
         self.playback.pending_resume = None;
         let Some(track) = self.get_track(tid).cloned() else {

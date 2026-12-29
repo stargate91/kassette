@@ -200,38 +200,20 @@ impl ToolActions {
             app.trigger_fetch_artist_art(artist, false);
         }
         if let Some(tids) = self.save_youtube_clips {
-            let tracks: Vec<rb_core::Track> = tids
-                .iter()
-                .filter_map(|tid| app.get_track(*tid).cloned())
-                .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
-                .collect();
-            if !tracks.is_empty() {
-                if let Some(dest_dir) = app.ytdlp.effective_download_dir() {
-                    if let Some(writer) = app.db.clone_writer() {
-                        app.active_bg_jobs += 1;
-                        app.log(format!(
-                            "Downloading {} YouTube clip(s) to {}...",
-                            tracks.len(),
-                            dest_dir.display()
-                        ));
-                        crate::jobs::spawn_save_youtube_clips(
-                            app.ytdlp.clone(),
-                            app.mpv.is_available(),
-                            writer,
-                            tracks,
-                            dest_dir,
-                            true,
-                            None,
-                            std::sync::Arc::clone(&app.shutdown_flag),
-                            std::sync::Arc::clone(&app.job_progress),
-                            app.bg_tx.clone(),
-                        );
-                    } else {
-                        tracing::warn!("Skipping YouTube clip download: DB writer unavailable");
-                        app.log("Save YouTube clips skipped: DB writer unavailable.");
-                    }
-                } else {
-                    app.modals.pending_save_clips_ids = tracks.into_iter().map(|t| t.id).collect();
+            if let Some(dest_dir) = app.ytdlp.effective_download_dir() {
+                app.start_youtube_clip_downloads(&tids, dest_dir, true, false);
+            } else {
+                let pending: Vec<TrackId> = tids
+                    .into_iter()
+                    .filter(|tid| {
+                        !app.yt_session.is_downloading(*tid)
+                            && app.get_track(*tid).is_some_and(|t| {
+                                rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy())
+                            })
+                    })
+                    .collect();
+                if !pending.is_empty() {
+                    app.modals.pending_save_clips_ids = pending;
                     crate::file_dialogs::spawn_pick_folder(
                         crate::file_dialogs::FileDialogTarget::SaveYoutubeClips,
                         app.bg_tx.clone(),

@@ -28,6 +28,24 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
                 fired.push(act);
             }
         }
+        // `egui-winit` translates Ctrl/Cmd+X/C/V into `Event::Cut`/`Copy`/`Paste` instead of
+        // `Event::Key` when `clipboard_shortcuts` is active; handle those events too when no
+        // text widget wants keyboard input.
+        for ev in &i.events {
+            let mapped = match ev {
+                egui::Event::Cut => Some(ShortcutAction::CutSelected),
+                egui::Event::Copy => Some(ShortcutAction::CopySelected),
+                egui::Event::Paste(_) if !app.playlist.clipboard_tracks.is_empty() => {
+                    Some(ShortcutAction::PasteTracks)
+                }
+                _ => None,
+            };
+            if let Some(act) = mapped
+                && !fired.contains(&act)
+            {
+                fired.push(act);
+            }
+        }
         if i.key_pressed(Key::Escape) {
             clear_filter_or_sel = true;
         }
@@ -135,12 +153,7 @@ fn execute_shortcut_action(app: &mut SondeApp, act: ShortcutAction) {
                 app.playlist.scroll_to_row = Some((row, Some(egui::Align::Center)));
             }
         }
-        ShortcutAction::SelectAll => {
-            app.playlist.selection_anchor = None;
-            app.playlist
-                .selected_rows
-                .replace((0..app.playlist.visible_track_ids.len()).collect());
-        }
+        ShortcutAction::SelectAll => app.select_all_in_active_pane(),
         ShortcutAction::CutSelected => {
             app.cut_selected_tracks(None);
         }

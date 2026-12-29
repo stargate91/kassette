@@ -1,4 +1,7 @@
-use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
+use super::{
+    allocate_card_shell, collect_selected_grid_tracks, draw_card_hover_actions,
+    draw_virtual_card_grid,
+};
 use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
@@ -81,7 +84,19 @@ pub(super) fn render_album_cards_grid(
         indices.len(),
         |ui, idx, card_w, card_h, art_side| {
             let card = &cards_arc[indices[idx]];
-            draw_album_card(app, action, tokens, ui, card, card_w, card_h, art_side);
+            draw_album_card(
+                app,
+                action,
+                tokens,
+                ui,
+                idx,
+                card,
+                &cards_arc,
+                &indices,
+                card_w,
+                card_h,
+                art_side,
+            );
         },
     );
 }
@@ -122,17 +137,26 @@ fn draw_album_card(
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
+    vis_idx: usize,
     card: &AlbumCard,
+    cards_arc: &[AlbumCard],
+    indices: &[usize],
     card_w: f32,
     card_h: f32,
     art_side: f32,
 ) {
-    let is_selected = app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
-        a.eq_ignore_ascii_case(&card.artist)
-            && alb
-                .as_deref()
-                .is_some_and(|x| x.eq_ignore_ascii_case(&card.album))
-    });
+    let is_selected = if !app.browser.selected_albums.is_empty() {
+        app.browser
+            .selected_albums
+            .contains(&(card.artist_lower.clone(), card.album_lower.clone()))
+    } else {
+        app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
+            a.eq_ignore_ascii_case(&card.artist)
+                && alb
+                    .as_deref()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(&card.album))
+        })
+    };
     let (card_rect, art_rect, resp, hovered) =
         allocate_card_shell(ui, tokens, card_w, card_h, art_side, is_selected);
 
@@ -201,7 +225,32 @@ fn draw_album_card(
             .truncate(),
     );
 
+    let multi_selected = is_selected && app.browser.selected_albums.len() > 1;
+    let selected_payload = || {
+        if multi_selected {
+            let ids = collect_selected_grid_tracks(
+                indices,
+                |ci| {
+                    let c = &cards_arc[ci];
+                    app.browser
+                        .selected_albums
+                        .contains(&(c.artist_lower.clone(), c.album_lower.clone()))
+                },
+                |ci| &cards_arc[ci].track_ids,
+            );
+            let count_s = app.browser.selected_albums.len().to_string();
+            let label = tf("library.albums_count", &[("count", &count_s)]);
+            (ids, label)
+        } else {
+            (
+                card.track_ids.clone(),
+                format!("{} - {}", card.artist, card.album),
+            )
+        }
+    };
+
     if !overlay_clicked {
+        let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
         if resp.double_clicked() {
             action.library.album_context = Some((
                 AlbumContextAction::Play,
@@ -209,18 +258,14 @@ fn draw_album_card(
                 Some(card.album.clone()),
             ));
         } else if resp.clicked() {
-            if is_selected {
-                action.library.album_filter = Some(None);
-            } else {
-                action.library.album_filter =
-                    Some(Some((card.artist.clone(), Some(card.album.clone()))));
-            }
+            action.library.grid_album_click = Some((vis_idx, ctrl, shift));
         }
-        if resp.drag_started() {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            let (track_ids, label) = selected_payload();
             resp.dnd_set_drag_payload(DragTracksPayload {
                 source_playlist_idx: None,
-                track_ids: card.track_ids.clone(),
-                label: format!("{} - {}", card.artist, card.album),
+                track_ids,
+                label,
             });
         }
     }
@@ -241,17 +286,18 @@ fn draw_album_card(
     });
 
     resp.context_menu(|ui| {
-        let label = format!("{} - {}", card.artist, card.album);
+        let (track_ids, label) = selected_payload();
         draw_library_playlist_menu(
             ui,
             action,
             &app.playlist.playlists,
             app.playlist.active_idx,
             &label,
-            card.track_ids.clone(),
+            track_ids,
             None,
         );
-        ui.separator();
+        if !multi_selected {
+            ui.separator();
         if ui.button(t("library.scan_rg_album")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids
@@ -264,6 +310,7 @@ fn draw_album_card(
                 action.tools.scan_rg_tracks.push(t);
             }
             ui.close();
+        }
         }
     });
 }

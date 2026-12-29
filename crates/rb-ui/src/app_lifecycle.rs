@@ -291,6 +291,7 @@ impl SondeApp {
             last_video_playback_active: false,
             always_on_top: false,
             playlist_table_id: None,
+            active_pane: crate::library_views::ActivePane::Playlist,
             tree: p.tree,
             columns: p.columns,
             compiled_cols,

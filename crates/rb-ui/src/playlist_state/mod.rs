@@ -31,6 +31,7 @@ pub(crate) struct PlaylistWorkspace {
     pub(crate) active_idx: usize,
     pub(crate) visible_track_ids: Vec<TrackId>,
     pub(crate) clipboard_tracks: Vec<TrackId>,
+    pub(crate) pending_os_clipboard_text: Option<String>,
 
     pub(crate) selected_rows: TrackedSelection,
     pub(crate) primary_row: Option<usize>,
@@ -70,6 +71,7 @@ impl PlaylistWorkspace {
             active_idx: 0,
             visible_track_ids: Vec::new(),
             clipboard_tracks: Vec::new(),
+            pending_os_clipboard_text: None,
             selected_rows: TrackedSelection::default(),
             primary_row: None,
             selection_anchor: None,

@@ -44,6 +44,7 @@ pub(crate) struct PlaylistActions {
     pub(crate) cut_rows: Option<Vec<usize>>,
     pub(crate) copy_rows: Option<Vec<usize>>,
     pub(crate) paste_after_row: Option<Option<usize>>,
+    pub(crate) select_all_rows: bool,
     pub(crate) move_row_delta: isize,
     pub(crate) play_row: Option<usize>,
     pub(crate) seek_ms: Option<u64>,
@@ -296,6 +297,15 @@ impl PlaylistActions {
         }
         if let Some(after_row) = self.paste_after_row {
             app.paste_clipboard_tracks(after_row);
+        }
+        if self.select_all_rows {
+            app.playlist.selection_anchor = None;
+            app.playlist
+                .selected_rows
+                .replace((0..app.playlist.visible_track_ids.len()).collect());
+            if !app.playlist.visible_track_ids.is_empty() {
+                app.playlist.primary_row = Some(0);
+            }
         }
         if self.move_row_delta != 0 {
             app.move_selected_rows(self.move_row_delta);

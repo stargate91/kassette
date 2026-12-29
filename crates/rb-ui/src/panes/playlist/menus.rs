@@ -258,3 +258,41 @@ pub(super) fn draw_track_context_menu(
     }
 }
 
+pub(super) fn draw_empty_playlist_context_menu(
+    app: &SondeApp,
+    action: &mut PendingAction,
+    ui: &mut egui::Ui,
+) {
+    let can_paste = app.playlist.active_is_manual() && !app.playlist.clipboard_tracks.is_empty();
+    let mut paste_btn = egui::Button::new(t("ctx_menu.paste"));
+    if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::PasteTracks) {
+        paste_btn = paste_btn.shortcut_text(combo.display());
+    }
+    if ui.add_enabled(can_paste, paste_btn).clicked() {
+        action.playlist.paste_after_row = Some(None);
+        ui.close();
+    }
+
+    let has_visible = !app.playlist.visible_track_ids.is_empty();
+    let mut sel_all_btn = egui::Button::new(t("menu.select_all"));
+    if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::SelectAll) {
+        sel_all_btn = sel_all_btn.shortcut_text(combo.display());
+    }
+    if ui.add_enabled(has_visible, sel_all_btn).clicked() {
+        action.playlist.select_all_rows = true;
+        ui.close();
+    }
+
+    if app.playlist.active_is_manual() {
+        ui.separator();
+        let mut add_btn = egui::Button::new(t("menu.add_files"));
+        if let Some(combo) = app.shortcuts.get(&crate::shortcuts::ShortcutAction::AddFiles) {
+            add_btn = add_btn.shortcut_text(combo.display());
+        }
+        if ui.add(add_btn).clicked() {
+            action.tools.pick_files = true;
+            ui.close();
+        }
+    }
+}
+

@@ -2,16 +2,21 @@ mod facets_view;
 mod grid_view;
 mod tree_view;
 
-pub(crate) use grid_view::{AlbumGridCache, ArtistGridCache};
+pub(crate) use grid_view::{
+    AlbumGridCache, ArtistGridCache, collect_selected_grid_tracks, update_grid_selection,
+};
 
 use crate::SondeApp;
 use crate::album_cards::{AlbumSortMode, ArtistSortMode, GridEntityMode};
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::library_tree::LibraryViewMode;
-use crate::library_views::LibraryBrowserPaneMode;
+use crate::library_views::{ActivePane, LibraryBrowserPaneMode};
 use crate::modals::PrefTab;
-use crate::panes::{PendingAction, block_library_os_drop, os_image_drop_state, pane_header_bar};
+use crate::panes::{
+    PendingAction, block_library_os_drop, os_image_drop_state, pane_header_bar,
+    pointer_pressed_in_pane,
+};
 use crate::theme::ThemeTokens;
 use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
@@ -24,6 +29,9 @@ pub(crate) fn show_library_pane(
     ui: &mut egui::Ui,
 ) {
     let pane_rect = ui.available_rect_before_wrap();
+    if pointer_pressed_in_pane(ui, pane_rect) {
+        app.active_pane = ActivePane::Library;
+    }
     let allow_image_drop = app.browser.pane_mode == LibraryBrowserPaneMode::Grid
         && app.browser.grid_mode != GridEntityMode::Albums;
     let (img_hovered, img_dropped) = os_image_drop_state(ui, &app.os_drop_frame);
@@ -120,10 +128,11 @@ pub(crate) fn show_library_pane(
         }
 
         if app.browser.pane_mode != LibraryBrowserPaneMode::Facets
-            && app.playlist.album_filter.is_some()
+            && app.playlist.has_browse_filter()
             && pane_pill_button(ui, t("library.show_all"), true, tokens).clicked()
         {
             action.library.album_filter = Some(None);
+            action.library.library_node_filter = Some(None);
         }
     });
 
@@ -208,59 +217,85 @@ pub(super) fn draw_centered_empty_state(
 ) -> bool {
     let mut clicked = false;
     let avail = ui.available_rect_before_wrap();
-    let est_h = if action_label.is_some() { 120.0 } else { 90.0 };
-    let top_pad = ((avail.height() - est_h) * 0.40).max(12.0);
-    let content_w = (avail.width() - 28.0).clamp(80.0, 260.0);
+    let est_h = if action_label.is_some() { 166.0 } else { 126.0 };
+    let top_pad = ((avail.height() - est_h) * 0.42).max(10.0);
+    let card_w = (avail.width() - 24.0).clamp(120.0, 296.0);
+    let card_bg = if tokens.has_backdrop {
+        egui::Color32::from_rgba_unmultiplied(
+            tokens.bg_surface.r(),
+            tokens.bg_surface.g(),
+            tokens.bg_surface.b(),
+            228,
+        )
+    } else {
+        tokens.bg_elevated
+    };
     ui.allocate_ui_with_layout(
         avail.size(),
         egui::Layout::top_down(egui::Align::Center),
         |ui| {
             ui.set_clip_rect(avail.intersect(ui.clip_rect()));
             ui.add_space(top_pad);
-            ui.allocate_ui_with_layout(
-                egui::vec2(content_w, (avail.height() - top_pad).max(1.0)),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    if show_spinner {
-                        ui.add(egui::Spinner::new().size(22.0).color(tokens.accent));
-                        ui.add_space(8.0);
-                    } else if let Some(ico) = icon {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-                        paint_icon(
-                            ui.painter(),
-                            r.shrink(2.0),
-                            ico,
-                            tokens.text_muted.gamma_multiply(0.55),
-                        );
-                        ui.add_space(8.0);
-                    }
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .size(13.5)
-                                .strong()
-                                .color(tokens.text_primary.gamma_multiply(0.88)),
-                        )
-                        .wrap(),
-                    );
-                    if !subtitle.is_empty() {
-                        ui.add_space(4.0);
+            egui::Frame::NONE
+                .fill(card_bg)
+                .stroke(egui::Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    let inner_w = (card_w - 36.0).max(80.0);
+                    ui.set_width(inner_w);
+                    ui.vertical_centered(|ui| {
+                        if show_spinner || icon.is_some() {
+                            let (badge_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(36.0, 36.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().circle_filled(
+                                badge_rect.center(),
+                                18.0,
+                                tokens.accent_soft,
+                            );
+                            if show_spinner {
+                                ui.put(
+                                    badge_rect.shrink(7.0),
+                                    egui::Spinner::new().size(20.0).color(tokens.accent),
+                                );
+                            } else if let Some(ico) = icon {
+                                paint_icon(
+                                    ui.painter(),
+                                    badge_rect.shrink(9.0),
+                                    ico,
+                                    tokens.accent,
+                                );
+                            }
+                            ui.add_space(10.0);
+                        }
                         ui.add(
                             egui::Label::new(
-                                RichText::new(subtitle).small().color(tokens.text_muted),
+                                RichText::new(title)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(tokens.text_primary),
                             )
                             .wrap(),
                         );
-                    }
-                    if let Some(btn_lbl) = action_label {
-                        ui.add_space(10.0);
-                        if pane_pill_button(ui, btn_lbl, false, tokens).clicked() {
-                            clicked = true;
+                        if !subtitle.is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(subtitle).small().color(tokens.text_muted),
+                                )
+                                .wrap(),
+                            );
                         }
-                    }
-                },
-            );
+                        if let Some(btn_lbl) = action_label {
+                            ui.add_space(12.0);
+                            if pane_pill_button(ui, btn_lbl, true, tokens).clicked() {
+                                clicked = true;
+                            }
+                        }
+                    });
+                });
         },
     );
     clicked

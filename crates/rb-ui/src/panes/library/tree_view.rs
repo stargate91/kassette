@@ -95,15 +95,21 @@ fn draw_flat_library_row(
     action: &mut PendingAction,
     ui: &mut egui::Ui,
     tokens: ThemeTokens,
+    flat_idx: usize,
     row: &FlatLibraryRow,
     node: &LibraryTreeNode,
     is_open: bool,
     toggled_key: &mut Option<String>,
 ) {
     let indent = row.depth as f32 * 14.0;
+    let is_in_multi = app.browser.selected_keys.contains(&node.key);
+    let multi_selected = is_in_multi && app.browser.selected_keys.len() > 1;
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
     if let Some(tid) = node.track_id {
-        let is_selected = app.browser.selected_key.as_deref() == Some(&node.key)
-            || app.browser.selected_track_id == Some(tid);
+        let is_selected = is_in_multi
+            || (app.browser.selected_keys.is_empty()
+                && (app.browser.selected_key.as_deref() == Some(&node.key)
+                    || app.browser.selected_track_id == Some(tid)));
         let is_playing = app.playback.playing_track_id == Some(tid);
         let display = RichText::new(&node.label).color(if is_playing {
             tokens.accent
@@ -137,7 +143,10 @@ fn draw_flat_library_row(
             }
         });
         if resp.clicked() {
-            action.library.select_library_node = Some((Some(node.key.clone()), Some(tid)));
+            action.library.tree_row_click = Some((flat_idx, ctrl, shift));
+        }
+        if resp.secondary_clicked() && !is_selected {
+            action.library.tree_row_click = Some((flat_idx, false, false));
         }
         if resp.double_clicked() {
             let ids = if row.sibling_ids.is_empty() {
@@ -148,17 +157,44 @@ fn draw_flat_library_row(
             action.library.play_library_tracks = Some((ids, Some(tid)));
         }
         if resp.drag_started() {
+            let (track_ids, label) = if multi_selected {
+                let c = app.browser.selected_tree_track_ids.len().to_string();
+                (
+                    app.browser.selected_tree_track_ids.clone(),
+                    tf("common.tracks_count", &[("count", &c)]),
+                )
+            } else {
+                (vec![tid], node.label.clone())
+            };
             resp.dnd_set_drag_payload(DragTracksPayload {
                 source_playlist_idx: None,
-                track_ids: vec![tid],
-                label: node.label.clone(),
+                track_ids,
+                label,
             });
         }
-        node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
+        if multi_selected {
+            let count_s = app.browser.selected_tree_track_ids.len().to_string();
+            let lbl = tf("common.tracks_count", &[("count", &count_s)]);
+            resp.context_menu(|ui| {
+                draw_library_playlist_menu(
+                    ui,
+                    action,
+                    &app.playlist.playlists,
+                    app.playlist.active_idx,
+                    &lbl,
+                    app.browser.selected_tree_track_ids.clone(),
+                    None,
+                );
+            });
+        } else {
+            node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
+        }
         return;
     }
 
-    let is_selected = app.browser.selected_key.as_deref() == Some(&node.key);
+    let is_selected = is_in_multi
+        || (app.browser.selected_keys.is_empty()
+            && app.browser.selected_key.as_deref() == Some(&node.key));
     let row_label = format!("{} ({})", node.label, node.track_ids.len());
     let has_children = !node.children.is_empty();
     let resp = ui
@@ -189,20 +225,47 @@ fn draw_flat_library_row(
         })
         .inner;
     if resp.clicked() {
-        action.library.select_library_node =
-            Some((Some(node.key.clone()), node.track_ids.first().copied()));
+        action.library.tree_row_click = Some((flat_idx, ctrl, shift));
+    }
+    if resp.secondary_clicked() && !is_selected {
+        action.library.tree_row_click = Some((flat_idx, false, false));
     }
     if resp.double_clicked() {
         action.library.play_library_tracks = Some((node.track_ids.as_ref().clone(), None));
     }
     if resp.drag_started() {
+        let (track_ids, label) = if multi_selected {
+            let c = app.browser.selected_tree_track_ids.len().to_string();
+            (
+                app.browser.selected_tree_track_ids.clone(),
+                tf("common.tracks_count", &[("count", &c)]),
+            )
+        } else {
+            (node.track_ids.as_ref().clone(), node.label.clone())
+        };
         resp.dnd_set_drag_payload(DragTracksPayload {
             source_playlist_idx: None,
-            track_ids: node.track_ids.as_ref().clone(),
-            label: node.label.clone(),
+            track_ids,
+            label,
         });
     }
-    node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
+    if multi_selected {
+        let count_s = app.browser.selected_tree_track_ids.len().to_string();
+        let lbl = tf("common.tracks_count", &[("count", &count_s)]);
+        resp.context_menu(|ui| {
+            draw_library_playlist_menu(
+                ui,
+                action,
+                &app.playlist.playlists,
+                app.playlist.active_idx,
+                &lbl,
+                app.browser.selected_tree_track_ids.clone(),
+                None,
+            );
+        });
+    } else {
+        node_context_menu(app, action, &resp, &node.label, node, &row.sibling_ids);
+    }
 }
 
 pub(super) fn render_tree_view(
@@ -264,7 +327,8 @@ pub(super) fn render_tree_view(
         .show_rows_sonde(ui, row_h, total_rows, |ui, row_range| {
             for r in row_range {
                 if r == 0 {
-                    let all_selected = app.browser.selected_key.is_none();
+                    let all_selected = app.browser.selected_keys.is_empty()
+                        && app.browser.selected_key.is_none();
                     let count_s = all_ids.len().to_string();
                     let all_resp = ui.add(library_row_button(
                         all_selected,
@@ -303,6 +367,7 @@ pub(super) fn render_tree_view(
                         action,
                         ui,
                         tokens,
+                        r - 1,
                         flat_row,
                         node,
                         is_open,

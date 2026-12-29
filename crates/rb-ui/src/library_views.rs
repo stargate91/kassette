@@ -11,8 +11,16 @@ use crate::panes::library::{AlbumGridCache, ArtistGridCache};
 use crossbeam_channel::Sender;
 use rb_core::TrackId;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ActivePane {
+    #[default]
+    Playlist,
+    Library,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LibraryBrowserPaneMode {
@@ -43,7 +51,14 @@ pub(crate) struct LibraryBrowserState {
     pub(crate) applied_search_query: String,
     pub(crate) pending_filter_at: Option<Instant>,
     pub(crate) selected_key: Option<String>,
+    pub(crate) selected_keys: HashSet<String>,
+    pub(crate) tree_anchor: Option<String>,
     pub(crate) selected_track_id: Option<TrackId>,
+    pub(crate) selected_tree_track_ids: Vec<TrackId>,
+    pub(crate) selected_albums: HashSet<(String, String)>,
+    pub(crate) album_anchor: Option<(String, String)>,
+    pub(crate) selected_artists: HashSet<String>,
+    pub(crate) artist_anchor: Option<String>,
     pub(crate) album_grid_cache: AlbumGridCache,
     pub(crate) artist_grid_cache: ArtistGridCache,
     pub(crate) tree_cache: LibraryTreeCache,
@@ -69,6 +84,21 @@ impl LibraryBrowserState {
             view_mode,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn clear_grid_selection(&mut self) {
+        self.selected_albums.clear();
+        self.album_anchor = None;
+        self.selected_artists.clear();
+        self.artist_anchor = None;
+    }
+
+    pub(crate) fn clear_tree_selection(&mut self) {
+        self.selected_key = None;
+        self.selected_keys.clear();
+        self.tree_anchor = None;
+        self.selected_track_id = None;
+        self.selected_tree_track_ids.clear();
     }
 }
 

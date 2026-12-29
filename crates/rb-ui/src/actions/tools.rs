@@ -31,6 +31,7 @@ pub(crate) struct ToolActions {
     pub(crate) fetch_artist_art: Option<String>,
     pub(crate) drop_artist_image: Option<(String, Vec<std::path::PathBuf>)>,
     pub(crate) save_youtube_clips: Option<Vec<TrackId>>,
+    pub(crate) pick_files: bool,
 }
 
 impl ToolActions {
@@ -220,6 +221,13 @@ impl ToolActions {
                     );
                 }
             }
+        }
+        if self.pick_files {
+            crate::file_dialogs::spawn_pick_files(
+                crate::file_dialogs::FileDialogTarget::ImportAudioFiles,
+                None,
+                app.bg_tx.clone(),
+            );
         }
     }
 }

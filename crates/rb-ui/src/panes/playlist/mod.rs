@@ -9,13 +9,15 @@ pub(crate) use columns::sync_playlist_table_state;
 pub(crate) use hero_banner::HeroBannerCache;
 
 use crate::SondeApp;
-use crate::panes::{DragTracksPayload, PendingAction};
+use crate::library_views::ActivePane;
+use crate::panes::{DragTracksPayload, PendingAction, pointer_pressed_in_pane};
 use crate::playlist_state::PlaylistDisplayRow;
 use crate::theme::{ThemeTokens, begin_sonde_scrollbar, restore_sonde_scrollbar};
 use columns::{compute_auto_fit_column_width, playlist_col_id, playlist_col_range};
 use eframe::egui;
 use egui::Sense;
 use egui_table::{Column, HeaderRow, Table, TableState};
+use menus::draw_empty_playlist_context_menu;
 use table::PlaylistTableDelegate;
 
 pub(crate) fn show_playlist_view(
@@ -24,6 +26,10 @@ pub(crate) fn show_playlist_view(
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
 ) {
+    let pane_rect = ui.available_rect_before_wrap();
+    if pointer_pressed_in_pane(ui, pane_rect) {
+        app.active_pane = ActivePane::Playlist;
+    }
     let os_drop = app.os_drop_frame.clone();
     tab_bar::draw_playlist_tab_bar(app, action, tokens, ui, &os_drop);
     ui.separator();
@@ -176,6 +182,20 @@ pub(crate) fn show_playlist_view(
     let last_row_bottom = delegate.last_row_bottom;
     let header_dividers = std::mem::take(&mut delegate.header_dividers);
     drop(delegate);
+
+    let empty_top = last_row_bottom
+        .map(|(_, y)| y)
+        .or(header_bottom_y)
+        .unwrap_or(table_drop_rect.top() + 24.0);
+    let empty_right = (table_drop_rect.right() - 12.0).max(table_drop_rect.left() + 1.0);
+    if table_drop_rect.bottom() - empty_top >= 8.0 && empty_right - table_drop_rect.left() >= 8.0 {
+        let empty_rect = egui::Rect::from_min_max(
+            egui::pos2(table_drop_rect.left(), empty_top),
+            egui::pos2(empty_right, table_drop_rect.bottom()),
+        );
+        let empty_resp = ui.interact(empty_rect, table_id.with("empty_area"), Sense::click());
+        empty_resp.context_menu(|ui| draw_empty_playlist_context_menu(app, action, ui));
+    }
 
     let drop_hover_insert = hover_drop_insert.or_else(|| {
         if !(pointer_in_table && can_insert_at_pos && !app.playlist.visible_track_ids.is_empty()) {

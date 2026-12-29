@@ -1,7 +1,13 @@
 use crate::SondeApp;
+use crate::album_cards::GridEntityMode;
 use crate::facets_state::eval_facet_values_into;
-use crate::library_tree::LibraryViewMode;
+use crate::i18n::tf;
+use crate::library_tree::{LibraryViewMode, resolve_tree_node};
+use crate::library_views::LibraryBrowserPaneMode;
+use crate::panes::library::update_grid_selection;
 use rb_core::TrackId;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(crate) enum AlbumContextAction {
@@ -43,6 +49,9 @@ pub(crate) struct LibraryActions {
     pub(crate) album_filter: Option<Option<(String, Option<String>)>>,
     pub(crate) album_filter_by_track_artist: bool,
     pub(crate) library_node_filter: Option<Option<(String, Vec<TrackId>)>>,
+    pub(crate) grid_album_click: Option<(usize, bool, bool)>,
+    pub(crate) grid_artist_click: Option<(usize, bool, bool)>,
+    pub(crate) tree_row_click: Option<(usize, bool, bool)>,
     pub(crate) select_library_node: Option<(Option<String>, Option<TrackId>)>,
     pub(crate) play_library_tracks: Option<(Vec<TrackId>, Option<TrackId>)>,
     pub(crate) album_context: Option<(AlbumContextAction, String, Option<String>)>,
@@ -66,14 +75,24 @@ impl LibraryActions {
             && mode != app.browser.view_mode
         {
             app.browser.view_mode = mode;
-            app.playlist.clear_browse_filters();
+            app.clear_library_browse_filters();
             app.views.album_tree.invalidate();
             app.rebuild_visible_rows();
         }
         let mut filter_rebuilt = false;
-        if let Some(filter) = self.album_filter {
+        if let Some((vis_idx, ctrl, shift)) = self.grid_album_click {
+            apply_grid_album_click(app, vis_idx, ctrl, shift);
+            filter_rebuilt = true;
+        } else if let Some((vis_idx, ctrl, shift)) = self.grid_artist_click {
+            apply_grid_artist_click(app, vis_idx, ctrl, shift);
+            filter_rebuilt = true;
+        } else if let Some((flat_idx, ctrl, shift)) = self.tree_row_click {
+            apply_tree_row_click(app, flat_idx, ctrl, shift);
+        } else if let Some(filter) = self.album_filter {
             if filter.is_some() {
                 app.clear_library_browse_filters();
+            } else {
+                app.browser.clear_grid_selection();
             }
             app.playlist.album_filter = filter;
             app.playlist.album_filter_by_track_artist =
@@ -84,11 +103,13 @@ impl LibraryActions {
         } else if let Some(node_filter) = self.library_node_filter {
             if node_filter.is_some() {
                 app.clear_library_browse_filters();
+            } else {
+                app.browser.clear_grid_selection();
             }
             app.playlist.library_node_filter = node_filter.map(|(lbl, ids)| {
                 (
                     lbl,
-                    std::sync::Arc::new(ids.into_iter().collect::<std::collections::HashSet<_>>()),
+                    Arc::new(ids.into_iter().collect::<HashSet<_>>()),
                 )
             });
             app.playlist.pending_filter_at = None;
@@ -96,8 +117,16 @@ impl LibraryActions {
             filter_rebuilt = true;
         }
         if let Some((key, tid)) = self.select_library_node {
-            app.browser.selected_key = key;
+            app.browser.clear_tree_selection();
+            app.browser.selected_key = key.clone();
+            if let Some(k) = key {
+                app.browser.selected_keys.insert(k.clone());
+                app.browser.tree_anchor = Some(k);
+            }
             app.browser.selected_track_id = tid;
+            if let Some(id) = tid {
+                app.browser.selected_tree_track_ids.push(id);
+            }
             app.clear_playlist_selection();
             if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 app.tag_draft = None;
@@ -142,6 +171,7 @@ impl LibraryActions {
         {
             if val_opt.is_some() {
                 app.playlist.clear_browse_filters();
+                app.browser.clear_grid_selection();
             }
             app.facets.selected[col_idx] = val_opt;
             app.facets.selected[(col_idx + 1)..].fill(None);
@@ -153,6 +183,7 @@ impl LibraryActions {
             && col_idx < app.facets.selected.len()
         {
             app.playlist.clear_browse_filters();
+            app.browser.clear_grid_selection();
             app.facets.selected[col_idx] = Some(val.clone());
             app.facets.selected[(col_idx + 1)..].fill(None);
             app.trigger_facets_rebuild();
@@ -183,5 +214,322 @@ impl LibraryActions {
             }
         }
         filter_rebuilt
+    }
+}
+
+fn clear_facets_if_active(app: &mut SondeApp) {
+    if app.facets.has_active_filter() {
+        app.facets.selected.fill(None);
+        app.facets.matching_ids = None;
+        app.trigger_facets_rebuild();
+    }
+}
+
+fn apply_grid_album_click(app: &mut SondeApp, vis_idx: usize, ctrl: bool, shift: bool) {
+    if app.browser.selected_albums.is_empty()
+        && let Some((a, Some(alb))) = app.playlist.album_filter.as_ref()
+    {
+        let key = (a.to_ascii_lowercase(), alb.to_ascii_lowercase());
+        app.browser.selected_albums.insert(key.clone());
+        app.browser.album_anchor = Some(key);
+    }
+    app.browser.selected_artists.clear();
+    app.browser.artist_anchor = None;
+
+    let cards = Arc::clone(&app.views.album_cards.data);
+    let indices = Arc::clone(&app.browser.album_grid_cache.indices);
+    update_grid_selection(
+        &mut app.browser.selected_albums,
+        &mut app.browser.album_anchor,
+        &indices,
+        vis_idx,
+        |ci| (cards[ci].artist_lower.clone(), cards[ci].album_lower.clone()),
+        ctrl,
+        shift,
+    );
+
+    clear_facets_if_active(app);
+    sync_grid_album_filter(app, &cards);
+}
+
+fn sync_grid_album_filter(app: &mut SondeApp, cards: &[crate::album_cards::AlbumCard]) {
+    match app.browser.selected_albums.len() {
+        0 => {
+            app.playlist.clear_browse_filters();
+        }
+        1 => {
+            let only = app.browser.selected_albums.iter().next().cloned();
+            if let Some((art_l, alb_l)) = only
+                && let Some(card) = cards
+                    .iter()
+                    .find(|c| c.artist_lower == art_l && c.album_lower == alb_l)
+            {
+                app.playlist.album_filter = Some((card.artist.clone(), Some(card.album.clone())));
+                app.playlist.album_filter_by_track_artist = false;
+                app.playlist.library_node_filter = None;
+            } else {
+                app.playlist.clear_browse_filters();
+                app.browser.clear_grid_selection();
+            }
+        }
+        count => {
+            let mut ids = HashSet::new();
+            for card in cards.iter() {
+                if app
+                    .browser
+                    .selected_albums
+                    .contains(&(card.artist_lower.clone(), card.album_lower.clone()))
+                {
+                    ids.extend(card.track_ids.iter().copied());
+                }
+            }
+            let count_s = count.to_string();
+            let label = tf("library.albums_count", &[("count", &count_s)]);
+            app.playlist.album_filter = None;
+            app.playlist.album_filter_by_track_artist = false;
+            app.playlist.library_node_filter = Some((label, Arc::new(ids)));
+        }
+    }
+    app.playlist.pending_filter_at = None;
+    app.rebuild_visible_rows();
+}
+
+fn apply_grid_artist_click(app: &mut SondeApp, vis_idx: usize, ctrl: bool, shift: bool) {
+    if app.browser.selected_artists.is_empty()
+        && app.playlist.album_filter_by_track_artist
+        && let Some((a, None)) = app.playlist.album_filter.as_ref()
+    {
+        let key = a.to_ascii_lowercase();
+        app.browser.selected_artists.insert(key.clone());
+        app.browser.artist_anchor = Some(key);
+    }
+    app.browser.selected_albums.clear();
+    app.browser.album_anchor = None;
+
+    let cards = Arc::clone(&app.views.track_artist_cards);
+    let indices = Arc::clone(&app.browser.artist_grid_cache.indices);
+    update_grid_selection(
+        &mut app.browser.selected_artists,
+        &mut app.browser.artist_anchor,
+        &indices,
+        vis_idx,
+        |ci| cards[ci].artist_lower.clone(),
+        ctrl,
+        shift,
+    );
+
+    clear_facets_if_active(app);
+    sync_grid_artist_filter(app, &cards);
+}
+
+fn sync_grid_artist_filter(app: &mut SondeApp, cards: &[crate::album_cards::ArtistCard]) {
+    match app.browser.selected_artists.len() {
+        0 => {
+            app.playlist.clear_browse_filters();
+        }
+        1 => {
+            let only = app.browser.selected_artists.iter().next().cloned();
+            if let Some(art_l) = only
+                && let Some(card) = cards.iter().find(|c| c.artist_lower == art_l)
+            {
+                app.playlist.album_filter = Some((card.artist.clone(), None));
+                app.playlist.album_filter_by_track_artist = true;
+                app.playlist.library_node_filter = None;
+            } else {
+                app.playlist.clear_browse_filters();
+                app.browser.clear_grid_selection();
+            }
+        }
+        count => {
+            let mut ids = HashSet::new();
+            for card in cards.iter() {
+                if app.browser.selected_artists.contains(&card.artist_lower) {
+                    ids.extend(card.track_ids.iter().copied());
+                }
+            }
+            let count_s = count.to_string();
+            let label = tf("library.artists_count", &[("count", &count_s)]);
+            app.playlist.album_filter = None;
+            app.playlist.album_filter_by_track_artist = false;
+            app.playlist.library_node_filter = Some((label, Arc::new(ids)));
+        }
+    }
+    app.playlist.pending_filter_at = None;
+    app.rebuild_visible_rows();
+}
+
+fn active_tree_nodes(app: &SondeApp) -> Arc<Vec<crate::library_tree::LibraryTreeNode>> {
+    let q_trim = app.browser.applied_search_query.trim();
+    if q_trim.is_empty() {
+        Arc::clone(&app.views.album_tree.data)
+    } else {
+        Arc::clone(&app.browser.tree_cache.nodes)
+    }
+}
+
+fn rebuild_tree_selection_tracks(
+    app: &mut SondeApp,
+    nodes_arc: &[crate::library_tree::LibraryTreeNode],
+) {
+    let mut seen = HashSet::new();
+    let mut track_ids = Vec::new();
+    let mut first_key: Option<String> = None;
+    for flat_row in &app.browser.tree_cache.flat_rows {
+        if let Some(node) = resolve_tree_node(nodes_arc, flat_row.indices.as_slice())
+            && app.browser.selected_keys.contains(&node.key)
+        {
+            if first_key.is_none() {
+                first_key = Some(node.key.clone());
+            }
+            if let Some(tid) = node.track_id {
+                if seen.insert(tid) {
+                    track_ids.push(tid);
+                }
+            } else {
+                for &tid in node.track_ids.iter() {
+                    if seen.insert(tid) {
+                        track_ids.push(tid);
+                    }
+                }
+            }
+        }
+    }
+    app.browser.selected_key = first_key;
+    app.browser.selected_track_id = track_ids.first().copied();
+    app.browser.selected_tree_track_ids = track_ids;
+}
+
+fn apply_tree_row_click(app: &mut SondeApp, flat_idx: usize, ctrl: bool, shift: bool) {
+    let nodes_arc = active_tree_nodes(app);
+    let keys: Vec<String> = app
+        .browser
+        .tree_cache
+        .flat_rows
+        .iter()
+        .filter_map(|r| resolve_tree_node(&nodes_arc, r.indices.as_slice()).map(|n| n.key.clone()))
+        .collect();
+    let Some(clicked_key) = keys.get(flat_idx).cloned() else {
+        return;
+    };
+
+    if app.browser.selected_keys.is_empty()
+        && let Some(prev) = app.browser.selected_key.clone()
+    {
+        app.browser.selected_keys.insert(prev.clone());
+        if app.browser.tree_anchor.is_none() {
+            app.browser.tree_anchor = Some(prev);
+        }
+    }
+
+    if shift {
+        let anchor_pos = app
+            .browser
+            .tree_anchor
+            .as_ref()
+            .and_then(|a| keys.iter().position(|k| k == a));
+        if let Some(a_pos) = anchor_pos {
+            if !ctrl {
+                app.browser.selected_keys.clear();
+            }
+            let (lo, hi) = if a_pos <= flat_idx {
+                (a_pos, flat_idx)
+            } else {
+                (flat_idx, a_pos)
+            };
+            for k in &keys[lo..=hi] {
+                app.browser.selected_keys.insert(k.clone());
+            }
+        } else {
+            if !ctrl {
+                app.browser.selected_keys.clear();
+            }
+            app.browser.selected_keys.insert(clicked_key.clone());
+            app.browser.tree_anchor = Some(clicked_key);
+        }
+    } else if ctrl {
+        if !app.browser.selected_keys.remove(&clicked_key) {
+            app.browser.selected_keys.insert(clicked_key.clone());
+        }
+        app.browser.tree_anchor = Some(clicked_key);
+    } else {
+        app.browser.selected_keys.clear();
+        app.browser.selected_keys.insert(clicked_key.clone());
+        app.browser.tree_anchor = Some(clicked_key);
+    }
+
+    rebuild_tree_selection_tracks(app, &nodes_arc);
+    app.clear_playlist_selection();
+    if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+        app.tag_draft = None;
+    }
+}
+
+pub(crate) fn select_all_in_library(app: &mut SondeApp) {
+    match app.browser.pane_mode {
+        LibraryBrowserPaneMode::Grid => match app.browser.grid_mode {
+            GridEntityMode::Albums => {
+                let cards = Arc::clone(&app.views.album_cards.data);
+                let indices = Arc::clone(&app.browser.album_grid_cache.indices);
+                if indices.is_empty() {
+                    return;
+                }
+                app.browser.selected_artists.clear();
+                app.browser.artist_anchor = None;
+                app.browser.selected_albums.clear();
+                for &ci in indices.iter() {
+                    let c = &cards[ci];
+                    app.browser
+                        .selected_albums
+                        .insert((c.artist_lower.clone(), c.album_lower.clone()));
+                }
+                app.browser.album_anchor = indices.first().map(|&ci| {
+                    let c = &cards[ci];
+                    (c.artist_lower.clone(), c.album_lower.clone())
+                });
+                clear_facets_if_active(app);
+                sync_grid_album_filter(app, &cards);
+            }
+            GridEntityMode::Artists => {
+                let cards = Arc::clone(&app.views.track_artist_cards);
+                let indices = Arc::clone(&app.browser.artist_grid_cache.indices);
+                if indices.is_empty() {
+                    return;
+                }
+                app.browser.selected_albums.clear();
+                app.browser.album_anchor = None;
+                app.browser.selected_artists.clear();
+                for &ci in indices.iter() {
+                    app.browser
+                        .selected_artists
+                        .insert(cards[ci].artist_lower.clone());
+                }
+                app.browser.artist_anchor =
+                    indices.first().map(|&ci| cards[ci].artist_lower.clone());
+                clear_facets_if_active(app);
+                sync_grid_artist_filter(app, &cards);
+            }
+        },
+        LibraryBrowserPaneMode::Tree => {
+            let nodes_arc = active_tree_nodes(app);
+            if app.browser.tree_cache.flat_rows.is_empty() {
+                return;
+            }
+            app.browser.selected_keys.clear();
+            let mut first_key: Option<String> = None;
+            for flat_row in &app.browser.tree_cache.flat_rows {
+                if let Some(node) = resolve_tree_node(&nodes_arc, flat_row.indices.as_slice()) {
+                    if first_key.is_none() {
+                        first_key = Some(node.key.clone());
+                    }
+                    app.browser.selected_keys.insert(node.key.clone());
+                }
+            }
+            app.browser.tree_anchor = first_key;
+            rebuild_tree_selection_tracks(app, &nodes_arc);
+            if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+                app.tag_draft = None;
+            }
+        }
+        LibraryBrowserPaneMode::Facets => {}
     }
 }

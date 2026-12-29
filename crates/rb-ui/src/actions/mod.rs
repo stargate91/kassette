@@ -8,7 +8,7 @@ mod shortcuts;
 mod tools;
 
 pub(crate) use file_dialogs::apply_file_dialog_paths;
-pub(crate) use library::{AlbumContextAction, LibraryActions};
+pub(crate) use library::{AlbumContextAction, LibraryActions, select_all_in_library};
 pub(crate) use playlist::PlaylistActions;
 pub(crate) use prefs::process_preferences_window;
 pub(crate) use selection_menu::{

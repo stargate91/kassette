@@ -56,6 +56,7 @@ impl SondeApp {
 
     pub(crate) fn clear_library_browse_filters(&mut self) {
         self.playlist.clear_browse_filters();
+        self.browser.clear_grid_selection();
         if self.facets.has_active_filter() {
             self.facets.selected.fill(None);
             self.facets.matching_ids = None;
@@ -394,6 +395,31 @@ impl SondeApp {
         self.log(format!("Removed {removed} dead item(s) from playlist."));
     }
 
+    fn format_tracks_for_os_clipboard(&self, ids: &[TrackId]) -> String {
+        ids.iter()
+            .filter_map(|id| self.catalog.get(*id))
+            .map(|t| t.path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(crate) fn select_all_in_active_pane(&mut self) {
+        match self.active_pane {
+            crate::library_views::ActivePane::Library => {
+                crate::actions::select_all_in_library(self);
+            }
+            crate::library_views::ActivePane::Playlist => {
+                self.playlist.selection_anchor = None;
+                self.playlist
+                    .selected_rows
+                    .replace((0..self.playlist.visible_track_ids.len()).collect());
+                if !self.playlist.visible_track_ids.is_empty() {
+                    self.playlist.primary_row = Some(0);
+                }
+            }
+        }
+    }
+
     pub(crate) fn copy_selected_tracks(&mut self, rows_override: Option<Vec<usize>>) -> usize {
         let ids: Vec<TrackId> = match rows_override {
             Some(rows) => rows
@@ -407,12 +433,19 @@ impl SondeApp {
             return 0;
         }
         let count = ids.len();
+        self.playlist.pending_os_clipboard_text = Some(self.format_tracks_for_os_clipboard(&ids));
         self.playlist.clipboard_tracks = ids;
         self.log(format!("Copied {count} track(s)."));
         count
     }
 
     pub(crate) fn cut_selected_tracks(&mut self, rows_override: Option<Vec<usize>>) -> usize {
+        if rows_override.is_none()
+            && self.active_pane == crate::library_views::ActivePane::Library
+        {
+            self.log("Cannot cut directly from the Library browser; select playlist tracks to cut.");
+            return 0;
+        }
         if !self.can_remove_from_active_playlist() {
             self.log("Cannot cut tracks from an autoplaylist or filtered library view.");
             return 0;
@@ -431,6 +464,7 @@ impl SondeApp {
         let Some(pl_idx) = self.playlist.remove_rows(&rows, &self.facets) else {
             return 0;
         };
+        self.playlist.pending_os_clipboard_text = Some(self.format_tracks_for_os_clipboard(&ids));
         self.playlist.clipboard_tracks = ids;
         self.save_playlist_persist(pl_idx);
         self.rebuild_visible_rows();
@@ -499,21 +533,103 @@ impl SondeApp {
         self.playlist.selected_total_duration_ms(&self.catalog)
     }
 
+    pub(crate) fn selected_library_track_ids(&self) -> Vec<TrackId> {
+        use crate::album_cards::GridEntityMode;
+        use crate::library_views::LibraryBrowserPaneMode;
+        use crate::panes::library::collect_selected_grid_tracks;
+
+        match self.browser.pane_mode {
+            LibraryBrowserPaneMode::Grid => match self.browser.grid_mode {
+                GridEntityMode::Albums if !self.browser.selected_albums.is_empty() => {
+                    let cards = &self.views.album_cards.data;
+                    collect_selected_grid_tracks(
+                        &self.browser.album_grid_cache.indices,
+                        |ci| {
+                            let c = &cards[ci];
+                            self.browser
+                                .selected_albums
+                                .contains(&(c.artist_lower.clone(), c.album_lower.clone()))
+                        },
+                        |ci| &cards[ci].track_ids,
+                    )
+                }
+                GridEntityMode::Artists if !self.browser.selected_artists.is_empty() => {
+                    let cards = &self.views.track_artist_cards;
+                    collect_selected_grid_tracks(
+                        &self.browser.artist_grid_cache.indices,
+                        |ci| {
+                            self.browser
+                                .selected_artists
+                                .contains(&cards[ci].artist_lower)
+                        },
+                        |ci| &cards[ci].track_ids,
+                    )
+                }
+                _ => {
+                    if let Some((ref art, ref alb_opt)) = self.playlist.album_filter {
+                        if self.playlist.album_filter_by_track_artist && alb_opt.is_none() {
+                            self.catalog.tracks_for_track_artist(art)
+                        } else {
+                            self.catalog.tracks_for_album_filter(art, alb_opt.as_deref())
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                }
+            },
+            LibraryBrowserPaneMode::Tree => {
+                if !self.browser.selected_tree_track_ids.is_empty() {
+                    self.browser
+                        .selected_tree_track_ids
+                        .iter()
+                        .copied()
+                        .filter(|tid| self.catalog.contains(*tid))
+                        .collect()
+                } else if let Some(tid) = self.browser.selected_track_id
+                    && self.catalog.contains(tid)
+                {
+                    vec![tid]
+                } else if self.browser.selected_key.is_none() {
+                    self.catalog.cached_all_library_ids.as_ref().clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            LibraryBrowserPaneMode::Facets => {
+                if self.facets.has_active_filter() {
+                    self.playlist.visible_track_ids.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
     pub(crate) fn selected_track_ids(&self) -> Vec<TrackId> {
-        let mut out = self.playlist.selected_playlist_track_ids(&self.catalog);
-        if out.is_empty()
-            && let Some(tid) = self.browser.selected_track_id
+        let out = if self.active_pane == crate::library_views::ActivePane::Library {
+            let lib = self.selected_library_track_ids();
+            if !lib.is_empty() {
+                lib
+            } else {
+                self.playlist.selected_playlist_track_ids(&self.catalog)
+            }
+        } else {
+            let pl = self.playlist.selected_playlist_track_ids(&self.catalog);
+            if !pl.is_empty() {
+                pl
+            } else {
+                self.selected_library_track_ids()
+            }
+        };
+        if !out.is_empty() {
+            return out;
+        }
+        if let Some(tid) = self.playback.playing_track_id
             && self.catalog.contains(tid)
         {
-            out.push(tid);
+            return vec![tid];
         }
-        if out.is_empty()
-            && let Some(tid) = self.playback.playing_track_id
-            && self.catalog.contains(tid)
-        {
-            out.push(tid);
-        }
-        out
+        Vec::new()
     }
 }
 
@@ -862,6 +978,284 @@ mod tests {
         assert_eq!(app.playlist.playlists[1].tracks, vec![ids[0]]);
         app.undo_playlist_edit();
         assert!(app.playlist.playlists[1].tracks.is_empty());
+    }
+
+    #[test]
+    fn keyboard_copy_cut_paste_events_work_across_playlists_and_empty_playlist() {
+        let tmp = TestDir::new("kbd_clipboard");
+        let ctx = egui::Context::default();
+        let mut app = SondeApp::new_for_test(
+            &ctx,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 3);
+        app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
+        app.active_pane = crate::library_views::ActivePane::Playlist;
+        app.playlist.selected_rows.replace([0, 2].into_iter().collect());
+        app.playlist.primary_row = Some(2);
+
+        // Simulated egui-winit `Event::Copy` (what Ctrl+C produces in desktop runs).
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Copy],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out.textures_delta.clear();
+        assert_eq!(app.playlist.clipboard_tracks, vec![ids[0], ids[2]]);
+        assert!(app.playlist.pending_os_clipboard_text.is_some());
+
+        // Switch to empty second playlist and paste via `Event::Paste`.
+        app.create_manual_playlist();
+        assert_eq!(app.playlist.active_idx, 1);
+        assert!(app.playlist.playlists[1].tracks.is_empty());
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Paste("dummy".into())],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out2.textures_delta.clear();
+        assert_eq!(app.playlist.playlists[1].tracks, vec![ids[0], ids[2]]);
+
+        // Cut track 0 from playlist 1 via `Event::Cut`.
+        app.playlist.select_single_row(0);
+        let mut out3 = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Cut],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out3.textures_delta.clear();
+        assert_eq!(app.playlist.playlists[1].tracks, vec![ids[2]]);
+        assert_eq!(app.playlist.clipboard_tracks, vec![ids[0]]);
+    }
+
+    #[test]
+    fn library_grid_and_tree_ctrl_a_and_ctrl_c_respect_active_pane_and_paste_into_playlist() {
+        let tmp = TestDir::new("lib_ctrl_a_c");
+        let ctx = egui::Context::default();
+        let mut app = SondeApp::new_for_test(
+            &ctx,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 3);
+        // Set distinct artists/albums so Grid has multiple cards.
+        for (idx, (art, alb)) in [
+            ("Artist One", "Album A"),
+            ("Artist Two", "Album B"),
+            ("Artist Three", "Album C"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if let Some(mut t) = app.catalog.get(ids[idx]).cloned() {
+                t.tags.set_single("ARTIST", *art);
+                t.tags.set_single("ALBUM", *alb);
+                app.catalog.upsert_track(t, true);
+            }
+        }
+        app.catalog.refresh_library_ids();
+        app.views.invalidate_album_views();
+        app.ensure_album_cards();
+        app.ensure_album_tree();
+
+        // Populate playlist 0 and verify it is NOT selected when Library is active.
+        app.add_tracks_to_playlist_idx(0, vec![ids[0], ids[1], ids[2]], false);
+        app.playlist.clear_selection();
+
+        // 1. Grid (Artists): render once to populate artist_grid_cache.indices, focus Library.
+        app.active_pane = crate::library_views::ActivePane::Library;
+        app.browser.pane_mode = crate::library_views::LibraryBrowserPaneMode::Grid;
+        app.browser.grid_mode = crate::album_cards::GridEntityMode::Artists;
+        let tokens = apply_theme(&ctx, &app.appearance.theme, None);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                crate::panes::library::show_library_pane(&mut app, &mut act, tokens, ui);
+                act.apply(&mut app, ui.ctx());
+            },
+        );
+        out.textures_delta.clear();
+
+        // Ctrl+A in Artist Grid selects all 3 artists and leaves playlist.selected_rows empty!
+        let mut out_a = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_a.textures_delta.clear();
+        assert_eq!(app.browser.selected_artists.len(), 3);
+        assert!(app.playlist.selected_rows.is_empty());
+
+        // Ctrl+C copies all 3 artists' tracks, then paste into an empty playlist 1.
+        let mut out_c = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Copy],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_c.textures_delta.clear();
+        assert_eq!(app.playlist.clipboard_tracks.len(), 3);
+
+        app.create_manual_playlist();
+        app.active_pane = crate::library_views::ActivePane::Playlist;
+        let mut out_v = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Paste("paths".into())],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_v.textures_delta.clear();
+        assert_eq!(app.playlist.playlists[1].tracks.len(), 3);
+
+        // 2. Tree mode: Ctrl+A selects visible tree rows without touching playlist.selected_rows.
+        app.active_pane = crate::library_views::ActivePane::Library;
+        app.browser.pane_mode = crate::library_views::LibraryBrowserPaneMode::Tree;
+        app.playlist.clear_selection();
+        let mut out_t = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                crate::panes::library::show_library_pane(&mut app, &mut act, tokens, ui);
+                act.apply(&mut app, ui.ctx());
+            },
+        );
+        out_t.textures_delta.clear();
+
+        let mut out_ta = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_ta.textures_delta.clear();
+        assert!(!app.browser.selected_keys.is_empty());
+        assert_eq!(app.browser.selected_tree_track_ids.len(), 3);
+        assert!(app.playlist.selected_rows.is_empty());
+    }
+
+    #[test]
+    fn empty_playlist_right_click_opens_context_menu_with_paste() {
+        let tmp = TestDir::new("empty_pl_ctx");
+        let ctx = egui::Context::default();
+        let mut app = SondeApp::new_for_test(
+            &ctx,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 2);
+        app.playlist.clipboard_tracks = ids.clone();
+        let tokens = apply_theme(&ctx, &app.appearance.theme, None);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+
+        // Frame 1: render empty playlist so layout rects are registered.
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                show_playlist_view(&mut app, &mut act, tokens, ui);
+            },
+        )
+        .textures_delta
+        .clear();
+
+        // Frame 2: secondary-click inside the empty playlist body area.
+        let click_pos = egui::pos2(300.0, 240.0);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                show_playlist_view(&mut app, &mut act, tokens, ui);
+            },
+        )
+        .textures_delta
+        .clear();
+
+        // Frame 3: popup context menu should now be open!
+        let mut popup_open = false;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                show_playlist_view(&mut app, &mut act, tokens, ui);
+                popup_open = egui::Popup::is_any_open(ui.ctx());
+            },
+        )
+        .textures_delta
+        .clear();
+        assert!(popup_open, "right-clicking an empty playlist should open context menu");
     }
 }
 

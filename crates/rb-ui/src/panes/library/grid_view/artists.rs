@@ -1,4 +1,7 @@
-use super::{allocate_card_shell, draw_card_hover_actions, draw_virtual_card_grid};
+use super::{
+    allocate_card_shell, collect_selected_grid_tracks, draw_card_hover_actions,
+    draw_virtual_card_grid,
+};
 use crate::SondeApp;
 use crate::i18n::{plural_count_noun, t, tf};
 use crate::slideshow::compute_cover_uv_with_focus;
@@ -81,7 +84,10 @@ pub(super) fn render_artist_cards_grid(
                 action,
                 tokens,
                 ui,
+                idx,
                 card,
+                &cards_arc,
+                &indices,
                 card_w,
                 card_h,
                 art_side,
@@ -130,18 +136,25 @@ fn draw_artist_card(
     action: &mut PendingAction,
     tokens: ThemeTokens,
     ui: &mut egui::Ui,
+    vis_idx: usize,
     card: &ArtistCard,
+    cards_arc: &[ArtistCard],
+    indices: &[usize],
     card_w: f32,
     card_h: f32,
     art_side: f32,
     img_hovered: bool,
     img_dropped: &[std::path::PathBuf],
 ) {
-    let is_selected = app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
-        alb.is_none()
-            && a.eq_ignore_ascii_case(&card.artist)
-            && app.playlist.album_filter_by_track_artist
-    });
+    let is_selected = if !app.browser.selected_artists.is_empty() {
+        app.browser.selected_artists.contains(&card.artist_lower)
+    } else {
+        app.playlist.album_filter.as_ref().is_some_and(|(a, alb)| {
+            alb.is_none()
+                && a.eq_ignore_ascii_case(&card.artist)
+                && app.playlist.album_filter_by_track_artist
+        })
+    };
     let (card_rect, art_rect, resp, hovered) =
         allocate_card_shell(ui, tokens, card_w, card_h, art_side, is_selected);
 
@@ -323,24 +336,37 @@ fn draw_artist_card(
         );
     });
 
+    let multi_selected = is_selected && app.browser.selected_artists.len() > 1;
+    let selected_payload = |app: &SondeApp| {
+        if multi_selected {
+            let ids = collect_selected_grid_tracks(
+                indices,
+                |ci| app.browser.selected_artists.contains(&cards_arc[ci].artist_lower),
+                |ci| &cards_arc[ci].track_ids,
+            );
+            let count_s = app.browser.selected_artists.len().to_string();
+            let label = tf("library.artists_count", &[("count", &count_s)]);
+            (ids, label)
+        } else {
+            (card.track_ids.clone(), card.artist.clone())
+        }
+    };
+
     if !overlay_clicked {
+        let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
         if resp.double_clicked() {
             action.library.album_context =
                 Some((AlbumContextAction::Play, card.artist.clone(), None));
             action.library.album_context_by_track_artist = true;
         } else if resp.clicked() {
-            if is_selected {
-                action.library.album_filter = Some(None);
-            } else {
-                action.library.album_filter = Some(Some((card.artist.clone(), None)));
-                action.library.album_filter_by_track_artist = true;
-            }
+            action.library.grid_artist_click = Some((vis_idx, ctrl, shift));
         }
-        if resp.drag_started() {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            let (track_ids, label) = selected_payload(app);
             resp.dnd_set_drag_payload(DragTracksPayload {
                 source_playlist_idx: None,
-                track_ids: card.track_ids.clone(),
-                label: card.artist.clone(),
+                track_ids,
+                label,
             });
         }
     }
@@ -363,13 +389,14 @@ fn draw_artist_card(
     });
 
     resp.context_menu(|ui| {
+        let (track_ids, label) = selected_payload(app);
         draw_library_playlist_menu(
             ui,
             action,
             &app.playlist.playlists,
             app.playlist.active_idx,
-            &card.artist,
-            card.track_ids.clone(),
+            &label,
+            track_ids,
             None,
         );
         ui.separator();

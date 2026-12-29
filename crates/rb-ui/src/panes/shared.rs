@@ -173,6 +173,18 @@ pub(crate) fn pane_header_bar(
     ui.separator();
 }
 
+/// Returns `true` when the primary or secondary mouse button was pressed inside `rect` on `ui`'s layer.
+pub(crate) fn pointer_pressed_in_pane(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let pressed_pos = ui.input(|i| {
+        if i.pointer.primary_pressed() || i.pointer.secondary_pressed() {
+            i.pointer.press_origin().or_else(|| i.pointer.latest_pos())
+        } else {
+            None
+        }
+    });
+    pressed_pos.is_some_and(|p| rect.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

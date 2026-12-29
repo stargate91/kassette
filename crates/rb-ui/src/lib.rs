@@ -174,6 +174,7 @@ pub struct SondeApp {
     pub(crate) last_video_playback_active: bool,
     pub(crate) always_on_top: bool,
     pub(crate) playlist_table_id: Option<egui::Id>,
+    pub(crate) active_pane: library_views::ActivePane,
 
     pub(crate) tree: Tree<PaneKind>,
     pub(crate) columns: Vec<ColumnSpec>,
@@ -553,6 +554,9 @@ impl eframe::App for SondeApp {
         self.draw_dnd_tooltip_overlay(&ctx, &tokens);
         actions::process_preferences_window(self, &ctx, &tokens);
         handle_modals_and_dialogs(self, &ctx, &tokens);
+        if let Some(clip_text) = self.playlist.pending_os_clipboard_text.take() {
+            ctx.copy_text(clip_text);
+        }
         self.schedule_frame_repaint(&ctx, is_playing, has_viz, reactive_active);
     }
 }

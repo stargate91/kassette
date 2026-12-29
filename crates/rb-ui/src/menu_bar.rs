@@ -198,7 +198,9 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAc
     let has_visible = !app.playlist.visible_track_ids.is_empty();
     let has_playlist_sel = !app.playlist.selected_rows.is_empty();
     let sel_ids = app.selected_track_ids();
-    let can_cut = can_remove && has_playlist_sel;
+    let can_cut = app.active_pane == crate::library_views::ActivePane::Playlist
+        && can_remove
+        && has_playlist_sel;
     let can_copy = !sel_ids.is_empty();
     let can_paste = app.playlist.active_is_manual() && !app.playlist.clipboard_tracks.is_empty();
 
@@ -234,20 +236,34 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAc
         ui.close();
         app.clear_active_playlist();
     }
+    let can_select_all = match app.active_pane {
+        crate::library_views::ActivePane::Playlist => has_visible,
+        crate::library_views::ActivePane::Library => match app.browser.pane_mode {
+            crate::library_views::LibraryBrowserPaneMode::Grid => match app.browser.grid_mode {
+                crate::album_cards::GridEntityMode::Albums => {
+                    !app.browser.album_grid_cache.indices.is_empty()
+                }
+                crate::album_cards::GridEntityMode::Artists => {
+                    !app.browser.artist_grid_cache.indices.is_empty()
+                }
+            },
+            crate::library_views::LibraryBrowserPaneMode::Tree => {
+                !app.browser.tree_cache.flat_rows.is_empty()
+            }
+            crate::library_views::LibraryBrowserPaneMode::Facets => false,
+        },
+    };
     if shortcut_menu_button_enabled(
         ui,
         app,
-        has_visible,
+        can_select_all,
         ShortcutAction::SelectAll,
         "menu.select_all",
     )
     .clicked()
     {
         ui.close();
-        app.playlist.selection_anchor = None;
-        app.playlist
-            .selected_rows
-            .replace((0..app.playlist.visible_track_ids.len()).collect());
+        app.select_all_in_active_pane();
     }
 
     let can_selection = can_remove && has_playlist_sel;

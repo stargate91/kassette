@@ -10,7 +10,6 @@ use crate::modals::show_preferences_window;
 use crate::panes::playlist::sync_playlist_table_state;
 use crate::theme::ThemeTokens;
 use eframe::egui;
-use std::path::PathBuf;
 
 pub(crate) fn process_preferences_window(
     app: &mut SondeApp,

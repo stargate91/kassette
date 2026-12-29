@@ -1178,6 +1178,201 @@ mod tests {
         assert!(!app.browser.selected_keys.is_empty());
         assert_eq!(app.browser.selected_tree_track_ids.len(), 3);
         assert!(app.playlist.selected_rows.is_empty());
+
+        // Escape in Tree clears tree selection cleanly.
+        let mut out_tesc = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_tesc.textures_delta.clear();
+        assert!(app.browser.selected_keys.is_empty());
+        assert!(app.browser.selected_key.is_none());
+        assert!(app.browser.selected_tree_track_ids.is_empty());
+
+        // Escape in Grid after Ctrl+A clears grid selection and browse filter cleanly.
+        app.browser.pane_mode = crate::library_views::LibraryBrowserPaneMode::Grid;
+        app.browser.grid_mode = crate::album_cards::GridEntityMode::Albums;
+        let mut out_g = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                crate::panes::library::show_library_pane(&mut app, &mut act, tokens, ui);
+                act.apply(&mut app, ui.ctx());
+            },
+        );
+        out_g.textures_delta.clear();
+        let mut out_ga = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_ga.textures_delta.clear();
+        assert_eq!(app.browser.selected_albums.len(), 3);
+        let mut out_gesc = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| crate::actions::handle_shortcuts(&mut app, ui.ctx()),
+        );
+        out_gesc.textures_delta.clear();
+        assert!(app.browser.selected_albums.is_empty());
+        assert!(!app.has_library_browse_filter());
+    }
+
+    #[test]
+    fn tree_navigation_up_down_plus_minus_properties_and_drop_blocking() {
+        let tmp = TestDir::new("tree_nav");
+        let ctx = egui::Context::default();
+        let mut app = SondeApp::new_for_test(
+            &ctx,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, 2);
+        for (idx, (art, alb)) in [("Alpha", "Album 1"), ("Beta", "Album 2")].iter().enumerate() {
+            if let Some(mut t) = app.catalog.get(ids[idx]).cloned() {
+                t.tags.set_single("ARTIST", *art);
+                t.tags.set_single("ALBUM", *alb);
+                app.catalog.upsert_track(t, true);
+            }
+        }
+        app.catalog.refresh_library_ids();
+        app.views.invalidate_album_views();
+        app.ensure_album_tree();
+
+        app.active_pane = crate::library_views::ActivePane::Library;
+        app.browser.pane_mode = crate::library_views::LibraryBrowserPaneMode::Tree;
+        app.browser.clear_tree_selection();
+        let init_vol = app.playback.volume;
+        let tokens = apply_theme(&ctx, &app.appearance.theme, None);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+
+        // Render once so `tree_cache.flat_rows` is built.
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                crate::panes::library::show_library_pane(&mut app, &mut act, tokens, ui);
+                act.apply(&mut app, ui.ctx());
+            },
+        )
+        .textures_delta
+        .clear();
+        assert_eq!(app.browser.tree_cache.flat_rows.len(), 2);
+
+        let send_key = |app: &mut SondeApp, key: egui::Key, mods: egui::Modifiers| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(mods),
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: mods,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| crate::actions::handle_shortcuts(app, ui.ctx()),
+            )
+            .textures_delta
+            .clear();
+        };
+
+        // ArrowDown moves from All Music (row 0) to first artist node ("Alpha").
+        send_key(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        let first_key = app.browser.selected_key.clone().expect("first artist selected");
+        assert!(app.playlist.selected_rows.is_empty());
+
+        // '+' expands "Alpha" without changing playback volume!
+        send_key(&mut app, egui::Key::Plus, egui::Modifiers::NONE);
+        assert!(app.browser.tree_cache.is_expanded(&first_key, false));
+        assert!((app.playback.volume - init_vol).abs() < 1e-6);
+        assert!(app.browser.tree_cache.flat_rows.len() > 2);
+
+        // ArrowDown moves into first child of "Alpha", then '-' jumps back to parent "Alpha".
+        send_key(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert_ne!(app.browser.selected_key.as_deref(), Some(first_key.as_str()));
+        send_key(&mut app, egui::Key::Minus, egui::Modifiers::NONE);
+        assert_eq!(app.browser.selected_key.as_deref(), Some(first_key.as_str()));
+
+        // Second '-' collapses "Alpha".
+        send_key(&mut app, egui::Key::Minus, egui::Modifiers::NONE);
+        assert!(!app.browser.tree_cache.is_expanded(&first_key, false));
+
+        // Alt+Enter opens Properties for the selected Tree node's track(s).
+        send_key(&mut app, egui::Key::Enter, egui::Modifiers::ALT);
+        assert!(app.modals.properties_open);
+        assert_eq!(app.modals.properties_ids, vec![ids[0]]);
+        app.modals.properties_open = false;
+
+        // Dropping OS URLs or paths onto Tree is rejected (`os_drop_consumed = true`).
+        app.os_drop_frame.cursor_pos = Some(egui::pos2(200.0, 200.0));
+        app.os_drop_frame.dropped_urls = vec![crate::os_drop::OsDroppedUrl {
+            url: "https://example.com/stream".into(),
+            title: None,
+        }];
+        app.os_drop_consumed = false;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                crate::panes::library::show_library_pane(&mut app, &mut act, tokens, ui);
+                act.apply(&mut app, ui.ctx());
+            },
+        )
+        .textures_delta
+        .clear();
+        assert!(app.os_drop_consumed);
     }
 
     #[test]

@@ -7,9 +7,10 @@ use crate::i18n::{plural_count_noun, t, tf};
 use crate::slideshow::compute_cover_uv_with_focus;
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
-    os_image_drop_state,
+    draw_library_properties_menu_item, os_image_drop_state,
 };
 use crate::album_cards::{ArtistCard, ArtistSortMode};
+use crate::shortcuts::ShortcutAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Align2, FontId, Pos2, Rect, RichText, Stroke, Vec2};
@@ -396,8 +397,15 @@ fn draw_artist_card(
             &app.playlist.playlists,
             app.playlist.active_idx,
             &label,
-            track_ids,
+            track_ids.clone(),
             None,
+        );
+        ui.separator();
+        draw_library_properties_menu_item(
+            ui,
+            action,
+            app.shortcuts.get(&ShortcutAction::EditTags),
+            track_ids,
         );
         ui.separator();
         if ui.button(t("library.fetch_artist_image")).clicked() {

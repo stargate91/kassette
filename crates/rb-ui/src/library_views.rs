@@ -53,6 +53,8 @@ pub(crate) struct LibraryBrowserState {
     pub(crate) selected_key: Option<String>,
     pub(crate) selected_keys: HashSet<String>,
     pub(crate) tree_anchor: Option<String>,
+    pub(crate) tree_cursor_key: Option<String>,
+    pub(crate) scroll_to_tree_row: Option<usize>,
     pub(crate) selected_track_id: Option<TrackId>,
     pub(crate) selected_tree_track_ids: Vec<TrackId>,
     pub(crate) selected_albums: HashSet<(String, String)>,
@@ -97,6 +99,7 @@ impl LibraryBrowserState {
         self.selected_key = None;
         self.selected_keys.clear();
         self.tree_anchor = None;
+        self.tree_cursor_key = None;
         self.selected_track_id = None;
         self.selected_tree_track_ids.clear();
     }

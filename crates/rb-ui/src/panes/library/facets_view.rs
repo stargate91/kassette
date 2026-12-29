@@ -1,7 +1,11 @@
 use crate::SondeApp;
 use crate::i18n::{t, tf};
-use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
+use crate::panes::{
+    DragTracksPayload, PendingAction, draw_library_playlist_menu,
+    draw_library_properties_menu_item,
+};
 use crate::facets_state::eval_facet_values_into;
+use crate::shortcuts::ShortcutAction;
 use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
 use egui::{RichText, Sense};
@@ -204,8 +208,15 @@ pub(super) fn render_facets_view(
                                     &app.playlist.playlists,
                                     app.playlist.active_idx,
                                     val,
-                                    ids,
+                                    ids.clone(),
                                     None,
+                                );
+                                ui.separator();
+                                draw_library_properties_menu_item(
+                                    ui,
+                                    action,
+                                    app.shortcuts.get(&ShortcutAction::EditTags),
+                                    ids,
                                 );
                             });
                         }

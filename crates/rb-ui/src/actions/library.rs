@@ -69,7 +69,7 @@ impl LibraryActions {
     pub(crate) fn apply(self, app: &mut SondeApp) -> bool {
         if self.reject_library_os_drop {
             app.os_drop_consumed = true;
-            app.log("Drop folders/files onto a Playlist (or add Library roots in Preferences -> Media Library).");
+            app.log("Drop files/folders/URLs onto a Playlist (or add Library roots in Preferences -> Media Library).");
         }
         if let Some(mode) = self.library_view_mode
             && mode != app.browser.view_mode
@@ -121,7 +121,8 @@ impl LibraryActions {
             app.browser.selected_key = key.clone();
             if let Some(k) = key {
                 app.browser.selected_keys.insert(k.clone());
-                app.browser.tree_anchor = Some(k);
+                app.browser.tree_anchor = Some(k.clone());
+                app.browser.tree_cursor_key = Some(k);
             }
             app.browser.selected_track_id = tid;
             if let Some(id) = tid {
@@ -444,18 +445,19 @@ fn apply_tree_row_click(app: &mut SondeApp, flat_idx: usize, ctrl: bool, shift: 
                 app.browser.selected_keys.clear();
             }
             app.browser.selected_keys.insert(clicked_key.clone());
-            app.browser.tree_anchor = Some(clicked_key);
+            app.browser.tree_anchor = Some(clicked_key.clone());
         }
     } else if ctrl {
         if !app.browser.selected_keys.remove(&clicked_key) {
             app.browser.selected_keys.insert(clicked_key.clone());
         }
-        app.browser.tree_anchor = Some(clicked_key);
+        app.browser.tree_anchor = Some(clicked_key.clone());
     } else {
         app.browser.selected_keys.clear();
         app.browser.selected_keys.insert(clicked_key.clone());
-        app.browser.tree_anchor = Some(clicked_key);
+        app.browser.tree_anchor = Some(clicked_key.clone());
     }
+    app.browser.tree_cursor_key = Some(clicked_key);
 
     rebuild_tree_selection_tracks(app, &nodes_arc);
     app.clear_playlist_selection();
@@ -524,12 +526,118 @@ pub(crate) fn select_all_in_library(app: &mut SondeApp) {
                     app.browser.selected_keys.insert(node.key.clone());
                 }
             }
-            app.browser.tree_anchor = first_key;
+            app.browser.tree_anchor = first_key.clone();
+            app.browser.tree_cursor_key = first_key;
             rebuild_tree_selection_tracks(app, &nodes_arc);
             if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
                 app.tag_draft = None;
             }
         }
         LibraryBrowserPaneMode::Facets => {}
+    }
+}
+
+fn find_tree_cursor_ui_row(
+    app: &SondeApp,
+    nodes_arc: &[crate::library_tree::LibraryTreeNode],
+) -> Option<usize> {
+    if app.browser.selected_keys.is_empty()
+        && app.browser.selected_key.is_none()
+        && app.browser.tree_cursor_key.is_none()
+    {
+        return Some(0);
+    }
+    let target_key = app
+        .browser
+        .tree_cursor_key
+        .as_deref()
+        .or(app.browser.selected_key.as_deref())?;
+    app.browser
+        .tree_cache
+        .flat_rows
+        .iter()
+        .position(|r| {
+            resolve_tree_node(nodes_arc, r.indices.as_slice())
+                .is_some_and(|n| n.key == target_key)
+        })
+        .map(|i| i + 1)
+}
+
+pub(crate) fn navigate_tree_vertical(app: &mut SondeApp, delta: isize, shift: bool) {
+    let nodes_arc = active_tree_nodes(app);
+    let total_rows = 1 + app.browser.tree_cache.flat_rows.len();
+    let cur = find_tree_cursor_ui_row(app, &nodes_arc);
+    let next_ui = match cur {
+        Some(c) => (c as isize + delta).clamp(0, total_rows as isize - 1) as usize,
+        None if delta > 0 => 0,
+        None => total_rows - 1,
+    };
+    if next_ui == 0 {
+        if !shift {
+            app.browser.clear_tree_selection();
+            app.clear_playlist_selection();
+            app.browser.scroll_to_tree_row = Some(0);
+        } else if !app.browser.tree_cache.flat_rows.is_empty() {
+            apply_tree_row_click(app, 0, false, true);
+            app.browser.scroll_to_tree_row = Some(1);
+        }
+    } else {
+        let flat_idx = next_ui - 1;
+        apply_tree_row_click(app, flat_idx, false, shift);
+        app.browser.scroll_to_tree_row = Some(next_ui);
+    }
+}
+
+pub(crate) fn navigate_tree_expand(app: &mut SondeApp, expand: bool) {
+    let filtering = !app.browser.applied_search_query.trim().is_empty();
+    let nodes_arc = active_tree_nodes(app);
+    let cur = find_tree_cursor_ui_row(app, &nodes_arc);
+    let Some(ui_row) = cur else {
+        return;
+    };
+    if ui_row == 0 {
+        if expand && !app.browser.tree_cache.flat_rows.is_empty() {
+            apply_tree_row_click(app, 0, false, false);
+            app.browser.scroll_to_tree_row = Some(1);
+        }
+        return;
+    }
+    let flat_idx = ui_row - 1;
+    let Some(flat_row) = app.browser.tree_cache.flat_rows.get(flat_idx).cloned() else {
+        return;
+    };
+    let Some(node) = resolve_tree_node(&nodes_arc, flat_row.indices.as_slice()) else {
+        return;
+    };
+    let node_key = node.key.clone();
+    let has_children = !node.children.is_empty();
+    let is_open = app.browser.tree_cache.is_expanded(&node_key, filtering);
+
+    if expand {
+        if has_children {
+            if !is_open {
+                app.browser.tree_cache.set_expanded(node_key, true, filtering);
+                let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
+                app.browser.tree_cache.ensure_flat(&nodes_arc, &all_ids, filtering);
+            } else if flat_idx + 1 < app.browser.tree_cache.flat_rows.len() {
+                apply_tree_row_click(app, flat_idx + 1, false, false);
+                app.browser.scroll_to_tree_row = Some(flat_idx + 2);
+            }
+        }
+    } else if has_children && is_open {
+        app.browser.tree_cache.set_expanded(node_key, false, filtering);
+        let all_ids = Arc::clone(&app.catalog.cached_all_library_ids);
+        app.browser.tree_cache.ensure_flat(&nodes_arc, &all_ids, filtering);
+    } else if flat_row.depth > 0
+        && let Some(parent_idx) = app.browser.tree_cache.flat_rows[..flat_idx]
+            .iter()
+            .rposition(|r| r.depth < flat_row.depth)
+    {
+        apply_tree_row_click(app, parent_idx, false, false);
+        app.browser.scroll_to_tree_row = Some(1 + parent_idx);
+    } else if flat_row.depth == 0 {
+        app.browser.clear_tree_selection();
+        app.clear_playlist_selection();
+        app.browser.scroll_to_tree_row = Some(0);
     }
 }

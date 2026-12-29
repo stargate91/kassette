@@ -303,6 +303,17 @@ impl SondeApp {
 
     /// Opens the standalone Properties / Tag Editor modal for the selected tracks
     /// (without switching tabs in the docked workspace).
+    pub(crate) fn open_properties_modal_with_ids(&mut self, ids: Vec<TrackId>) {
+        if ids.is_empty() {
+            return;
+        }
+        if !self.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+            self.tag_draft = None;
+        }
+        self.modals.properties_ids = ids;
+        self.modals.properties_open = true;
+    }
+
     pub(crate) fn open_properties_modal(&mut self, rows_opt: Option<Vec<usize>>) {
         if let Some(rows) = rows_opt
             && !rows.is_empty()
@@ -315,11 +326,7 @@ impl SondeApp {
             }
         }
         let ids = self.selected_track_ids();
-        if ids.is_empty() {
-            return;
-        }
-        self.modals.properties_ids = ids;
-        self.modals.properties_open = true;
+        self.open_properties_modal_with_ids(ids);
     }
 
     pub(crate) fn get_track(&self, id: TrackId) -> Option<&Track> {

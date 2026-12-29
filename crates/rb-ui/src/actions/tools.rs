@@ -21,6 +21,7 @@ pub(crate) struct ToolActions {
     pub(crate) reset_play_count: Option<Vec<TrackId>>,
     pub(crate) save_tags: Option<TagEditDraft>,
     pub(crate) open_properties: Option<Option<Vec<usize>>>,
+    pub(crate) open_properties_ids: Option<Vec<TrackId>>,
     pub(crate) pick_embed_cover: Option<(Vec<Track>, PictureSlot)>,
     pub(crate) export_cover: Option<(std::path::PathBuf, PictureSlot)>,
     pub(crate) embed_cover: Option<(Vec<Track>, PictureSlot, Vec<u8>)>,
@@ -142,6 +143,9 @@ impl ToolActions {
         }
         if let Some(rows_opt) = self.open_properties {
             app.open_properties_modal(rows_opt);
+        }
+        if let Some(ids) = self.open_properties_ids {
+            app.open_properties_modal_with_ids(ids);
         }
         if let Some((tracks, slot)) = self.pick_embed_cover
             && !tracks.is_empty()

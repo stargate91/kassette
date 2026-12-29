@@ -45,7 +45,7 @@ pub(crate) fn os_image_drop_state(
     (hovered, dropped)
 }
 
-/// Rejects external OS file/folder drops onto library panes (URLs still fall through to playlists).
+/// Rejects external OS file/folder/URL drops onto library panes.
 pub(crate) fn block_library_os_drop(
     ui: &egui::Ui,
     os_drop: &OsDropFrame,
@@ -63,9 +63,33 @@ pub(crate) fn block_library_os_drop(
             egui::Stroke::new(2.0, danger_col),
             egui::StrokeKind::Inside,
         );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::NoDrop);
     }
-    if !os_drop.dropped_paths.is_empty() {
+    if !os_drop.dropped_paths.is_empty() || !os_drop.dropped_urls.is_empty() {
         action.library.reject_library_os_drop = true;
+    }
+}
+
+/// Renders the shared Properties (`Alt+Enter`) context-menu item for Library selections.
+pub(crate) fn draw_library_properties_menu_item(
+    ui: &mut egui::Ui,
+    action: &mut PendingAction,
+    edit_tags_combo: Option<&crate::shortcuts::ShortcutCombo>,
+    ids: Vec<TrackId>,
+) {
+    let lbl = if ids.len() > 1 {
+        let count_s = ids.len().to_string();
+        tf("ctx_menu.edit_tags_multi", &[("count", &count_s)])
+    } else {
+        t("ctx_menu.edit_tags_single").to_string()
+    };
+    let mut btn = egui::Button::new(lbl);
+    if let Some(combo) = edit_tags_combo {
+        btn = btn.shortcut_text(combo.display());
+    }
+    if ui.add_enabled(!ids.is_empty(), btn).clicked() {
+        action.tools.open_properties_ids = Some(ids);
+        ui.close();
     }
 }
 

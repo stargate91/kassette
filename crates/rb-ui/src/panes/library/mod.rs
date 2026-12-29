@@ -14,8 +14,8 @@ use crate::library_tree::LibraryViewMode;
 use crate::library_views::{ActivePane, LibraryBrowserPaneMode};
 use crate::modals::PrefTab;
 use crate::panes::{
-    PendingAction, block_library_os_drop, os_image_drop_state, pane_header_bar,
-    pointer_pressed_in_pane,
+    DragTracksPayload, PendingAction, block_library_os_drop, os_image_drop_state,
+    pane_header_bar, pointer_pressed_in_pane,
 };
 use crate::theme::ThemeTokens;
 use crate::widgets::{pane_pill_button, search_filter_input};
@@ -37,6 +37,19 @@ pub(crate) fn show_library_pane(
     let (img_hovered, img_dropped) = os_image_drop_state(ui, &app.os_drop_frame);
     if !allow_image_drop || (!img_hovered && img_dropped.is_empty()) {
         block_library_os_drop(ui, &app.os_drop_frame, action, pane_rect, tokens.danger);
+    }
+    if app.browser.pane_mode == LibraryBrowserPaneMode::Tree
+        && egui::DragAndDrop::payload::<DragTracksPayload>(ui.ctx())
+            .is_some_and(|p| p.source_playlist_idx.is_some())
+        && ui.rect_contains_pointer(pane_rect)
+    {
+        ui.painter().rect_stroke(
+            pane_rect.shrink(1.0),
+            4.0,
+            egui::Stroke::new(2.0, tokens.danger),
+            egui::StrokeKind::Inside,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::NoDrop);
     }
 
     if app.browser.pane_mode == LibraryBrowserPaneMode::Grid {

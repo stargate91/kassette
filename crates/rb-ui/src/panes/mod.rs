@@ -23,8 +23,9 @@ use lyrics::show_lyrics_pane;
 use radio::show_radio_browser_pane;
 use serde::{Deserialize, Serialize};
 pub(crate) use shared::{
-    DragTracksPayload, block_library_os_drop, draw_library_playlist_menu, os_image_drop_state,
-    pane_header_bar, pointer_pressed_in_pane, rect_contains_os_pointer,
+    DragTracksPayload, block_library_os_drop, draw_library_playlist_menu,
+    draw_library_properties_menu_item, os_image_drop_state, pane_header_bar,
+    pointer_pressed_in_pane, rect_contains_os_pointer,
 };
 use visualizer::show_visualizer_pane;
 

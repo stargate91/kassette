@@ -19,6 +19,10 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
     let mut seek_delta_ms: i64 = 0;
     let mut vol_delta: f32 = 0.0;
 
+    let in_library_tree = app.active_pane == crate::library_views::ActivePane::Library
+        && app.browser.pane_mode == crate::library_views::LibraryBrowserPaneMode::Tree;
+    let mut tree_expand_action: Option<bool> = None;
+
     ctx.input(|i| {
         for (&act, combo) in &app.shortcuts {
             if act.requires_unfocused() && any_focused {
@@ -55,9 +59,24 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
             } else if i.key_pressed(Key::ArrowRight) {
                 seek_delta_ms = 5_000;
             }
-            if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+            let plus_pressed = i.key_pressed(Key::Plus)
+                || i.key_pressed(Key::Equals)
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "+"));
+            let minus_pressed = i.key_pressed(Key::Minus)
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "-"));
+            if in_library_tree {
+                if plus_pressed {
+                    tree_expand_action = Some(true);
+                } else if minus_pressed {
+                    tree_expand_action = Some(false);
+                }
+            } else if plus_pressed {
                 vol_delta = 0.05;
-            } else if i.key_pressed(Key::Minus) {
+            } else if minus_pressed {
                 vol_delta = -0.05;
             }
         }
@@ -88,6 +107,23 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
     {
         if app.artwork_fullscreen.open {
             app.artwork_fullscreen.close(ctx);
+        } else if app.active_pane == crate::library_views::ActivePane::Library {
+            let has_tree_sel = !app.browser.selected_keys.is_empty()
+                || app.browser.selected_key.is_some()
+                || app.browser.selected_track_id.is_some();
+            let has_grid_sel = !app.browser.selected_albums.is_empty()
+                || !app.browser.selected_artists.is_empty();
+            if has_tree_sel || has_grid_sel || app.has_library_browse_filter() {
+                app.browser.clear_tree_selection();
+                app.clear_library_browse_filters();
+                app.rebuild_visible_rows();
+            } else if !app.browser.search_query.is_empty() {
+                app.browser.search_query.clear();
+                app.browser.applied_search_query.clear();
+                app.browser.pending_filter_at = None;
+            } else {
+                app.clear_playlist_selection();
+            }
         } else if !app.playlist.search_query.is_empty() || app.has_library_browse_filter() {
             app.playlist.search_query.clear();
             app.clear_library_browse_filters();
@@ -108,8 +144,13 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
             app.seek_to_ms(target);
         }
     }
+    if let Some(expand) = tree_expand_action {
+        crate::actions::navigate_tree_expand(app, expand);
+    }
     if reorder_delta != 0 {
         app.move_selected_rows(reorder_delta);
+    } else if move_delta != 0 && in_library_tree {
+        crate::actions::navigate_tree_vertical(app, move_delta, move_shift);
     } else if move_delta != 0 && !app.playlist.visible_track_ids.is_empty() {
         let len = app.playlist.visible_track_ids.len();
         let next = match app.playlist.primary_row {

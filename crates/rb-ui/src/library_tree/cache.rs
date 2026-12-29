@@ -144,6 +144,23 @@ impl LibraryTreeCache {
         }
         self.flat_dirty = true;
     }
+
+    pub(crate) fn set_expanded(&mut self, key: String, expand: bool, filtering: bool) -> bool {
+        let target = if filtering {
+            &mut self.filter_expanded_keys
+        } else {
+            &mut self.expanded_keys
+        };
+        let changed = if expand {
+            target.insert(key)
+        } else {
+            target.remove(&key)
+        };
+        if changed {
+            self.flat_dirty = true;
+        }
+        changed
+    }
 }
 
 /// Expands ancestor-path candidates level by level while the total visible row count

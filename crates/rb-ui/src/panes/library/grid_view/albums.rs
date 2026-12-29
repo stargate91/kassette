@@ -7,8 +7,10 @@ use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::panes::{
     AlbumContextAction, DragTracksPayload, PendingAction, draw_library_playlist_menu,
+    draw_library_properties_menu_item,
 };
 use crate::album_cards::{AlbumCard, AlbumSortMode};
+use crate::shortcuts::ShortcutAction;
 use crate::theme::ThemeTokens;
 use eframe::egui;
 use egui::{Pos2, Rect, RichText};
@@ -293,11 +295,17 @@ fn draw_album_card(
             &app.playlist.playlists,
             app.playlist.active_idx,
             &label,
-            track_ids,
+            track_ids.clone(),
             None,
         );
+        ui.separator();
+        draw_library_properties_menu_item(
+            ui,
+            action,
+            app.shortcuts.get(&ShortcutAction::EditTags),
+            track_ids,
+        );
         if !multi_selected {
-            ui.separator();
         if ui.button(t("library.scan_rg_album")).clicked() {
             let tracks: Vec<_> = card
                 .track_ids

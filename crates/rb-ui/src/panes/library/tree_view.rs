@@ -2,11 +2,14 @@ use crate::SondeApp;
 use crate::i18n::{t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::library_tree::{FlatLibraryRow, format_library_track_tooltip, resolve_tree_node};
-use crate::panes::{DragTracksPayload, PendingAction, draw_library_playlist_menu};
+use crate::panes::{
+    DragTracksPayload, PendingAction, draw_library_playlist_menu, draw_library_properties_menu_item,
+};
 use crate::library_tree::LibraryTreeNode;
+use crate::shortcuts::ShortcutAction;
 use crate::theme::{SondeScrollAreaExt, ThemeTokens};
 use eframe::egui;
-use egui::{RichText, Sense};
+use egui::{Pos2, Rect, RichText, Sense, Vec2};
 use rb_core::TrackId;
 use std::sync::Arc;
 
@@ -77,6 +80,18 @@ fn node_context_menu(
                 }
             });
         }
+        ui.separator();
+        let prop_ids = if let Some(tid) = node.track_id {
+            vec![tid]
+        } else {
+            node.track_ids.as_ref().clone()
+        };
+        draw_library_properties_menu_item(
+            ui,
+            action,
+            app.shortcuts.get(&ShortcutAction::EditTags),
+            prop_ids,
+        );
     });
 }
 
@@ -148,14 +163,6 @@ fn draw_flat_library_row(
         if resp.secondary_clicked() && !is_selected {
             action.library.tree_row_click = Some((flat_idx, false, false));
         }
-        if resp.double_clicked() {
-            let ids = if row.sibling_ids.is_empty() {
-                vec![tid]
-            } else {
-                row.sibling_ids.as_ref().clone()
-            };
-            action.library.play_library_tracks = Some((ids, Some(tid)));
-        }
         if resp.drag_started() {
             let (track_ids, label) = if multi_selected {
                 let c = app.browser.selected_tree_track_ids.len().to_string();
@@ -175,6 +182,7 @@ fn draw_flat_library_row(
         if multi_selected {
             let count_s = app.browser.selected_tree_track_ids.len().to_string();
             let lbl = tf("common.tracks_count", &[("count", &count_s)]);
+            let ids = app.browser.selected_tree_track_ids.clone();
             resp.context_menu(|ui| {
                 draw_library_playlist_menu(
                     ui,
@@ -182,8 +190,15 @@ fn draw_flat_library_row(
                     &app.playlist.playlists,
                     app.playlist.active_idx,
                     &lbl,
-                    app.browser.selected_tree_track_ids.clone(),
+                    ids.clone(),
                     None,
+                );
+                ui.separator();
+                draw_library_properties_menu_item(
+                    ui,
+                    action,
+                    app.shortcuts.get(&ShortcutAction::EditTags),
+                    ids,
                 );
             });
         } else {
@@ -230,8 +245,8 @@ fn draw_flat_library_row(
     if resp.secondary_clicked() && !is_selected {
         action.library.tree_row_click = Some((flat_idx, false, false));
     }
-    if resp.double_clicked() {
-        action.library.play_library_tracks = Some((node.track_ids.as_ref().clone(), None));
+    if resp.double_clicked() && has_children {
+        *toggled_key = Some(node.key.clone());
     }
     if resp.drag_started() {
         let (track_ids, label) = if multi_selected {
@@ -252,6 +267,7 @@ fn draw_flat_library_row(
     if multi_selected {
         let count_s = app.browser.selected_tree_track_ids.len().to_string();
         let lbl = tf("common.tracks_count", &[("count", &count_s)]);
+        let ids = app.browser.selected_tree_track_ids.clone();
         resp.context_menu(|ui| {
             draw_library_playlist_menu(
                 ui,
@@ -259,8 +275,15 @@ fn draw_flat_library_row(
                 &app.playlist.playlists,
                 app.playlist.active_idx,
                 &lbl,
-                app.browser.selected_tree_track_ids.clone(),
+                ids.clone(),
                 None,
+            );
+            ui.separator();
+            draw_library_properties_menu_item(
+                ui,
+                action,
+                app.shortcuts.get(&ShortcutAction::EditTags),
+                ids,
             );
         });
     } else {
@@ -320,11 +343,22 @@ pub(super) fn render_tree_view(
     let row_h = ui.spacing().interact_size.y.max(18.0);
     let total_rows = 1 + app.browser.tree_cache.flat_rows.len();
     let mut toggled_key: Option<String> = None;
+    let scroll_target = app.browser.scroll_to_tree_row.take();
 
     egui::ScrollArea::both()
         .id_salt("album_list_scroll")
         .auto_shrink([false, false])
         .show_rows_sonde(ui, row_h, total_rows, |ui, row_range| {
+            if let Some(target_idx) = scroll_target
+                && !row_range.contains(&target_idx)
+            {
+                let stride = row_h + ui.spacing().item_spacing.y;
+                let y = ui.min_rect().top() + target_idx as f32 * stride;
+                ui.scroll_to_rect(
+                    Rect::from_min_size(Pos2::new(ui.min_rect().left(), y), Vec2::new(10.0, row_h)),
+                    None,
+                );
+            }
             for r in row_range {
                 if r == 0 {
                     let all_selected = app.browser.selected_keys.is_empty()
@@ -337,9 +371,6 @@ pub(super) fn render_tree_view(
                     if all_resp.clicked() {
                         action.library.select_library_node = Some((None, None));
                     }
-                    if all_resp.double_clicked() && !all_ids.is_empty() {
-                        action.library.play_library_tracks = Some((all_ids.as_ref().clone(), None));
-                    }
                     if all_resp.drag_started() {
                         all_resp.dnd_set_drag_payload(DragTracksPayload {
                             source_playlist_idx: None,
@@ -348,14 +379,22 @@ pub(super) fn render_tree_view(
                         });
                     }
                     all_resp.context_menu(|ui| {
+                        let ids = all_ids.as_ref().clone();
                         draw_library_playlist_menu(
                             ui,
                             action,
                             &app.playlist.playlists,
                             app.playlist.active_idx,
                             t("library.all_music"),
-                            all_ids.as_ref().clone(),
+                            ids.clone(),
                             None,
+                        );
+                        ui.separator();
+                        draw_library_properties_menu_item(
+                            ui,
+                            action,
+                            app.shortcuts.get(&ShortcutAction::EditTags),
+                            ids,
                         );
                     });
                 } else if let Some(flat_row) = app.browser.tree_cache.flat_rows.get(r - 1)

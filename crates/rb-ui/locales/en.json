@@ -430,6 +430,7 @@
       "download_add_play_tip": "Download clip(s) to Download Folder, add to playlist, and play local file",
       "yt_only_tip": "Download is available for YouTube URLs",
       "ytdlp_missing_warn": "yt-dlp is not installed — YouTube playback and download are disabled.",
+      "tools_downloading_note": "Downloading media tools (FFmpeg / yt-dlp / libmpv) in background...",
       "open_settings_btn": "Open Settings...",
       "audio_only_no_mpv": "Audio-only mode (libmpv not installed)",
       "mode_audio_summary": "Download / Stream Mode: Audio Only (.{ext})",

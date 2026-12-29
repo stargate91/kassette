@@ -3,10 +3,11 @@ use crate::http::build_http_agent;
 use rb_core::tools::find_existing_tool_binary;
 use rb_core::tools::platform_exe_name;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 const YTDLP_WIN_URL: &str =
@@ -32,17 +33,34 @@ fn remove_temp_file_logged(path: &Path) {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolsInstallOutcome {
+    pub installed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
 fn download_url_to_file(
     agent: &ureq::Agent,
     url: &str,
     dest: &Path,
     max_bytes: u64,
+    cancel: Option<&AtomicBool>,
+    mut on_bytes: impl FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err("Download cancelled".to_string());
+    }
     debug!("Downloading external tool from {url} -> {}", dest.display());
     let mut resp = agent
         .get(url)
         .call()
         .map_err(|e| format!("Download failed for {url}: {e}"))?;
+    let content_len = resp
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
     let part = dest.with_extension("part");
     {
         let mut reader = resp.body_mut().as_reader();
@@ -50,8 +68,14 @@ fn download_url_to_file(
             .map_err(|e| format!("Failed creating {}: {e}", part.display()))?;
         let mut buf = vec![0_u8; 64 * 1024];
         let mut total = 0_u64;
+        let mut last_notify = Instant::now() - Duration::from_secs(1);
         loop {
-            let n = std::io::Read::read(&mut reader, &mut buf)
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                drop(out);
+                remove_temp_file_logged(&part);
+                return Err("Download cancelled".to_string());
+            }
+            let n = Read::read(&mut reader, &mut buf)
                 .map_err(|e| format!("Read failed while downloading {url}: {e}"))?;
             if n == 0 {
                 break;
@@ -64,9 +88,14 @@ fn download_url_to_file(
             }
             out.write_all(&buf[..n])
                 .map_err(|e| format!("Write failed for {}: {e}", part.display()))?;
+            if last_notify.elapsed() >= Duration::from_millis(120) {
+                last_notify = Instant::now();
+                on_bytes(total, content_len);
+            }
         }
         out.flush()
             .map_err(|e| format!("Flush failed for {}: {e}", part.display()))?;
+        on_bytes(total, content_len);
     }
     if dest.exists() {
         remove_temp_file_logged(dest);
@@ -95,7 +124,12 @@ fn make_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn install_ytdlp(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, String> {
+fn install_ytdlp(
+    agent: &ureq::Agent,
+    tools_dir: &Path,
+    cancel: Option<&AtomicBool>,
+    mut on_bytes: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf, String> {
     let url = if cfg!(target_os = "windows") {
         YTDLP_WIN_URL
     } else if cfg!(target_os = "macos") {
@@ -104,7 +138,7 @@ fn install_ytdlp(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, Strin
         YTDLP_LINUX_URL
     };
     let dest = tools_dir.join(platform_exe_name("yt-dlp"));
-    let size = download_url_to_file(agent, url, &dest, 80 * 1024 * 1024)?;
+    let size = download_url_to_file(agent, url, &dest, 80 * 1024 * 1024, cancel, &mut on_bytes)?;
     if size < 100 * 1024 {
         let _ = std::fs::remove_file(&dest);
         return Err("Downloaded yt-dlp binary looks incomplete or invalid".to_string());
@@ -184,7 +218,12 @@ fn extract_ffmpeg_archive(_archive: &Path, _tools_dir: &Path) -> Result<(), Stri
     Err("Automatic FFmpeg download is not bundled on macOS; install via `brew install ffmpeg`.".to_string())
 }
 
-fn install_ffmpeg(agent: &ureq::Agent, tools_dir: &Path) -> Result<(), String> {
+fn install_ffmpeg(
+    agent: &ureq::Agent,
+    tools_dir: &Path,
+    cancel: Option<&AtomicBool>,
+    mut on_phase: impl FnMut(Option<(u64, Option<u64>)>),
+) -> Result<(), String> {
     let (url, ext) = if cfg!(target_os = "windows") {
         (FFMPEG_WIN_LGPL_ZIP_URL, "zip")
     } else if cfg!(target_os = "linux") {
@@ -196,14 +235,137 @@ fn install_ffmpeg(agent: &ureq::Agent, tools_dir: &Path) -> Result<(), String> {
         );
     };
     let archive_path = tools_dir.join(format!("ffmpeg-lgpl.{ext}"));
-    let dl_res = download_url_to_file(agent, url, &archive_path, 250 * 1024 * 1024);
+    let dl_res = download_url_to_file(
+        agent,
+        url,
+        &archive_path,
+        250 * 1024 * 1024,
+        cancel,
+        |bytes, total| on_phase(Some((bytes, total))),
+    );
     if let Err(e) = dl_res {
         remove_temp_file_logged(&archive_path);
         return Err(e);
     }
+    on_phase(None);
     let ext_res = extract_ffmpeg_archive(&archive_path, tools_dir);
     remove_temp_file_logged(&archive_path);
     ext_res
+}
+
+fn format_download_status(tool: &str, bytes: u64, total: Option<u64>) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if let Some(tot) = total.filter(|&t| t > 0) {
+        let pct = ((bytes as f64 / tot as f64) * 100.0).clamp(0.0, 100.0);
+        let tot_mb = tot as f64 / (1024.0 * 1024.0);
+        format!("Downloading {tool}... {pct:.0}% ({mb:.1} / {tot_mb:.1} MB)")
+    } else {
+        format!("Downloading {tool}... {mb:.1} MB")
+    }
+}
+
+/// Downloads and installs missing FFmpeg (LGPL), yt-dlp, and/or libmpv into `tools_dir`
+/// independently so a single transient failure does not block the other tools.
+pub fn install_external_tools_resilient(
+    tools_dir: &Path,
+    need_ffmpeg: bool,
+    need_ytdlp: bool,
+    need_mpv: bool,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: impl FnMut(Option<f32>, &str),
+) -> ToolsInstallOutcome {
+    let mut outcome = ToolsInstallOutcome::default();
+    if let Err(e) = std::fs::create_dir_all(tools_dir) {
+        outcome
+            .errors
+            .push(format!("Failed creating {}: {e}", tools_dir.display()));
+        return outcome;
+    }
+    let total_steps = usize::from(need_ytdlp) + usize::from(need_ffmpeg) + usize::from(need_mpv);
+    if total_steps == 0 {
+        return outcome;
+    }
+
+    let agent = build_http_agent(
+        Duration::from_secs(180),
+        concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (Desktop Audio Player)"),
+    );
+    let mut step = 0_usize;
+
+    let step_frac = |step_idx: usize, sub: f32| -> f32 {
+        ((step_idx as f32 + sub.clamp(0.0, 1.0)) / total_steps as f32).clamp(0.0, 1.0)
+    };
+
+    if need_ytdlp && !cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        on_progress(Some(step_frac(step, 0.0)), "Downloading yt-dlp...");
+        match install_ytdlp(&agent, tools_dir, cancel, |bytes, total| {
+            let sub = total.map_or(0.5, |t| (bytes as f32 / t as f32).clamp(0.0, 0.95));
+            on_progress(
+                Some(step_frac(step, sub)),
+                &format_download_status("yt-dlp", bytes, total),
+            );
+        }) {
+            Ok(_) => outcome.installed.push("yt-dlp".to_string()),
+            Err(e) => {
+                warn!("yt-dlp install failed: {e}");
+                outcome.errors.push(format!("yt-dlp: {e}"));
+            }
+        }
+        step += 1;
+    }
+
+    if need_ffmpeg && !cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        on_progress(
+            Some(step_frac(step, 0.0)),
+            "Downloading FFmpeg + FFprobe (LGPL)...",
+        );
+        match install_ffmpeg(&agent, tools_dir, cancel, |phase| match phase {
+            Some((bytes, total)) => {
+                let sub = total.map_or(0.45, |t| (bytes as f32 / t as f32) * 0.85);
+                on_progress(
+                    Some(step_frac(step, sub)),
+                    &format_download_status("FFmpeg + FFprobe", bytes, total),
+                );
+            }
+            None => {
+                on_progress(
+                    Some(step_frac(step, 0.9)),
+                    "Extracting FFmpeg + FFprobe...",
+                );
+            }
+        }) {
+            Ok(()) => outcome.installed.push("FFmpeg + FFprobe".to_string()),
+            Err(e) => {
+                warn!("FFmpeg install failed: {e}");
+                outcome.errors.push(format!("FFmpeg: {e}"));
+            }
+        }
+        step += 1;
+    }
+
+    if need_mpv && !cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        on_progress(Some(step_frac(step, 0.0)), "Downloading libmpv...");
+        match install_libmpv(&agent, tools_dir, cancel, |phase| match phase {
+            Some((bytes, total)) => {
+                let sub = total.map_or(0.45, |t| (bytes as f32 / t as f32) * 0.85);
+                on_progress(
+                    Some(step_frac(step, sub)),
+                    &format_download_status("libmpv", bytes, total),
+                );
+            }
+            None => {
+                on_progress(Some(step_frac(step, 0.9)), "Extracting libmpv...");
+            }
+        }) {
+            Ok(_) => outcome.installed.push("libmpv".to_string()),
+            Err(e) => {
+                warn!("libmpv install failed: {e}");
+                outcome.errors.push(format!("libmpv: {e}"));
+            }
+        }
+    }
+
+    outcome
 }
 
 /// Downloads and installs FFmpeg (LGPL build), yt-dlp, and/or libmpv into `tools_dir`.
@@ -214,29 +376,19 @@ pub fn install_external_tools(
     need_mpv: bool,
     mut on_status: impl FnMut(&str),
 ) -> Result<Vec<String>, String> {
-    std::fs::create_dir_all(tools_dir)
-        .map_err(|e| format!("Failed creating {}: {e}", tools_dir.display()))?;
-    let agent = build_http_agent(
-        Duration::from_secs(180),
-        concat!("Sonde/", env!("CARGO_PKG_VERSION"), " (Desktop Audio Player)"),
+    let outcome = install_external_tools_resilient(
+        tools_dir,
+        need_ffmpeg,
+        need_ytdlp,
+        need_mpv,
+        None,
+        |_, msg| on_status(msg),
     );
-    let mut installed = Vec::new();
-    if need_ytdlp {
-        on_status("Downloading yt-dlp...");
-        install_ytdlp(&agent, tools_dir)?;
-        installed.push("yt-dlp".to_string());
+    if outcome.errors.is_empty() {
+        Ok(outcome.installed)
+    } else {
+        Err(outcome.errors.join("; "))
     }
-    if need_ffmpeg {
-        on_status("Downloading FFmpeg + FFprobe (LGPL)...");
-        install_ffmpeg(&agent, tools_dir)?;
-        installed.push("FFmpeg + FFprobe".to_string());
-    }
-    if need_mpv {
-        on_status("Downloading libmpv...");
-        install_libmpv(&agent, tools_dir)?;
-        installed.push("libmpv".to_string());
-    }
-    Ok(installed)
 }
 
 #[cfg(target_os = "windows")]
@@ -257,7 +409,12 @@ fn find_7z_binary() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn install_libmpv(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, String> {
+fn install_libmpv(
+    agent: &ureq::Agent,
+    tools_dir: &Path,
+    cancel: Option<&AtomicBool>,
+    mut on_phase: impl FnMut(Option<(u64, Option<u64>)>),
+) -> Result<PathBuf, String> {
     #[derive(serde::Deserialize)]
     struct Release {
         assets: Vec<Asset>,
@@ -268,6 +425,9 @@ fn install_libmpv(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, Stri
         browser_download_url: String,
     }
 
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err("Download cancelled".to_string());
+    }
     let body: String = agent
         .get(MPV_WIN_RELEASES_API)
         .call()
@@ -298,11 +458,14 @@ fn install_libmpv(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, Stri
         &asset.browser_download_url,
         &archive_path,
         250 * 1024 * 1024,
+        cancel,
+        |bytes, total| on_phase(Some((bytes, total))),
     ) {
         remove_temp_file_logged(&archive_path);
         return Err(e);
     }
 
+    on_phase(None);
     let extract_res = extract_libmpv_7z(&archive_path, tools_dir);
     remove_temp_file_logged(&archive_path);
     extract_res?;
@@ -315,7 +478,59 @@ fn install_libmpv(agent: &ureq::Agent, tools_dir: &Path) -> Result<PathBuf, Stri
 }
 
 #[cfg(target_os = "windows")]
+fn extract_libmpv_with_sevenz_rust(archive: &Path, tools_dir: &Path) -> Result<bool, String> {
+    let dest = tools_dir.join("libmpv-2.dll");
+    let part = tools_dir.join("libmpv-2.dll.part");
+    let mut found = false;
+    let res = sevenz_rust2::decompress_file_with_extract_fn(archive, tools_dir, |entry, reader, _| {
+        if entry.is_directory() {
+            return Ok(true);
+        }
+        let is_target = Path::new(entry.name())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("libmpv-2.dll"));
+        if !is_target {
+            return Ok(true);
+        }
+        let mut out = File::create(&part)?;
+        std::io::copy(reader, &mut out)?;
+        out.flush()?;
+        found = true;
+        // Stop iterating once libmpv-2.dll has been extracted.
+        Ok(false)
+    });
+    if let Err(e) = res {
+        remove_temp_file_logged(&part);
+        return Err(format!("Built-in 7z extractor failed: {e}"));
+    }
+    if !found || !part.is_file() {
+        remove_temp_file_logged(&part);
+        return Ok(false);
+    }
+    if dest.exists() {
+        remove_temp_file_logged(&dest);
+    }
+    std::fs::rename(&part, &dest)
+        .map_err(|e| format!("Failed saving {}: {e}", dest.display()))?;
+    Ok(true)
+}
+
+#[cfg(target_os = "windows")]
 fn extract_libmpv_7z(archive: &Path, tools_dir: &Path) -> Result<(), String> {
+    match extract_libmpv_with_sevenz_rust(archive, tools_dir) {
+        Ok(true) => {
+            info!("Extracted libmpv-2.dll via built-in sevenz-rust2 into {}", tools_dir.display());
+            return Ok(());
+        }
+        Ok(false) => {
+            warn!("Built-in 7z extractor did not find libmpv-2.dll in '{}'", archive.display());
+        }
+        Err(e) => {
+            warn!("Built-in 7z extraction failed, trying external fallbacks: {e}");
+        }
+    }
+
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -391,7 +606,12 @@ fn extract_libmpv_7z(archive: &Path, tools_dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn install_libmpv(_agent: &ureq::Agent, _tools_dir: &Path) -> Result<PathBuf, String> {
+fn install_libmpv(
+    _agent: &ureq::Agent,
+    _tools_dir: &Path,
+    _cancel: Option<&AtomicBool>,
+    _on_phase: impl FnMut(Option<(u64, Option<u64>)>),
+) -> Result<PathBuf, String> {
     Err("Install libmpv via your OS package manager (e.g. `apt install libmpv2` or `brew install mpv`).".to_string())
 }
 

@@ -71,6 +71,7 @@ pub fn show_open_location_dialog(
     dlg: &mut OpenLocationDialog,
     ytdlp_cfg: &YtdlpConfig,
     mpv_available: bool,
+    tools_installing: bool,
     tokens: &ThemeTokens,
 ) -> Option<OpenLocationOutcome> {
     if !dlg.open {
@@ -219,10 +220,16 @@ pub fn show_open_location_dialog(
                 });
             });
 
-            if !ytdlp_ready || any_yt {
+            if !ytdlp_ready || any_yt || tools_installing {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if !ytdlp_ready {
+                    if tools_installing {
+                        ui.label(
+                            egui::RichText::new(t("modals.open_url.tools_downloading_note"))
+                                .small()
+                                .color(tokens.accent),
+                        );
+                    } else if !ytdlp_ready {
                         ui.label(
                             egui::RichText::new(t("modals.open_url.ytdlp_missing_warn"))
                                 .small()

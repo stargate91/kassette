@@ -40,6 +40,16 @@ impl ExternalToolStatus {
     pub fn has_all_media_tools(&self) -> bool {
         self.has_ffmpeg_pair() && self.ytdlp.is_some() && self.has_mpv()
     }
+
+    /// Returns `(need_ffmpeg, need_ytdlp, need_mpv)` for tools missing from both `tools_dir`
+    /// and system `PATH` that Sonde can automatically download and install on this OS.
+    pub fn auto_installable_missing(&self) -> (bool, bool, bool) {
+        let need_ffmpeg =
+            !self.has_ffmpeg_pair() && (cfg!(target_os = "windows") || cfg!(target_os = "linux"));
+        let need_ytdlp = self.ytdlp.is_none();
+        let need_mpv = !self.has_mpv() && cfg!(target_os = "windows");
+        (need_ffmpeg, need_ytdlp, need_mpv)
+    }
 }
 
 pub fn detect_external_tools(
@@ -119,6 +129,30 @@ mod tests {
     fn detect_external_tools_respects_fallback_tools_dir() {
         let status = detect_external_tools("", Path::new("/tmp/sonde_tools"));
         assert!(!status.tools_dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn auto_installable_missing_skips_tools_already_present() {
+        let present = ExternalToolStatus {
+            ffmpeg: Some(PathBuf::from("ffmpeg")),
+            ffprobe: Some(PathBuf::from("ffprobe")),
+            ytdlp: Some(PathBuf::from("yt-dlp")),
+            mpv_lib: Some(PathBuf::from("libmpv-2.dll")),
+            tools_dir: PathBuf::from("tools"),
+        };
+        assert_eq!(present.auto_installable_missing(), (false, false, false));
+
+        let missing = ExternalToolStatus {
+            ffmpeg: None,
+            ffprobe: None,
+            ytdlp: None,
+            mpv_lib: None,
+            tools_dir: PathBuf::from("tools"),
+        };
+        let (ff, yt, mpv) = missing.auto_installable_missing();
+        assert!(yt);
+        assert_eq!(ff, cfg!(target_os = "windows") || cfg!(target_os = "linux"));
+        assert_eq!(mpv, cfg!(target_os = "windows"));
     }
 }
 

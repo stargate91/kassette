@@ -56,6 +56,7 @@ lofty = "0.26"
 rusqlite = { version = "0.43", features = ["bundled"] }
 notify = "9.0"
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip", "json"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["util"] }
 
 # UI & OS Integration
 egui = { version = "0.38", features = ["serde"] }

@@ -53,6 +53,7 @@ pub(crate) fn handle_modals_and_dialogs(
         &mut app.modals.open_location,
         &app.ytdlp,
         app.mpv.is_available(),
+        app.modals.prefs.tools_installing,
         tokens,
     ) {
         Some(OpenLocationOutcome::Submit {

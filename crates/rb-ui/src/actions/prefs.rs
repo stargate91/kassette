@@ -208,33 +208,10 @@ fn apply_tools_pref_actions(
         spawn_pick_shared_lib(FileDialogTarget::PickMpvLibrary, app);
     }
     if actions.install_missing || actions.update_all {
-        let tools_dir = resolved_tools_dir(app);
-        let status = rb_services::tools_install::detect_external_tools_with_config(
-            &app.tools,
-            &tools_dir,
-        );
-        let need_ffmpeg = !status.has_ffmpeg_pair() || actions.update_all;
-        let need_ytdlp = status.ytdlp.is_none() || actions.update_all;
-        let need_mpv = !status.has_mpv() || actions.update_all;
-        if (need_ffmpeg || need_ytdlp || need_mpv) && !app.modals.prefs.tools_installing {
-            app.modals.prefs.tools_installing = true;
-            app.modals.prefs.tools_install_status = Some("Starting tools download...".to_string());
-            app.active_bg_jobs += 1;
-            app.log(format!(
-                "Downloading external media tools into {}...",
-                tools_dir.display()
-            ));
-            jobs::spawn_install_external_tools(
-                tools_dir,
-                need_ffmpeg,
-                need_ytdlp,
-                need_mpv,
-                app.bg_tx.clone(),
-            );
-        }
+        app.maybe_install_external_tools(actions.update_all, false);
     }
     if actions.open_folder {
-        let tools_dir = resolved_tools_dir(app);
+        let tools_dir = app.effective_tools_dir();
         open_dir_ensuring_exists(app, &tools_dir, "tools");
     }
 }
@@ -247,16 +224,6 @@ fn spawn_pick_shared_lib(target: FileDialogTarget, app: &SondeApp) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let filter = None;
     spawn_pick_files(target, filter, app.bg_tx.clone());
-}
-
-fn resolved_tools_dir(app: &SondeApp) -> PathBuf {
-    rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
-        app.db
-            .path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("tools")
-    })
 }
 
 fn open_dir_ensuring_exists(app: &mut SondeApp, dir: &std::path::Path, label: &str) {

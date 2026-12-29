@@ -236,7 +236,7 @@ pub(crate) enum MediaJobMsg {
     },
     RadioSearchDone(Result<Vec<RadioStation>, String>),
     ToolsInstallProgress(String),
-    ToolsInstallDone(Result<Vec<String>, String>),
+    ToolsInstallDone(rb_services::tools_install::ToolsInstallOutcome),
 }
 
 pub(crate) enum YtdlpJobMsg {

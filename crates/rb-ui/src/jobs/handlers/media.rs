@@ -30,34 +30,46 @@ pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: MediaJobMsg) 
         MediaJobMsg::ToolsInstallProgress(status) => {
             app.modals.prefs.tools_install_status = Some(status);
         }
-        MediaJobMsg::ToolsInstallDone(res) => {
+        MediaJobMsg::ToolsInstallDone(outcome) => {
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             app.modals.prefs.tools_installing = false;
             app.modals.prefs.cached_tools_status = None;
-            match res {
-                Ok(installed) => {
-                    let summary = if installed.is_empty() {
-                        "External tools are up to date.".to_string()
-                    } else {
-                        format!("Installed: {}", installed.join(", "))
-                    };
-                    app.modals.prefs.tools_install_status = Some(summary.clone());
-                    app.log(summary);
-                    if !app.mpv.is_available() {
-                        app.mpv = crate::mpv::MpvPlayer::try_new(
-                            ctx.clone(),
-                            app.gl_get_proc_address.clone(),
-                            &app.ytdlp.ytdlp_path,
-                        );
-                        if app.mpv.is_available() {
-                            app.log("libmpv video engine initialized.");
-                        }
-                    }
+            app.modals.open_location.cached_ytdlp_ready = None;
+            if !outcome.installed.is_empty() && !app.mpv.is_available() {
+                app.mpv = crate::mpv::MpvPlayer::try_new(
+                    ctx.clone(),
+                    app.gl_get_proc_address.clone(),
+                    &app.ytdlp.ytdlp_path,
+                );
+                if app.mpv.is_available() {
+                    app.log("libmpv video engine initialized.");
                 }
-                Err(e) => {
-                    warn!("External tool installation failed: {e}");
-                    app.modals.prefs.tools_install_status = Some(format!("Error: {e}"));
-                    app.log(format!("External tool install failed: {e}"));
+            }
+            match (outcome.installed.is_empty(), outcome.errors.is_empty()) {
+                (true, true) => {
+                    app.modals.prefs.tools_install_status =
+                        Some("External tools are up to date.".to_string());
+                }
+                (false, true) => {
+                    let msg = format!("Installed: {}", outcome.installed.join(", "));
+                    app.modals.prefs.tools_install_status = Some(msg.clone());
+                    app.log(msg);
+                }
+                (false, false) => {
+                    let msg = format!(
+                        "Installed: {} (failed: {})",
+                        outcome.installed.join(", "),
+                        outcome.errors.join("; ")
+                    );
+                    warn!("External tool installation partial failure: {msg}");
+                    app.modals.prefs.tools_install_status = Some(msg.clone());
+                    app.log(msg);
+                }
+                (true, false) => {
+                    let err_str = outcome.errors.join("; ");
+                    warn!("External tool installation failed: {err_str}");
+                    app.modals.prefs.tools_install_status = Some(format!("Error: {err_str}"));
+                    app.log(format!("External tool install failed: {err_str}"));
                 }
             }
         }

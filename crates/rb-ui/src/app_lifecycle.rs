@@ -385,6 +385,7 @@ impl SondeApp {
         if !startup_paths.is_empty() {
             app.import_files_with_autoplay(startup_paths, true);
         }
+        app.maybe_install_external_tools(false, true);
         app
     }
 

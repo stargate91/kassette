@@ -242,6 +242,62 @@ impl SondeApp {
         rb_core::tools::apply_external_tools_config(&self.tools);
         self.mpv.refresh_availability();
         self.modals.prefs.cached_tools_status = None;
+        self.modals.open_location.cached_ytdlp_ready = None;
+    }
+
+    pub(crate) fn effective_tools_dir(&self) -> PathBuf {
+        rb_core::tools::managed_tools_dir().unwrap_or_else(|| {
+            self.db
+                .path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("tools")
+        })
+    }
+
+    pub(crate) fn maybe_install_external_tools(&mut self, update_all: bool, auto_startup: bool) {
+        if auto_startup && cfg!(test) {
+            return;
+        }
+        if self.modals.prefs.tools_installing {
+            return;
+        }
+        let tools_dir = self.effective_tools_dir();
+        let status = rb_services::tools_install::detect_external_tools_with_config(
+            &self.tools,
+            &tools_dir,
+        );
+        let (need_ffmpeg, need_ytdlp, need_mpv) = if update_all {
+            (true, true, true)
+        } else if auto_startup {
+            status.auto_installable_missing()
+        } else {
+            (!status.has_ffmpeg_pair(), status.ytdlp.is_none(), !status.has_mpv())
+        };
+        if !need_ffmpeg && !need_ytdlp && !need_mpv {
+            return;
+        }
+        self.modals.prefs.tools_installing = true;
+        self.modals.prefs.tools_install_status = Some("Starting tools download...".to_string());
+        self.active_bg_jobs += 1;
+        self.log(format!(
+            "{} external media tools into {}...",
+            if auto_startup {
+                "Auto-downloading missing"
+            } else {
+                "Downloading"
+            },
+            tools_dir.display()
+        ));
+        crate::jobs::spawn_install_external_tools(
+            tools_dir,
+            need_ffmpeg,
+            need_ytdlp,
+            need_mpv,
+            std::sync::Arc::clone(&self.shutdown_flag),
+            std::sync::Arc::clone(&self.job_progress),
+            self.bg_tx.clone(),
+        );
     }
 
     /// Opens the standalone Properties / Tag Editor modal for the selected tracks

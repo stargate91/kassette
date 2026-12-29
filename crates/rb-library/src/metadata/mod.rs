@@ -1,3 +1,4 @@
+mod flac_inplace;
 mod keys;
 mod read;
 mod write;

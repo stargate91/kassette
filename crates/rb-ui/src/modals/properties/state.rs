@@ -7,6 +7,10 @@ use crate::theme::ThemeTokens;
 use eframe::egui;
 use rb_core::{Track, TrackId};
 use rb_library::cover_art::PictureSlot;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_AUTO_DISK_TAG_REFRESH_TRACKS: usize = 256;
 
 #[derive(Clone, Default)]
 pub(crate) enum SlotUiStatus {
@@ -32,6 +36,7 @@ pub(crate) struct PropertiesArtworkState {
     pub(crate) gen_id: u64,
     pub(crate) loading: bool,
     pub(crate) slots: [SlotUiStatus; 5],
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 
 impl PropertiesArtworkState {
@@ -53,22 +58,33 @@ impl PropertiesArtworkState {
         &mut self.slots[Self::slot_index(slot)]
     }
 
+    fn cancel_in_flight(&mut self) {
+        if let Some(flag) = self.cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn invalidate(&mut self) {
+        self.cancel_in_flight();
         self.target_ids.clear();
     }
 
     pub(crate) fn clear(&mut self) {
+        self.cancel_in_flight();
         self.target_ids.clear();
         self.loading = false;
         self.slots = Default::default();
     }
 
-    pub(crate) fn begin_load(&mut self, target_ids: &[TrackId]) -> u64 {
+    pub(crate) fn begin_load(&mut self, target_ids: &[TrackId]) -> (u64, Arc<AtomicBool>) {
+        self.cancel_in_flight();
         self.target_ids = target_ids.to_vec();
         self.gen_id = self.gen_id.wrapping_add(1).max(1);
         self.loading = true;
         self.slots = Default::default();
-        self.gen_id
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        (self.gen_id, cancel)
     }
 }
 
@@ -204,33 +220,39 @@ pub(super) fn sync_properties_session(
             });
 
     if app.modals.properties_tags_target_ids != target_ids {
+        app.modals.cancel_properties_tags();
         app.modals.properties_tags_target_ids = target_ids.to_vec();
         app.modals.properties_tags_gen_id =
             app.modals.properties_tags_gen_id.wrapping_add(1).max(1);
-        let tracks: Vec<Track> = target_ids
-            .iter()
-            .filter_map(|&tid| app.get_track(tid).cloned())
-            .collect();
-        if tracks
-            .iter()
-            .any(|t| !t.is_stream() && t.subsong_index.is_none())
-        {
-            spawn_load_properties_tags(
-                app.modals.properties_tags_gen_id,
-                tracks,
-                app.bg_tx.clone(),
-            );
+        if target_ids.len() <= MAX_AUTO_DISK_TAG_REFRESH_TRACKS {
+            let tracks: Vec<Track> = target_ids
+                .iter()
+                .filter_map(|&tid| app.get_track(tid).cloned())
+                .collect();
+            if tracks
+                .iter()
+                .any(|t| !t.is_stream() && t.subsong_index.is_none())
+            {
+                let cancel = Arc::new(AtomicBool::new(false));
+                app.modals.properties_tags_cancel = Some(Arc::clone(&cancel));
+                spawn_load_properties_tags(
+                    app.modals.properties_tags_gen_id,
+                    tracks,
+                    cancel,
+                    app.bg_tx.clone(),
+                );
+            }
         }
     }
     if app.modals.properties_tab == PropertiesTab::Artwork
         && app.modals.properties_artwork.target_ids != target_ids
     {
-        let gen_id = app.modals.properties_artwork.begin_load(target_ids);
+        let (gen_id, cancel) = app.modals.properties_artwork.begin_load(target_ids);
         let tracks: Vec<Track> = target_ids
             .iter()
             .filter_map(|&tid| app.get_track(tid).cloned())
             .collect();
-        spawn_load_properties_artwork(gen_id, tracks, app.bg_tx.clone());
+        spawn_load_properties_artwork(gen_id, tracks, cancel, app.bg_tx.clone());
     }
 
     let summary = ensure_properties_summary(app, target_ids, tokens, ui);
@@ -340,8 +362,9 @@ mod tests {
     fn properties_artwork_state_maps_all_five_slots_distinctly() {
         let mut state = PropertiesArtworkState::default();
         assert_eq!(state.gen_id, 0);
-        let gen_id = state.begin_load(&[TrackId(1), TrackId(2)]);
+        let (gen_id, cancel1) = state.begin_load(&[TrackId(1), TrackId(2)]);
         assert_eq!(gen_id, 1);
+        assert!(!cancel1.load(Ordering::Relaxed));
         assert!(state.loading);
         assert!(matches!(state.slot(PictureSlot::FrontCover), SlotUiStatus::Loading));
 
@@ -366,8 +389,12 @@ mod tests {
         assert!(matches!(state.slot(PictureSlot::Icon), SlotUiStatus::Absent));
 
         state.invalidate();
+        assert!(cancel1.load(Ordering::Relaxed));
         assert!(state.target_ids.is_empty());
+        let (_gen2, cancel2) = state.begin_load(&[TrackId(3)]);
+        assert!(!cancel2.load(Ordering::Relaxed));
         state.clear();
+        assert!(cancel2.load(Ordering::Relaxed));
         assert!(!state.loading);
     }
 

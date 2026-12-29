@@ -18,87 +18,48 @@ pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: YtdlpJobMsg) 
             app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
             match result {
                 Ok(entries) => {
-                    let mut tids = Vec::with_capacity(entries.len());
-                    let mut thumbs_iter = thumbnails.into_iter();
-                    for entry in &entries {
-                        let thumb_opt = thumbs_iter.next().flatten();
-                        match app.upsert_ytdlp_entry(entry) {
-                            Ok(tid) => {
-                                if let Some((cimg, dom)) = thumb_opt {
-                                    let key = std::sync::Arc::new(
-                                        crate::artwork_cache::ArtworkKey::Track(tid),
-                                    );
-                                    let mut cache = app.artwork_cache.borrow_mut();
-                                    cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
-                                    cache.on_full_loaded(ctx, tid, Some(cimg));
-                                }
-                                tids.push(tid);
-                            }
-                            Err(err) => {
-                                app.log(err);
-                            }
-                        }
-                    }
-                    if action.is_download() {
-                        insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
-                        if let Some(dest_dir) =
-                            download_dir.or_else(|| app.ytdlp.effective_download_dir())
-                        {
-                            let tracks: Vec<rb_core::Track> = tids
-                                .iter()
-                                .filter_map(|tid| app.get_track(*tid).cloned())
-                                .filter(|t| {
-                                    rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy())
-                                })
-                                .collect();
-                            let play_req = if action.wants_play() {
-                                tracks
-                                    .first()
-                                    .map(|t| app.yt_session.begin_download_play(t.id))
-                            } else {
-                                None
-                            };
-                            if !tracks.is_empty() {
-                                if let Some(writer) = app.db.clone_writer() {
-                                    let in_library = true;
-                                    app.active_bg_jobs += 1;
-                                    app.log(format!(
-                                        "Downloading {} YouTube clip(s) to {}...",
-                                        tracks.len(),
-                                        dest_dir.display()
-                                    ));
-                                    crate::jobs::spawn_save_youtube_clips(
-                                        app.ytdlp.clone(),
-                                        app.mpv.is_available(),
-                                        writer,
-                                        tracks,
-                                        dest_dir,
-                                        in_library,
-                                        play_req,
-                                        std::sync::Arc::clone(&app.shutdown_flag),
-                                        std::sync::Arc::clone(&app.job_progress),
-                                        app.bg_tx.clone(),
-                                    );
-                                } else {
-                                    warn!("Skipping YouTube clip download: DB writer unavailable");
-                                    app.log("Download skipped: DB writer unavailable.");
-                                }
-                            }
-                        } else {
-                            app.log("Download skipped: no Download Folder configured.");
-                        }
-                    } else {
-                        insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
-                        app.log(format!("Added {} YouTube item(s) to playlist.", tids.len()));
-                        if action.wants_play() && let Some(&first_tid) = tids.first() {
-                            app.play_track_id(first_tid, None, true);
-                        }
-                    }
+                    handle_resolved_ytdlp_entries(
+                        app,
+                        ctx,
+                        entries,
+                        thumbnails,
+                        action,
+                        download_dir,
+                        target_playlist_idx,
+                        insert_at,
+                    );
                 }
                 Err(e) => {
                     warn!("YouTube lookup failed for {url}: {e}");
                     app.log(format!("YouTube lookup failed for {url}: {e}"));
                 }
+            }
+        }
+        YtdlpJobMsg::BatchMetadataLoaded {
+            entries,
+            thumbnails,
+            failed,
+            action,
+            download_dir,
+            target_playlist_idx,
+            insert_at,
+        } => {
+            app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+            for (url, err) in failed {
+                warn!("YouTube lookup failed for {url}: {err}");
+                app.log(format!("YouTube lookup failed for {url}: {err}"));
+            }
+            if !entries.is_empty() {
+                handle_resolved_ytdlp_entries(
+                    app,
+                    ctx,
+                    entries,
+                    thumbnails,
+                    action,
+                    download_dir,
+                    target_playlist_idx,
+                    insert_at,
+                );
             }
         }
         YtdlpJobMsg::StreamsResolved {
@@ -188,6 +149,92 @@ pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: YtdlpJobMsg) 
                     app.log("Could not start YouTube playback because saving the clip failed.");
                 }
             }
+        }
+    }
+}
+
+fn handle_resolved_ytdlp_entries(
+    app: &mut SondeApp,
+    ctx: &egui::Context,
+    entries: Vec<rb_services::ytdlp::YtdlpTrackEntry>,
+    thumbnails: Vec<Option<(egui::ColorImage, Option<[u8; 3]>)>>,
+    action: crate::modals::OpenLocationAction,
+    download_dir: Option<std::path::PathBuf>,
+    target_playlist_idx: Option<Option<usize>>,
+    insert_at: Option<usize>,
+) {
+    let mut tids = Vec::with_capacity(entries.len());
+    let mut thumbs_iter = thumbnails.into_iter();
+    for entry in &entries {
+        let thumb_opt = thumbs_iter.next().flatten();
+        match app.upsert_ytdlp_entry(entry) {
+            Ok(tid) => {
+                if let Some((cimg, dom)) = thumb_opt {
+                    let key =
+                        std::sync::Arc::new(crate::artwork_cache::ArtworkKey::Track(tid));
+                    let mut cache = app.artwork_cache.borrow_mut();
+                    cache.on_thumb_loaded(ctx, key, Some(cimg.clone()), dom);
+                    cache.on_full_loaded(ctx, tid, Some(cimg));
+                }
+                tids.push(tid);
+            }
+            Err(err) => {
+                app.log(err);
+            }
+        }
+    }
+    if tids.is_empty() {
+        return;
+    }
+    if action.is_download() {
+        insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
+        if let Some(dest_dir) = download_dir.or_else(|| app.ytdlp.effective_download_dir()) {
+            let tracks: Vec<rb_core::Track> = tids
+                .iter()
+                .filter_map(|tid| app.get_track(*tid).cloned())
+                .filter(|t| rb_services::ytdlp::is_youtube_url(&t.path.to_string_lossy()))
+                .collect();
+            let play_req = if action.wants_play() {
+                tracks
+                    .first()
+                    .map(|t| app.yt_session.begin_download_play(t.id))
+            } else {
+                None
+            };
+            if !tracks.is_empty() {
+                if let Some(writer) = app.db.clone_writer() {
+                    let in_library = true;
+                    app.active_bg_jobs += 1;
+                    app.log(format!(
+                        "Downloading {} YouTube clip(s) to {}...",
+                        tracks.len(),
+                        dest_dir.display()
+                    ));
+                    crate::jobs::spawn_save_youtube_clips(
+                        app.ytdlp.clone(),
+                        app.mpv.is_available(),
+                        writer,
+                        tracks,
+                        dest_dir,
+                        in_library,
+                        play_req,
+                        std::sync::Arc::clone(&app.shutdown_flag),
+                        std::sync::Arc::clone(&app.job_progress),
+                        app.bg_tx.clone(),
+                    );
+                } else {
+                    warn!("Skipping YouTube clip download: DB writer unavailable");
+                    app.log("Download skipped: DB writer unavailable.");
+                }
+            }
+        } else {
+            app.log("Download skipped: no Download Folder configured.");
+        }
+    } else {
+        insert_ytdlp_track_ids(app, &tids, target_playlist_idx, insert_at);
+        app.log(format!("Added {} YouTube item(s) to playlist.", tids.len()));
+        if action.wants_play() && let Some(&first_tid) = tids.first() {
+            app.play_track_id(first_tid, None, true);
         }
     }
 }

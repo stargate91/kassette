@@ -31,6 +31,30 @@ fn decode_ytdlp_thumbnail(bytes: &[u8], entry_url: &str) -> Option<(ColorImage, 
     }
 }
 
+fn fetch_entries_with_thumbs(
+    cfg: &YtdlpConfig,
+    url: &str,
+) -> (
+    Result<Vec<rb_services::ytdlp::YtdlpTrackEntry>, String>,
+    Vec<Option<(ColorImage, Option<[u8; 3]>)>>,
+) {
+    let res = fetch_ytdlp_metadata(cfg, url);
+    let thumbs: Vec<Option<(ColorImage, Option<[u8; 3]>)>> = match &res {
+        Ok(entries) => entries
+            .iter()
+            .take(25)
+            .map(|e| {
+                e.thumbnail_url
+                    .as_deref()
+                    .and_then(fetch_thumbnail_bytes)
+                    .and_then(|bytes| decode_ytdlp_thumbnail(&bytes, &e.url))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    (res, thumbs)
+}
+
 pub(crate) fn spawn_ytdlp_metadata(
     cfg: YtdlpConfig,
     url: String,
@@ -43,20 +67,7 @@ pub(crate) fn spawn_ytdlp_metadata(
 ) {
     super::runtime::spawn_worker("rb-ytdlp-meta", tx, BgJobMsg::TrackedJobError, move |tx| {
         let _pg = progress.start(3, "YouTube", url.clone());
-        let res = fetch_ytdlp_metadata(&cfg, &url);
-        let thumbs: Vec<Option<(ColorImage, Option<[u8; 3]>)>> = match &res {
-            Ok(entries) => entries
-                .iter()
-                .take(25)
-                .map(|e| {
-                    e.thumbnail_url
-                        .as_deref()
-                        .and_then(fetch_thumbnail_bytes)
-                        .and_then(|bytes| decode_ytdlp_thumbnail(&bytes, &e.url))
-                })
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let (res, thumbs) = fetch_entries_with_thumbs(&cfg, &url);
         send_bg(
             tx,
             YtdlpJobMsg::MetadataLoaded {
@@ -70,6 +81,67 @@ pub(crate) fn spawn_ytdlp_metadata(
             },
         );
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_ytdlp_metadata_batch(
+    cfg: YtdlpConfig,
+    urls: Vec<String>,
+    action: crate::modals::OpenLocationAction,
+    download_dir: Option<PathBuf>,
+    target_playlist_idx: Option<Option<usize>>,
+    insert_at: Option<usize>,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<super::TaskProgressTracker>,
+    tx: Sender<BgJobMsg>,
+) {
+    super::runtime::spawn_worker(
+        "rb-ytdlp-meta-batch",
+        tx,
+        BgJobMsg::TrackedJobError,
+        move |tx| {
+            let total = urls.len().max(1);
+            let pg = progress.start(3, "YouTube", "Preparing...");
+            let mut all_entries = Vec::new();
+            let mut all_thumbs = Vec::new();
+            let mut failed = Vec::new();
+
+            for (idx, url) in urls.into_iter().enumerate() {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                pg.update(
+                    format!("({}/{}) {}", idx + 1, total, url),
+                    Some(idx as f32 / total as f32),
+                    Some(format!("{}/{}", idx + 1, total)),
+                );
+                let (res, mut thumbs) = fetch_entries_with_thumbs(&cfg, &url);
+                match res {
+                    Ok(entries) => {
+                        thumbs.resize_with(entries.len(), || None);
+                        all_entries.extend(entries);
+                        all_thumbs.extend(thumbs);
+                    }
+                    Err(err) => {
+                        failed.push((url, err));
+                    }
+                }
+            }
+
+            send_bg(
+                tx,
+                YtdlpJobMsg::BatchMetadataLoaded {
+                    entries: all_entries,
+                    thumbnails: all_thumbs,
+                    failed,
+                    action,
+                    download_dir,
+                    target_playlist_idx,
+                    insert_at,
+                },
+            );
+        },
+    );
 }
 
 pub(crate) fn spawn_ytdlp_resolve_streams(

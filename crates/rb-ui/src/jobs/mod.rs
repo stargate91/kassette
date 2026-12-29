@@ -58,5 +58,6 @@ pub(crate) use ui_cache::{
     spawn_rebuild_facets,
 };
 pub(crate) use ytdlp::{
-    spawn_save_youtube_clips, spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams,
+    spawn_save_youtube_clips, spawn_ytdlp_metadata, spawn_ytdlp_metadata_batch,
+    spawn_ytdlp_resolve_streams,
 };

@@ -232,16 +232,64 @@ pub(crate) mod tests {
             .unwrap()
             .key
             .clone();
-        cache.toggle_expanded(autechre_key);
+        cache.toggle_expanded(autechre_key, false);
         cache.ensure_flat(&nodes, &all_ids, false);
         assert_eq!(cache.flat_rows.len(), 4);
 
-        // Filter auto-expands matching branch (Burial -> Untrue -> track 3)
+        // Album-label filter expands ancestor (Burial -> Untrue) and stops at direct match
         let filtered = cache.resolve_nodes(&tree, "Untrue", &tracks, &track_index);
+        cache.ensure_flat(&filtered, &all_ids, true);
+        assert_eq!(cache.flat_rows.len(), 2);
+        let untrue_node = resolve_tree_node(&filtered, cache.flat_rows[1].indices.as_slice()).unwrap();
+        assert_eq!(untrue_node.label, "Untrue");
+        let untrue_key = untrue_node.key.clone();
+
+        // User can still expand/collapse direct matches during filtering without mutating pre-search state
+        cache.toggle_expanded(untrue_key, true);
         cache.ensure_flat(&filtered, &all_ids, true);
         assert_eq!(cache.flat_rows.len(), 3);
         let leaf = resolve_tree_node(&filtered, cache.flat_rows[2].indices.as_slice()).unwrap();
         assert_eq!(leaf.track_id, Some(TrackId(3)));
+
+        // Leaf-level filter within budget auto-expands all the way to the matching track
+        let leaf_filtered = cache.resolve_nodes(&tree, "3.flac", &tracks, &track_index);
+        cache.ensure_flat(&leaf_filtered, &all_ids, true);
+        assert_eq!(cache.flat_rows.len(), 3);
+        assert_eq!(
+            resolve_tree_node(&leaf_filtered, cache.flat_rows[2].indices.as_slice())
+                .unwrap()
+                .track_id,
+            Some(TrackId(3))
+        );
+
+        // Clearing search restores pre-search expansion state (4 rows: Autechre expanded, Burial collapsed)
+        let restored = cache.resolve_nodes(&tree, "", &tracks, &track_index);
+        cache.ensure_flat(&restored, &all_ids, false);
+        assert_eq!(cache.flat_rows.len(), 4);
+    }
+
+    #[test]
+    fn tree_filter_caps_auto_expand_when_many_matches_exist() {
+        let count = cache::AUTO_EXPAND_MAX_ROWS + 40;
+        let mut tracks = Vec::with_capacity(count);
+        let mut track_index = HashMap::with_capacity(count);
+        let mut all_ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut t = make_test_track(i as i64 + 1, &format!("Artist {i:03}"), "LP");
+            t.tags.set_single("TITLE", "SpecificTagMatch");
+            all_ids.push(t.id);
+            track_index.insert(t.id, i);
+            tracks.push(t);
+        }
+        let tree = Arc::new(build_library_tree(&tracks, LibraryViewMode::ArtistAlbum, &[]));
+        let all_ids = Arc::new(all_ids);
+        let mut cache = LibraryTreeCache::default();
+
+        let filtered = cache.resolve_nodes(&tree, "SpecificTagMatch", &tracks, &track_index);
+        cache.ensure_flat(&filtered, &all_ids, true);
+        // Even though every track matched a specific query, auto-expand must not expand all albums/tracks.
+        assert_eq!(cache.flat_rows.len(), count);
+        assert!(cache.filter_expanded_keys.is_empty());
     }
 }
 

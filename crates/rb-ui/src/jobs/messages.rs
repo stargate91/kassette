@@ -249,6 +249,15 @@ pub(crate) enum YtdlpJobMsg {
         target_playlist_idx: Option<Option<usize>>,
         insert_at: Option<usize>,
     },
+    BatchMetadataLoaded {
+        entries: Vec<rb_services::ytdlp::YtdlpTrackEntry>,
+        thumbnails: Vec<Option<(ColorImage, Option<[u8; 3]>)>>,
+        failed: Vec<(String, String)>,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
+        insert_at: Option<usize>,
+    },
     StreamsResolved {
         track_id: TrackId,
         gen_id: u64,

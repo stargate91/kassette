@@ -30,6 +30,7 @@ fn handle_tag_updates_done(
     error_samples: Vec<String>,
 ) {
     app.active_bg_jobs = app.active_bg_jobs.saturating_sub(1);
+    app.modals.properties_saving = false;
     let saved = saved_tracks.len();
     for updated in saved_tracks {
         if app.catalog.contains(updated.id) {

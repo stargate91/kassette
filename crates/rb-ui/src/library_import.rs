@@ -415,6 +415,46 @@ impl SondeApp {
         }
     }
 
+    pub(crate) fn execute_open_urls_action(
+        &mut self,
+        urls: Vec<String>,
+        title: Option<&str>,
+        action: crate::modals::OpenLocationAction,
+    ) {
+        if urls.len() <= 1 {
+            if let Some(url) = urls.first() {
+                self.execute_open_url_action(url, title, action);
+            }
+            return;
+        }
+        // Multiple URLs never auto-play; strip DownloadAddAndPlay down to DownloadAndAdd, etc.
+        let batch_action = if action.is_download() {
+            crate::modals::OpenLocationAction::DownloadAndAdd
+        } else {
+            crate::modals::OpenLocationAction::Add
+        };
+        let mut yt_urls = Vec::new();
+        let mut stream_tids = Vec::new();
+        for url in urls {
+            if rb_services::ytdlp::is_youtube_url(&url) {
+                yt_urls.push(url);
+            } else if let Some(tid) = self.upsert_imported_track(Path::new(&url), None)
+                && !stream_tids.contains(&tid)
+            {
+                stream_tids.push(tid);
+            }
+        }
+        if !stream_tids.is_empty() {
+            let count = stream_tids.len();
+            self.insert_track_ids_into_manual_playlist(&stream_tids, "Radio Streams");
+            self.rebuild_visible_rows();
+            self.log(format!("Added {count} stream(s) to playlist."));
+        }
+        if !yt_urls.is_empty() {
+            self.open_youtube_urls_action(yt_urls, batch_action);
+        }
+    }
+
     pub(crate) fn insert_track_ids_into_manual_playlist(
         &mut self,
         tids: &[TrackId],

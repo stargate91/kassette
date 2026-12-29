@@ -56,6 +56,7 @@ impl SondeApp {
                 }
                 BgJobMsg::TrackedJobError(e) => {
                     self.active_bg_jobs = self.active_bg_jobs.saturating_sub(1);
+                    self.modals.properties_saving = false;
                     error!("Background job error: {e}");
                     self.log(format!("Background job error: {e}"));
                 }

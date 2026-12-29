@@ -6,6 +6,40 @@ use rayon::prelude::*;
 use rb_core::{Playlist, PlaylistId, Track, TrackId};
 use rb_titlefmt::{QueryExpr, TitleFormat};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// Dedicated CPU-only pool for synchronous UI-thread filter/sort so slow background disk I/O
+/// or audio-analysis jobs on the global `rayon` pool can never block the UI event loop.
+fn ui_cpu_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(1).clamp(1, 8))
+            .unwrap_or(2);
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("rb-ui-cpu-{i}"))
+            .build()
+        {
+            Ok(pool) => Some(pool),
+            Err(e) => {
+                tracing::warn!("Failed creating UI CPU rayon pool (falling back to sequential): {e}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+fn normalize_sort_key(raw: &str) -> String {
+    if raw.is_empty() {
+        String::new()
+    } else if raw.is_ascii() {
+        raw.to_ascii_lowercase()
+    } else {
+        raw.to_lowercase()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PlaylistQueryCache {
@@ -180,26 +214,27 @@ pub(super) fn filter_library_tracks(
     catalog: &LibraryCatalog,
     criteria: &TrackFilterCriteria<'_>,
 ) -> Vec<TrackId> {
-    if catalog.tracks.len() >= 4000
+    let tracks = &catalog.tracks;
+    if tracks.len() >= 4000
         && (criteria.query.is_some() || criteria.album_filter.is_some())
+        && let Some(pool) = ui_cpu_pool()
     {
-        catalog
-            .tracks
-            .par_iter()
-            .filter_map(|t| {
-                let mut buf = String::with_capacity(64);
-                (t.in_library && criteria.matches(t, &mut buf)).then_some(t.id)
-            })
-            .collect()
-    } else {
-        let mut buf = String::with_capacity(64);
-        catalog
-            .tracks
-            .iter()
-            .filter(|t| t.in_library && criteria.matches(t, &mut buf))
-            .map(|t| t.id)
-            .collect()
+        return pool.install(|| {
+            tracks
+                .par_iter()
+                .filter_map(|t| {
+                    let mut buf = String::with_capacity(64);
+                    (t.in_library && criteria.matches(t, &mut buf)).then_some(t.id)
+                })
+                .collect()
+        });
     }
+    let mut buf = String::with_capacity(64);
+    tracks
+        .iter()
+        .filter(|t| t.in_library && criteria.matches(t, &mut buf))
+        .map(|t| t.id)
+        .collect()
 }
 
 pub(super) fn filter_playlist_tracks(
@@ -243,30 +278,31 @@ pub(super) fn sort_visible_track_ids(
     let Some(Some(tf)) = compiled_cols.get(col_nr) else {
         return None;
     };
-    let keyed: Vec<(TrackId, String)> = if visible_track_ids.len() >= 1500 {
+    let keyed: Vec<(TrackId, String)> = if visible_track_ids.len() >= 1500
+        && let Some(pool) = ui_cpu_pool()
+    {
         let tracks = &catalog.tracks;
         let track_index = &catalog.track_index;
-        let mut pairs: Vec<(TrackId, String)> = visible_track_ids
-            .par_iter()
-            .filter_map(|&tid| {
-                let &ti = track_index.get(&tid)?;
-                let t = tracks.get(ti)?;
-                let mut buf = String::with_capacity(48);
-                tf.evaluate_into(t, &mut buf);
-                let key = if buf.is_ascii() {
-                    buf.make_ascii_lowercase();
-                    buf
-                } else {
-                    buf.to_lowercase()
-                };
-                Some((tid, key))
-            })
-            .collect();
-        pairs.par_sort_unstable_by(|a, b| {
-            let ord = a.1.cmp(&b.1);
-            if asc { ord } else { ord.reverse() }
-        });
-        pairs
+        pool.install(|| {
+            let mut pairs: Vec<(TrackId, String)> = visible_track_ids
+                .par_iter()
+                .map_init(
+                    || String::with_capacity(48),
+                    |buf, &tid| {
+                        let ti = *track_index.get(&tid)?;
+                        let t = tracks.get(ti)?;
+                        tf.evaluate_into(t, buf);
+                        Some((tid, normalize_sort_key(buf)))
+                    },
+                )
+                .flatten()
+                .collect();
+            pairs.par_sort_unstable_by(|a, b| {
+                let ord = a.1.cmp(&b.1);
+                if asc { ord } else { ord.reverse() }
+            });
+            pairs
+        })
     } else {
         let mut pairs: Vec<(TrackId, String)> = {
             let mut cell_cache = catalog.cell_cache.borrow_mut();
@@ -285,12 +321,7 @@ pub(super) fn sort_visible_track_ids(
                     } else {
                         tf.evaluate_into(t, &mut buf);
                     }
-                    let key = if buf.is_ascii() {
-                        buf.to_ascii_lowercase()
-                    } else {
-                        buf.to_lowercase()
-                    };
-                    Some((tid, key))
+                    Some((tid, normalize_sort_key(&buf)))
                 })
                 .collect()
         };
@@ -305,5 +336,114 @@ pub(super) fn sort_visible_track_ids(
 
 pub(super) fn has_active_facet_filter(facets: &FacetState) -> bool {
     facets.has_active_filter()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::column_spec::compile_columns;
+    use rb_core::{AudioProperties, ReplayGainInfo, TagMap};
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    fn make_guest_track(id: i64, guest: Option<&str>) -> Track {
+        let mut tags = TagMap::new();
+        tags.set_single("TITLE", format!("Track {id}"));
+        if let Some(g) = guest {
+            tags.set_single("GUEST", g.to_string());
+        }
+        Track {
+            id: TrackId(id),
+            path: PathBuf::from(format!("/music/{id}.flac")),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 1024,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties::default(),
+            replay_gain: ReplayGainInfo::default(),
+            tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        }
+    }
+
+    #[test]
+    fn sort_custom_guest_column_does_not_block_when_global_rayon_pool_is_busy() {
+        let total = 2_000_usize;
+        let tracks: Vec<Track> = (0..total)
+            .map(|i| {
+                let guest = match i {
+                    10 => Some("Xenon"),
+                    20 => Some("Fuji"),
+                    30 => Some("Survey"),
+                    _ => None,
+                };
+                make_guest_track(i as i64 + 1, guest)
+            })
+            .collect();
+        let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
+        let catalog = LibraryCatalog::new(tracks, Vec::new());
+        let cols = vec![
+            ColumnSpec {
+                title: "Playing".into(),
+                pattern: String::new(),
+                width: 56.0,
+            },
+            ColumnSpec {
+                title: "Guest".into(),
+                pattern: "%guest%".into(),
+                width: 140.0,
+            },
+        ];
+        let compiled = compile_columns(&cols);
+
+        // Occupy every worker in the global rayon pool until we signal release.
+        let global_threads = rayon::current_num_threads().max(1);
+        let release = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::with_capacity(global_threads);
+        for _ in 0..global_threads {
+            let rel = Arc::clone(&release);
+            let act = Arc::clone(&active);
+            let (tx, rx) = std::sync::mpsc::channel();
+            rayon::spawn(move || {
+                act.fetch_add(1, Ordering::AcqRel);
+                let _ = tx.send(());
+                while !rel.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            handles.push(rx);
+        }
+        for rx in handles {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let sorted = sort_visible_track_ids(&ids, 1, false, &catalog, &cols, &compiled);
+            let _ = done_tx.send(sorted);
+        });
+
+        let res = done_rx.recv_timeout(Duration::from_secs(3));
+        release.store(true, Ordering::Release);
+
+        let sorted = res
+            .expect("sort_visible_track_ids blocked on saturated global rayon pool")
+            .expect("sorted track ids");
+        assert_eq!(sorted.len(), total);
+        // Descending order puts Xenon (#11), Survey (#31), Fuji (#21) ahead of empty %guest% tracks.
+        assert_eq!(sorted[0], TrackId(11));
+        assert_eq!(sorted[1], TrackId(31));
+        assert_eq!(sorted[2], TrackId(21));
+    }
 }
 

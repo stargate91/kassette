@@ -26,6 +26,8 @@ pub(crate) use signal_path::draw_signal_path_popover;
 pub(crate) use themed_window::{show_themed_window, show_themed_window_maximizable};
 
 use rb_core::TrackId;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Owns visibility flags and transient state for all modal dialogs and popovers.
 #[derive(Default)]
@@ -41,15 +43,30 @@ pub(crate) struct ModalState {
     pub(crate) properties_artwork: properties::PropertiesArtworkState,
     pub(crate) properties_tags_gen_id: u64,
     pub(crate) properties_tags_target_ids: Vec<TrackId>,
+    pub(crate) properties_tags_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) properties_saving: bool,
     pub(crate) signal_path_open: bool,
     pub(crate) about_open: bool,
     pub(crate) lastfm_popover_open: bool,
     pub(crate) pending_artist_image_target: Option<String>,
     pub(crate) pending_save_clips_ids: Vec<TrackId>,
-    pub(crate) pending_url_download: Option<(String, OpenLocationAction)>,
+    pub(crate) pending_url_download: Option<(Vec<String>, OpenLocationAction)>,
 }
 
 impl ModalState {
+    pub(crate) fn cancel_properties_tags(&mut self) {
+        if let Some(flag) = self.properties_tags_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn clear_properties_session(&mut self) {
+        self.properties_ids.clear();
+        self.properties_artwork.clear();
+        self.properties_tags_target_ids.clear();
+        self.cancel_properties_tags();
+    }
+
     pub(crate) fn any_window_open(&self) -> bool {
         self.prefs.open
             || self.autoplaylist.open

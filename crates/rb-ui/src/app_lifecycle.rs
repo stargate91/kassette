@@ -36,6 +36,7 @@ use tracing::{error, warn};
 impl Drop for SondeApp {
     fn drop(&mut self) {
         self.shutdown_flag.store(true, Ordering::Release);
+        self.modals.clear_properties_session();
         self.save_persisted_state();
         self.finalize_active_play_session();
         self.services.shutdown();

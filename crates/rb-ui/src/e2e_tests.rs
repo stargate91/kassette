@@ -530,7 +530,13 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
 
     let writer = app.db.clone_writer().unwrap();
     app.active_bg_jobs += 1;
-    spawn_tag_updates(writer, vec![track], "Properties".into(), app.bg_tx.clone());
+    spawn_tag_updates(
+        writer,
+        vec![track],
+        "Properties".into(),
+        std::sync::Arc::clone(&app.job_progress),
+        app.bg_tx.clone(),
+    );
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline && app.active_bg_jobs > 0 {
@@ -546,6 +552,71 @@ fn e2e_28_batch_tag_edit_while_playing_updates_db_and_caches() {
     let db_reloaded = app.db.conn.load_tracks_by_ids(&[ids[0]]).unwrap();
     assert_eq!(db_reloaded[0].tags.get_first("ALBUM"), Some("Updated Album Live"));
     app.stop_playback();
+}
+
+#[test]
+fn save_tags_ignores_duplicate_apply_skips_unchanged_and_reports_progress() {
+    let tmp = TempDir::new("e2e_tag_dedup");
+    let wav1 = tmp.path().join("t1.wav");
+    let wav2 = tmp.path().join("t2.wav");
+    write_wav_file(&wav1, 1000, 440.0);
+    write_wav_file(&wav2, 1000, 550.0);
+
+    let (mut app, ctx) = new_app(&tmp);
+    let ids = seed_tracks_into_app(
+        &mut app,
+        vec![
+            make_track(wav1, "A", "A", "SharedAlbum", "T1", "Rock", 1000, 0),
+            make_track(wav2, "A", "A", "OtherAlbum", "T2", "Rock", 1000, 0),
+        ],
+    );
+
+    let tracks: Vec<_> = ids.iter().map(|id| app.get_track(*id).unwrap().clone()).collect();
+    let mut draft = TagEditDraft::from_tracks(&tracks);
+    if let Some(f) = draft.fields.iter_mut().find(|f| f.key == "ALBUM") {
+        f.value = "SharedAlbum".into();
+        f.mixed = false;
+        f.changed = true;
+    }
+    draft.dirty = true;
+    app.tag_draft = Some(draft.clone());
+
+    crate::actions::ToolActions {
+        save_tags: Some(draft.clone()),
+        ..Default::default()
+    }
+    .apply(&mut app);
+
+    assert_eq!(app.active_bg_jobs, 1);
+    assert!(app.modals.properties_saving);
+    assert!(!app.tag_draft.as_ref().unwrap().dirty);
+
+    // Duplicate Apply while save is in flight must not spawn another job.
+    crate::actions::ToolActions {
+        save_tags: Some(draft),
+        ..Default::default()
+    }
+    .apply(&mut app);
+    assert_eq!(app.active_bg_jobs, 1);
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline && app.active_bg_jobs > 0 {
+        app.poll_bg_jobs(&ctx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(app.active_bg_jobs, 0);
+    assert!(!app.modals.properties_saving);
+    assert!(
+        app.console_log
+            .iter()
+            .any(|l| l.contains("saving tags for 1 file(s)")),
+        "expected unchanged track t1 to be skipped: {:?}",
+        app.console_log
+    );
+    assert_eq!(
+        app.get_track(ids[1]).unwrap().tags.get_first("ALBUM"),
+        Some("SharedAlbum")
+    );
 }
 
 /// E2E-31: Custom Playlist columns, widths, and sort order persist across app restart,

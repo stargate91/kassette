@@ -97,7 +97,6 @@ fn draw_flat_library_row(
     tokens: ThemeTokens,
     row: &FlatLibraryRow,
     node: &LibraryTreeNode,
-    force_open: bool,
     is_open: bool,
     toggled_key: &mut Option<String>,
 ) {
@@ -180,7 +179,7 @@ fn draw_flat_library_row(
                     },
                     tokens.text_muted,
                 );
-                if chev_resp.clicked() && !force_open {
+                if chev_resp.clicked() {
                     *toggled_key = Some(node.key.clone());
                 }
             } else {
@@ -269,8 +268,7 @@ pub(super) fn render_tree_view(
                 } else if let Some(flat_row) = app.browser.tree_cache.flat_rows.get(r - 1)
                     && let Some(node) = resolve_tree_node(&nodes_arc, flat_row.indices.as_slice())
                 {
-                    let is_open =
-                        filtering || app.browser.tree_cache.expanded_keys.contains(&node.key);
+                    let is_open = app.browser.tree_cache.is_expanded(&node.key, filtering);
                     draw_flat_library_row(
                         app,
                         action,
@@ -278,7 +276,6 @@ pub(super) fn render_tree_view(
                         tokens,
                         flat_row,
                         node,
-                        filtering,
                         is_open,
                         &mut toggled_key,
                     );
@@ -287,6 +284,6 @@ pub(super) fn render_tree_view(
         });
 
     if let Some(key) = toggled_key {
-        app.browser.tree_cache.toggle_expanded(key);
+        app.browser.tree_cache.toggle_expanded(key, filtering);
     }
 }

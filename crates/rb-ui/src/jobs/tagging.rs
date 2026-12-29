@@ -1,4 +1,4 @@
-use super::{ArtworkJobMsg, BgJobMsg, DbWriter, TaggingJobMsg};
+use super::{ArtworkJobMsg, BgJobMsg, DbWriter, TaggingJobMsg, TaskProgressTracker};
 use super::runtime::{send_bg, spawn_worker};
 use crossbeam_channel::Sender;
 use rayon::prelude::*;
@@ -10,9 +10,41 @@ use rb_library::cover_art::{
 use rb_library::metadata::{read_file_tag_map, write_track_tags};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use tracing::warn;
 
 use super::messages::{LoadedSlotEntry, LoadedSlotStatus};
+
+/// Dedicated bounded I/O pool for metadata/artwork disk probing and tag writing so slow
+/// file I/O never contends with UI-thread sorting/filtering or library scans.
+fn bg_io_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(1).clamp(1, 4))
+            .unwrap_or(2);
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("rb-bg-io-{i}"))
+            .build()
+        {
+            Ok(pool) => Some(pool),
+            Err(e) => {
+                warn!("Failed creating background I/O rayon pool: {e}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+fn run_in_bg_io_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    match bg_io_pool() {
+        Some(pool) => pool.install(f),
+        None => f(),
+    }
+}
 
 pub(crate) fn spawn_cover_embed(
     tracks: Vec<Track>,
@@ -117,24 +149,35 @@ pub(crate) fn spawn_remove_picture_slot(
 pub(crate) fn spawn_load_properties_tags(
     gen_id: u64,
     tracks: Vec<Track>,
+    cancel: Arc<AtomicBool>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-props-tags", tx, BgJobMsg::Error, move |tx| {
-        let refreshed: Vec<(TrackId, TagMap)> = tracks
-            .par_iter()
-            .filter(|t| !t.is_stream() && t.subsong_index.is_none())
-            .filter_map(|t| match read_file_tag_map(&t.path) {
-                Ok(fresh) if fresh != t.tags => Some((t.id, fresh)),
-                Ok(_) => None,
-                Err(e) => {
-                    warn!(
-                        "Failed reading properties tags from {}: {e}",
-                        t.path.display()
-                    );
-                    None
-                }
-            })
-            .collect();
+        let refreshed: Vec<(TrackId, TagMap)> = run_in_bg_io_pool(|| {
+            tracks
+                .par_iter()
+                .filter(|t| !t.is_stream() && t.subsong_index.is_none())
+                .filter_map(|t| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    match read_file_tag_map(&t.path) {
+                        Ok(fresh) if fresh != t.tags => Some((t.id, fresh)),
+                        Ok(_) => None,
+                        Err(e) => {
+                            warn!(
+                                "Failed reading properties tags from {}: {e}",
+                                t.path.display()
+                            );
+                            None
+                        }
+                    }
+                })
+                .collect()
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         send_bg(
             tx,
             TaggingJobMsg::PropertiesTagsLoaded { gen_id, refreshed },
@@ -145,6 +188,7 @@ pub(crate) fn spawn_load_properties_tags(
 pub(crate) fn spawn_load_properties_artwork(
     gen_id: u64,
     tracks: Vec<Track>,
+    cancel: Arc<AtomicBool>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-props-artwork", tx, BgJobMsg::Error, move |tx| {
@@ -156,6 +200,9 @@ pub(crate) fn spawn_load_properties_artwork(
             .collect();
 
         if unique_paths.is_empty() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let slots = PictureSlot::ALL
                 .into_iter()
                 .map(|slot| LoadedSlotEntry {
@@ -168,15 +215,25 @@ pub(crate) fn spawn_load_properties_artwork(
         }
 
         let per_file: Vec<HashMap<PictureSlot, rb_library::cover_art::ExtractedSlotPicture>> =
-            unique_paths
-                .par_iter()
-                .map(|path| {
-                    extract_pictures_for_slots(path)
-                        .into_iter()
-                        .map(|pic| (pic.slot, pic))
-                        .collect()
-                })
-                .collect();
+            run_in_bg_io_pool(|| {
+                unique_paths
+                    .par_iter()
+                    .filter_map(|path| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        Some(
+                            extract_pictures_for_slots(path)
+                                .into_iter()
+                                .map(|pic| (pic.slot, pic))
+                                .collect(),
+                        )
+                    })
+                    .collect()
+            });
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
 
         let total_files = per_file.len();
         let mut slots = Vec::with_capacity(PictureSlot::ALL.len());
@@ -262,31 +319,60 @@ pub(crate) fn spawn_tag_updates(
     db_writer: DbWriter,
     updated_tracks: Vec<Track>,
     context_label: String,
+    progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
     spawn_worker("rb-tag-update", tx, BgJobMsg::TrackedJobError, move |tx| {
-        let write_results: Vec<Result<Track, String>> = updated_tracks
-            .into_par_iter()
-            .map(|mut updated| {
-                let is_clip = updated.is_stream()
-                    || rb_library::metadata::is_video_file(&updated.path);
-                if is_clip {
-                    // Persist clip tags directly in SQLite and promote into library/stats.
-                    updated.in_library = true;
-                    return Ok(updated);
-                }
-                if updated.subsong_index.is_some() {
-                    return Ok(updated);
-                }
-                match write_track_tags(&updated.path, &updated.tags) {
-                    Ok(()) => Ok(updated),
-                    Err(e) => Err(format!(
-                        "{context_label} tag write failed for {}: {e}",
-                        updated.path.display()
-                    )),
-                }
-            })
-            .collect();
+        let total = updated_tracks.len().max(1);
+        let pg = progress.start(4, "Saving tags", format!("0/{total}"));
+        let done_count = AtomicUsize::new(0);
+        let write_results: Vec<Result<Track, String>> = run_in_bg_io_pool(|| {
+            updated_tracks
+                .into_par_iter()
+                .map(|mut updated| {
+                    let item_name = updated
+                        .path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| updated.path.display().to_string());
+                    let is_clip = updated.is_stream()
+                        || rb_library::metadata::is_video_file(&updated.path);
+                    let res = if is_clip {
+                        // Persist clip tags directly in SQLite and promote into library/stats.
+                        updated.in_library = true;
+                        Ok(updated)
+                    } else if updated.subsong_index.is_some() {
+                        Ok(updated)
+                    } else {
+                        match write_track_tags(&updated.path, &updated.tags) {
+                            Ok(()) => {
+                                if let Ok(meta) = std::fs::metadata(&updated.path) {
+                                    updated.file_size = meta.len();
+                                    if let Ok(mtime) = meta.modified()
+                                        && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                                    {
+                                        updated.modified_unix_secs = dur.as_secs() as i64;
+                                    }
+                                }
+                                Ok(updated)
+                            }
+                            Err(e) => Err(format!(
+                                "{context_label} tag write failed for {}: {e}",
+                                updated.path.display()
+                            )),
+                        }
+                    };
+                    let done = done_count.fetch_add(1, Ordering::Relaxed) + 1;
+                    pg.update(
+                        item_name,
+                        Some(done as f32 / total as f32),
+                        Some(format!("{done}/{total}")),
+                    );
+                    res
+                })
+                .collect()
+        });
 
         let mut ready_for_db = Vec::with_capacity(write_results.len());
         let mut errors = 0_usize;
@@ -307,6 +393,11 @@ pub(crate) fn spawn_tag_updates(
         let saved_tracks = if ready_for_db.is_empty() {
             Vec::new()
         } else {
+            pg.update(
+                "Updating library database...",
+                Some(0.99),
+                Some(format!("{total}/{total}")),
+            );
             let batch = ready_for_db.clone();
             match db_writer.exec_sync(move |db| db.upsert_tracks_batch(&batch)) {
                 Ok(_) => ready_for_db,
@@ -355,45 +446,47 @@ pub(crate) fn spawn_rating_tag_writes(
         return;
     }
     spawn_worker("rb-rating-tag-write", tx, BgJobMsg::Warning, move |tx| {
-        let results: Vec<(Option<(TrackId, u64, i64)>, Option<String>)> = file_tracks
-            .into_par_iter()
-            .map(|t| match write_track_tags(&t.path, &t.tags) {
-                Ok(()) => {
-                    let stats = match std::fs::metadata(&t.path) {
-                        Ok(m) => {
-                            let mtime = match m.modified() {
-                                Ok(mt) => mt
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map_or(0, |d| d.as_secs() as i64),
-                                Err(e) => {
-                                    warn!(
-                                        "Failed reading modified timestamp after rating write on {}: {e}",
-                                        t.path.display()
-                                    );
-                                    0
-                                }
-                            };
-                            Some((t.id, m.len(), mtime))
-                        }
-                        Err(e) => {
-                            warn!(
-                                "Failed reading file metadata after rating write on {}: {e}",
-                                t.path.display()
-                            );
-                            None
-                        }
-                    };
-                    (stats, None)
-                }
-                Err(e) => (
-                    None,
-                    Some(format!(
-                        "Failed writing RATING tag to {}: {e}",
-                        t.path.display()
-                    )),
-                ),
-            })
-            .collect();
+        let results: Vec<(Option<(TrackId, u64, i64)>, Option<String>)> = run_in_bg_io_pool(|| {
+            file_tracks
+                .into_par_iter()
+                .map(|t| match write_track_tags(&t.path, &t.tags) {
+                    Ok(()) => {
+                        let stats = match std::fs::metadata(&t.path) {
+                            Ok(m) => {
+                                let mtime = match m.modified() {
+                                    Ok(mt) => mt
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map_or(0, |d| d.as_secs() as i64),
+                                    Err(e) => {
+                                        warn!(
+                                            "Failed reading modified timestamp after rating write on {}: {e}",
+                                            t.path.display()
+                                        );
+                                        0
+                                    }
+                                };
+                                Some((t.id, m.len(), mtime))
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "Failed reading file metadata after rating write on {}: {e}",
+                                    t.path.display()
+                                );
+                                None
+                            }
+                        };
+                        (stats, None)
+                    }
+                    Err(e) => (
+                        None,
+                        Some(format!(
+                            "Failed writing RATING tag to {}: {e}",
+                            t.path.display()
+                        )),
+                    ),
+                })
+                .collect()
+        });
 
         let mut db_stats = Vec::new();
         for (stat, warn_opt) in results {

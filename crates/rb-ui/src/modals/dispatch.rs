@@ -55,8 +55,12 @@ pub(crate) fn handle_modals_and_dialogs(
         app.mpv.is_available(),
         tokens,
     ) {
-        Some(OpenLocationOutcome::Submit { url, title, action }) => {
-            app.execute_open_url_action(&url, title.as_deref(), action);
+        Some(OpenLocationOutcome::Submit {
+            urls,
+            title,
+            action,
+        }) => {
+            app.execute_open_urls_action(urls, title.as_deref(), action);
         }
         Some(OpenLocationOutcome::OpenSettings) => {
             app.modals.prefs.tab = PrefTab::ExternalTools;

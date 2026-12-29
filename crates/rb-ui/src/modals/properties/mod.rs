@@ -36,8 +36,7 @@ pub(crate) fn show_properties_window(
         .collect();
     if target_ids.is_empty() {
         app.modals.properties_open = false;
-        app.modals.properties_artwork.clear();
-        app.modals.properties_tags_target_ids.clear();
+        app.modals.clear_properties_session();
         return;
     }
     let title = if target_ids.len() == 1 {
@@ -71,9 +70,7 @@ pub(crate) fn show_properties_window(
     }
     app.modals.properties_open = is_open;
     if !is_open {
-        app.modals.properties_ids.clear();
-        app.modals.properties_artwork.clear();
-        app.modals.properties_tags_target_ids.clear();
+        app.modals.clear_properties_session();
         if action.tools.save_tags.is_none() {
             app.tag_draft = None;
         }
@@ -249,7 +246,9 @@ fn draw_properties_contents(
     match app.modals.properties_tab {
         PropertiesTab::Metadata => {
             if let Some(ref mut draft) = app.tag_draft {
-                draw_metadata_tab(&mut table_ui, draft, &summary, &tokens);
+                table_ui.add_enabled_ui(!app.modals.properties_saving, |ui| {
+                    draw_metadata_tab(ui, draft, &summary, &tokens);
+                });
             }
         }
         PropertiesTab::Details => {
@@ -340,9 +339,10 @@ fn draw_properties_contents(
 
     footer_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        let can_apply = is_dirty && !app.modals.properties_saving;
         if ui
             .add_enabled(
-                is_dirty,
+                can_apply,
                 egui::Button::new(t("common.apply")).min_size(Vec2::new(72.0, 24.0)),
             )
             .clicked()
@@ -354,13 +354,16 @@ fn draw_properties_contents(
             .add(egui::Button::new(t("common.cancel")).min_size(Vec2::new(72.0, 24.0)))
             .clicked()
         {
-            if is_dirty {
+            if is_dirty && !app.modals.properties_saving {
                 action.tools.discard_tags = true;
             }
             close_modal = true;
         }
         if ui
-            .add(egui::Button::new(t("modals.properties.ok")).min_size(Vec2::new(72.0, 24.0)))
+            .add_enabled(
+                !app.modals.properties_saving,
+                egui::Button::new(t("modals.properties.ok")).min_size(Vec2::new(72.0, 24.0)),
+            )
             .clicked()
         {
             if is_dirty
@@ -382,7 +385,14 @@ fn draw_properties_contents(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     status_ui.set_clip_rect(status_rect);
-    if is_dirty {
+    if app.modals.properties_saving {
+        status_ui.spinner();
+        status_ui.label(
+            RichText::new(t("modals.properties.saving"))
+                .small()
+                .color(tokens.accent_text),
+        );
+    } else if is_dirty {
         status_ui.label(
             RichText::new(t("modals.properties.unsaved"))
                 .small()

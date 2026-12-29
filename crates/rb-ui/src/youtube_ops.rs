@@ -1,5 +1,7 @@
 use crate::SondeApp;
-use crate::jobs::{spawn_ytdlp_metadata, spawn_ytdlp_resolve_streams};
+use crate::jobs::{
+    spawn_ytdlp_metadata, spawn_ytdlp_metadata_batch, spawn_ytdlp_resolve_streams,
+};
 use crate::playback_order::mix_seed;
 use rb_audio::AudioCommand;
 use rb_core::{Track, TrackId};
@@ -13,11 +15,22 @@ impl SondeApp {
         url: &str,
         action: crate::modals::OpenLocationAction,
     ) {
+        self.open_youtube_urls_action(vec![url.to_string()], action);
+    }
+
+    pub(crate) fn open_youtube_urls_action(
+        &mut self,
+        urls: Vec<String>,
+        action: crate::modals::OpenLocationAction,
+    ) {
+        if urls.is_empty() {
+            return;
+        }
         if action.is_download() {
             if let Some(dest_dir) = self.ytdlp.effective_download_dir() {
-                self.add_youtube_url(url, action, Some(dest_dir));
+                self.add_youtube_urls_to_playlist_at(urls, action, Some(dest_dir), None, None);
             } else {
-                self.modals.pending_url_download = Some((url.to_string(), action));
+                self.modals.pending_url_download = Some((urls, action));
                 self.log("Select a YouTube download folder...");
                 crate::file_dialogs::spawn_pick_folder(
                     crate::file_dialogs::FileDialogTarget::PickYoutubeDownloadDir,
@@ -25,27 +38,8 @@ impl SondeApp {
                 );
             }
         } else {
-            self.add_youtube_url(url, action, None);
+            self.add_youtube_urls_to_playlist_at(urls, action, None, None, None);
         }
-    }
-
-    pub(crate) fn add_youtube_url(
-        &mut self,
-        url: &str,
-        action: crate::modals::OpenLocationAction,
-        download_dir: Option<PathBuf>,
-    ) {
-        self.add_youtube_url_to_playlist(url, action, download_dir, None);
-    }
-
-    pub(crate) fn add_youtube_url_to_playlist(
-        &mut self,
-        url: &str,
-        action: crate::modals::OpenLocationAction,
-        download_dir: Option<PathBuf>,
-        target_playlist_idx: Option<Option<usize>>,
-    ) {
-        self.add_youtube_url_to_playlist_at(url, action, download_dir, target_playlist_idx, None);
     }
 
     pub(crate) fn add_youtube_url_to_playlist_at(
@@ -65,6 +59,42 @@ impl SondeApp {
             download_dir,
             target_playlist_idx,
             insert_at,
+            std::sync::Arc::clone(&self.job_progress),
+            self.bg_tx.clone(),
+        );
+    }
+
+    pub(crate) fn add_youtube_urls_to_playlist_at(
+        &mut self,
+        urls: Vec<String>,
+        action: crate::modals::OpenLocationAction,
+        download_dir: Option<PathBuf>,
+        target_playlist_idx: Option<Option<usize>>,
+        insert_at: Option<usize>,
+    ) {
+        if urls.len() == 1 {
+            self.add_youtube_url_to_playlist_at(
+                &urls[0],
+                action,
+                download_dir,
+                target_playlist_idx,
+                insert_at,
+            );
+            return;
+        }
+        self.active_bg_jobs += 1;
+        self.log(format!(
+            "Looking up YouTube metadata sequentially for {} URL(s)...",
+            urls.len()
+        ));
+        spawn_ytdlp_metadata_batch(
+            self.ytdlp.clone(),
+            urls,
+            action,
+            download_dir,
+            target_playlist_idx,
+            insert_at,
+            std::sync::Arc::clone(&self.shutdown_flag),
             std::sync::Arc::clone(&self.job_progress),
             self.bg_tx.clone(),
         );

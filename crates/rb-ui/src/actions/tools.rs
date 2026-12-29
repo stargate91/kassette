@@ -89,24 +89,36 @@ impl ToolActions {
             app.reset_tracks_play_count(&ids);
         }
         if let Some(draft) = self.save_tags {
-            let mut updated = Vec::with_capacity(draft.track_ids.len());
-            for &tid in &draft.track_ids {
-                if let Some(orig) = app.get_track(tid) {
-                    let mut t = orig.clone();
-                    draft.apply_to_tag_map(&mut t.tags);
-                    let parsed_rating = t
-                        .tags
-                        .get_first("RATING")
-                        .and_then(rb_core::model::parse_rating_tag);
-                    if parsed_rating != orig.rating {
-                        t.rating = parsed_rating;
+            if app.modals.properties_saving {
+                tracing::debug!("Ignoring duplicate tag save while another tag write is in flight");
+            } else {
+                let mut updated = Vec::with_capacity(draft.track_ids.len());
+                for &tid in &draft.track_ids {
+                    if let Some(orig) = app.get_track(tid) {
+                        let mut t = orig.clone();
+                        draft.apply_to_tag_map(&mut t.tags);
+                        let parsed_rating = t
+                            .tags
+                            .get_first("RATING")
+                            .and_then(rb_core::model::parse_rating_tag);
+                        if parsed_rating != orig.rating {
+                            t.rating = parsed_rating;
+                        }
+                        if t.tags != orig.tags || t.rating != orig.rating {
+                            updated.push(t);
+                        }
                     }
-                    updated.push(t);
                 }
-            }
-            if !updated.is_empty() {
-                if let Some(writer) = app.db.clone_writer() {
+                if updated.is_empty() {
+                    if let Some(ref mut d) = app.tag_draft {
+                        d.dirty = false;
+                    }
+                } else if let Some(writer) = app.db.clone_writer() {
                     app.active_bg_jobs += 1;
+                    app.modals.properties_saving = true;
+                    if let Some(ref mut d) = app.tag_draft {
+                        d.dirty = false;
+                    }
                     app.watcher_state
                         .suppress_for(std::time::Duration::from_secs(3));
                     app.log(format!(
@@ -117,6 +129,7 @@ impl ToolActions {
                         writer,
                         updated,
                         "Tag Editor".to_string(),
+                        std::sync::Arc::clone(&app.job_progress),
                         app.bg_tx.clone(),
                     );
                 } else {

@@ -1,6 +1,7 @@
+use super::flac_inplace::try_write_flac_tags_in_place;
 use super::keys::{canonical_identifier_key, item_key_to_field_name};
 use lofty::TextEncoding;
-use lofty::config::WriteOptions;
+use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::AudioFile;
 use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag, PopularimeterFrame};
 use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
@@ -11,20 +12,37 @@ use rb_core::{TagMap, Track};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Writes common metadata tags and ReplayGain tags back to the audio file on disk.
-pub fn write_track_tags(
-    path: &Path,
+const HANDLED_KEYS: &[&str] = &[
+    "TITLE",
+    "ARTIST",
+    "ALBUM",
+    "GENRE",
+    "TRACKNUMBER",
+    "DISCNUMBER",
+    "ALBUM ARTIST",
+    "DATE",
+    "COMPOSER",
+    "COMMENT",
+    "PUBLISHER",
+    "CONDUCTOR",
+    "LYRICS",
+    "BPM",
+    "ACOUSTID_ID",
+    "ACOUSTID_FINGERPRINT",
+    "REPLAYGAIN_TRACK_GAIN",
+    "REPLAYGAIN_TRACK_PEAK",
+    "REPLAYGAIN_ALBUM_GAIN",
+    "REPLAYGAIN_ALBUM_PEAK",
+    "RATING",
+];
+
+fn validate_numeric_tag(
     tags: &TagMap,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut tagged_file = lofty::read_from_path(path).map_err(|e| {
-        tracing::warn!("Failed to read tags for edit from {}: {e}", path.display());
-        format!("failed to read {}: {e}", path.display())
-    })?;
-    let primary_type = tagged_file.primary_tag_type();
-
-    // Validate integer and container capabilities before mutating any existing tag items.
-    let parsed_track_num = match tags
-        .get_first("TRACKNUMBER")
+    field: &str,
+    path: &Path,
+) -> Result<Option<u32>, Box<dyn std::error::Error + Send + Sync>> {
+    match tags
+        .get_first(field)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -35,42 +53,22 @@ pub fn write_track_tags(
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .ok_or_else(|| {
                     format!(
-                        "Non-numeric TRACKNUMBER {raw:?} cannot be written cleanly to {}",
+                        "Non-numeric {field} {raw:?} cannot be written cleanly to {}",
                         path.display()
                     )
                 })?;
-            Some(num)
+            Ok(Some(num))
         }
-        None => None,
-    };
-    let parsed_disc_num = match tags
-        .get_first("DISCNUMBER")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => {
-            let num = raw
-                .split('/')
-                .next()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .ok_or_else(|| {
-                    format!(
-                        "Non-numeric DISCNUMBER {raw:?} cannot be written cleanly to {}",
-                        path.display()
-                    )
-                })?;
-            Some(num)
-        }
-        None => None,
-    };
-
-    if tagged_file.primary_tag().is_none() {
-        tagged_file.insert_tag(Tag::new(primary_type));
+        None => Ok(None),
     }
-    let tag = tagged_file
-        .primary_tag_mut()
-        .ok_or_else(|| format!("failed to create primary tag in {}", path.display()))?;
+}
 
+pub(super) fn populate_lofty_tag(
+    tag: &mut Tag,
+    tags: &TagMap,
+    parsed_track_num: Option<u32>,
+    parsed_disc_num: Option<u32>,
+) -> BTreeSet<String> {
     let set_or_remove = |tag: &mut Tag, key: ItemKey, field: &str| {
         if let Some(v) = tags.get_first(field) {
             tag.insert_text(key, v.to_string());
@@ -129,29 +127,6 @@ pub fn write_track_tags(
     set_or_remove(tag, ItemKey::AcoustId, "ACOUSTID_ID");
     set_or_remove(tag, ItemKey::AcoustIdFingerprint, "ACOUSTID_FINGERPRINT");
 
-    const HANDLED_KEYS: &[&str] = &[
-        "TITLE",
-        "ARTIST",
-        "ALBUM",
-        "GENRE",
-        "TRACKNUMBER",
-        "DISCNUMBER",
-        "ALBUM ARTIST",
-        "DATE",
-        "COMPOSER",
-        "COMMENT",
-        "PUBLISHER",
-        "CONDUCTOR",
-        "LYRICS",
-        "BPM",
-        "ACOUSTID_ID",
-        "ACOUSTID_FINGERPRINT",
-        "REPLAYGAIN_TRACK_GAIN",
-        "REPLAYGAIN_TRACK_PEAK",
-        "REPLAYGAIN_ALBUM_GAIN",
-        "REPLAYGAIN_ALBUM_PEAK",
-        "RATING",
-    ];
     let tag_type = tag.tag_type();
     tag.remove_key(ItemKey::Popularimeter);
     let existing_extra: Vec<(ItemKey, String)> = tag
@@ -183,6 +158,44 @@ pub fn write_track_tags(
             custom_keys.insert(k.to_string());
         }
     }
+    custom_keys
+}
+
+/// Writes common metadata tags and ReplayGain tags back to the audio file on disk.
+pub fn write_track_tags(
+    path: &Path,
+    tags: &TagMap,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Validate integer capabilities before mutating any existing tag items.
+    let parsed_track_num = validate_numeric_tag(tags, "TRACKNUMBER", path)?;
+    let parsed_disc_num = validate_numeric_tag(tags, "DISCNUMBER", path)?;
+
+    if try_write_flac_tags_in_place(path, tags, parsed_track_num, parsed_disc_num)? {
+        return Ok(());
+    }
+
+    let parse_opts = ParseOptions::new().read_properties(false);
+    let mut tagged_file = lofty::probe::Probe::open(path)
+        .map_err(|e| {
+            tracing::warn!("Failed to open tags for edit from {}: {e}", path.display());
+            format!("failed to read {}: {e}", path.display())
+        })?
+        .options(parse_opts)
+        .read()
+        .map_err(|e| {
+            tracing::warn!("Failed to read tags for edit from {}: {e}", path.display());
+            format!("failed to read {}: {e}", path.display())
+        })?;
+    let primary_type = tagged_file.primary_tag_type();
+
+    if tagged_file.primary_tag().is_none() {
+        tagged_file.insert_tag(Tag::new(primary_type));
+    }
+    let tag = tagged_file
+        .primary_tag_mut()
+        .ok_or_else(|| format!("failed to create primary tag in {}", path.display()))?;
+    let tag_type = tag.tag_type();
+    let custom_keys = populate_lofty_tag(tag, tags, parsed_track_num, parsed_disc_num);
 
     let prev_tag = tagged_file
         .remove(tag_type)
@@ -194,12 +207,55 @@ pub fn write_track_tags(
     tagged_file.insert_tag(updated_tag);
 
     tagged_file
-        .save_to_path(path, WriteOptions::default())
+        .save_to_path(path, WriteOptions::new().parse_options(parse_opts))
         .map_err(|e| {
             tracing::warn!("Failed to save tags to {}: {e}", path.display());
             format!("failed to save {}: {e}", path.display())
         })?;
     Ok(())
+}
+
+pub(super) fn apply_vorbis_custom_tags(
+    vc: &mut VorbisComments,
+    tags: &TagMap,
+    custom_keys: &BTreeSet<String>,
+) {
+    let rating_raw = tags
+        .get_first("RATING")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let stale: Vec<String> = vc
+        .items()
+        .filter_map(|(raw_k, _)| {
+            if raw_k.eq_ignore_ascii_case("RATING")
+                || raw_k
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("RATING:"))
+            {
+                return Some(raw_k.to_string());
+            }
+            if ItemKey::from_key(TagType::VorbisComments, raw_k).is_some() {
+                return None;
+            }
+            let upper = raw_k.to_ascii_uppercase();
+            let canonical = canonical_identifier_key(&upper);
+            (custom_keys.contains(canonical.as_ref())
+                || tags.get_all(canonical.as_ref()).is_empty())
+            .then(|| raw_k.to_string())
+        })
+        .collect();
+    for raw_k in stale {
+        vc.remove(&raw_k).for_each(drop);
+    }
+    if let Some(rv) = rating_raw {
+        vc.push("RATING".to_string(), rv.to_string());
+    }
+    for k in custom_keys {
+        for v in tags.get_all(k) {
+            vc.push(k.clone(), v.to_string());
+        }
+    }
 }
 
 pub(super) fn apply_custom_tags_to_concrete(
@@ -217,37 +273,7 @@ pub(super) fn apply_custom_tags_to_concrete(
     match tag_type {
         TagType::VorbisComments => {
             let mut vc = VorbisComments::from(tag);
-            let stale: Vec<String> = vc
-                .items()
-                .filter_map(|(raw_k, _)| {
-                    if raw_k.eq_ignore_ascii_case("RATING")
-                        || raw_k
-                            .get(..7)
-                            .is_some_and(|p| p.eq_ignore_ascii_case("RATING:"))
-                    {
-                        return Some(raw_k.to_string());
-                    }
-                    if ItemKey::from_key(TagType::VorbisComments, raw_k).is_some() {
-                        return None;
-                    }
-                    let upper = raw_k.to_ascii_uppercase();
-                    let canonical = canonical_identifier_key(&upper);
-                    (custom_keys.contains(canonical.as_ref())
-                        || tags.get_all(canonical.as_ref()).is_empty())
-                    .then(|| raw_k.to_string())
-                })
-                .collect();
-            for raw_k in stale {
-                vc.remove(&raw_k).for_each(drop);
-            }
-            if let Some(rv) = rating_raw {
-                vc.push("RATING".to_string(), rv.to_string());
-            }
-            for k in custom_keys {
-                for v in tags.get_all(k) {
-                    vc.push(k.clone(), v.to_string());
-                }
-            }
+            apply_vorbis_custom_tags(&mut vc, tags, custom_keys);
             Ok(Tag::from(vc))
         }
         TagType::Id3v2 => {

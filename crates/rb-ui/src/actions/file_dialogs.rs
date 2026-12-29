@@ -77,8 +77,8 @@ pub(crate) fn apply_file_dialog_paths(
             if let Some(dir) = paths.into_iter().next() {
                 app.ytdlp.download_dir = dir.to_string_lossy().into_owned();
                 app.save_persisted_state();
-                if let Some((url, action)) = app.modals.pending_url_download.take() {
-                    app.add_youtube_url(&url, action, Some(dir));
+                if let Some((urls, action)) = app.modals.pending_url_download.take() {
+                    app.add_youtube_urls_to_playlist_at(urls, action, Some(dir), None, None);
                 }
             } else {
                 app.modals.pending_url_download = None;

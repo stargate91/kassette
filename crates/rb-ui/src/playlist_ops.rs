@@ -300,6 +300,20 @@ impl SondeApp {
         }
     }
 
+    pub(crate) fn sort_selection_in_playlist(&mut self, field: PlaylistSortField) {
+        let Some(pl_idx) = self.playlist.sort_selected_in_active_playlist(
+            field,
+            &self.facets,
+            &mut self.playback.random_seed,
+            &self.catalog,
+        ) else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+    }
+
     pub(crate) fn push_undo_snapshot_for(&mut self, pl_idx: usize) {
         self.playlist.push_undo_snapshot_for(pl_idx);
     }
@@ -326,6 +340,15 @@ impl SondeApp {
 
     pub(crate) fn remove_selected_from_playlist(&mut self) {
         let Some(pl_idx) = self.playlist.remove_selected(&self.facets) else {
+            return;
+        };
+        self.save_playlist_persist(pl_idx);
+        self.rebuild_visible_rows();
+        self.queue_next_track();
+    }
+
+    pub(crate) fn crop_selected_from_playlist(&mut self) {
+        let Some(pl_idx) = self.playlist.crop_selected(&self.facets) else {
             return;
         };
         self.save_playlist_persist(pl_idx);

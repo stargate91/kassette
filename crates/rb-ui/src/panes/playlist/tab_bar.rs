@@ -3,7 +3,6 @@ use crate::i18n::t;
 use crate::icons::{IconKind, contrast_ink, icon_button};
 use crate::os_drop::OsDropFrame;
 use crate::panes::{DragTracksPayload, PendingAction, rect_contains_os_pointer};
-use crate::playlist_state::PlaylistSortField;
 use crate::theme::ThemeTokens;
 use crate::widgets::{pane_pill_button, search_filter_input};
 use eframe::egui;
@@ -255,17 +254,9 @@ pub(super) fn draw_playlist_tab_bar(
                 }
                 if !is_auto && pl.tracks.len() >= 2 {
                     ui.menu_button(t("playlist.sort_playlist"), |ui| {
-                        for (field, lbl) in [
-                            (PlaylistSortField::Artist, t("playlist.sort_by_artist")),
-                            (PlaylistSortField::Album, t("playlist.sort_by_album")),
-                            (PlaylistSortField::Title, t("playlist.sort_by_title")),
-                            (PlaylistSortField::Randomize, t("playlist.sort_randomize")),
-                        ] {
-                            if ui.button(lbl).clicked() {
-                                action.playlist.sort_playlist = Some((idx, field));
-                                ui.close();
-                            }
-                        }
+                        crate::menu_bar::draw_playlist_sort_buttons(ui, |field| {
+                            action.playlist.sort_playlist = Some((idx, field));
+                        });
                     });
                 }
                 if pl_count > 1 {

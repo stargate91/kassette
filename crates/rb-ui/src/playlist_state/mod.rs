@@ -380,12 +380,70 @@ impl PlaylistWorkspace {
             new_tracks.clone(),
         );
         sort_tracks_by_field(&mut new_tracks, field, idx as u64 + 1, random_seed, catalog);
+        if idx == self.active_idx {
+            self.sort_col = None;
+        }
         if let Some(pl) = self.playlists.get_mut(idx) {
             pl.tracks = new_tracks;
             true
         } else {
             false
         }
+    }
+
+    /// Sorts only the selected rows in place within the active manual playlist.
+    pub(crate) fn sort_selected_in_active_playlist(
+        &mut self,
+        field: PlaylistSortField,
+        facets: &FacetState,
+        random_seed: &mut u64,
+        catalog: &LibraryCatalog,
+    ) -> Option<usize> {
+        if !self.can_remove_from_active(facets) {
+            return None;
+        }
+        let valid_rows: BTreeSet<usize> = self
+            .selected_rows
+            .iter()
+            .copied()
+            .filter(|&r| r < self.visible_track_ids.len())
+            .collect();
+        if valid_rows.len() < 2 {
+            return None;
+        }
+        let slots = self.visible_slot_indices(self.active_idx);
+        if slots.len() != self.visible_track_ids.len() {
+            return None;
+        }
+        let mut selected_slots: Vec<usize> = valid_rows
+            .iter()
+            .filter_map(|&r| slots.get(r).copied())
+            .collect();
+        selected_slots.sort_unstable();
+        if selected_slots.len() < 2 {
+            return None;
+        }
+        self.push_undo_snapshot_for(self.active_idx);
+        self.materialize_sort_if_active(self.active_idx);
+        let pl = self.playlists.get_mut(self.active_idx)?;
+        let mut subset: Vec<TrackId> = selected_slots
+            .iter()
+            .filter_map(|&slot| pl.tracks.get(slot).copied())
+            .collect();
+        if subset.len() < 2 {
+            return None;
+        }
+        sort_tracks_by_field(
+            &mut subset,
+            field,
+            self.active_idx as u64 + 1,
+            random_seed,
+            catalog,
+        );
+        for (&slot, tid) in selected_slots.iter().zip(subset) {
+            pl.tracks[slot] = tid;
+        }
+        Some(self.active_idx)
     }
 
     pub(crate) fn undo(&mut self) -> Option<usize> {
@@ -449,6 +507,45 @@ impl PlaylistWorkspace {
             let pl = self.playlists.get_mut(self.active_idx)?;
             pl.tracks.retain(|id| !remove_ids.contains(id));
         }
+        self.clear_selection();
+        Some(self.active_idx)
+    }
+
+    /// Removes everything from the active manual playlist except the currently selected rows.
+    pub(crate) fn crop_selected(&mut self, facets: &FacetState) -> Option<usize> {
+        if !self.can_remove_from_active(facets) {
+            return None;
+        }
+        let valid_rows: BTreeSet<usize> = self
+            .selected_rows
+            .iter()
+            .copied()
+            .filter(|&r| r < self.visible_track_ids.len())
+            .collect();
+        if valid_rows.is_empty() {
+            return None;
+        }
+        let pl_len = self.playlists.get(self.active_idx)?.tracks.len();
+        let slots = self.visible_slot_indices(self.active_idx);
+        if slots.len() != self.visible_track_ids.len() {
+            return None;
+        }
+        let keep_slots: HashSet<usize> = valid_rows
+            .iter()
+            .filter_map(|&r| slots.get(r).copied())
+            .collect();
+        if keep_slots.is_empty() || keep_slots.len() >= pl_len {
+            return None;
+        }
+        self.push_undo_snapshot_for(self.active_idx);
+        self.materialize_sort_if_active(self.active_idx);
+        let pl = self.playlists.get_mut(self.active_idx)?;
+        let mut idx = 0_usize;
+        pl.tracks.retain(|_| {
+            let keep = keep_slots.contains(&idx);
+            idx += 1;
+            keep
+        });
         self.clear_selection();
         Some(self.active_idx)
     }
@@ -784,6 +881,96 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crop_selected_and_selection_sort_support_undo_and_filters() {
+        let mut t1 = make_track(1, "Zebra", "Alb B", "Track B");
+        t1.path = PathBuf::from("C:/music/c_track.flac");
+        t1.tags.set_single("TRACKNUMBER", "10");
+
+        let mut t2 = make_track(2, "Alpha", "Alb A", "Track A");
+        t2.path = PathBuf::from("C:/music/a_track.flac");
+        t2.tags.set_single("TRACKNUMBER", "2");
+
+        let mut t3 = make_track(3, "Mid", "Alb C", "Track C");
+        t3.path = PathBuf::from("C:/music/b_track.flac");
+        t3.tags.set_single("TRACKNUMBER", "1");
+
+        let mut t4 = make_track(4, "KeepOutside", "Alb D", "Other");
+        t4.path = PathBuf::from("C:/music/d_track.flac");
+
+        let catalog = LibraryCatalog::new(vec![t1, t2, t3, t4], Vec::new());
+        let facets = FacetState::new(Vec::new());
+        let pl = Playlist {
+            id: PlaylistId(1),
+            name: "Manual".into(),
+            tracks: vec![TrackId(4), TrackId(1), TrackId(2), TrackId(3)],
+            active_index: None,
+            auto_query: None,
+        };
+        let mut ws = PlaylistWorkspace::new(vec![pl], false, BTreeSet::new());
+        let mut seed = 42_u64;
+        ws.visible_track_ids = vec![TrackId(4), TrackId(1), TrackId(2), TrackId(3)];
+
+        // Select rows 1, 2, 3 (leaving row 0 = TrackId(4) untouched in slot 0).
+        ws.selected_rows.replace([1, 2, 3].into_iter().collect());
+        assert_eq!(
+            ws.sort_selected_in_active_playlist(
+                PlaylistSortField::TrackNumber,
+                &facets,
+                &mut seed,
+                &catalog
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            ws.playlists[0].tracks,
+            vec![TrackId(4), TrackId(3), TrackId(2), TrackId(1)]
+        );
+
+        // Reverse only selected slots 1..=3.
+        assert_eq!(
+            ws.sort_selected_in_active_playlist(
+                PlaylistSortField::Reverse,
+                &facets,
+                &mut seed,
+                &catalog
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            ws.playlists[0].tracks,
+            vec![TrackId(4), TrackId(1), TrackId(2), TrackId(3)]
+        );
+
+        // Sort selected by file path.
+        assert_eq!(
+            ws.sort_selected_in_active_playlist(
+                PlaylistSortField::FilePath,
+                &facets,
+                &mut seed,
+                &catalog
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            ws.playlists[0].tracks,
+            vec![TrackId(4), TrackId(2), TrackId(3), TrackId(1)]
+        );
+
+        // Crop while filtered: keep only row 0 and 2 of filtered visible tracks.
+        ws.visible_track_ids = vec![TrackId(2), TrackId(3), TrackId(1)];
+        ws.selected_rows.replace([0, 2].into_iter().collect());
+        assert_eq!(ws.crop_selected(&facets), Some(0));
+        assert_eq!(ws.playlists[0].tracks, vec![TrackId(2), TrackId(1)]);
+
+        // Undo restores pre-crop state.
+        assert_eq!(ws.undo(), Some(0));
+        assert_eq!(
+            ws.playlists[0].tracks,
+            vec![TrackId(4), TrackId(2), TrackId(3), TrackId(1)]
+        );
     }
 }
 

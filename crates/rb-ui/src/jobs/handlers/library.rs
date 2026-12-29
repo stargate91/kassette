@@ -20,9 +20,6 @@ pub(super) fn handle(app: &mut SondeApp, msg: LibraryJobMsg) {
                 stats.tracks_skipped,
                 stats.cue_tracks_added
             ));
-            if app.appearance.theme.auto_fetch_artist_art {
-                app.trigger_batch_fetch_missing_artist_art(true);
-            }
             app.flush_queued_watcher_sync();
         }
         LibraryJobMsg::IncrementalLibraryPathsDone { tracks, demoted_ids } => {
@@ -53,12 +50,6 @@ pub(super) fn handle(app: &mut SondeApp, msg: LibraryJobMsg) {
             app.log(format!(
                 "Incremental scan: {count} updated, {demoted_count} removed."
             ));
-            if app.appearance.theme.auto_fetch_artist_art
-                && count > 0
-                && app.artist_art.batch_status().is_none()
-            {
-                app.trigger_batch_fetch_missing_artist_art(true);
-            }
             app.flush_queued_watcher_sync();
         }
         LibraryJobMsg::ImportPathsDone {

@@ -168,6 +168,18 @@ fn draw_file_menu(ui: &mut egui::Ui, app: &mut SondeApp, ctx: &egui::Context) {
     }
 }
 
+pub(crate) fn draw_playlist_sort_buttons(
+    ui: &mut egui::Ui,
+    mut on_pick: impl FnMut(PlaylistSortField),
+) {
+    for &(field, key) in &PlaylistSortField::MENU_ITEMS {
+        if ui.button(t(key)).clicked() {
+            ui.close();
+            on_pick(field);
+        }
+    }
+}
+
 fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAction) {
     ui.set_min_width(220.0);
     let can_undo = !app.playlist.undo_stack.is_empty();
@@ -238,39 +250,22 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAc
             .replace((0..app.playlist.visible_track_ids.len()).collect());
     }
 
-    let sel_ids = app.selected_track_ids();
-    ui.add_enabled_ui(!sel_ids.is_empty(), |ui| {
+    let can_selection = can_remove && has_playlist_sel;
+    let can_sort_selection = can_selection && app.playlist.selected_rows.len() >= 2;
+    let can_crop = can_selection
+        && app
+            .playlist
+            .selected_rows
+            .iter()
+            .filter(|&&r| r < app.playlist.visible_track_ids.len())
+            .count()
+            < active_pl_tracks;
+    ui.add_enabled_ui(can_selection, |ui| {
         ui.menu_button(t("menu.selection"), |ui| {
-            if ui.button(t("menu.play")).clicked() {
-                ui.close();
-                if let Some(&first_row) = app.playlist.selected_rows.iter().next() {
-                    pending.playlist.play_row = Some(first_row);
-                }
-            }
-            ui.separator();
-            crate::actions::draw_selection_replay_gain(
-                ui,
-                app,
-                &mut pending.tools,
-                &sel_ids,
-            );
-            crate::actions::draw_selection_spectrogram(
-                ui,
-                app,
-                &mut pending.tools,
-                &sel_ids,
-            );
-            crate::actions::draw_open_containing_folder_button(
-                ui,
-                app,
-                &mut pending.tools,
-                &sel_ids,
-            );
-            ui.separator();
             if shortcut_menu_button_enabled(
                 ui,
                 app,
-                can_remove,
+                can_selection,
                 ShortcutAction::RemoveSelected,
                 "common.remove",
             )
@@ -279,11 +274,20 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAc
                 ui.close();
                 pending.playlist.remove_selected = true;
             }
-            if shortcut_menu_button(ui, app, ShortcutAction::EditTags, "menu.properties").clicked()
+            if ui
+                .add_enabled(can_crop, egui::Button::new(t("menu.crop")))
+                .clicked()
             {
                 ui.close();
-                pending.tools.open_properties = Some(None);
+                pending.playlist.crop_selected = true;
             }
+            ui.add_enabled_ui(can_sort_selection, |ui| {
+                ui.menu_button(t("menu.sort"), |ui| {
+                    draw_playlist_sort_buttons(ui, |field| {
+                        pending.playlist.sort_selection = Some(field);
+                    });
+                });
+            });
         });
     });
 
@@ -291,17 +295,9 @@ fn draw_edit_menu(ui: &mut egui::Ui, app: &mut SondeApp, pending: &mut PendingAc
     let can_sort = app.playlist.active_is_manual() && active_pl_tracks >= 2;
     ui.add_enabled_ui(can_sort, |ui| {
         ui.menu_button(t("menu.sort"), |ui| {
-            for (field, lbl) in [
-                (PlaylistSortField::Artist, t("playlist.sort_by_artist")),
-                (PlaylistSortField::Album, t("playlist.sort_by_album")),
-                (PlaylistSortField::Title, t("playlist.sort_by_title")),
-                (PlaylistSortField::Randomize, t("playlist.sort_randomize")),
-            ] {
-                if ui.button(lbl).clicked() {
-                    ui.close();
-                    pending.playlist.sort_playlist = Some((active_idx, field));
-                }
-            }
+            draw_playlist_sort_buttons(ui, |field| {
+                pending.playlist.sort_playlist = Some((active_idx, field));
+            });
         });
     });
 

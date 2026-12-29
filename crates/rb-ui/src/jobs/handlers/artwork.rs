@@ -66,12 +66,6 @@ pub(super) fn handle(app: &mut SondeApp, ctx: &egui::Context, msg: ArtworkJobMsg
             if count > 0 {
                 app.log(format!("Indexed artist artwork for {count} artist(s)."));
             }
-            if !cfg!(test)
-                && app.appearance.theme.auto_fetch_artist_art
-                && app.artist_art.batch_status().is_none()
-            {
-                app.trigger_batch_fetch_missing_artist_art(true);
-            }
         }
         ArtworkJobMsg::ArtistArtSaved {
             artist,

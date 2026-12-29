@@ -14,6 +14,7 @@ pub(crate) struct PlaylistActions {
     pub(crate) reorder_column: Option<(usize, usize)>,
     pub(crate) duplicate_playlist: Option<usize>,
     pub(crate) sort_playlist: Option<(usize, PlaylistSortField)>,
+    pub(crate) sort_selection: Option<PlaylistSortField>,
     pub(crate) toggle_preset_column: Option<(&'static str, &'static str, f32)>,
     pub(crate) reset_default_columns: bool,
     pub(crate) save_filter_as_autoplaylist: Option<String>,
@@ -39,6 +40,7 @@ pub(crate) struct PlaylistActions {
     pub(crate) set_dragging_row: Option<Option<usize>>,
     pub(crate) drag_drop_reorder: Option<(usize, usize)>,
     pub(crate) remove_selected: bool,
+    pub(crate) crop_selected: bool,
     pub(crate) cut_rows: Option<Vec<usize>>,
     pub(crate) copy_rows: Option<Vec<usize>>,
     pub(crate) paste_after_row: Option<Option<usize>>,
@@ -81,6 +83,9 @@ impl PlaylistActions {
         }
         if let Some((idx, field)) = self.sort_playlist {
             app.sort_manual_playlist(idx, field);
+        }
+        if let Some(field) = self.sort_selection {
+            app.sort_selection_in_playlist(field);
         }
         if let Some((title, pattern, width)) = self.toggle_preset_column {
             ColumnSpec::toggle_preset(&mut app.columns, title, pattern, width);
@@ -279,6 +284,9 @@ impl PlaylistActions {
         }
         if self.remove_selected {
             app.remove_selected_from_playlist();
+        }
+        if self.crop_selected {
+            app.crop_selected_from_playlist();
         }
         if let Some(rows) = self.cut_rows {
             app.cut_selected_tracks(Some(rows));

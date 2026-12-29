@@ -364,6 +364,10 @@ fn draw_artist_card(
             None,
         );
         ui.separator();
+        if ui.button(t("library.fetch_artist_image")).clicked() {
+            action.tools.fetch_artist_art = Some(card.artist.clone());
+            ui.close();
+        }
         if ui.button(t("library.set_artist_image")).clicked() {
             action.tools.pick_artist_image = Some(card.artist.clone());
             ui.close();

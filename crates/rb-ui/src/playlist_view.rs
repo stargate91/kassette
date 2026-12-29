@@ -23,10 +23,25 @@ pub(crate) enum PlaylistDisplayRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaylistSortField {
-    Artist,
-    Album,
-    Title,
     Randomize,
+    Reverse,
+    Album,
+    Artist,
+    FilePath,
+    Title,
+    TrackNumber,
+}
+
+impl PlaylistSortField {
+    pub(crate) const MENU_ITEMS: [(Self, &'static str); 7] = [
+        (Self::Randomize, "playlist.sort_randomize"),
+        (Self::Reverse, "playlist.sort_reverse"),
+        (Self::Album, "playlist.sort_by_album"),
+        (Self::Artist, "playlist.sort_by_artist"),
+        (Self::FilePath, "playlist.sort_by_file_path"),
+        (Self::Title, "playlist.sort_by_title"),
+        (Self::TrackNumber, "playlist.sort_by_track_number"),
+    ];
 }
 
 pub(crate) fn compute_display_row_offsets(rows: &[PlaylistDisplayRow], row_height: f32) -> Vec<f32> {

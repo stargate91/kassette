@@ -28,6 +28,7 @@ pub(crate) struct ToolActions {
     pub(crate) search_radio: Option<(String, String, String)>,
     pub(crate) close_pane: Option<PaneKind>,
     pub(crate) pick_artist_image: Option<String>,
+    pub(crate) fetch_artist_art: Option<String>,
     pub(crate) drop_artist_image: Option<(String, Vec<std::path::PathBuf>)>,
     pub(crate) save_youtube_clips: Option<Vec<TrackId>>,
 }
@@ -194,6 +195,9 @@ impl ToolActions {
         if let Some((artist, files)) = self.drop_artist_image {
             app.os_drop_consumed = true;
             app.save_artist_image_files(artist, files);
+        }
+        if let Some(artist) = self.fetch_artist_art {
+            app.trigger_fetch_artist_art(artist, false);
         }
         if let Some(tids) = self.save_youtube_clips {
             let tracks: Vec<rb_core::Track> = tids

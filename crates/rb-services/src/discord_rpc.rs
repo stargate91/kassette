@@ -94,6 +94,17 @@ fn now_unix_i64() -> i64 {
         .unwrap_or(0)
 }
 
+fn extract_year(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.len() >= 4 && t.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+        return Some(t[..4].to_string());
+    }
+    Some(t.to_string())
+}
+
 pub fn activity_from_track(
     track: &Track,
     position_ms: u64,
@@ -112,6 +123,7 @@ pub fn activity_from_track(
     let title = rb_titlefmt::resolve_field("title", track).text;
     let artist = rb_titlefmt::resolve_field("artist", track).text;
     let album = rb_titlefmt::resolve_field("album", track).text;
+    let year = extract_year(&rb_titlefmt::resolve_field("date", track).text);
 
     let track_title = if title.is_empty() {
         track
@@ -136,19 +148,19 @@ pub fn activity_from_track(
             "Paused".into()
         }
     } else if !album.is_empty() {
-        album.clone()
+        album
     } else if is_yt {
         "YouTube".into()
     } else {
         "Sonde".into()
     };
 
-    let large_text = if is_yt {
+    let large_text = if let Some(y) = year {
+        Some(y)
+    } else if is_yt {
         Some("YouTube in Sonde".into())
-    } else if !album.is_empty() {
-        Some(album)
     } else {
-        Some("Sonde Audio Player".into())
+        None
     };
 
     let large_image = is_yt
@@ -461,6 +473,7 @@ mod tests {
         local_tags.set_single("ARTIST", "Ay Yola");
         local_tags.set_single("TITLE", "Ay, Bylbylym");
         local_tags.set_single("ALBUM", "Ural Batyr");
+        local_tags.set_single("DATE", "2025-03-14");
         let local_track = Track {
             id: TrackId(2),
             path: PathBuf::from("C:/Music/ay_bylbylym.flac"),
@@ -485,7 +498,7 @@ mod tests {
             activity_from_track(&local_track, 24_000, PlaybackState::Playing, &cfg).unwrap();
         assert_eq!(local_act.details, "Ay Yola - Ay, Bylbylym");
         assert_eq!(local_act.state, "Ural Batyr");
-        assert_eq!(local_act.large_text.as_deref(), Some("Ural Batyr"));
+        assert_eq!(local_act.large_text.as_deref(), Some("2025"));
 
         let paused_act =
             activity_from_track(&local_track, 24_000, PlaybackState::Paused, &cfg).unwrap();

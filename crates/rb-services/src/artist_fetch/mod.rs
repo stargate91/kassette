@@ -1,5 +1,5 @@
 mod deezer;
-mod musicbrainz;
+pub(crate) mod musicbrainz;
 
 pub use deezer::extract_deezer_artist_image_url;
 pub use musicbrainz::{

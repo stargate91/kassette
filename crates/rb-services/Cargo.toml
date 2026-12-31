@@ -10,6 +10,7 @@ rb-core = { workspace = true }
 rb-library = { workspace = true }
 rb-titlefmt = { workspace = true }
 crossbeam-channel = { workspace = true }
+image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

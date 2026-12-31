@@ -29,18 +29,41 @@ pub(super) fn show_presence_tab(
             actions.discord_changed = true;
         }
         ui.add_enabled_ui(discord_cfg.enabled, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(t("prefs.presence.discord_client_id"));
-                if ui
-                    .add_sized(
-                        [220.0, 20.0],
-                        egui::TextEdit::singleline(&mut discord_cfg.client_id),
-                    )
-                    .changed()
-                {
-                    actions.discord_changed = true;
-                }
-            });
+            if !DiscordRpcConfig::has_compile_time_client_id() {
+                ui.horizontal(|ui| {
+                    ui.label(t("prefs.presence.discord_client_id"));
+                    if ui
+                        .add_sized(
+                            [220.0, 20.0],
+                            egui::TextEdit::singleline(&mut discord_cfg.client_id),
+                        )
+                        .changed()
+                    {
+                        actions.discord_changed = true;
+                    }
+                });
+            }
+            if !DiscordRpcConfig::has_compile_time_imgbb_api_key() {
+                ui.horizontal(|ui| {
+                    ui.label(t("prefs.presence.discord_imgbb_key"));
+                    if ui
+                        .add_sized(
+                            [260.0, 20.0],
+                            egui::TextEdit::singleline(&mut discord_cfg.imgbb_api_key)
+                                .password(true)
+                                .hint_text(t("prefs.presence.discord_imgbb_hint")),
+                        )
+                        .changed()
+                    {
+                        actions.discord_changed = true;
+                    }
+                });
+                ui.label(
+                    RichText::new(t("prefs.presence.discord_cover_mode_note"))
+                        .small()
+                        .color(tokens.text_muted),
+                );
+            }
             ui.horizontal(|ui| {
                 if ui
                     .checkbox(

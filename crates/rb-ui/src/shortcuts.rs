@@ -134,6 +134,15 @@ impl ShortcutCombo {
             && input.modifiers.shift == self.shift
             && input.key_pressed(k)
     }
+
+    /// True for bare alphanumeric keys (A-Z / 0-9, with optional Shift) that collide with type-ahead.
+    pub fn is_unmodified_text_key(&self) -> bool {
+        !self.ctrl && !self.alt && self.key.len() == 1
+    }
+
+    pub fn is_unmodified_space(&self) -> bool {
+        !self.ctrl && !self.alt && !self.shift && self.key == "Space"
+    }
 }
 
 pub fn default_shortcuts() -> BTreeMap<ShortcutAction, ShortcutCombo> {

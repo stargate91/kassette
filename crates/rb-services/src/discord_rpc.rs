@@ -9,12 +9,15 @@ const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
 const LEGACY_PLACEHOLDER_CLIENT_ID: &str = "1316000000000000000";
+const COMPILE_TIME_CLIENT_ID: Option<&str> = option_env!("SONDE_DISCORD_CLIENT_ID");
+const COMPILE_TIME_IMGBB_API_KEY: Option<&str> = option_env!("SONDE_IMGBB_API_KEY");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscordRpcConfig {
     pub enabled: bool,
     pub client_id: String,
+    pub imgbb_api_key: String,
     pub show_youtube: bool,
     pub show_timestamps: bool,
 }
@@ -24,6 +27,7 @@ impl Default for DiscordRpcConfig {
         Self {
             enabled: false,
             client_id: String::new(),
+            imgbb_api_key: String::new(),
             show_youtube: true,
             show_timestamps: true,
         }
@@ -31,7 +35,31 @@ impl Default for DiscordRpcConfig {
 }
 
 impl DiscordRpcConfig {
+    pub fn has_compile_time_client_id() -> bool {
+        COMPILE_TIME_CLIENT_ID.is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn has_compile_time_imgbb_api_key() -> bool {
+        COMPILE_TIME_IMGBB_API_KEY.is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn effective_imgbb_api_key(&self) -> &str {
+        if let Some(built_in) = COMPILE_TIME_IMGBB_API_KEY
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return built_in;
+        }
+        self.imgbb_api_key.trim()
+    }
+
     pub fn effective_client_id(&self) -> &str {
+        if let Some(built_in) = COMPILE_TIME_CLIENT_ID
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return built_in;
+        }
         let t = self.client_id.trim();
         if t == LEGACY_PLACEHOLDER_CLIENT_ID {
             ""
@@ -85,7 +113,7 @@ pub fn activity_from_track(
     let artist = rb_titlefmt::resolve_field("artist", track).text;
     let album = rb_titlefmt::resolve_field("album", track).text;
 
-    let details = if title.is_empty() {
+    let track_title = if title.is_empty() {
         track
             .path
             .file_stem()
@@ -94,16 +122,25 @@ pub fn activity_from_track(
     } else {
         title
     };
-    let state = if playback_state == PlaybackState::Paused {
-        if artist.is_empty() {
-            "Paused".into()
-        } else {
-            format!("{artist} (Paused)")
-        }
-    } else if artist.is_empty() {
-        "Sonde".into()
+    let details = if artist.is_empty() {
+        track_title
     } else {
-        artist
+        format!("{artist} - {track_title}")
+    };
+    let state = if playback_state == PlaybackState::Paused {
+        if !album.is_empty() {
+            format!("{album} (Paused)")
+        } else if is_yt {
+            "YouTube (Paused)".into()
+        } else {
+            "Paused".into()
+        }
+    } else if !album.is_empty() {
+        album.clone()
+    } else if is_yt {
+        "YouTube".into()
+    } else {
+        "Sonde".into()
     };
 
     let large_text = if is_yt {
@@ -263,6 +300,7 @@ impl DiscordIpcClient {
             Some(a) => {
                 let mut obj = serde_json::Map::new();
                 obj.insert("type".into(), json!(2)); // 2 = Listening
+                obj.insert("status_display_type".into(), json!(2)); // 2 = Details ("Artist - Title")
                 obj.insert("details".into(), json!(a.details));
                 obj.insert("state".into(), json!(a.state));
                 let mut assets = serde_json::Map::new();
@@ -411,13 +449,88 @@ mod tests {
             ..Default::default()
         };
         let act = activity_from_track(&yt_track, 15_000, PlaybackState::Playing, &cfg).unwrap();
-        assert_eq!(act.details, "Hajnal");
-        assert_eq!(act.state, "Venetian Snares");
+        assert_eq!(act.details, "Venetian Snares - Hajnal");
+        assert_eq!(act.state, "YouTube");
         assert_eq!(
             act.large_image.as_deref(),
             Some("https://i.ytimg.com/vi/qDvdxlJsRKQ/hqdefault.jpg")
         );
         assert!(act.end_unix.is_some());
+
+        let mut local_tags = TagMap::new();
+        local_tags.set_single("ARTIST", "Ay Yola");
+        local_tags.set_single("TITLE", "Ay, Bylbylym");
+        local_tags.set_single("ALBUM", "Ural Batyr");
+        let local_track = Track {
+            id: TrackId(2),
+            path: PathBuf::from("C:/Music/ay_bylbylym.flac"),
+            subsong_index: None,
+            start_ms: None,
+            end_ms: None,
+            file_size: 0,
+            modified_unix_secs: 0,
+            added_unix_secs: 0,
+            last_played_unix_secs: None,
+            audio: AudioProperties {
+                duration_ms: 222_000,
+                ..Default::default()
+            },
+            replay_gain: ReplayGainInfo::default(),
+            tags: local_tags,
+            rating: None,
+            play_count: 0,
+            in_library: true,
+        };
+        let local_act =
+            activity_from_track(&local_track, 24_000, PlaybackState::Playing, &cfg).unwrap();
+        assert_eq!(local_act.details, "Ay Yola - Ay, Bylbylym");
+        assert_eq!(local_act.state, "Ural Batyr");
+        assert_eq!(local_act.large_text.as_deref(), Some("Ural Batyr"));
+
+        let paused_act =
+            activity_from_track(&local_track, 24_000, PlaybackState::Paused, &cfg).unwrap();
+        assert_eq!(paused_act.details, "Ay Yola - Ay, Bylbylym");
+        assert_eq!(paused_act.state, "Ural Batyr (Paused)");
+        assert!(paused_act.start_unix.is_none());
+    }
+
+    #[test]
+    fn client_id_validation_handles_compile_time_and_legacy_placeholder() {
+        let legacy = DiscordRpcConfig {
+            enabled: true,
+            client_id: LEGACY_PLACEHOLDER_CLIENT_ID.into(),
+            ..Default::default()
+        };
+        assert_ne!(legacy.effective_client_id(), LEGACY_PLACEHOLDER_CLIENT_ID);
+        if DiscordRpcConfig::has_compile_time_client_id() {
+            assert!(!legacy.effective_client_id().is_empty());
+            assert!(legacy.validated_client_id().is_ok());
+        } else {
+            assert_eq!(legacy.effective_client_id(), "");
+            assert!(legacy.validated_client_id().is_err());
+
+            let custom = DiscordRpcConfig {
+                enabled: true,
+                client_id: " 999888777666555444 ".into(),
+                ..Default::default()
+            };
+            assert_eq!(custom.validated_client_id().unwrap(), "999888777666555444");
+        }
+    }
+
+    #[test]
+    fn imgbb_api_key_trims_and_deserializes_with_default() {
+        let legacy_json = r#"{"enabled":true,"client_id":"123"}"#;
+        let parsed: DiscordRpcConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.imgbb_api_key, "");
+        if !DiscordRpcConfig::has_compile_time_imgbb_api_key() {
+            assert_eq!(parsed.effective_imgbb_api_key(), "");
+            let with_key = DiscordRpcConfig {
+                imgbb_api_key: "  my_imgbb_key  ".into(),
+                ..Default::default()
+            };
+            assert_eq!(with_key.effective_imgbb_api_key(), "my_imgbb_key");
+        }
     }
 }
 

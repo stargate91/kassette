@@ -3673,6 +3673,7 @@ name = "rb-services"
 version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
+ "image",
  "rb-core",
  "rb-library",
  "rb-titlefmt",

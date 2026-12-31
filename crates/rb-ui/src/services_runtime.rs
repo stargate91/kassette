@@ -6,6 +6,7 @@ use crate::lastfm_ui::LastfmUiStatus;
 use crate::modals::prefs::{LastfmPrefActions, PresencePrefActions};
 use crossbeam_channel::Sender;
 use rb_core::{PlaybackState, Track, TrackId};
+use rb_services::discord_cover::DiscordCoverQuery;
 use rb_services::discord_rpc::{DiscordRpcConfig, activity_from_track};
 use rb_services::lastfm::LastfmConfig;
 use rb_services::scrobble::ScrobbleTracker;
@@ -126,7 +127,13 @@ impl ExternalServices {
     ) {
         if !self.discord_rpc.enabled || state == PlaybackState::Stopped {
             if self.last_discord_sig.take().is_some() {
-                send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(None));
+                send_discord_cmd(
+                    self.discord_tx.as_ref(),
+                    DiscordCmd::SetTrackActivity {
+                        activity: None,
+                        cover_query: None,
+                    },
+                );
             }
             return;
         }
@@ -149,8 +156,18 @@ impl ExternalServices {
             return;
         }
         let act = activity_from_track(t, pos_ms, state, &self.discord_rpc);
+        let cover_query = act
+            .as_ref()
+            .filter(|a| a.large_image.is_none())
+            .map(|_| DiscordCoverQuery::from_track(t));
         self.last_discord_sig = Some((Some(tid), state, title_key, pos_bucket));
-        send_discord_cmd(self.discord_tx.as_ref(), DiscordCmd::SetActivity(act));
+        send_discord_cmd(
+            self.discord_tx.as_ref(),
+            DiscordCmd::SetTrackActivity {
+                activity: act,
+                cover_query,
+            },
+        );
     }
 
     pub(crate) fn apply_lastfm_pref_actions(

@@ -792,6 +792,9 @@
       "discord_desc": "Shows your active track, artist, and timestamp in Discord ('Listening to...'). Works offline over local Discord IPC.",
       "discord_enable": "Enable Discord Rich Presence",
       "discord_client_id": "App Client ID:",
+      "discord_imgbb_key": "ImgBB API Key (optional):",
+      "discord_imgbb_hint": "Leave empty for public iTunes / Deezer / MusicBrainz lookup",
+      "discord_cover_mode_note": "With an ImgBB key, local embedded/folder cover art is uploaded (1h expiry, hash-cached). Without a key, public album covers are looked up automatically.",
       "discord_youtube": "Show YouTube clips & attach video thumbnail",
       "discord_timestamps": "Show elapsed / remaining playback timestamps"
     },

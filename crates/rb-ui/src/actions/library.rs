@@ -8,6 +8,9 @@ use crate::panes::library::update_grid_selection;
 use rb_core::TrackId;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(crate) const TREE_TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, Copy)]
 pub(crate) enum AlbumContextAction {
@@ -75,6 +78,7 @@ impl LibraryActions {
             && mode != app.browser.view_mode
         {
             app.browser.view_mode = mode;
+            app.browser.clear_tree_typeahead();
             app.clear_library_browse_filters();
             app.views.album_tree.invalidate();
             app.rebuild_visible_rows();
@@ -401,6 +405,7 @@ fn rebuild_tree_selection_tracks(
 }
 
 fn apply_tree_row_click(app: &mut SondeApp, flat_idx: usize, ctrl: bool, shift: bool) {
+    app.browser.clear_tree_typeahead();
     let nodes_arc = active_tree_nodes(app);
     let keys: Vec<String> = app
         .browser
@@ -564,6 +569,7 @@ fn find_tree_cursor_ui_row(
 }
 
 pub(crate) fn navigate_tree_vertical(app: &mut SondeApp, delta: isize, shift: bool) {
+    app.browser.clear_tree_typeahead();
     let nodes_arc = active_tree_nodes(app);
     let total_rows = 1 + app.browser.tree_cache.flat_rows.len();
     let cur = find_tree_cursor_ui_row(app, &nodes_arc);
@@ -589,6 +595,7 @@ pub(crate) fn navigate_tree_vertical(app: &mut SondeApp, delta: isize, shift: bo
 }
 
 pub(crate) fn navigate_tree_expand(app: &mut SondeApp, expand: bool) {
+    app.browser.clear_tree_typeahead();
     let filtering = !app.browser.applied_search_query.trim().is_empty();
     let nodes_arc = active_tree_nodes(app);
     let cur = find_tree_cursor_ui_row(app, &nodes_arc);
@@ -639,5 +646,179 @@ pub(crate) fn navigate_tree_expand(app: &mut SondeApp, expand: bool) {
         app.browser.clear_tree_selection();
         app.clear_playlist_selection();
         app.browser.scroll_to_tree_row = Some(0);
+    }
+}
+
+pub(crate) fn tree_typeahead_is_active(app: &SondeApp, now: Instant) -> bool {
+    !app.browser.tree_typeahead.is_empty()
+        && app
+            .browser
+            .tree_typeahead_at
+            .is_some_and(|t| now.saturating_duration_since(t) <= TREE_TYPEAHEAD_TIMEOUT)
+}
+
+fn starts_with_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        return haystack.len() >= needle_lower.len()
+            && haystack.as_bytes()[..needle_lower.len()]
+                .eq_ignore_ascii_case(needle_lower.as_bytes());
+    }
+    haystack.to_lowercase().starts_with(needle_lower)
+}
+
+fn find_matching_tree_row(
+    nodes_arc: &[crate::library_tree::LibraryTreeNode],
+    flat_rows: &[crate::library_tree::FlatLibraryRow],
+    prefix_lower: &str,
+    start_idx: usize,
+) -> Option<usize> {
+    let n = flat_rows.len();
+    if n == 0 || prefix_lower.is_empty() {
+        return None;
+    }
+    let start = start_idx % n;
+    for offset in 0..n {
+        let idx = (start + offset) % n;
+        if let Some(node) = resolve_tree_node(nodes_arc, flat_rows[idx].indices.as_slice())
+            && starts_with_case_insensitive(&node.label, prefix_lower)
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn select_tree_row_by_typeahead(
+    app: &mut SondeApp,
+    nodes_arc: &[crate::library_tree::LibraryTreeNode],
+    flat_idx: usize,
+) {
+    let Some(flat_row) = app.browser.tree_cache.flat_rows.get(flat_idx) else {
+        return;
+    };
+    let Some(node) = resolve_tree_node(nodes_arc, flat_row.indices.as_slice()) else {
+        return;
+    };
+    let key = node.key.clone();
+    app.browser.selected_keys.clear();
+    app.browser.selected_keys.insert(key.clone());
+    app.browser.tree_anchor = Some(key.clone());
+    app.browser.tree_cursor_key = Some(key);
+    rebuild_tree_selection_tracks(app, nodes_arc);
+    app.clear_playlist_selection();
+    if !app.tag_draft.as_ref().is_some_and(|d| d.dirty) {
+        app.tag_draft = None;
+    }
+    app.browser.scroll_to_tree_row = Some(1 + flat_idx);
+}
+
+pub(crate) fn tree_typeahead_input(app: &mut SondeApp, text: &str, now: Instant) {
+    let nodes_arc = active_tree_nodes(app);
+    let n = app.browser.tree_cache.flat_rows.len();
+    if n == 0 {
+        return;
+    }
+
+    for ch in text.chars() {
+        if ch.is_control() || ch == '+' || ch == '-' {
+            continue;
+        }
+        if !tree_typeahead_is_active(app, now) {
+            app.browser.clear_tree_typeahead();
+        }
+        if ch == ' ' && app.browser.tree_typeahead.is_empty() {
+            continue;
+        }
+
+        let ch_lower = ch.to_lowercase().to_string();
+        let cur_flat = find_tree_cursor_ui_row(app, &nodes_arc).and_then(|r| r.checked_sub(1));
+        let prev_empty = app.browser.tree_typeahead.is_empty();
+
+        if prev_empty {
+            let start_idx = cur_flat.map_or(0, |c| (c + 1) % n);
+            if let Some(matched) = find_matching_tree_row(
+                &nodes_arc,
+                &app.browser.tree_cache.flat_rows,
+                &ch_lower,
+                start_idx,
+            ) {
+                app.browser.tree_typeahead = ch_lower;
+                app.browser.tree_typeahead_at = Some(now);
+                select_tree_row_by_typeahead(app, &nodes_arc, matched);
+            }
+            continue;
+        }
+
+        let mut candidate = app.browser.tree_typeahead.clone();
+        candidate.push_str(&ch_lower);
+
+        let cur_still_matches = cur_flat.is_some_and(|ci| {
+            resolve_tree_node(&nodes_arc, app.browser.tree_cache.flat_rows[ci].indices.as_slice())
+                .is_some_and(|node| starts_with_case_insensitive(&node.label, &candidate))
+        });
+        if cur_still_matches {
+            app.browser.tree_typeahead = candidate;
+            app.browser.tree_typeahead_at = Some(now);
+            if let Some(ci) = cur_flat {
+                app.browser.scroll_to_tree_row = Some(1 + ci);
+            }
+            continue;
+        }
+
+        let start_idx = cur_flat.map_or(0, |c| (c + 1) % n);
+        if let Some(matched) = find_matching_tree_row(
+            &nodes_arc,
+            &app.browser.tree_cache.flat_rows,
+            &candidate,
+            start_idx,
+        ) {
+            app.browser.tree_typeahead = candidate;
+            app.browser.tree_typeahead_at = Some(now);
+            select_tree_row_by_typeahead(app, &nodes_arc, matched);
+            continue;
+        }
+
+        // Repeated single character (e.g. 'a', 'a', 'a') cycles through matching items when no
+        // multi-char prefix like "aa..." matches.
+        let all_same_char = candidate.chars().all(|c| ch_lower.starts_with(c));
+        if all_same_char
+            && let Some(cycled) = find_matching_tree_row(
+                &nodes_arc,
+                &app.browser.tree_cache.flat_rows,
+                &ch_lower,
+                start_idx,
+            )
+        {
+            app.browser.tree_typeahead = ch_lower;
+            app.browser.tree_typeahead_at = Some(now);
+            select_tree_row_by_typeahead(app, &nodes_arc, cycled);
+        } else {
+            app.browser.tree_typeahead_at = Some(now);
+        }
+    }
+}
+
+pub(crate) fn tree_typeahead_backspace(app: &mut SondeApp, now: Instant) {
+    if !tree_typeahead_is_active(app, now) {
+        app.browser.clear_tree_typeahead();
+        return;
+    }
+    app.browser.tree_typeahead.pop();
+    if app.browser.tree_typeahead.is_empty() {
+        app.browser.tree_typeahead_at = None;
+        return;
+    }
+    app.browser.tree_typeahead_at = Some(now);
+    let nodes_arc = active_tree_nodes(app);
+    let prefix = app.browser.tree_typeahead.clone();
+    let cur_flat = find_tree_cursor_ui_row(app, &nodes_arc).and_then(|r| r.checked_sub(1));
+    let start_idx = cur_flat.unwrap_or(0);
+    if let Some(matched) = find_matching_tree_row(
+        &nodes_arc,
+        &app.browser.tree_cache.flat_rows,
+        &prefix,
+        start_idx,
+    ) {
+        select_tree_row_by_typeahead(app, &nodes_arc, matched);
     }
 }

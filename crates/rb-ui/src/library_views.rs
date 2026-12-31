@@ -55,6 +55,8 @@ pub(crate) struct LibraryBrowserState {
     pub(crate) tree_anchor: Option<String>,
     pub(crate) tree_cursor_key: Option<String>,
     pub(crate) scroll_to_tree_row: Option<usize>,
+    pub(crate) tree_typeahead: String,
+    pub(crate) tree_typeahead_at: Option<Instant>,
     pub(crate) selected_track_id: Option<TrackId>,
     pub(crate) selected_tree_track_ids: Vec<TrackId>,
     pub(crate) selected_albums: HashSet<(String, String)>,
@@ -95,6 +97,11 @@ impl LibraryBrowserState {
         self.artist_anchor = None;
     }
 
+    pub(crate) fn clear_tree_typeahead(&mut self) {
+        self.tree_typeahead.clear();
+        self.tree_typeahead_at = None;
+    }
+
     pub(crate) fn clear_tree_selection(&mut self) {
         self.selected_key = None;
         self.selected_keys.clear();
@@ -102,6 +109,7 @@ impl LibraryBrowserState {
         self.tree_cursor_key = None;
         self.selected_track_id = None;
         self.selected_tree_track_ids.clear();
+        self.clear_tree_typeahead();
     }
 }
 

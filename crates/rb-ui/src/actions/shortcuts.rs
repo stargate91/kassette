@@ -19,13 +19,26 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
     let mut seek_delta_ms: i64 = 0;
     let mut vol_delta: f32 = 0.0;
 
+    let modal_or_popup_open = app.modals.any_window_open() || egui::Popup::is_any_open(ctx);
     let in_library_tree = app.active_pane == crate::library_views::ActivePane::Library
         && app.browser.pane_mode == crate::library_views::LibraryBrowserPaneMode::Tree;
+    let tree_typing_eligible = in_library_tree && !modal_or_popup_open;
+    let now = std::time::Instant::now();
+    let typeahead_active =
+        tree_typing_eligible && crate::actions::tree_typeahead_is_active(app, now);
     let mut tree_expand_action: Option<bool> = None;
+    let mut tree_typed = String::new();
+    let mut tree_backspace = false;
 
     ctx.input(|i| {
         for (&act, combo) in &app.shortcuts {
             if act.requires_unfocused() && any_focused {
+                continue;
+            }
+            if tree_typing_eligible
+                && (combo.is_unmodified_text_key()
+                    || (typeahead_active && combo.is_unmodified_space()))
+            {
                 continue;
             }
             if combo.matches(i) {
@@ -52,6 +65,19 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
         }
         if i.key_pressed(Key::Escape) {
             clear_filter_or_sel = true;
+        }
+        if tree_typing_eligible && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
+            for ev in &i.events {
+                if let egui::Event::Text(txt) = ev {
+                    tree_typed.push_str(txt);
+                }
+            }
+            if typeahead_active && i.key_pressed(Key::Space) && !tree_typed.contains(' ') {
+                tree_typed.push(' ');
+            }
+            if typeahead_active && i.key_pressed(Key::Backspace) {
+                tree_backspace = true;
+            }
         }
         if !i.modifiers.ctrl && !i.modifiers.alt {
             if i.key_pressed(Key::ArrowLeft) {
@@ -108,6 +134,7 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
         if app.artwork_fullscreen.open {
             app.artwork_fullscreen.close(ctx);
         } else if app.active_pane == crate::library_views::ActivePane::Library {
+            app.browser.clear_tree_typeahead();
             let has_tree_sel = !app.browser.selected_keys.is_empty()
                 || app.browser.selected_key.is_some()
                 || app.browser.selected_track_id.is_some();
@@ -143,6 +170,12 @@ pub(crate) fn handle_shortcuts(app: &mut SondeApp, ctx: &egui::Context) {
             let target = (cur + seek_delta_ms).clamp(0, dur as i64) as u64;
             app.seek_to_ms(target);
         }
+    }
+    if tree_backspace {
+        crate::actions::tree_typeahead_backspace(app, now);
+    }
+    if !tree_typed.is_empty() {
+        crate::actions::tree_typeahead_input(app, &tree_typed, now);
     }
     if let Some(expand) = tree_expand_action {
         crate::actions::navigate_tree_expand(app, expand);

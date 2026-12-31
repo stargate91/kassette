@@ -80,6 +80,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          SONDE_LASTFM_API_KEY: ${{ secrets.SONDE_LASTFM_API_KEY }}
+          SONDE_LASTFM_API_SECRET: ${{ secrets.SONDE_LASTFM_API_SECRET }}
+          SONDE_DISCORD_CLIENT_ID: ${{ secrets.SONDE_DISCORD_CLIENT_ID }}
+          SONDE_IMGBB_API_KEY: ${{ secrets.SONDE_IMGBB_API_KEY }}
         run: cargo build --release --locked -p sonde
 
       - name: Package standard Windows zip
@@ -130,6 +135,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          SONDE_LASTFM_API_KEY: ${{ secrets.SONDE_LASTFM_API_KEY }}
+          SONDE_LASTFM_API_SECRET: ${{ secrets.SONDE_LASTFM_API_SECRET }}
+          SONDE_DISCORD_CLIENT_ID: ${{ secrets.SONDE_DISCORD_CLIENT_ID }}
+          SONDE_IMGBB_API_KEY: ${{ secrets.SONDE_IMGBB_API_KEY }}
         run: cargo build --release --locked -p sonde
 
       - name: Package .deb and .AppImage

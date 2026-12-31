@@ -10,7 +10,8 @@ mod tools;
 pub(crate) use file_dialogs::apply_file_dialog_paths;
 pub(crate) use library::{
     AlbumContextAction, LibraryActions, navigate_tree_expand, navigate_tree_vertical,
-    select_all_in_library,
+    select_all_in_library, tree_typeahead_backspace, tree_typeahead_input,
+    tree_typeahead_is_active,
 };
 pub(crate) use playlist::PlaylistActions;
 pub(crate) use prefs::process_preferences_window;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const COMMONS_REQUEST_WIDTH: u32 = 2560;
-const MB_USER_AGENT: &str =
+pub(crate) const MB_USER_AGENT: &str =
     concat!("Sonde/", env!("CARGO_PKG_VERSION"), " ( https://github.com/stargate91/sonde )");
 const MB_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(1100);
 const MB_MAX_ATTEMPTS: usize = 2;
@@ -33,7 +33,7 @@ fn trip_mb_cooldown() {
     MB_COOLDOWN_UNTIL_UNIX.fetch_max(until, Ordering::Relaxed);
 }
 
-fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
+pub(crate) fn fetch_mb_json(agent: &ureq::Agent, url: &str, err_prefix: &str) -> Result<String, String> {
     let rem = mb_cooldown_remaining_secs();
     if rem > 0 {
         tracing::debug!("MusicBrainz cooldown active ({rem}s remaining); skipping {url}");

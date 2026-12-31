@@ -1376,6 +1376,128 @@ mod tests {
     }
 
     #[test]
+    fn tree_typeahead_jumps_incrementally_and_cycles_without_triggering_mute() {
+        let tmp = TestDir::new("tree_typeahead");
+        let ctx = egui::Context::default();
+        let mut app = SondeApp::new_for_test(
+            &ctx,
+            tmp.0.join("library.db"),
+            Vec::new(),
+            false,
+            None,
+        );
+        let artists = [
+            "23Hz",
+            "A Small, Good Thing",
+            "Above & Beyond",
+            "Access Denied",
+            "Adam F",
+            "Madonna",
+        ];
+        let ids = seed_dummy_tracks(&mut app, &tmp.0, artists.len());
+        for (idx, art) in artists.iter().enumerate() {
+            if let Some(mut t) = app.catalog.get(ids[idx]).cloned() {
+                t.tags.set_single("ARTIST", *art);
+                t.tags.set_single("ALBUM", "Alb");
+                app.catalog.upsert_track(t, true);
+            }
+        }
+        app.catalog.refresh_library_ids();
+        app.views.invalidate_album_views();
+        app.ensure_album_tree();
+
+        app.active_pane = crate::library_views::ActivePane::Library;
+        app.browser.pane_mode = crate::library_views::LibraryBrowserPaneMode::Tree;
+        app.browser.clear_tree_selection();
+
+        let tokens = apply_theme(&ctx, &app.appearance.theme, None);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut act = PendingAction::default();
+                crate::panes::library::show_library_pane(&mut app, &mut act, tokens, ui);
+                act.apply(&mut app, ui.ctx());
+            },
+        )
+        .textures_delta
+        .clear();
+        assert_eq!(app.browser.tree_cache.flat_rows.len(), artists.len());
+
+        let type_char = |app: &mut SondeApp, ch: &str, key: egui::Key| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Text(ch.to_string()),
+                    ],
+                    ..Default::default()
+                },
+                |ui| crate::actions::handle_shortcuts(app, ui.ctx()),
+            )
+            .textures_delta
+            .clear();
+        };
+
+        // Typing "access" incrementally: 'a' -> "A Small, Good Thing", then 'c' -> "Access Denied",
+        // then "cess" keeps selection on "Access Denied".
+        type_char(&mut app, "a", egui::Key::A);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[1]]);
+        assert_eq!(app.browser.scroll_to_tree_row, Some(2));
+
+        type_char(&mut app, "c", egui::Key::C);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[3]]);
+        assert_eq!(app.browser.scroll_to_tree_row, Some(4));
+
+        for (ch, k) in [
+            ("c", egui::Key::C),
+            ("e", egui::Key::E),
+            ("s", egui::Key::S),
+            ("s", egui::Key::S),
+        ] {
+            type_char(&mut app, ch, k);
+            assert_eq!(app.browser.selected_tree_track_ids, vec![ids[3]]);
+        }
+        assert_eq!(app.browser.tree_typeahead, "access");
+
+        // After timeout expires, typing 'm' jumps to "Madonna" and does NOT trigger ToggleMute!
+        app.browser.tree_typeahead_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        assert!(!app.playback.muted);
+        type_char(&mut app, "m", egui::Key::M);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[5]]);
+        assert!(!app.playback.muted);
+
+        // Repeated 'a' cycles through 'A...' artists when "aa" has no match.
+        app.browser.tree_typeahead_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        type_char(&mut app, "a", egui::Key::A);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[1]]);
+        type_char(&mut app, "a", egui::Key::A);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[2]]);
+        type_char(&mut app, "a", egui::Key::A);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[3]]);
+
+        // Multi-word prefix with Space ("a small") works without toggling playback.
+        app.browser.clear_tree_selection();
+        let t0 = std::time::Instant::now();
+        crate::actions::tree_typeahead_input(&mut app, "a", t0);
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[1]]);
+        type_char(&mut app, " ", egui::Key::Space);
+        assert_eq!(app.browser.tree_typeahead, "a ");
+        assert_eq!(app.browser.selected_tree_track_ids, vec![ids[1]]);
+    }
+
+    #[test]
     fn empty_playlist_right_click_opens_context_menu_with_paste() {
         let tmp = TestDir::new("empty_pl_ctx");
         let ctx = egui::Context::default();

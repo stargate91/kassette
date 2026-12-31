@@ -792,6 +792,9 @@
       "discord_desc": "Megjeleníti a játszott számot, előadót és időbélyeget a Discordban ('Listening to...'). Helyi Discord IPC-n működik.",
       "discord_enable": "Discord Rich Presence engedélyezése",
       "discord_client_id": "App Client ID:",
+      "discord_imgbb_key": "ImgBB API kulcs (opcionális):",
+      "discord_imgbb_hint": "Üresen hagyva publikus iTunes / Deezer / MusicBrainz keresést használ",
+      "discord_cover_mode_note": "ImgBB kulccsal a helyi/beágyazott borítót tölti fel (1 órás lejárat, hash cache). Kulcs nélkül nyilvános adatbázisból keres borítót.",
       "discord_youtube": "YouTube klipek mutatása és videó bélyegkép csatolása",
       "discord_timestamps": "Eltelt / hátralévő lejátszási időbélyegek mutatása"
     },

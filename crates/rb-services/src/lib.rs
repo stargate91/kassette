@@ -1,4 +1,5 @@
 pub mod artist_fetch;
+pub mod discord_cover;
 pub mod discord_rpc;
 pub mod http;
 pub mod insights;

@@ -349,11 +349,10 @@ pub(super) fn render_tree_view(
         .id_salt("album_list_scroll")
         .auto_shrink([false, false])
         .show_rows_sonde(ui, row_h, total_rows, |ui, row_range| {
-            if let Some(target_idx) = scroll_target
-                && !row_range.contains(&target_idx)
-            {
+            if let Some(target_idx) = scroll_target {
                 let stride = row_h + ui.spacing().item_spacing.y;
-                let y = ui.min_rect().top() + target_idx as f32 * stride;
+                let content_top = ui.min_rect().top() - row_range.start as f32 * stride;
+                let y = content_top + target_idx as f32 * stride;
                 ui.scroll_to_rect(
                     Rect::from_min_size(Pos2::new(ui.min_rect().left(), y), Vec2::new(10.0, row_h)),
                     None,

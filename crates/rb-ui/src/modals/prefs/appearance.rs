@@ -3,8 +3,8 @@ use super::{PreferencesState, UiPrefActions};
 use crate::i18n::{Locale, t, tf};
 use crate::icons::{IconKind, paint_icon};
 use crate::theme::{
-    DEFAULT_WINDOW_TITLE_FORMAT, PlayerDockPosition, PlayerDockStyle, ThemeConfig, ThemePreset,
-    ThemeTokens,
+    DEFAULT_WINDOW_TITLE_FORMAT, NoctaliaLoadStatus, PlayerDockPosition, PlayerDockStyle,
+    ThemeConfig, ThemePreset, ThemeTokens, default_noctalia_theme_path,
 };
 use eframe::egui;
 use rb_core::{AudioProperties, ReplayGainInfo, TagMap, Track, TrackId};
@@ -208,6 +208,123 @@ pub(super) fn show_appearance_tab(
         {
             actions.theme_changed = true;
         }
+    });
+
+    pref_section(ui, tokens, t("prefs.appearance.noctalia_heading"), |ui| {
+        ui.label(
+            egui::RichText::new(t("prefs.appearance.noctalia_desc"))
+                .small()
+                .color(tokens.text_muted),
+        );
+        if ui
+            .checkbox(&mut theme.noctalia_enabled, t("prefs.appearance.noctalia_enable"))
+            .changed()
+        {
+            actions.theme_changed = true;
+        }
+        ui.add_enabled_ui(theme.noctalia_enabled, |ui| {
+            if ui
+                .checkbox(
+                    &mut theme.noctalia_follow_mode,
+                    t("prefs.appearance.noctalia_follow_mode"),
+                )
+                .changed()
+            {
+                actions.theme_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut theme.noctalia_accent_overrides_adaptive,
+                    t("prefs.appearance.noctalia_accent_override"),
+                )
+                .changed()
+            {
+                actions.theme_changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label(t("prefs.appearance.noctalia_path"));
+                let mut path_str = theme
+                    .noctalia_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let hint = default_noctalia_theme_path()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| t("prefs.appearance.noctalia_path_hint").to_string());
+                let avail_w = (ui.available_width() - 140.0).clamp(160.0, 380.0);
+                if ui
+                    .add_sized(
+                        [avail_w, 22.0],
+                        egui::TextEdit::singleline(&mut path_str).hint_text(hint),
+                    )
+                    .changed()
+                {
+                    let trimmed = path_str.trim();
+                    theme.noctalia_path = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(trimmed))
+                    };
+                    actions.theme_changed = true;
+                }
+                if ui.button(t("prefs.appearance.noctalia_reload")).clicked() {
+                    actions.noctalia_reload = true;
+                }
+                if ui
+                    .add_enabled(
+                        theme.noctalia_path.is_some(),
+                        egui::Button::new(t("common.reset")),
+                    )
+                    .clicked()
+                {
+                    theme.noctalia_path = None;
+                    actions.noctalia_reload = true;
+                }
+            });
+            match &state.noctalia_status {
+                NoctaliaLoadStatus::Loaded(p) => {
+                    let ps = p.to_string_lossy();
+                    ui.label(
+                        egui::RichText::new(tf(
+                            "prefs.appearance.noctalia_status_loaded",
+                            &[("path", &ps)],
+                        ))
+                        .small()
+                        .color(tokens.success),
+                    );
+                }
+                NoctaliaLoadStatus::Missing(p) => {
+                    let ps = p.to_string_lossy();
+                    ui.label(
+                        egui::RichText::new(tf(
+                            "prefs.appearance.noctalia_status_missing",
+                            &[("path", &ps)],
+                        ))
+                        .small()
+                        .color(tokens.warn),
+                    );
+                }
+                NoctaliaLoadStatus::Error(p, err) => {
+                    let ps = p.to_string_lossy();
+                    ui.label(
+                        egui::RichText::new(tf(
+                            "prefs.appearance.noctalia_status_error",
+                            &[("path", &ps), ("err", err)],
+                        ))
+                        .small()
+                        .color(tokens.danger),
+                    );
+                }
+                NoctaliaLoadStatus::NoPath => {
+                    ui.label(
+                        egui::RichText::new(t("prefs.appearance.noctalia_status_no_path"))
+                            .small()
+                            .color(tokens.warn),
+                    );
+                }
+                NoctaliaLoadStatus::Disabled => {}
+            }
+        });
     });
 
     pref_section(ui, tokens, t("prefs.appearance.window_title_heading"), |ui| {

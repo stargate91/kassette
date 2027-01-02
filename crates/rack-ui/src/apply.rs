@@ -9,14 +9,24 @@ fn tokens_cache_id(theme: egui::Theme) -> egui::Id {
 
 /// Applies the unified `rack-ui` theme, typography, spacing, and scrollbar style to `ctx`.
 pub fn apply_theme(ctx: &egui::Context, spec: &ThemeSpec) -> ThemeTokens {
-    let tokens = configure_theme_variant(ctx, spec);
+    let tokens = ThemeTokens::from_spec(spec);
+    apply_tokens_internal(ctx, tokens, spec.ui_scale)
+}
+
+/// Applies pre-resolved [`ThemeTokens`] (e.g. from an external Noctalia palette) to `ctx`.
+pub fn apply_theme_tokens(ctx: &egui::Context, tokens: ThemeTokens, ui_scale: f32) -> ThemeTokens {
+    apply_tokens_internal(ctx, tokens, ui_scale)
+}
+
+fn apply_tokens_internal(ctx: &egui::Context, tokens: ThemeTokens, ui_scale: f32) -> ThemeTokens {
+    configure_visuals_for_tokens(ctx, tokens);
     let egui_theme = if tokens.is_dark {
         egui::Theme::Dark
     } else {
         egui::Theme::Light
     };
     ctx.set_theme(egui_theme);
-    apply_zoom(ctx, spec.ui_scale);
+    apply_zoom(ctx, ui_scale);
     tokens
 }
 
@@ -29,8 +39,8 @@ pub fn apply_theme_preference(
     light_spec: &ThemeSpec,
     preference: egui::ThemePreference,
 ) -> ThemeTokens {
-    let dark_tokens = configure_theme_variant(ctx, dark_spec);
-    let light_tokens = configure_theme_variant(ctx, light_spec);
+    let dark_tokens = configure_visuals_for_tokens(ctx, ThemeTokens::from_spec(dark_spec));
+    let light_tokens = configure_visuals_for_tokens(ctx, ThemeTokens::from_spec(light_spec));
     ctx.set_theme(preference);
     let active = ctx.theme();
     let active_scale = match active {
@@ -51,8 +61,7 @@ fn apply_zoom(ctx: &egui::Context, ui_scale: f32) {
     }
 }
 
-fn configure_theme_variant(ctx: &egui::Context, spec: &ThemeSpec) -> ThemeTokens {
-    let tokens = ThemeTokens::from_spec(spec);
+fn configure_visuals_for_tokens(ctx: &egui::Context, tokens: ThemeTokens) -> ThemeTokens {
 
     let mut visuals = if tokens.is_dark {
         egui::Visuals::dark()

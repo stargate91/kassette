@@ -38,6 +38,7 @@ pub(crate) fn process_preferences_window(
         app.artist_art.catalog.index.len()
     };
     let mpv_available = app.mpv.is_available();
+    app.modals.prefs.noctalia_status = app.appearance.noctalia_status().clone();
     let was_open = app.modals.prefs.open;
     let pref_actions = show_preferences_window(
         ctx,
@@ -127,7 +128,11 @@ fn apply_ui_pref_actions(
             sync_playlist_table_state(ctx, tid, &app.columns);
         }
     }
-    if actions.theme_changed {
+    if actions.noctalia_reload {
+        app.appearance.reload_noctalia_now(ctx);
+        app.rebuild_display_rows();
+        app.refresh_window_and_tray_title(Some(ctx));
+    } else if actions.theme_changed {
         app.appearance.refresh_theme_immediate(ctx);
         app.rebuild_display_rows();
     }

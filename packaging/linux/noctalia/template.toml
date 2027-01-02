@@ -1,0 +1,7 @@
+[catalog.sonde]
+name = "Sonde"
+category = "audio"
+
+[templates.sonde]
+input_path = "sonde.json.template"
+output_path = "$XDG_CONFIG_HOME/sonde/noctalia-theme.json"

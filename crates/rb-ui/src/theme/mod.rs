@@ -1,7 +1,11 @@
 mod apply;
+pub mod noctalia;
 mod scrollbar;
 
-pub use apply::{apply_theme, install_fonts};
+pub use apply::{apply_theme_with_palette, install_fonts};
+#[cfg(test)]
+pub use apply::apply_theme;
+pub use noctalia::{NoctaliaLoadStatus, default_noctalia_theme_path};
 pub use scrollbar::{
     SondeScrollAreaExt, SavedScrollbarStyle, begin_sonde_scrollbar,
     restore_sonde_scrollbar,
@@ -164,6 +168,18 @@ pub struct ThemeConfig {
     pub alternating_row_bg: bool,
     #[serde(default = "default_window_title_format")]
     pub window_title_format: String,
+    #[serde(default)]
+    pub noctalia_enabled: bool,
+    #[serde(default)]
+    pub noctalia_path: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub noctalia_follow_mode: bool,
+    #[serde(default)]
+    pub noctalia_accent_overrides_adaptive: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for ThemeConfig {
@@ -190,6 +206,10 @@ impl Default for ThemeConfig {
             audio_reactive_backdrop: false,
             alternating_row_bg: default_alternating_row_bg(),
             window_title_format: default_window_title_format(),
+            noctalia_enabled: false,
+            noctalia_path: None,
+            noctalia_follow_mode: true,
+            noctalia_accent_overrides_adaptive: false,
         }
     }
 }
@@ -205,6 +225,10 @@ impl ThemeConfig {
         self.row_height = def.row_height;
         self.font_scale = def.font_scale;
         self.window_title_format = def.window_title_format;
+        self.noctalia_enabled = def.noctalia_enabled;
+        self.noctalia_path = def.noctalia_path;
+        self.noctalia_follow_mode = def.noctalia_follow_mode;
+        self.noctalia_accent_overrides_adaptive = def.noctalia_accent_overrides_adaptive;
     }
 
     pub fn reset_backdrop(&mut self) {
@@ -326,13 +350,24 @@ impl ThemeTokens {
         }
     }
 
+    #[cfg(test)]
     pub fn from_config(cfg: &ThemeConfig, effective_accent: Option<[u8; 3]>) -> Self {
-        let rgb = effective_accent.unwrap_or(cfg.accent_rgb);
-        let rack = rack_ui::ThemeTokens::from_spec(&rack_ui::ThemeSpec::new(
-            cfg.preset.to_rack(),
-            rgb,
-        ));
+        Self::from_config_with_palette(cfg, effective_accent, None)
+    }
+
+    pub fn from_config_with_palette(
+        cfg: &ThemeConfig,
+        effective_accent: Option<[u8; 3]>,
+        custom_palette: Option<&rack_ui::CustomPalette>,
+    ) -> Self {
+        let rack = if let Some(pal) = custom_palette {
+            rack_ui::ThemeTokens::from_custom_palette(pal, effective_accent)
+        } else {
+            let rgb = effective_accent.unwrap_or(cfg.accent_rgb);
+            rack_ui::ThemeTokens::from_spec(&rack_ui::ThemeSpec::new(cfg.preset.to_rack(), rgb))
+        };
         let rating_star = match cfg.preset {
+            _ if custom_palette.is_some() => rack.warn,
             ThemePreset::WarmAnalog => Color32::from_rgb(242, 184, 75),
             ThemePreset::CatppuccinMocha => Color32::from_rgb(249, 226, 175),
             ThemePreset::PaperLight => Color32::from_rgb(212, 148, 12),

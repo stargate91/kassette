@@ -93,7 +93,28 @@ impl ThemeSpec {
     }
 }
 
-/// Resolved semantic color tokens derived from [`ThemeSpec`].
+/// External semantic color palette (e.g. Noctalia / matugen JSON theme overrides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomPalette {
+    pub is_dark: bool,
+    pub bg_canvas: [u8; 3],
+    pub bg_surface: [u8; 3],
+    pub bg_elevated: [u8; 3],
+    pub bg_header: [u8; 3],
+    pub bg_input: [u8; 3],
+    pub bg_hover: [u8; 3],
+    pub bg_active: [u8; 3],
+    pub row_alt: [u8; 3],
+    pub border_subtle: [u8; 3],
+    pub text_primary: [u8; 3],
+    pub text_muted: [u8; 3],
+    pub accent: [u8; 3],
+    pub success: [u8; 3],
+    pub warn: [u8; 3],
+    pub danger: [u8; 3],
+}
+
+/// Resolved semantic color tokens derived from [`ThemeSpec`] or [`CustomPalette`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeTokens {
     pub is_dark: bool,
@@ -284,6 +305,35 @@ impl ThemeTokens {
             success,
             warn,
             danger,
+        }
+    }
+
+    pub fn from_custom_palette(palette: &CustomPalette, accent_override: Option<[u8; 3]>) -> Self {
+        let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        let [ar, ag, ab] = accent_override.unwrap_or(palette.accent);
+        let accent = Color32::from_rgb(ar, ag, ab);
+        let is_dark = palette.is_dark;
+        let accent_soft = Color32::from_rgba_unmultiplied(ar, ag, ab, if is_dark { 44 } else { 36 });
+        let accent_text = compute_accent_text(accent, is_dark);
+        Self {
+            is_dark,
+            bg_canvas: rgb(palette.bg_canvas),
+            bg_surface: rgb(palette.bg_surface),
+            bg_elevated: rgb(palette.bg_elevated),
+            bg_header: rgb(palette.bg_header),
+            bg_input: rgb(palette.bg_input),
+            bg_hover: rgb(palette.bg_hover),
+            bg_active: rgb(palette.bg_active),
+            row_alt: rgb(palette.row_alt),
+            border_subtle: rgb(palette.border_subtle),
+            text_primary: rgb(palette.text_primary),
+            text_muted: rgb(palette.text_muted),
+            accent,
+            accent_text,
+            accent_soft,
+            success: rgb(palette.success),
+            warn: rgb(palette.warn),
+            danger: rgb(palette.danger),
         }
     }
 }

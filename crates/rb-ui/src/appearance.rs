@@ -2,12 +2,13 @@ use crate::artist_art::ArtistArtState;
 use crate::backdrop::BackdropState;
 use crate::color_utils::AccentTransition;
 use crate::jobs::{self, BgJobMsg};
-use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode, apply_theme};
+use crate::theme::noctalia::{NoctaliaLoadStatus, NoctaliaWatcher};
+use crate::theme::{ThemeConfig, ThemeTokens, WorkspaceBackdropMode, apply_theme_with_palette};
 use crossbeam_channel::Sender;
 use eframe::egui::{self, ColorImage};
 use rb_core::Track;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Owns theme configuration, resolved palette tokens, accent animation, window icon state, and backdrop.
 pub(crate) struct AppearanceRuntime {
@@ -20,26 +21,50 @@ pub(crate) struct AppearanceRuntime {
     pub(crate) adaptive_accent_rgb: Option<[u8; 3]>,
     pub(crate) backdrop: BackdropState,
     pub(crate) backdrop_rendered: bool,
+    pub(crate) noctalia: NoctaliaWatcher,
 }
 
 impl AppearanceRuntime {
     pub(crate) fn new(ctx: &egui::Context, theme: ThemeConfig) -> Self {
-        let tokens = apply_theme(ctx, &theme, None);
-        let last_effective_accent = theme.accent_rgb;
+        let mut noctalia = NoctaliaWatcher::default();
+        noctalia.sync(&theme, Instant::now());
+        let initial_accent = if theme.noctalia_enabled
+            && let Some(pal) = noctalia.palette()
+        {
+            pal.accent
+        } else {
+            theme.accent_rgb
+        };
+        let tokens = apply_theme_with_palette(ctx, &theme, Some(initial_accent), noctalia.palette());
         Self {
             theme,
             tokens,
-            last_effective_accent,
-            accent_transition: AccentTransition::new(last_effective_accent),
+            last_effective_accent: initial_accent,
+            accent_transition: AccentTransition::new(initial_accent),
             window_icon_accent: None,
             pending_icon_accent: None,
             adaptive_accent_rgb: None,
             backdrop: BackdropState::default(),
             backdrop_rendered: false,
+            noctalia,
         }
     }
 
+    pub(crate) fn noctalia_status(&self) -> &NoctaliaLoadStatus {
+        self.noctalia.status()
+    }
+
     pub(crate) fn resolved_effective_accent(&self) -> [u8; 3] {
+        let noctalia_accent = self
+            .theme
+            .noctalia_enabled
+            .then(|| self.noctalia.palette().map(|p| p.accent))
+            .flatten();
+        if self.theme.noctalia_accent_overrides_adaptive
+            && let Some(rgb) = noctalia_accent
+        {
+            return rgb;
+        }
         if self.theme.adaptive_accent
             && let Some(rgb) = self.adaptive_accent_rgb
         {
@@ -54,14 +79,28 @@ impl AppearanceRuntime {
         {
             return rgb;
         }
+        if let Some(rgb) = noctalia_accent {
+            return rgb;
+        }
         self.theme.accent_rgb
     }
 
     pub(crate) fn refresh_theme_immediate(&mut self, ctx: &egui::Context) {
+        self.noctalia.sync(&self.theme, Instant::now());
         let eff = self.resolved_effective_accent();
         self.last_effective_accent = eff;
         self.accent_transition.snap(eff);
-        self.tokens = apply_theme(ctx, &self.theme, Some(eff));
+        self.tokens =
+            apply_theme_with_palette(ctx, &self.theme, Some(eff), self.noctalia.palette());
+    }
+
+    pub(crate) fn reload_noctalia_now(&mut self, ctx: &egui::Context) {
+        self.noctalia.reload_now(&self.theme);
+        let eff = self.resolved_effective_accent();
+        self.last_effective_accent = eff;
+        self.accent_transition.snap(eff);
+        self.tokens =
+            apply_theme_with_palette(ctx, &self.theme, Some(eff), self.noctalia.palette());
     }
 
     pub(crate) fn on_backdrop_loaded(
@@ -77,7 +116,8 @@ impl AppearanceRuntime {
             .on_loaded(ctx, generation, image, ambient_image, accent_rgb, focus);
         let eff = self.resolved_effective_accent();
         self.last_effective_accent = eff;
-        self.tokens = apply_theme(ctx, &self.theme, Some(eff));
+        self.tokens =
+            apply_theme_with_palette(ctx, &self.theme, Some(eff), self.noctalia.palette());
     }
 
     pub(crate) fn sync_frame(
@@ -90,12 +130,22 @@ impl AppearanceRuntime {
         self.backdrop
             .sync(ctx, &self.theme, playing_track, artist_art, bg_tx);
 
+        let noctalia_changed = self.noctalia.sync(&self.theme, Instant::now());
+        if self.theme.noctalia_enabled {
+            ctx.request_repaint_after(Duration::from_millis(1000));
+        }
+
         let target_accent = self.resolved_effective_accent();
         let (effective_accent, accent_animating) =
             self.accent_transition.step(target_accent, Instant::now());
-        if effective_accent != self.last_effective_accent {
+        if noctalia_changed || effective_accent != self.last_effective_accent {
             self.last_effective_accent = effective_accent;
-            self.tokens = apply_theme(ctx, &self.theme, Some(effective_accent));
+            self.tokens = apply_theme_with_palette(
+                ctx,
+                &self.theme,
+                Some(effective_accent),
+                self.noctalia.palette(),
+            );
         }
         if accent_animating {
             ctx.request_repaint();

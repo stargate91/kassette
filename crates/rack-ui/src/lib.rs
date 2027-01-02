@@ -6,7 +6,7 @@ pub mod tokens;
 pub mod widgets;
 pub mod window_chrome;
 
-pub use apply::{apply_theme, apply_theme_preference, theme_tokens};
+pub use apply::{apply_theme, apply_theme_preference, apply_theme_tokens, theme_tokens};
 pub use fonts::{FONT_FAMILY_SEMIBOLD, configure_text_styles, install_fonts, semibold_font};
 pub use scrollbar::{
     RackScrollAreaExt, RackScrollbarPalette, SavedScrollbarStyle, begin_rack_scrollbar,
@@ -15,7 +15,9 @@ pub use scrollbar::{
 pub use themed_window::{
     mark_window_open_state, show_themed_window, show_themed_window_maximizable,
 };
-pub use tokens::{ThemePreset, ThemeSpec, ThemeTokens, contrast_ink, mix_color, mix_rgb};
+pub use tokens::{
+    CustomPalette, ThemePreset, ThemeSpec, ThemeTokens, contrast_ink, mix_color, mix_rgb,
+};
 pub use widgets::{
     SearchFilterResponse, clear_icon_button, pane_pill_button, search_filter_input, section_card,
     section_header,

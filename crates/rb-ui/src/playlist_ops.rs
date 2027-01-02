@@ -260,6 +260,25 @@ impl SondeApp {
         self.create_playlist_with_tracks(name, tracks);
     }
 
+    pub(crate) fn spawn_export_playlist_dialog(&mut self, idx: usize) {
+        self.ensure_autoplaylist_fresh(idx);
+        let Some(pl) = self.playlist.playlists.get(idx) else {
+            return;
+        };
+        let raw_name = pl.name.clone();
+        let ids: Vec<TrackId> =
+            if idx == self.playlist.active_idx && !self.playlist.visible_track_ids.is_empty() {
+                self.playlist.visible_track_ids.clone()
+            } else {
+                pl.tracks.clone()
+            };
+        let tracks: Vec<Track> = ids
+            .iter()
+            .filter_map(|tid| self.get_track(*tid).cloned())
+            .collect();
+        crate::file_dialogs::spawn_export_playlist(raw_name, tracks, self.bg_tx.clone());
+    }
+
     pub(crate) fn spawn_export_active_playlist_dialog(&self) {
         let raw_name = self
             .playlist

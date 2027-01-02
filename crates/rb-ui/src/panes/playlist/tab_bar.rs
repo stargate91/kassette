@@ -252,6 +252,10 @@ pub(super) fn draw_playlist_tab_bar(
                     action.playlist.duplicate_playlist = Some(idx);
                     ui.close();
                 }
+                if ui.button(t("playlist.save_playlist")).clicked() {
+                    action.playlist.export_playlist = Some(idx);
+                    ui.close();
+                }
                 if !is_auto && pl.tracks.len() >= 2 {
                     ui.menu_button(t("playlist.sort_playlist"), |ui| {
                         crate::menu_bar::draw_playlist_sort_buttons(ui, |field| {

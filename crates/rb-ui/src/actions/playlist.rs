@@ -13,6 +13,7 @@ pub(crate) struct PlaylistActions {
     pub(crate) set_dragging_col: Option<Option<usize>>,
     pub(crate) reorder_column: Option<(usize, usize)>,
     pub(crate) duplicate_playlist: Option<usize>,
+    pub(crate) export_playlist: Option<usize>,
     pub(crate) sort_playlist: Option<(usize, PlaylistSortField)>,
     pub(crate) sort_selection: Option<PlaylistSortField>,
     pub(crate) toggle_preset_column: Option<(&'static str, &'static str, f32)>,
@@ -82,6 +83,9 @@ impl PlaylistActions {
         }
         if let Some(idx) = self.duplicate_playlist {
             app.duplicate_playlist(idx);
+        }
+        if let Some(idx) = self.export_playlist {
+            app.spawn_export_playlist_dialog(idx);
         }
         if let Some((idx, field)) = self.sort_playlist {
             app.sort_manual_playlist(idx, field);

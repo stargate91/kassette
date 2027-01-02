@@ -243,6 +243,7 @@
     "rename_playlist": "Rename Playlist",
     "edit_autoplaylist": "Edit Autoplaylist",
     "duplicate_playlist": "Duplicate Playlist",
+    "save_playlist": "Save Playlist...",
     "sort_playlist": "Sort Playlist",
     "sort_randomize": "Randomize",
     "sort_reverse": "Reverse",

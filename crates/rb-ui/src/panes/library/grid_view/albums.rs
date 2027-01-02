@@ -264,10 +264,12 @@ fn draw_album_card(
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             let (track_ids, label) = selected_payload();
+            let playlist_name = (!multi_selected).then(|| label.clone());
             resp.dnd_set_drag_payload(DragTracksPayload {
                 source_playlist_idx: None,
                 track_ids,
                 label,
+                playlist_name,
             });
         }
     }

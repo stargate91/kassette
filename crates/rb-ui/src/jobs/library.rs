@@ -186,6 +186,25 @@ fn prune_redundant_paths(paths: Vec<PathBuf>, reconcile_dirs: &[PathBuf]) -> Vec
         .collect()
 }
 
+/// Resolves a smart new-playlist name for OS-dropped paths:
+/// single directory → folder name, single file → file stem, multiple items → `None`.
+pub(crate) fn playlist_name_for_import_paths(paths: &[PathBuf]) -> Option<String> {
+    if paths.len() != 1 {
+        return None;
+    }
+    let p = &paths[0];
+    let os_name = if p.is_dir() {
+        p.file_name()
+    } else {
+        p.file_stem().or_else(|| p.file_name())
+    };
+    os_name
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub(crate) fn spawn_import_paths(
     db_path: PathBuf,
     db_writer: DbWriter,
@@ -197,13 +216,9 @@ pub(crate) fn spawn_import_paths(
     progress: Arc<TaskProgressTracker>,
     tx: Sender<BgJobMsg>,
 ) {
-    let label = media_paths
-        .first()
-        .and_then(|p| p.file_name().or_else(|| p.file_stem()))
-        .and_then(|s| s.to_str())
-        .unwrap_or("Imported Files")
-        .to_string();
-    let initial_label = label.clone();
+    let suggested = playlist_name_for_import_paths(&media_paths);
+    let label = suggested.clone().unwrap_or_default();
+    let initial_label = suggested.unwrap_or_else(|| "Imported Files".to_string());
 
     spawn_worker("rb-import-paths", tx, BgJobMsg::TrackedJobError, move |tx| {
         let pg = progress.start(3, "Importing", initial_label);
@@ -403,5 +418,35 @@ pub(crate) fn spawn_import_paths(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_name_for_import_paths_handles_dir_file_and_multi() {
+        let tmp = std::env::temp_dir().join(format!(
+            "sonde_import_name_test_{}",
+            std::process::id()
+        ));
+        let dir = tmp.join("Ambient Mix");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("01 - Track.flac");
+        std::fs::write(&file, b"").unwrap();
+
+        assert_eq!(
+            playlist_name_for_import_paths(&[dir.clone()]).as_deref(),
+            Some("Ambient Mix")
+        );
+        assert_eq!(
+            playlist_name_for_import_paths(&[file.clone()]).as_deref(),
+            Some("01 - Track")
+        );
+        assert_eq!(playlist_name_for_import_paths(&[dir.clone(), file]), None);
+        assert_eq!(playlist_name_for_import_paths(&[]), None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 

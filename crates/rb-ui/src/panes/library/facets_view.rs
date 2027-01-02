@@ -193,6 +193,7 @@ pub(super) fn render_facets_view(
                                         source_playlist_idx: None,
                                         track_ids: ids,
                                         label: val.clone(),
+                                        playlist_name: Some(val.clone()),
                                     });
                                 }
                             }

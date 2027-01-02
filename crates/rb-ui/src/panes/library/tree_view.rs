@@ -13,6 +13,17 @@ use egui::{Pos2, Rect, RichText, Sense, Vec2};
 use rb_core::TrackId;
 use std::sync::Arc;
 
+fn tree_node_playlist_name(node: &LibraryTreeNode) -> String {
+    if let Some((ref art, ref alb_opt)) = node.filter_artist_album {
+        match alb_opt {
+            Some(alb) => format!("{art} - {alb}"),
+            None => art.clone(),
+        }
+    } else {
+        node.label.clone()
+    }
+}
+
 fn node_context_menu(
     app: &SondeApp,
     action: &mut PendingAction,
@@ -164,19 +175,21 @@ fn draw_flat_library_row(
             action.library.tree_row_click = Some((flat_idx, false, false));
         }
         if resp.drag_started() {
-            let (track_ids, label) = if multi_selected {
+            let (track_ids, label, playlist_name) = if multi_selected {
                 let c = app.browser.selected_tree_track_ids.len().to_string();
                 (
                     app.browser.selected_tree_track_ids.clone(),
                     tf("common.tracks_count", &[("count", &c)]),
+                    None,
                 )
             } else {
-                (vec![tid], node.label.clone())
+                (vec![tid], node.label.clone(), Some(tree_node_playlist_name(node)))
             };
             resp.dnd_set_drag_payload(DragTracksPayload {
                 source_playlist_idx: None,
                 track_ids,
                 label,
+                playlist_name,
             });
         }
         if multi_selected {
@@ -249,19 +262,25 @@ fn draw_flat_library_row(
         *toggled_key = Some(node.key.clone());
     }
     if resp.drag_started() {
-        let (track_ids, label) = if multi_selected {
+        let (track_ids, label, playlist_name) = if multi_selected {
             let c = app.browser.selected_tree_track_ids.len().to_string();
             (
                 app.browser.selected_tree_track_ids.clone(),
                 tf("common.tracks_count", &[("count", &c)]),
+                None,
             )
         } else {
-            (node.track_ids.as_ref().clone(), node.label.clone())
+            (
+                node.track_ids.as_ref().clone(),
+                node.label.clone(),
+                Some(tree_node_playlist_name(node)),
+            )
         };
         resp.dnd_set_drag_payload(DragTracksPayload {
             source_playlist_idx: None,
             track_ids,
             label,
+            playlist_name,
         });
     }
     if multi_selected {
@@ -371,10 +390,12 @@ pub(super) fn render_tree_view(
                         action.library.select_library_node = Some((None, None));
                     }
                     if all_resp.drag_started() {
+                        let lbl: String = t("library.all_music").into();
                         all_resp.dnd_set_drag_payload(DragTracksPayload {
                             source_playlist_idx: None,
                             track_ids: all_ids.as_ref().clone(),
-                            label: t("library.all_music").into(),
+                            playlist_name: Some(lbl.clone()),
+                            label: lbl,
                         });
                     }
                     all_resp.context_menu(|ui| {

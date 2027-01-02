@@ -33,7 +33,8 @@ pub(crate) struct PlaylistActions {
     pub(crate) schedule_filter_debounce: bool,
     pub(crate) click_row: Option<(usize, bool, bool)>,
     pub(crate) click_row_range: Option<(std::ops::Range<usize>, bool, bool)>,
-    pub(crate) drop_tracks_to_playlist: Option<(Option<usize>, Vec<rb_core::TrackId>)>,
+    pub(crate) drop_tracks_to_playlist:
+        Option<(Option<usize>, Vec<rb_core::TrackId>, Option<String>)>,
     pub(crate) drop_os_paths_to_playlist: Option<(Option<usize>, Vec<PathBuf>)>,
     pub(crate) drop_os_urls_to_playlist: Option<(Option<usize>, Vec<crate::os_drop::OsDroppedUrl>)>,
     pub(crate) drop_insert_at: Option<usize>,
@@ -248,7 +249,7 @@ impl PlaylistActions {
             app.modals.autoplaylist.open = true;
         }
         let insert_at = self.drop_insert_at;
-        if let Some((target_pl, ids)) = self.drop_tracks_to_playlist
+        if let Some((target_pl, ids, suggested_name)) = self.drop_tracks_to_playlist
             && !ids.is_empty()
         {
             let count = ids.len();
@@ -261,7 +262,10 @@ impl PlaylistActions {
                     }
                 }
                 None => {
-                    let name = app.playlist.next_default_playlist_name();
+                    let name = suggested_name
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| app.playlist.next_default_playlist_name());
                     app.create_playlist_with_tracks(name.clone(), ids);
                     app.log(format!("Created playlist '{name}' with {count} track(s)."));
                 }

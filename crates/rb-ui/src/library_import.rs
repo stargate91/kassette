@@ -273,13 +273,8 @@ impl SondeApp {
             return;
         }
 
-        let label = media_paths
-            .first()
-            .or_else(|| playlist_files.first())
-            .and_then(|p| p.file_name().or_else(|| p.file_stem()))
-            .and_then(|s| s.to_str())
-            .unwrap_or("Imported Files")
-            .to_string();
+        let label = crate::jobs::playlist_name_for_import_paths(&media_paths)
+            .unwrap_or_else(|| "Imported Files".to_string());
         if let Some(writer) = self.db.clone_writer() {
             let total = playlist_files.len() + media_paths.len();
             self.active_bg_jobs += 1;
@@ -317,9 +312,14 @@ impl SondeApp {
             }
             None => {
                 let count = added_ids.len();
-                self.create_playlist_with_tracks(fallback_name.to_string(), added_ids);
+                let name = if fallback_name.trim().is_empty() {
+                    self.playlist.next_default_playlist_name()
+                } else {
+                    fallback_name.trim().to_string()
+                };
+                self.create_playlist_with_tracks(name.clone(), added_ids);
                 self.log(format!(
-                    "Created playlist '{fallback_name}' with {count} track(s)."
+                    "Created playlist '{name}' with {count} track(s)."
                 ));
             }
         }

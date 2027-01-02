@@ -580,10 +580,30 @@ fn handle_track_cell_interactions(
             };
         let count_s = drag_ids.len().to_string();
         let lbl = crate::i18n::tf("playlist.drag_tracks", &[("count", &count_s)]);
+        let playlist_name = if drag_ids.len() == 1 {
+            app.get_track(drag_ids[0]).and_then(|t| {
+                let title = rb_titlefmt::resolve_field("title", t).text;
+                let artist = rb_titlefmt::resolve_field("artist", t).text;
+                if !artist.is_empty() && !title.is_empty() {
+                    Some(format!("{artist} - {title}"))
+                } else if !title.is_empty() {
+                    Some(title)
+                } else {
+                    t.path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                }
+            })
+        } else {
+            None
+        };
         resp.dnd_set_drag_payload(DragTracksPayload {
             source_playlist_idx: Some(app.playlist.active_idx),
             track_ids: drag_ids,
             label: lbl,
+            playlist_name,
         });
     }
     if can_reorder

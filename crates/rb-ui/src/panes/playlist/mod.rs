@@ -238,7 +238,11 @@ pub(crate) fn show_playlist_view(
             && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
         {
             let target = active_is_manual.then_some(app.playlist.active_idx);
-            action.playlist.drop_tracks_to_playlist = Some((target, taken.track_ids.clone()));
+            action.playlist.drop_tracks_to_playlist = Some((
+                target,
+                taken.track_ids.clone(),
+                taken.playlist_name.clone(),
+            ));
             if target.is_some() {
                 action.playlist.drop_insert_at = insert_at;
             }

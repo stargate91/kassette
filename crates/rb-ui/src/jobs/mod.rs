@@ -34,7 +34,8 @@ pub(crate) use audio::{
 pub(crate) use backdrop::{BackdropSource, spawn_load_backdrop};
 pub(crate) use db_writer::{DbWriteMsg, DbWriter, spawn_db_writer};
 pub(crate) use library::{
-    spawn_directory_scan, spawn_import_paths, spawn_incremental_library_scan,
+    playlist_name_for_import_paths, spawn_directory_scan, spawn_import_paths,
+    spawn_incremental_library_scan,
 };
 pub(crate) use lyrics::{spawn_load_local_lyrics, spawn_lyrics_fetch};
 pub(crate) use messages::{

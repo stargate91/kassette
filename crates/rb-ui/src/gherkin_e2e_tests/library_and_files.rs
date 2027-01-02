@@ -259,7 +259,7 @@ fn gherkin_16_dropping_tracks_into_autoplaylist_is_rejected() {
     assert!(app.playlist.playlists[auto_idx].tracks.is_empty());
 
     PlaylistActions {
-        drop_tracks_to_playlist: Some((Some(auto_idx), ids.clone())),
+        drop_tracks_to_playlist: Some((Some(auto_idx), ids.clone(), None)),
         ..Default::default()
     }
     .apply(&mut app, &ctx, false);

@@ -218,7 +218,7 @@ pub(super) fn draw_playlist_tab_bar(
                     && payload.source_playlist_idx != Some(idx)
                 {
                     action.playlist.drop_tracks_to_playlist =
-                        Some((Some(idx), payload.track_ids.clone()));
+                        Some((Some(idx), payload.track_ids.clone(), None));
                 }
                 if over_tab {
                     if os_drop.hovered {
@@ -297,7 +297,11 @@ pub(super) fn draw_playlist_tab_bar(
             );
         }
         if let Some(payload) = plus_resp.dnd_release_payload::<DragTracksPayload>() {
-            action.playlist.drop_tracks_to_playlist = Some((None, payload.track_ids.clone()));
+            action.playlist.drop_tracks_to_playlist = Some((
+                None,
+                payload.track_ids.clone(),
+                payload.playlist_name.clone(),
+            ));
         } else if plus_hovered {
             if !os_drop.dropped_paths.is_empty() {
                 action.playlist.drop_os_paths_to_playlist =
@@ -380,7 +384,11 @@ pub(super) fn draw_playlist_tab_bar(
             && ui.input(|i| i.pointer.any_released())
             && let Some(taken) = egui::DragAndDrop::take_payload::<DragTracksPayload>(ui.ctx())
         {
-            action.playlist.drop_tracks_to_playlist = Some((None, taken.track_ids.clone()));
+            action.playlist.drop_tracks_to_playlist = Some((
+                None,
+                taken.track_ids.clone(),
+                taken.playlist_name.clone(),
+            ));
         }
         if action.playlist.drop_os_paths_to_playlist.is_none() && !os_drop.dropped_paths.is_empty()
         {

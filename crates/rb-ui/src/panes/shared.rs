@@ -12,6 +12,8 @@ pub(crate) struct DragTracksPayload {
     pub(crate) source_playlist_idx: Option<usize>,
     pub(crate) track_ids: Vec<TrackId>,
     pub(crate) label: String,
+    /// Preferred name when dropped as a new playlist (`None` falls back to `Playlist N`).
+    pub(crate) playlist_name: Option<String>,
 }
 
 pub(crate) fn rect_contains_os_pointer(

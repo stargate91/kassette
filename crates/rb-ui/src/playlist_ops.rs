@@ -759,7 +759,7 @@ mod tests {
 
         // Beyond-len index safely appends at end via action dispatch.
         PlaylistActions {
-            drop_tracks_to_playlist: Some((Some(0), vec![ids[4]])),
+            drop_tracks_to_playlist: Some((Some(0), vec![ids[4]], None)),
             drop_insert_at: Some(999),
             ..Default::default()
         }
@@ -833,7 +833,7 @@ mod tests {
         let insert_at = app.resolve_playlist_insert_idx(0, 1);
         assert_eq!(insert_at, Some(1));
         PlaylistActions {
-            drop_tracks_to_playlist: Some((Some(0), vec![ids[3]])),
+            drop_tracks_to_playlist: Some((Some(0), vec![ids[3]], None)),
             drop_insert_at: insert_at,
             ..Default::default()
         }
@@ -905,6 +905,7 @@ mod tests {
                 source_playlist_idx: None,
                 track_ids: vec![ids[3]],
                 label: "Dropped".into(),
+                playlist_name: Some("Dropped".into()),
             },
         );
 

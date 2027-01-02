@@ -25,6 +25,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Opaque snapshot of playlist selection keyed by `(TrackId, occurrence)` for sort preservation.
+pub(crate) struct SelectionSnapshot {
+    selected: Vec<(TrackId, usize)>,
+    primary: Option<(TrackId, usize)>,
+    anchor: Option<(TrackId, usize)>,
+}
+
 /// Owns playlist tabs, visible/filtered/sorted track rows, selection, undo history, and grouping state.
 pub(crate) struct PlaylistWorkspace {
     pub(crate) playlists: Vec<Playlist>,
@@ -211,6 +218,74 @@ impl PlaylistWorkspace {
             target,
             clear_existing,
         );
+    }
+
+    /// Captures selected/primary/anchor rows by `(TrackId, occurrence)` so they can be
+    /// re-mapped accurately after sorting (including when duplicate tracks exist).
+    pub(crate) fn capture_selection_snapshot(&self) -> Option<SelectionSnapshot> {
+        let len = self.visible_track_ids.len();
+        let has_sel = self.selected_rows.iter().any(|&r| r < len);
+        let has_primary = self.primary_row.is_some_and(|r| r < len);
+        let has_anchor = self.selection_anchor.is_some_and(|r| r < len);
+        if !has_sel && !has_primary && !has_anchor {
+            return None;
+        }
+        let mut counts: HashMap<TrackId, usize> = HashMap::new();
+        let mut selected = Vec::new();
+        let mut primary = None;
+        let mut anchor = None;
+        for (row, &tid) in self.visible_track_ids.iter().enumerate() {
+            let occ = counts.entry(tid).or_insert(0);
+            let key = (tid, *occ);
+            *occ += 1;
+            if self.selected_rows.contains(&row) {
+                selected.push(key);
+            }
+            if self.primary_row == Some(row) {
+                primary = Some(key);
+            }
+            if self.selection_anchor == Some(row) {
+                anchor = Some(key);
+            }
+        }
+        Some(SelectionSnapshot {
+            selected,
+            primary,
+            anchor,
+        })
+    }
+
+    /// Restores selection/primary/anchor onto the current `visible_track_ids` order and scrolls
+    /// the focused (or first selected) row into view centered.
+    pub(crate) fn restore_selection_and_scroll(&mut self, snap: SelectionSnapshot) {
+        let selected_set: HashSet<(TrackId, usize)> = snap.selected.into_iter().collect();
+        let mut counts: HashMap<TrackId, usize> = HashMap::new();
+        let mut new_sel = BTreeSet::new();
+        let mut new_primary = None;
+        let mut new_anchor = None;
+        for (row, &tid) in self.visible_track_ids.iter().enumerate() {
+            let occ = counts.entry(tid).or_insert(0);
+            let key = (tid, *occ);
+            *occ += 1;
+            if selected_set.contains(&key) {
+                new_sel.insert(row);
+            }
+            if snap.primary == Some(key) {
+                new_primary = Some(row);
+            }
+            if snap.anchor == Some(key) {
+                new_anchor = Some(row);
+            }
+        }
+        self.selected_rows.replace(new_sel);
+        self.primary_row = new_primary;
+        self.selection_anchor = new_anchor;
+        if let Some(target) = self
+            .primary_row
+            .or_else(|| self.selected_rows.iter().next().copied())
+        {
+            self.scroll_to_row = Some((target, Some(egui::Align::Center)));
+        }
     }
 
     pub(crate) fn toggle_album_group(
@@ -973,6 +1048,30 @@ mod tests {
             ws.playlists[0].tracks,
             vec![TrackId(4), TrackId(2), TrackId(3), TrackId(1)]
         );
+    }
+
+    #[test]
+    fn selection_snapshot_tracks_duplicates_and_scrolls_to_primary() {
+        let mut ws = PlaylistWorkspace::new(Vec::new(), false, BTreeSet::new());
+        assert!(ws.capture_selection_snapshot().is_none());
+
+        ws.visible_track_ids = vec![TrackId(1), TrackId(2), TrackId(1), TrackId(3), TrackId(1)];
+        ws.selected_rows.replace([2, 3].into_iter().collect());
+        ws.primary_row = Some(2);
+        ws.selection_anchor = Some(3);
+
+        let snap = ws.capture_selection_snapshot().expect("snapshot expected");
+        // Reorder so occurrences of TrackId(1) move to indices 0, 2, 4 and TrackId(3) to 1.
+        ws.visible_track_ids = vec![TrackId(1), TrackId(3), TrackId(1), TrackId(2), TrackId(1)];
+        ws.restore_selection_and_scroll(snap);
+
+        assert_eq!(
+            ws.selected_rows.iter().copied().collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(ws.primary_row, Some(2));
+        assert_eq!(ws.selection_anchor, Some(1));
+        assert_eq!(ws.scroll_to_row, Some((2, Some(egui::Align::Center))));
     }
 }
 

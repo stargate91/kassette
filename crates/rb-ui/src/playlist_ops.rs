@@ -230,6 +230,7 @@ impl SondeApp {
     }
 
     pub(crate) fn apply_sort(&mut self, col_nr: usize, asc: bool) {
+        let sel_snap = self.playlist.capture_selection_snapshot();
         self.playlist.apply_sort(
             col_nr,
             asc,
@@ -238,6 +239,9 @@ impl SondeApp {
             &self.compiled_cols,
             self.appearance.theme.row_height,
         );
+        if let Some(snap) = sel_snap {
+            self.playlist.restore_selection_and_scroll(snap);
+        }
         self.sync_playing_row_idx();
     }
 
@@ -287,6 +291,9 @@ impl SondeApp {
     }
 
     pub(crate) fn sort_manual_playlist(&mut self, idx: usize, field: PlaylistSortField) {
+        let sel_snap = (idx == self.playlist.active_idx)
+            .then(|| self.playlist.capture_selection_snapshot())
+            .flatten();
         if self.playlist.sort_manual_playlist(
             idx,
             field,
@@ -296,6 +303,9 @@ impl SondeApp {
             self.save_playlist_persist(idx);
             if idx == self.playlist.active_idx {
                 self.rebuild_visible_rows();
+                if let Some(snap) = sel_snap {
+                    self.playlist.restore_selection_and_scroll(snap);
+                }
                 self.queue_next_track();
             }
         }

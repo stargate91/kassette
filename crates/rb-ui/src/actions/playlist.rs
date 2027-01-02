@@ -186,8 +186,12 @@ impl PlaylistActions {
                     app.apply_sort(col_nr, false);
                 }
                 Some((c, false)) if c == col_nr => {
+                    let sel_snap = app.playlist.capture_selection_snapshot();
                     app.playlist.sort_col = None;
                     app.rebuild_visible_rows();
+                    if let Some(snap) = sel_snap {
+                        app.playlist.restore_selection_and_scroll(snap);
+                    }
                 }
                 _ => {
                     app.playlist.sort_col = Some((col_nr, true));
@@ -197,8 +201,12 @@ impl PlaylistActions {
             app.rebuild_shuffle_deck();
         }
         if self.clear_sort_col {
+            let sel_snap = app.playlist.capture_selection_snapshot();
             app.playlist.sort_col = None;
             app.rebuild_visible_rows();
+            if let Some(snap) = sel_snap {
+                app.playlist.restore_selection_and_scroll(snap);
+            }
             app.rebuild_shuffle_deck();
         }
         if !library_filter_updated {

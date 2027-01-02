@@ -16,15 +16,48 @@ pub enum Locale {
     #[default]
     En,
     Hu,
+    De,
+    Fr,
+    Es,
+    Pt,
+    It,
+    Pl,
+    Cs,
+    Ro,
+    Ru,
+    Uk,
 }
 
 impl Locale {
-    pub const ALL: &'static [Self] = &[Self::En, Self::Hu];
+    pub const ALL: &'static [Self] = &[
+        Self::En,
+        Self::Hu,
+        Self::De,
+        Self::Fr,
+        Self::Es,
+        Self::Pt,
+        Self::It,
+        Self::Pl,
+        Self::Cs,
+        Self::Ro,
+        Self::Ru,
+        Self::Uk,
+    ];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::En => "en",
             Self::Hu => "hu",
+            Self::De => "de",
+            Self::Fr => "fr",
+            Self::Es => "es",
+            Self::Pt => "pt",
+            Self::It => "it",
+            Self::Pl => "pl",
+            Self::Cs => "cs",
+            Self::Ro => "ro",
+            Self::Ru => "ru",
+            Self::Uk => "uk",
         }
     }
 
@@ -32,6 +65,16 @@ impl Locale {
         match self {
             Self::En => "English",
             Self::Hu => "Magyar",
+            Self::De => "Deutsch",
+            Self::Fr => "Français",
+            Self::Es => "Español",
+            Self::Pt => "Português",
+            Self::It => "Italiano",
+            Self::Pl => "Polski",
+            Self::Cs => "Čeština",
+            Self::Ro => "Română",
+            Self::Ru => "Русский",
+            Self::Uk => "Українська",
         }
     }
 
@@ -39,6 +82,16 @@ impl Locale {
         match self {
             Self::En => 0,
             Self::Hu => 1,
+            Self::De => 2,
+            Self::Fr => 3,
+            Self::Es => 4,
+            Self::Pt => 5,
+            Self::It => 6,
+            Self::Pl => 7,
+            Self::Cs => 8,
+            Self::Ro => 9,
+            Self::Ru => 10,
+            Self::Uk => 11,
         }
     }
 
@@ -50,6 +103,16 @@ impl Locale {
         match self {
             Self::En => include_str!("../locales/en.json"),
             Self::Hu => include_str!("../locales/hu.json"),
+            Self::De => include_str!("../locales/de.json"),
+            Self::Fr => include_str!("../locales/fr.json"),
+            Self::Es => include_str!("../locales/es.json"),
+            Self::Pt => include_str!("../locales/pt.json"),
+            Self::It => include_str!("../locales/it.json"),
+            Self::Pl => include_str!("../locales/pl.json"),
+            Self::Cs => include_str!("../locales/cs.json"),
+            Self::Ro => include_str!("../locales/ro.json"),
+            Self::Ru => include_str!("../locales/ru.json"),
+            Self::Uk => include_str!("../locales/uk.json"),
         }
     }
 }
@@ -108,12 +171,52 @@ static EN_CATALOG: LazyLock<LocaleCatalog> =
 static HU_CATALOG: LazyLock<LocaleCatalog> =
     LazyLock::new(|| LocaleCatalog::from_json(Locale::Hu.json_source(), "hu"));
 
+static DE_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::De.json_source(), "de"));
+
+static FR_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Fr.json_source(), "fr"));
+
+static ES_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Es.json_source(), "es"));
+
+static PT_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Pt.json_source(), "pt"));
+
+static IT_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::It.json_source(), "it"));
+
+static PL_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Pl.json_source(), "pl"));
+
+static CS_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Cs.json_source(), "cs"));
+
+static RO_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Ro.json_source(), "ro"));
+
+static RU_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Ru.json_source(), "ru"));
+
+static UK_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Uk.json_source(), "uk"));
+
 static ACTIVE_LOCALE_IDX: AtomicUsize = AtomicUsize::new(0);
 
 fn catalog_for(locale: Locale) -> &'static LocaleCatalog {
     match locale {
         Locale::En => &EN_CATALOG,
         Locale::Hu => &HU_CATALOG,
+        Locale::De => &DE_CATALOG,
+        Locale::Fr => &FR_CATALOG,
+        Locale::Es => &ES_CATALOG,
+        Locale::Pt => &PT_CATALOG,
+        Locale::It => &IT_CATALOG,
+        Locale::Pl => &PL_CATALOG,
+        Locale::Cs => &CS_CATALOG,
+        Locale::Ro => &RO_CATALOG,
+        Locale::Ru => &RU_CATALOG,
+        Locale::Uk => &UK_CATALOG,
     }
 }
 

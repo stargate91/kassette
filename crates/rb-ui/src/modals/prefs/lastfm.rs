@@ -113,56 +113,57 @@ pub(super) fn show_lastfm_tab(
                 });
             });
 
-        ui.add_space(4.0);
-        let need_keys_expanded = !LastfmConfig::has_compile_time_keys()
-            && cfg.resolve_api_pair().is_none();
-        egui::CollapsingHeader::new(t("prefs.lastfm.api_keys_heading"))
-            .default_open(need_keys_expanded)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(t("prefs.lastfm.create_key_note"))
-                            .small()
-                            .color(tokens.text_muted),
-                    );
-                    if ui.small_button("last.fm/api/account/create").clicked() {
-                        ctx.open_url(egui::OpenUrl::new_tab(
-                            "https://www.last.fm/api/account/create",
-                        ));
-                    }
-                });
-                egui::Grid::new("lastfm_keys_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label(t("prefs.lastfm.api_key"));
-                        if ui
-                            .add_sized(
-                                [280.0, 20.0],
-                                egui::TextEdit::singleline(&mut cfg.custom_api_key)
-                                    .hint_text(t("prefs.lastfm.api_key_hint")),
-                            )
-                            .changed()
-                        {
-                            actions.cfg_changed = true;
+        if !LastfmConfig::has_compile_time_keys() {
+            ui.add_space(4.0);
+            let need_keys_expanded = cfg.resolve_api_pair().is_none();
+            egui::CollapsingHeader::new(t("prefs.lastfm.api_keys_heading"))
+                .default_open(need_keys_expanded)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(t("prefs.lastfm.create_key_note"))
+                                .small()
+                                .color(tokens.text_muted),
+                        );
+                        if ui.small_button("last.fm/api/account/create").clicked() {
+                            ctx.open_url(egui::OpenUrl::new_tab(
+                                "https://www.last.fm/api/account/create",
+                            ));
                         }
-                        ui.end_row();
-
-                        ui.label(t("prefs.lastfm.shared_secret"));
-                        if ui
-                            .add_sized(
-                                [280.0, 20.0],
-                                egui::TextEdit::singleline(&mut cfg.custom_api_secret)
-                                    .password(true)
-                                    .hint_text(t("prefs.lastfm.shared_secret_hint")),
-                            )
-                            .changed()
-                        {
-                            actions.cfg_changed = true;
-                        }
-                        ui.end_row();
                     });
-            });
+                    egui::Grid::new("lastfm_keys_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(t("prefs.lastfm.api_key"));
+                            if ui
+                                .add_sized(
+                                    [280.0, 20.0],
+                                    egui::TextEdit::singleline(&mut cfg.custom_api_key)
+                                        .hint_text(t("prefs.lastfm.api_key_hint")),
+                                )
+                                .changed()
+                            {
+                                actions.cfg_changed = true;
+                            }
+                            ui.end_row();
+
+                            ui.label(t("prefs.lastfm.shared_secret"));
+                            if ui
+                                .add_sized(
+                                    [280.0, 20.0],
+                                    egui::TextEdit::singleline(&mut cfg.custom_api_secret)
+                                        .password(true)
+                                        .hint_text(t("prefs.lastfm.shared_secret_hint")),
+                                )
+                                .changed()
+                            {
+                                actions.cfg_changed = true;
+                            }
+                            ui.end_row();
+                        });
+                });
+        }
     });
 
     pref_section(ui, tokens, t("prefs.lastfm.rules_heading"), |ui| {

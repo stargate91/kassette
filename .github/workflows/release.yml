@@ -27,6 +27,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify required build secrets
+        shell: bash
+        env:
+          SONDE_LASTFM_API_KEY: ${{ secrets.SONDE_LASTFM_API_KEY }}
+          SONDE_LASTFM_API_SECRET: ${{ secrets.SONDE_LASTFM_API_SECRET }}
+          SONDE_DISCORD_CLIENT_ID: ${{ secrets.SONDE_DISCORD_CLIENT_ID }}
+          SONDE_IMGBB_API_KEY: ${{ secrets.SONDE_IMGBB_API_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in SONDE_LASTFM_API_KEY SONDE_LASTFM_API_SECRET SONDE_DISCORD_CLIENT_ID; do
+            val="${!var-}"
+            if [ -z "${val//[[:space:]]/}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing or empty GitHub Actions repository secrets: ${missing[*]}" >&2
+            exit 1
+          fi
+          if [ -z "${SONDE_IMGBB_API_KEY//[[:space:]]/}" ]; then
+            echo "::warning::SONDE_IMGBB_API_KEY is not set; Discord cover art uploads will use the user-provided key or be disabled."
+          fi
+
       - name: Resolve and validate version
         id: meta
         shell: bash

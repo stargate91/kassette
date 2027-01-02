@@ -26,6 +26,9 @@ pub enum Locale {
     Ro,
     Ru,
     Uk,
+    Ja,
+    Zh,
+    Ko,
 }
 
 impl Locale {
@@ -42,6 +45,9 @@ impl Locale {
         Self::Ro,
         Self::Ru,
         Self::Uk,
+        Self::Ja,
+        Self::Zh,
+        Self::Ko,
     ];
 
     pub const fn code(self) -> &'static str {
@@ -58,6 +64,9 @@ impl Locale {
             Self::Ro => "ro",
             Self::Ru => "ru",
             Self::Uk => "uk",
+            Self::Ja => "ja",
+            Self::Zh => "zh",
+            Self::Ko => "ko",
         }
     }
 
@@ -75,6 +84,9 @@ impl Locale {
             Self::Ro => "Română",
             Self::Ru => "Русский",
             Self::Uk => "Українська",
+            Self::Ja => "日本語",
+            Self::Zh => "简体中文",
+            Self::Ko => "한국어",
         }
     }
 
@@ -92,6 +104,9 @@ impl Locale {
             Self::Ro => 9,
             Self::Ru => 10,
             Self::Uk => 11,
+            Self::Ja => 12,
+            Self::Zh => 13,
+            Self::Ko => 14,
         }
     }
 
@@ -113,6 +128,9 @@ impl Locale {
             Self::Ro => include_str!("../locales/ro.json"),
             Self::Ru => include_str!("../locales/ru.json"),
             Self::Uk => include_str!("../locales/uk.json"),
+            Self::Ja => include_str!("../locales/ja.json"),
+            Self::Zh => include_str!("../locales/zh.json"),
+            Self::Ko => include_str!("../locales/ko.json"),
         }
     }
 }
@@ -201,6 +219,15 @@ static RU_CATALOG: LazyLock<LocaleCatalog> =
 static UK_CATALOG: LazyLock<LocaleCatalog> =
     LazyLock::new(|| LocaleCatalog::from_json(Locale::Uk.json_source(), "uk"));
 
+static JA_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Ja.json_source(), "ja"));
+
+static ZH_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Zh.json_source(), "zh"));
+
+static KO_CATALOG: LazyLock<LocaleCatalog> =
+    LazyLock::new(|| LocaleCatalog::from_json(Locale::Ko.json_source(), "ko"));
+
 static ACTIVE_LOCALE_IDX: AtomicUsize = AtomicUsize::new(0);
 
 fn catalog_for(locale: Locale) -> &'static LocaleCatalog {
@@ -217,6 +244,9 @@ fn catalog_for(locale: Locale) -> &'static LocaleCatalog {
         Locale::Ro => &RO_CATALOG,
         Locale::Ru => &RU_CATALOG,
         Locale::Uk => &UK_CATALOG,
+        Locale::Ja => &JA_CATALOG,
+        Locale::Zh => &ZH_CATALOG,
+        Locale::Ko => &KO_CATALOG,
     }
 }
 

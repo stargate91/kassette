@@ -7,10 +7,12 @@ const IBM_PLEX_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans
 const IBM_PLEX_SANS_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
 const IBM_PLEX_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
 
-/// Installs bundled SIL OFL IBM Plex Sans and IBM Plex Mono fonts without touching OS font folders.
+/// Installs bundled SIL OFL IBM Plex Sans and IBM Plex Mono fonts, plus optional OS-installed
+/// CJK fallback fonts (so Japanese, Chinese, and Korean UI strings and song metadata render cleanly
+/// without bloating the binary).
 ///
-/// Retains `egui::FontDefinitions::default()` entries after the embedded faces so CJK, emoji,
-/// and uncommon symbols continue to render via egui's built-in fallback fonts.
+/// Retains `egui::FontDefinitions::default()` entries after the embedded faces so emoji and
+/// uncommon symbols continue to render via egui's built-in fallback fonts.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
@@ -27,6 +29,8 @@ pub fn install_fonts(ctx: &egui::Context) {
         FontData::from_static(IBM_PLEX_MONO_REGULAR).into(),
     );
 
+    let cjk_fallbacks = load_os_cjk_fallbacks(&mut fonts);
+
     let prop_fallbacks = fonts
         .families
         .get(&FontFamily::Proportional)
@@ -35,6 +39,9 @@ pub fn install_fonts(ctx: &egui::Context) {
 
     if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
         list.insert(0, "ibm_plex_sans".to_owned());
+        for name in &cjk_fallbacks {
+            list.push(name.clone());
+        }
     }
 
     let mut semibold_list = vec![
@@ -42,15 +49,104 @@ pub fn install_fonts(ctx: &egui::Context) {
         "ibm_plex_sans".to_owned(),
     ];
     semibold_list.extend(prop_fallbacks);
+    for name in &cjk_fallbacks {
+        semibold_list.push(name.clone());
+    }
     fonts
         .families
         .insert(FontFamily::Name(FONT_FAMILY_SEMIBOLD.into()), semibold_list);
 
     if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
         list.insert(0, "ibm_plex_mono".to_owned());
+        for name in &cjk_fallbacks {
+            list.push(name.clone());
+        }
     }
 
     ctx.set_fonts(fonts);
+}
+
+fn load_os_cjk_fallbacks(fonts: &mut FontDefinitions) -> Vec<String> {
+    let groups: &[(&str, &[&str])] = if cfg!(target_os = "windows") {
+        &[
+            (
+                "os_cjk_jp",
+                &[
+                    r"C:\Windows\Fonts\YuGothR.ttc",
+                    r"C:\Windows\Fonts\meiryo.ttc",
+                    r"C:\Windows\Fonts\msgothic.ttc",
+                ],
+            ),
+            (
+                "os_cjk_sc",
+                &[
+                    r"C:\Windows\Fonts\msyh.ttc",
+                    r"C:\Windows\Fonts\simsun.ttc",
+                ],
+            ),
+            ("os_cjk_kr", &[r"C:\Windows\Fonts\malgun.ttf"]),
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            ("os_cjk_jp", &["/System/Library/Fonts/Hiragino Sans GB.ttc"]),
+            ("os_cjk_sc", &["/System/Library/Fonts/PingFang.ttc"]),
+            (
+                "os_cjk_kr",
+                &["/System/Library/Fonts/AppleSDGothicNeo.ttc"],
+            ),
+        ]
+    } else {
+        &[
+            (
+                "os_cjk_jp",
+                &[
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJKjp-Regular.otf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJKjp-Regular.otf",
+                    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                    "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+                ],
+            ),
+            (
+                "os_cjk_sc",
+                &[
+                    "/usr/share/fonts/noto-cjk/NotoSansCJKsc-Regular.otf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJKsc-Regular.otf",
+                ],
+            ),
+            (
+                "os_cjk_kr",
+                &[
+                    "/usr/share/fonts/noto-cjk/NotoSansCJKkr-Regular.otf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJKkr-Regular.otf",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJKkr-Regular.otf",
+                ],
+            ),
+        ]
+    };
+
+    let mut loaded = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+    for &(name, candidates) in groups {
+        for &path in candidates {
+            if seen_paths.contains(path) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), FontData::from_owned(bytes).into());
+                loaded.push(name.to_owned());
+                seen_paths.insert(path);
+                break;
+            }
+        }
+    }
+    loaded
 }
 
 /// Applies unified desktop typography scales across all standard egui text styles.
